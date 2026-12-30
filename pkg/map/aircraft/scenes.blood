@@ -180,8 +180,11 @@ fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: content.m
     let tracks: Vec<Vec<content.map.mesh.Transform>> = []
     for _ in seats { tracks.push(Vec.with_capacity(frames.to_u64())) }
     let joints: Vec<[[f32; 4]; 4]> = []
+    // A movement may name more joints than the scene has: they are neither counted nor put anywhere for each frame.
+    let (strides, poses): ([u64; 3], Vec<content.map.mesh.animation.JointPose>) = (movement.channel_joints(), [])
     for frame in 0u32..frames {
-        put_joints(node, movement, frame, mut joints)?
+        movement.first_poses(frame, strides, node.skeleton.len(), mut poses)
+        put_joints(node, poses, mut joints)?
         for at in 0..seats.len() {
             let .Some(binding) = bindings[at] else {
                 tracks[at].push(root)
@@ -221,8 +224,7 @@ fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: content.m
 }
 
 /// The joints of a skeleton at a sample, as `Pose.bend_joints` puts them together.
-priv fn put_joints(node: map.models.Node, movement: content.map.mesh.animation.Animation, frame: u32, mut joints: Vec<[[f32; 4]; 4]>) fails { content.Failure } {
-    let poses = movement.frame_trs(frame)
+priv fn put_joints(node: map.models.Node, poses: [content.map.mesh.animation.JointPose], mut joints: Vec<[[f32; 4]; 4]>) fails { content.Failure } {
     let count = node.skeleton.len()
     if poses.len() < count { fail refused("its attachment tracks fail: native animation has ${poses.len()} local records for $count skeleton records") }
     joints.clear()

@@ -44,13 +44,16 @@ test "an hour without raids says so only when nothing is still to be told" {
 }
 
 priv fn bare_scope() -> record.tables.domains.projects.RaidScope { record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None } }
-priv fn bare_rules() -> RaidRules { RaidRules { base_max_command_power: 0, naval_invasion_priority: 0, map_scale: 0, naval_commando_distance: 0, ace_wing_size: 14_000_000, ace_wing_size_max_bonus: 500_000, unit_speeds: .Some([50_000, 80_000, 1_000_000]), unit_speed_multiplier: .Some(200_000) } }
+priv fn bare_rules() -> RaidRules { rules_with(200_000) }
+priv fn rules_with(faster: i64) -> RaidRules {
+    RaidRules { base_max_command_power: .Ok(0), naval_invasion_priority: .Ok(0), map_scale: .Ok(0), naval_commando_distance: .Ok(0), ace_wing: .Ok([14_000_000, 500_000]), land_speed: .Ok(50_000), sea_speeds: .Ok([80_000, 1_000_000]), unit_speed_multiplier: .Ok(faster) }
+}
 priv fn bare_raids() -> Raids {
     let kind = content.raids.UncertainType { name: "twice", kind: .Refused, reason: "it is declared more than once", declarations: [] }
     let catalog = content.raids.Catalog.default()
     catalog.uncertain.push(kind)
     Raids {
-        catalog, glyphs: ["GFX_a", "GFX_b"], operations: .Err(""), phases: .Err(""), rules: bare_rules(), intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority: 0
+        catalog, glyphs: ["GFX_a", "GFX_b"], operations: .Err(""), phases: .Err(""), rules: bare_rules(), drawing: bare_rules(), intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority: 0
         kind_names: content.tables.table_access.TokenKeys.new([]), building_names: content.tables.table_access.TokenKeys.new([]), sites: [(7, 1, 30), (7, 1, 41), (9, 0, 30)], refused_sites: .None
     }
 }
@@ -67,38 +70,37 @@ test "a sign is found by its name, and a site by state, kind and province" {
 test "how fast the unit of a raid goes" {
     let row: record.tables.domains.projects.RaidSpeedInputRow = record.rows.Row.blank(uint.U128.ZERO)
     let nobody = AceFactors { effectiveness: 0, bonuses: 0 }
-    let speeds: [i64; 3] = [50_000, 80_000, 1_000_000]
     // Convoys go by two rules alone: 0.8 times 10, twice that for raids.
-    assert raid_speed(.Convoys, row, nobody, speeds, bare_rules(), 200_000, 100_000) == 1_600_000
-    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 100_000
+    assert raid_speed(.Convoys, row, nobody, rules_with(200_000), 100_000)? == 1_600_000
+    assert raid_speed(.Planes, row, nobody, rules_with(100_000), 100_000)? == 100_000
     row.transport_speeds = [400_000, 900_000, 600_000]
-    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 450_000
+    assert raid_speed(.Planes, row, nobody, rules_with(100_000), 100_000)? == 450_000
     row.transport_fallback = 1
-    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 100_000
-    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 0
+    assert raid_speed(.Planes, row, nobody, rules_with(100_000), 100_000)? == 100_000
+    assert raid_speed(.Unit, row, nobody, rules_with(100_000), 100_000)? == 0
     row.army_max_speed = .Some(400_000)
-    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 50_000) == 100_000
+    assert raid_speed(.Unit, row, nobody, rules_with(100_000), 50_000)? == 100_000
     // A wing comes before an army. Its ace makes it faster by a tenth, and twice that in a wing of half the size.
     row.wing_max_speed = .Some(1_000_000)
-    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 500_000
+    assert raid_speed(.Unit, row, nobody, rules_with(100_000), 100_000)? == 500_000
     row.ace_present = 1
     row.ace_alive = 1
     row.ace_speed = 10_000
     row.ace_wing_planes = .Some(140)
-    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 550_000
+    assert raid_speed(.Unit, row, nobody, rules_with(100_000), 100_000)? == 550_000
     row.ace_wing_planes = .Some(70)
-    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 600_000
+    assert raid_speed(.Unit, row, nobody, rules_with(100_000), 100_000)? == 600_000
     row.ace_type_speed = 1
-    assert raid_speed(.Unit, row, AceFactors { effectiveness: 0, bonuses: 10_000 }, speeds, bare_rules(), 100_000, 100_000) == 650_000
+    assert raid_speed(.Unit, row, AceFactors { effectiveness: 0, bonuses: 10_000 }, rules_with(100_000), 100_000)? == 650_000
 }
 
 test "the share of an ace in a wing" {
-    assert ace_wing_scale(0, 14_000_000, 500_000) == 100_000
-    assert ace_wing_scale(140, 14_000_000, 500_000) == 100_000 && ace_wing_scale(1, 14_000_000, 500_000) == 500_000
+    assert ace_wing_scale(0, [14_000_000, 500_000]) == 100_000
+    assert ace_wing_scale(140, [14_000_000, 500_000]) == 100_000 && ace_wing_scale(1, [14_000_000, 500_000]) == 500_000
     // The largest number is none to the game.
-    assert ace_wing_scale(100, std.i64.MAX, 0x1_0000_0000) == 0xffff_ffff
+    assert ace_wing_scale(100, [std.i64.MAX, 0x1_0000_0000]) == 0xffff_ffff
     // So many planes that the product runs over to nothing: no division by it.
-    assert ace_wing_scale(1i64 << 59, 14_000_000, 500_000) == 100_000
+    assert ace_wing_scale(1i64 << 59, [14_000_000, 500_000]) == 100_000
 }
 
 test "a raid needs so many of each kind of equipment" {
@@ -268,20 +270,59 @@ test "of the raids only the hours that nobody knows yet are asked for, from the 
     assert memory.lacks(before, 260) is .None && memory.lacks(before, 300) == .Some(RaidGap { run: 5, first: 261, last: 300 })
 }
 
-test "the raids of the last known hour stand in for those of one that nobody knows" {
-    let memory = RaidMemory.of_quiet_hours(5, 250, 260)
-    let (known, unknown) = (record.file.RunHour { run: 5, hour: 255 }, record.file.RunHour { run: 5, hour: 290 })
-    assert memory.shown_at(known, .None) == .Some(known) && memory.shown_at(unknown, .Some(known)) == .Some(known)
-    // Another recording came in between, or nobody has shown any yet.
-    assert memory.shown_at(unknown, .None) is .None && memory.shown_at(unknown, .Some(record.file.RunHour { run: 4, hour: 255 })) is .None
+test "the raid layer never borrows an attack from another hour or run while the new answer is pending" {
+    let parts = map.world.Parts.nothing()
+    parts.raids.push(bare_raids())
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let camera = map.layers.run.Heights { height: 50.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+    let history = map.hour.History.nothing()
+    let columns = map.hour.HourColumns.nothing()
+    let earlier = map.layers.run.Layers.counted_from(0)
+    let viewer = map.layers.run.LayerSlot.of(.Viewer, map.layers.run.LayerOut.of(.Viewer), 0)
+    viewer.out.viewer[0].ours = 5
+    earlier.waves[map.layers.run.Layer.Viewer.wave()].push(viewer)
+    let memory = RaidMemory.of_quiet_hours(5, 47, 47)
+    memory.runs[0].raids.push(RaidTrack { key: 3u64 << 32, looks: [(47, look_of(6, 9, 0, 4))], moves: [] })
+    let first = record.file.RunHour { run: 5, hour: 47 }
+    let second = record.file.RunHour { run: 5, hour: 48 }
+    let offers = RaidOffers.nothing()
+    offers.country = 5
+    offers.at = .Some(second)
+    offers.provinces.push(offer_at(0, 0))
+    let icons = RaidIcons.nothing()
+    for at in [first, second, record.file.RunHour { run: 6, hour: 47 }, first, second] {
+        columns.begin(map.hour.Moment { at, read_from: 47 })
+        earlier.waves[map.layers.run.Layer.Viewer.wave()][0].stands = .Some(columns.shown)
+        let scene = map.layers.run.Scene {
+            hour: columns.look(history), world: parts.bare(), options, camera, ground
+            raid_memory: .Some(memory), raid_offers: .Some(offers)
+        }
+        let chosen = map.hour.Chosen.nothing()
+        let used = map.layers.run.Used.nothing()
+        let given = scene.given(.Scripts, chosen, used, earlier)
+        provide { sys.process.Native, sys.maths.C, sys.maths.C64, std.tasks.Tasks.Deterministic } { icons.build(given)? }
+        if at == first {
+            assert icons.icons.len() == 1 && icons.icons[0].subject == .Raid { id: 3, reference_type: 0, is_incoming: true }
+        } else if !memory.knows(at) {
+            assert icons.waits && icons.icons.is_empty() && icons.flights.is_empty()
+        } else {
+            assert !icons.waits && icons.icons.len() == 1 && icons.icons[0].subject == .Offer(9)
+        }
+        if at.run == 6 { memory.take_in(RaidMemory.of_quiet_hours(5, 48, 48), memory.begun()) }
+    }
+}
+
+test "the report distinguishes pending raid offers from pending recorded raids" {
     let made = RaidIcons { waits: true, ..RaidIcons.nothing() }
     assert made.warnings() == ["Raid icons for this hour and viewing country are still being built; none are drawn yet."]
     // Offers alone are missing: while time plays nobody works them out.
     made.is_known = true
     assert made.warnings() == ["The raids that could be started at this hour are still being worked out; those under way are drawn."]
-    made.is_known = false
-    made.lags = true
-    assert made.warnings() == ["Raid icons for this hour are still being built; those of an hour before are drawn."]
 }
 
 /// A raid that is there from `first` on, with a reason of its own at the place `why` of the words, and gone at `gone`.
@@ -370,4 +411,49 @@ test "a run that was played through is one stretch, in whatever order its hours 
     joined.take_in(other, joined.begun())
     let around = Stretch { first: 0, last: 19 }
     assert joined.runs.len() == 1 && joined.runs[0].fault_at(9, mut around).arrows == 1 && joined.runs[0].fault_at(10, mut around).arrows == 0
+}
+
+/// One ace, who flies with wing 7.
+priv struct OneAce { alive: u8 }
+impl map.reads.air.RangeSources for OneAce {
+    fn slot(sources: OneAce, raw: u32) -> Option<u32> { .None }
+    fn air_range_factor(sources: OneAce, slot: u32) -> Option<i64> fails { record.Invalid } { .None }
+    fn ace_effectiveness_factor(sources: OneAce, slot: u32) -> Option<i64> fails { record.Invalid } { .None }
+    fn air_ace_bonuses_factor(sources: OneAce, slot: u32) -> Option<i64> fails { record.Invalid } { .None }
+    fn planes(sources: OneAce, wing: u64) -> Option<i32> fails { record.Invalid } { .None }
+    fn ace(sources: OneAce, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {
+        let row: record.tables.domains.projects.AceRangeInputRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.wing = 7
+        row.alive = sources.alive
+        .Some(row)
+    }
+}
+/// The rules of the files that this part reads.
+priv const DEFINES: str = "NDefines = { NCountry = { BASE_MAX_COMMAND_POWER = 210, MAX_PROPAGANDA_STABILITY_IMPACT = 1, MAX_PROPAGANDA_WAR_SUPPORT_IMPACT = 1 }, NGame = { MAP_SCALE_PIXEL_TO_KM = 7 }, NNavy = { NAVAL_INVASION_PRIORITY = 3, NAVAL_SPEED_MODIFIER = 0.8, NAVAL_TRANSFER_BASE_SPEED = 10 }, NAir = { ACE_WING_SIZE = 140, ACE_WING_SIZE_MAX_BONUS = 5 }, NMilitary = { LAND_SPEED_MODIFIER = 0.5 }, NRaids = { BASE_NAVAL_COMMANDO_RAID_DISTANCE = 900, RAID_UNIT_SPEED_MULTIPLIER = 2 }, NGraphics = { UNITS_ICONS_DISTANCE_CUTOFF = 930 }, NMapMode = { MAP_MODE_INTEL_MAX_HORIZONTAL_STACK = 4 }, NMapIcons = { INTEL_MAP_MODE_MAP_ICON_OFFSET = { 1, 2 }, OPERATION_PRIORITY_CAN_START = 1, OPERATION_PRIORITY_COMPLETED = 4, OPERATION_PRIORITY_IN_PROGRESS = 7, OPERATION_PRIORITY_PREPARED = 8, OPERATION_PRIORITY_DEFAULT = 9 }, NInterface = { COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_VALUES = { 1 }, COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS = { { 1, 0, 0, 1 } } }, NOperatives = { CONTROL_TRADE_MAX_INFLUENCE = 6 } }"
+test "with rules that are not the campaign's a raid is drawn all the same, and only what is told by them is withheld, by name" {
+    provide { lua.Native } {
+        let rules = content.defines_values.Defines.load([("a.lua", std.bytes.of_str(DEFINES))])?
+        let row: record.tables.domains.projects.RaidSpeedInputRow = record.rows.Row.blank(uint.U128.ZERO)
+        let nobody = AceFactors { effectiveness: 0, bonuses: 0 }
+        assert raid_speed(.Convoys, row, nobody, RaidRules.read(rules), 100_000)? == 1_600_000
+        // After an update of the game or of a mod, without the definitions that the campaign had.
+        rules.without_index("the game was updated")
+        let told = RaidRules.read(rules)
+        assert told.base_max_command_power == .Err("NDefines.NCountry.BASE_MAX_COMMAND_POWER is withheld: the game was updated")
+        assert told.naval_invasion_priority is .Err(_) && told.map_scale is .Err(_) && told.naval_commando_distance is .Err(_) && told.ace_wing is .Err(_)
+        assert (try raid_speed(.Convoys, row, nobody, told, 100_000)) is .Err(refusal) && refusal.why.contains("RAID_UNIT_SPEED_MULTIPLIER is withheld")
+        let .Some(installed) = rules.as_installed() else { assert false; return }
+        assert raid_speed(.Convoys, row, nobody, RaidRules.read(installed), 100_000)? == 1_600_000
+        let icons = IntelRules.read(installed, rules, .Err("not read"))?
+        assert icons.cutoff == 93_000_000 && icons.max_stack == 4 && icons.priorities.other == 9 && icons.colors.len() == 1 && icons.control_trade_most is .Err(why) && why.contains("is withheld")
+        // The card says how busy an agency is, so the levels are the campaign's.
+        assert icons.thresholds is .Err(_)
+        // A rule is asked only where it counts: convoys go by none of the land, and a wing without an ace by none of an ace.
+        let own = RaidRules { land_speed: .Err("changed"), ace_wing: .Err("changed"), ..bare_rules() }
+        assert raid_speed(.Convoys, row, nobody, own, 100_000)? == 1_600_000 && (try raid_speed(.Unit, record.tables.domains.projects.RaidSpeedInputRow { army_max_speed: .Some(400_000), ..row }, nobody, own, 100_000)) is .Err(_)
+        let wing: record.tables.domains.air.AirWingRow = record.rows.Row.blank(uint.U128.ZERO)
+        assert !counts_ace(wing, OneAce { alive: 1 })
+        wing.ace = 4
+        assert counts_ace(wing, OneAce { alive: 1 }) && !counts_ace(wing, OneAce { alive: 0 })
+    }
 }

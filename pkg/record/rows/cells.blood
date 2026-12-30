@@ -43,6 +43,8 @@ pub struct Cells {
     /// Where the bytes of each column end. They begin where those of the column before end.
     pub ends: Vec<u64>
     pub heap: std.bytes.Bytes
+    /// Whether a column that isn't asked for takes no place at all: then the first cell is that of the first column asked for, and so on (`Batch.push_asked`).
+    pub only_asked: bool = false
 }
 
 pub fn Cells.new() -> Cells { Cells { states: [], numbers: [], ends: [], heap: std.bytes.Bytes.new() } }

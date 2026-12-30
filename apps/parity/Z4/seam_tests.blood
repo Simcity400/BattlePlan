@@ -1,0 +1,236 @@
+/// Four seams of the war of 1942 in the real game (next8/run01), where two recordings of ours meet at one hour. Each row that differed is here with the order that changed it behind the last look,
+/// and beside it the same row without that order, by another country or in another column: that one is an old value and stays wrong.
+namespace parity_z4
+
+priv const ARMY: u64 = 0x1a6c_0000_0035
+priv const LEADER: u64 = 0x8e_0000_1269
+priv const FORCE: u64 = 0x163_0000_003d
+
+/// One row under country 31's order `kind`, under the same order of country 30, and under an order of 31 that has nothing to do with it.
+priv fn only_by<T: record.rows.Row + std.Clone>(kind: str, table: record.tables.Table, old: T, new: T, prepare: (mut SharedContext) -> ()) -> bool fails { Problem, record.Invalid, record.file.Refused } {
+    let answers: Vec<(u64, u64, u64)> = []
+    for text in ["25,31:2:$kind:1", "25,30:2:$kind:1", "25,31:4:CRenameAirWingCommand:1"] {
+        let ctx = behind(text, true)?
+        prepare(mut ctx)
+        let _ = ctx.owners.objects.insert(ARMY, 31)
+        answers.push(judged_apart(table, old.clone(), new.clone(), ctx)?)
+    }
+    let (open, foreign, other) = (answers[0], answers[1], answers[2])
+    open.0 == 0 && open.1 > 0 && open.2 == 0 && foreign.0 == open.1 && foreign.1 == 0 && other == foreign
+}
+
+test "orders that are deleted, drawn or replaced answer for their own country's lists" {
+    let order: record.tables.domains.land.ArmyOrderRow = record.tables.domains.land.ArmyOrderRow { owner_group: ARMY, instance: 0x8d5, country: 48, ..blank(ARMY >> 32, (ARMY & 0xffff_ffff) << 32 | 0x8d5)? }
+    for (text, wrong) in [("25,48:2:COrderDeleteAllCommand:1", 0u64), ("25,48:2:COrderReplaceRootCommands:2", 0), ("25,24:2:COrderDeleteAllCommand:1", 1), ("25,48:2:COrderExecuteCommand:1", 1), ("25", 1)] {
+        assert judged_shared(.ArmyOrders, [order.clone()], [order.clone()], [], [], behind(text, true)?)? == (wrong, 1 - wrong, 0)
+        assert judged_shared(.ArmyOrders, [], [], [order.clone()], [order.clone()], behind(text, true)?)? == (wrong, 1 - wrong, 0)
+    }
+    let drawn = record.tables.domains.land.ArmyOrderRow { country: 31, path: [5, 6], ..order.clone() }
+    assert only_by("COrderEditRootCommand", .ArmyOrders, drawn.clone(), record.tables.domains.land.ArmyOrderRow { path: [5], ..drawn.clone() }) { mut _ctx => }?
+    assert only_by("COrderExecuteCommand", .ArmyOrders, drawn.clone(), record.tables.domains.land.ArmyOrderRow { active: 1, ..drawn.clone() }) { mut _ctx => }?
+    let status: record.tables.domains.land.DivisionStatusRow = blank(0, DIVISION)?
+    assert only_by("COrderReplaceRootCommands", .DivisionStatus, status.clone(), record.tables.domains.land.DivisionStatusRow { has_order: 1, ..status.clone() }) { mut _ctx => }?
+    assert only_by("COrderUnassignCommand", .DivisionStatus, status.clone(), record.tables.domains.land.DivisionStatusRow { invalid_orders: 1, invalid_orders_reason: .Value(.Some(5)), ..status.clone() }) { mut _ctx => }?
+}
+
+test "a front is its order's country's, and a new leader answers for his army and his bonuses" {
+    let front: record.tables.domains.land.FrontRow = blank(0, 0x2f_0000_0042)?
+    for (country, wrong) in [(48u32, 0u64), (24, 1)] {
+        let ctx = behind("25,48:2:COrderReplaceRootCommands:1", true)?
+        let _ = ctx.owners.fronts.insert(0x2f_0000_0042, country)
+        assert judged_shared(.Fronts, [], [], [front.clone()], [front.clone()], ctx)? == (wrong, 1 - wrong, 0)
+    }
+    let leader = record.tables.domains.intelligence.UnitLeaderRow { owner: 31, formation_reference: .Value(.Some(ARMY)), ..blank(0, LEADER)? }
+    assert only_by("CSetArmyLeaderCommand", .UnitLeaders, leader.clone(), record.tables.domains.intelligence.UnitLeaderRow { formation_reference: .Value(.Some(ARMY + 1)), ..leader.clone() }) { mut _ctx => }?
+    let inputs: record.tables.domains.presentation.OrdersGroupCounterInputRow = blank(0, ARMY)?
+    assert only_by("CSetArmyLeaderCommand", .OrdersGroupCounterInputs, inputs.clone(), record.tables.domains.presentation.OrdersGroupCounterInputRow { leader_enroute_days: .Value(.Some(15)), ..inputs.clone() }) { mut _ctx => }?
+    let source: record.tables.domains.land.DivisionPanelSourceRow = blank(1u64 << 32 | LEADER >> 32, (LEADER & 0xffff_ffff) << 32)?
+    for (owner, wrong) in [(37u32, 0u64), (38, 1)] {
+        let ctx = behind("25,37:2:CSetArmyLeaderCommand:1", true)?
+        let _ = ctx.owners.objects.insert(LEADER, owner)
+        assert judged_shared(.DivisionPanelSources, [], [], [source.clone()], [source.clone()], ctx)? == (wrong, 1 - wrong, 0)
+    }
+}
+
+test "a redeployment, a consolidation, a mission and a hub's setting change what they are for and nothing else" {
+    let march: record.tables.domains.land.DivisionMovementRow = blank(0, DIVISION)?
+    assert only_by("CStrategicRedeploymentCommand", .DivisionMovement, march.clone(), record.tables.domains.land.DivisionMovementRow { strategic_redeployment: 1, path: [4], path_total: 1, ..march.clone() }) { mut _ctx => }?
+    // A state that a division of the country asks for now is held against the division itself (first_look.blood), and one that nobody asks for any more goes with an order to march.
+    let ground: record.tables.domains.land.DivisionPanelSourceRow = blank(4u64 << 32 | 0x2ce, 5u64 << 32)?
+    for (text, wrong) in [("25,5:1:CCancelMovementCommand:4", 0u64), ("25,5:2:CSetArmyLeaderCommand:1", 1), ("25,6:1:CCancelMovementCommand:4", 1)] {
+        assert judged_shared(.DivisionPanelSources, [ground.clone()], [ground.clone()], [], [], behind(text, true)?)? == (wrong, 1 - wrong, 0)
+        assert judged_shared(.DivisionPanelSources, [], [], [ground.clone()], [ground.clone()], behind(text, true)?)? == (1, 0, 0)
+    }
+    let term: record.tables.domains.world.MovementStateTermRow = blank(0x398, 26u64 << 32 | 26)?
+    for (text, wrong) in [("25,26:1:CStrategicRedeploymentCommand:2", 0u64), ("25,27:1:CStrategicRedeploymentCommand:2", 1)] { assert judged_shared(.MovementStateTerms, [term], [term], [], [], behind(text, true)?)? == (wrong, 1 - wrong, 0) }
+    let wing: record.tables.domains.air.AirWingRow = record.tables.domains.air.AirWingRow { owner: 31, planes: 100, ..blank(0, 0x1ea_0000_0045)? }
+    assert only_by("CStratAirConsolidateCommand", .AirWings, wing.clone(), record.tables.domains.air.AirWingRow { planes: 96, ..wing.clone() }) { mut _ctx => }?
+    let force: record.tables.domains.naval.TaskForceRow = record.tables.domains.naval.TaskForceRow { roster_owner: 31, route_count: 1, ..blank(0, FORCE)? }
+    assert only_by("CNavalMissionSetTypeCommand", .TaskForces, force.clone(), record.tables.domains.naval.TaskForceRow { route_count: 0, ..force.clone() }) { mut _ctx => }?
+    let trucks: record.tables.domains.land.TrainInventoryRow = record.tables.domains.land.TrainInventoryRow { required_trucks_raw: .Value(.Some(48_000_000)), ..blank(0, 31)? }
+    assert only_by("CUpdateSupplyNodeCountrySettingsCommand", .TrainInventory, trucks.clone(), record.tables.domains.land.TrainInventoryRow { required_trucks_raw: .Value(.None), ..trucks.clone() }) { mut ctx => let _ = ctx.slices.insert(slice_key(.TrainInventory, 31), 25) }?
+    let base: record.tables.domains.naval.NavalRepairBaseRow = blank(0, 0x2637)?
+    assert only_by("CChangeNavalBaseRepairPriorityCommand", .NavalRepairBases, base, record.tables.domains.naval.NavalRepairBaseRow { priority: 1, ..base }) { mut ctx => let _ = ctx.owners.harbours.insert(0x2637, 31) }?
+}
+
+// Country 1 bought from 16 and 344 behind the look at 60816384. The game recounted 1 with its subject 276, and 16.
+test "a trade recounts both parties and their subjects, and nobody else" {
+    let ctx = behind("25,1:9:CCreateTradeCommand:7", true)?
+    ctx.owners.add_trades([record.tables.domains.economy.ResourceExchangeRow { importer: 1, exporter: 16, ..blank(0, TRADE)? }], [])
+    let _ = ctx.changed.overlords.insert(276, 1)
+    let _ = ctx.changed.overlords.insert(277, 278)
+    let _ = ctx.changed.overlords.insert(278, 277)
+    for (country, wrong) in [(1u64, 0u64), (16, 0), (276, 0), (15, 1), (277, 1)] {
+        let count: record.tables.domains.economy.CountryFactoriesRow = blank(0, country)?
+        assert judged_apart(.CountryFactories, count.clone(), record.tables.domains.economy.CountryFactoriesRow { military_total_raw: 5, military_levels: 1, ..count.clone() }, ctx)? == (wrong * 2, 2 - wrong * 2, 0)
+        let resource: record.tables.domains.economy.CountryResourceRow = blank(0, country << 32 | 5)?
+        assert judged_apart(.CountryResources, resource, record.tables.domains.economy.CountryResourceRow { production_demand: -5, ..resource }, ctx)? == (wrong, 1 - wrong, 0)
+    }
+    let other: record.tables.domains.economy.ResourceExchangeRow = record.tables.domains.economy.ResourceExchangeRow { importer: 77, exporter: 16, ..blank(0, TRADE + 1)? }
+    let dealt = record.tables.domains.economy.ResourceExchangeRow { no_resources: 1, ..other }
+    assert judged_apart(.ResourceExchanges, other, dealt, ctx)? == (0, 1, 0)
+    assert judged_apart(.ResourceExchanges, record.tables.domains.economy.ResourceExchangeRow { exporter: 15, ..other }, record.tables.domains.economy.ResourceExchangeRow { exporter: 15, ..dealt }, ctx)? == (1, 0, 0)
+}
+
+// The battle at 9501 (60822288): country 1 lost 97 men, 96 of them count in the war and one went back to state 4.
+test "the losses of a battle that ended balance to the man" {
+    for (back, casualties, state_wrong, war_wrong) in [(1i32, 96i64, 0u64, 0u64), (0, 97, 1, 0), (1, 95, 1, 1), (0, 96, 1, 1), (1, 97, 1, 0), (5_001, 96, 1, 0), (5_000, 97, 1, 0), (5_000, 98, 1, 1)] {
+        let ctx = behind("25,3:1:CCancelMovementCommand:2", true)?
+        let _ = ctx.changed.enemies.insert((1, 3))
+        let _ = ctx.changed.losses.insert(1, 97)
+        let _ = ctx.changed.counted.insert(1, casualties)
+        if back > 0 { let _ = ctx.changed.returned.insert(1, back.to_i64()) }
+        let war: record.tables.domains.world.WarRelationRow = blank(0, 1u64 << 32 | 3)?
+        assert judged_apart(.WarRelations, war, record.tables.domains.world.WarRelationRow { first_casualties: casualties, ..war }, ctx)? == (war_wrong, 1 - war_wrong, 0)
+        let state = record.tables.domains.world.StateRow { owner: 1, controller: 1, ..blank(0, 4)? }
+        let gained = record.tables.domains.world.StateRow { manpower_available: std.num.max(back, 1), ..state.clone() }
+        assert judged_apart(.States, state.clone(), gained, ctx)? == (state_wrong, 1 - state_wrong, 0)
+    }
+}
+
+test "without a war of its own a country gets back at most what it lost" {
+    for (back, wrong) in [(13i64, 0u64), (14, 1)] {
+        let ctx = behind("25,3:1:CCancelMovementCommand:2", true)?
+        let _ = ctx.changed.losses.insert(16, 13)
+        let _ = ctx.changed.returned.insert(16, back)
+        let state = record.tables.domains.world.StateRow { owner: 16, controller: 16, ..blank(0, 4)? }
+        assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: back.to_i32(), ..state.clone() }, ctx)? == (wrong, 1 - wrong, 0)
+    }
+}
+
+// 0x1b61a00001269 went from place 32 to 3; 0x1b66800001269 stands at 14.
+test "the last battle of the list takes a free place and nobody vouches for which" {
+    let battle = record.tables.domains.naval.NavalCombatRow { registry_ordinal: 32, ..blank(0, 7)? }
+    let other = record.tables.domains.naval.NavalCombatRow { registry_ordinal: 14, ..blank(0, 8)? }
+    for (from, to, before, after, answer) in [(32u32, 3u32, 33u64, 32u64, (0u64, 1u64, 0u64)), (32, 7, 33, 32, (0, 1, 0)), (32, 14, 33, 32, (1, 0, 0)), (31, 3, 33, 32, (1, 0, 0)), (32, 3, 33, 33, (1, 0, 0)), (32, 33, 33, 32, (1, 0, 0))] {
+        let ctx = behind("25,3:1:CCancelMovementCommand:2", true)?
+        let _ = ctx.changed.battles.insert(0x3846)
+        ctx.changed.battles_before = before
+        ctx.changed.battles_after = after
+        let (old, new) = ([record.tables.domains.naval.NavalCombatRow { registry_ordinal: from, ..battle }, other], [record.tables.domains.naval.NavalCombatRow { registry_ordinal: to, ..battle }, other])
+        assert judged_shared(.NavalCombats, old, old, new, new, ctx)? == answer
+    }
+}
+
+/// Seven provinces with their battles at 60822288, and where the game puts the sound of each: 308, 6099, 9240, 9353, 9501, 11202, 11259.
+priv const SOUND_PLACES: [(u32, u32, u32); 7] = [(308, 1162358784, 1154727936), (6099, 1162436608, 1154801664), (9240, 1162317824, 1154539520), (9353, 1162612736, 1154400256), (9501, 1162342400, 1154646016), (11202, 1162543104, 1154670592), (11259, 1162571776, 1154351104)]
+priv const SOUND_REACH: u32 = 1091567616
+priv fn sound(ordinal: u32, circle: (u32, u32, u32), provinces: [u32]) -> record.tables.domains.presentation.BattleSoundRow {
+    record.tables.domains.presentation.BattleSoundRow { ordinal, center_x: circle.0, center_z: circle.1, radius: circle.2, provinces: provinces.to_vec(), sounding: false, object: 0x28a_0000_0000 + ordinal.to_u64() }
+}
+
+test "a sound source falls apart into the provinces of the battles that go on, each with its own circle" {
+    let ctx = behind("25,3:1:CCancelMovementCommand:2", true)?
+    let _ = ctx.changed.provinces.insert(9501)
+    let whole = sound(10, (1162465280, 1154576384, 1114096738), [11259, 9501, 9240, 308, 6099, 11202, 9353])
+    let parts = [
+        sound(11, (1162436608, 1154801664, SOUND_REACH), [6099])
+        sound(12, (1162543104, 1154670592, SOUND_REACH), [11202])
+        sound(13, (1162317824, 1154539520, SOUND_REACH), [9240])
+        sound(14, (1162358784, 1154727936, SOUND_REACH), [308])
+        sound(15, (1162592256, 1154375680, 1100186433), [9353, 11259])
+    ]
+    // Nobody has seen where the provinces lie: still no contradiction, and the answer names what is not compared.
+    let unseen = judge_shared_table(.BattleSounds, table_of([whole.clone()])?, table_of(parts)?, .None, .None, ctx)?
+    assert (unseen.wrong, unseen.open, unseen.right) == (0, 6, 0) && unseen.lines[0].contains("need center_x, center_z, radius, sounding and object")
+    let all = [sound(at.to_u32(), (SOUND_PLACES[at].1, SOUND_PLACES[at].2, SOUND_REACH), [SOUND_PLACES[at].0]) for at in 0..SOUND_PLACES.len()]
+    // Of 308 nobody but its own piece says where it lies: the whole tells when that can't be.
+    ctx.changed.sounds.learn(table_of(all[1..])?)?
+    let one_lacks = judge_shared_table(.BattleSounds, table_of([whole.clone()])?, table_of(parts)?, .None, .None, ctx)?
+    assert (one_lacks.wrong, one_lacks.open) == (0, 6) && one_lacks.lines.any({ line => line.starts_with("OPEN only in starting, circle not compared: 1, first 0xe;") })
+    for (x, z, radius) in [(5u32, 1154727936u32, SOUND_REACH), (1162358784, 5, SOUND_REACH), (1162358784, 1154727936, SOUND_REACH + 1)] {
+        let planted = parts.clone()
+        planted[3] = sound(14, (x, z, radius), [308])
+        assert judged_shared(.BattleSounds, [whole.clone()], [whole.clone()], planted, planted, ctx)? == (1, 5, 0)
+    }
+    ctx.changed.sounds.learn(table_of(all)?)?
+    let seen = judge_shared_table(.BattleSounds, table_of([whole.clone()])?, table_of(parts)?, .None, .None, ctx)?
+    assert (seen.wrong, seen.open, seen.right) == (0, 6, 0) && seen.lines[0].contains("need sounding and object")
+    for at in 0u64..5 {
+        for field in 0u64..3 {
+            let planted = parts.clone()
+            if field == 0 { planted[at].center_x = 5 } else if field == 1 { planted[at].center_z += 1 } else { planted[at].radius += 1 }
+            assert judged_shared(.BattleSounds, [whole.clone()], [whole.clone()], planted, planted, ctx)? == (1, 5, 0)
+        }
+    }
+    let far = record.tables.domains.presentation.BattleSoundRow { center_x: 5, ..whole.clone() }
+    assert judged_shared(.BattleSounds, [far.clone()], [far], parts, parts, ctx)? == (1, 5, 0)
+    let more = parts.clone()
+    more[1].provinces.push(8)
+    assert judged_shared(.BattleSounds, [whole.clone()], [whole.clone()], more, more, ctx)? == (6, 0, 0)
+    assert judged_shared(.BattleSounds, [whole.clone()], [whole.clone()], [parts[0].clone()], [parts[0].clone()], ctx)? == (2, 0, 0)
+    // A province with two places has none.
+    ctx.changed.sounds.learn(table_of([sound(0, (1, 2, SOUND_REACH), [6099])])?)?
+    assert ctx.changed.sounds.circle([6099]).is_none() && ctx.changed.sounds.circle([308]).is_some()
+}
+
+test "another bonus of the same leader needs an order of his country" {
+    let old: record.tables.domains.land.LandCombatDetailsRow = blank(0, 0x2a4f_0000_003e)?
+    old.sides[1].commander = LEADER
+    old.sides[1].commander_country = 48
+    let blank_side: record.tables.domains.land.LandCombatSideInputs = record.rows.Value.zero()
+    let sides = [blank_side.clone(), record.tables.domains.land.LandCombatSideInputs { skill_modifiers: .Some([15_287, 9_172]), ..blank_side.clone() }]
+    old.side_inputs = .Value(sides.clone())
+    let new = old.clone()
+    sides[1].skill_modifiers = .Some([14_988, 8_993])
+    new.side_inputs = .Value(sides.clone())
+    assert judged_apart(.LandCombatDetails, old.clone(), new.clone(), behind("25,48:2:COrderReplaceRootCommands:2", true)?)? == (0, 1, 0)
+    assert judged_apart(.LandCombatDetails, old.clone(), new.clone(), behind("25,47:2:COrderReplaceRootCommands:2", true)?)? == (1, 0, 0)
+    sides[1].skill_progress = 7_000
+    new.side_inputs = .Value(move sides)
+    assert judged_apart(.LandCombatDetails, old, new, behind("25,48:2:COrderReplaceRootCommands:2", true)?)? == (1, 0, 0)
+}
+
+// 3 took a division that it had lent to 70 out of its army (60819312). A division that it had lent to 69 had left the battle at 9501 a day before 3 broke it off (60822288).
+test "a division that is lent counts for the country that has it" {
+    let lent = record.tables.domains.land.DivisionRow { roster_owner: 3, logical_owner: 3, expeditionary_owner: 70, orders_group: ARMIES[0], ..blank(0, DIVISION)? }
+    let foe = record.tables.domains.land.DivisionRow { roster_owner: 1, logical_owner: 1, ..blank(0, DIVISION + 1)? }
+    let before: Vec<Result<record.hour.TableRows, record.hour.TableRefused>> = [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT]
+    let after = before.clone()
+    let units = record.tables.Table.Divisions.id().to_u64()
+    before[units] = .Ok(table_of([lent, foe])?)
+    after[units] = .Ok(table_of([record.tables.domains.land.DivisionRow { orders_group: 0, ..lent }, foe])?)
+    let ctx = behind("25,3:2:COrderUnassignCommand:4", true)?
+    ctx.owners.add_objects(before, 25)?
+    ctx.owners.add_objects(after, 25)?
+    for (country, wrong) in [(70u64, 0u64), (3, 0), (69, 1)] {
+        let census: record.tables.domains.land.DivisionCensusRow = blank(0, country)?
+        assert judged_apart(.DivisionCensus, census, record.tables.domains.land.DivisionCensusRow { ungrouped: 1, ..census }, ctx)? == (wrong, 1 - wrong, 0)
+    }
+    let battle = record.tables.domains.land.LandCombatRow { attackers: [DIVISION], defenders: [DIVISION + 1], ..blank(0, 7)? }
+    let battles = record.tables.Table.LandCombats.id().to_u64()
+    let moves = record.tables.Table.DivisionMovement.id().to_u64()
+    before[battles] = .Ok(table_of([battle])?)
+    after[battles] = .Ok(table_of<record.tables.domains.land.LandCombatRow>([])?)
+    let fights = [record.tables.domains.land.DivisionMovementRow {
+        combat_count: 1, combat_references: .Value(.Some(record.tables.base.UnitCombatReferences { entries: [record.tables.base.UnitCombatReference { combat: 7, kind: 0 }], ..record.rows.Value.zero() })), ..blank(0, id)?
+    } for id in [DIVISION, DIVISION + 1]]
+    before[moves] = .Ok(table_of(fights)?)
+    after[moves] = .Ok(table_of([record.tables.domains.land.DivisionMovementRow { combat_count: 0, combat_references: .Value(.Some(record.tables.base.UnitCombatReferences { entries: [], ..record.rows.Value.zero() })), ..one.clone() } for one in fights])?)
+    ctx.ordered = ordered_of("25,3:1:CCancelMovementCommand:1", 25)?
+    observe_boundary(mut ctx.changed, before, after, ctx.ordered, 25)?
+    for (first, wrong) in [(70u32, 0u64), (3, 0), (69, 1)] {
+        let row = record.tables.domains.wars.WarParticipationRow { first_country: first, second_country: 1, ..blank(first.to_u64(), 1u64 << 32)? }
+        assert judged_apart(.WarParticipation, row.clone(), record.tables.domains.wars.WarParticipationRow { equipment_damage: 14_580, ..row.clone() }, ctx)? == (wrong, 1 - wrong, 0)
+    }
+}

@@ -107,12 +107,12 @@ fn token_kind(kind: content.parser.Kind) -> str {
 }
 fn show_tokens(lexed: content.script.native.Lexed) -> str {
     let out = std.bytes.Bytes.new()
-    for token in lexed.tokens {
+    for token in lexed.tokens() {
         out.push_str("${token_kind(token.kind)} ${token.line} ${yes(token.quoted)} ${token.byte_end} ")
         out.push_bytes(token.text)
         out.push_str("\n")
     }
-    "${lexed.tokens.len()} ${sha(out.view_of())}"
+    "${lexed.len()} ${sha(out.view_of())}"
 }
 
 fn bit(flag: bool) -> str { if flag { "1" } else { "0" } }

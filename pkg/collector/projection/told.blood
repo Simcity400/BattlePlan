@@ -87,6 +87,11 @@ fn Last.take(mut last: Last, at: Moment) -> Option<i32> {
     on
 }
 fn Last.is_told(mut last: Last, at: Moment) { last.told = .Some((at.branch, at.hour)) }
+fn Last.goes_on<R>(mut last: Last, at: Moment) -> Option<Told<R>> {
+    let on = last.on(at)?
+    last.is_told(at)
+    .Some(.Same { on })
+}
 fn Last.carried(mut last: Last, at: Moment, witness: [u64]) -> Option<i32> {
     if witness.is_empty() || last.witness.view_of() != witness { return .None }
     let on = last.on(at)?
@@ -130,7 +135,7 @@ pub fn Told.at_first<R>(move told: Told<R>) -> Told<R> {
 /// Brings rows into the order of their keys. False when two have the same.
 fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
     if are_rising(rows) { return true }
-    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    record.rows.sort_rows(mut rows)
     are_rising(rows)
 }
 /// Whether the key of each row is above that of the one before it.
@@ -185,3 +190,6 @@ priv fn put_rows<R: record.rows.Row>(rows: [R], kept: [u64], mut batch: record.c
         batch.push(record.rows.Row.key(rows[i]), cells)?
     }
 }
+
+/// The number before the next one: `.None` while none was given.
+pub fn before(next: u64) -> Option<u64> { if next == 0 { .None } else { .Some(next - 1) } }

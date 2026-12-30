@@ -211,9 +211,12 @@ priv fn paged(on: Ground, mut known: campaign.content.Content, own: campaign.ope
         last = names?
         let .Some(texts) = due else { break }
         let telling = std.time.Timer.start()
-        let told = known.tell_due(worker, on.recording, own.held_columns(), texts)
+        let changed = false
+        let _ = known.tell_due(worker, on.recording, own.held_columns(), texts, { => true }) { move piece =>
+            if turn.take(piece) is .Some(true) { changed = true }
+        }
         beside += us(telling)
-        if !(turn.take(told) is .Some(true)) || turns > 20 { break }
+        if !changed || turns > 20 { break }
     }
     let rows = if whole is .Some(names) && !names.texts.is_empty() { names.texts[0].len() } else { 0 }
     say("PAGE|${dataset.descriptor().name}|limit $limit|search \"$search\"|rows $rows|in one task $spent us|beside: longest turn $longest us of $turns, the worker $beside us|the same names ${if whole is .Some(one) && last is .Some(other) { one.texts == other.texts } else { false }}")?

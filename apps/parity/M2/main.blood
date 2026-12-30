@@ -1,4 +1,4 @@
-/// `parity_m2 COMMAND GAME USER CACHE OUT DXC CASES ..`
+/// `parity_m2 COMMAND GAME USER CACHE OUT CASES ..`
 ///
 /// `finish`   finishes the scenes of CASES one behind the other: WIDTH HEIGHT COUNT, then for each a camera, the light, the snow of each box, the seconds
 ///            since the one before, whether it is finished at all, the scene (Rgba16Float) and what lies in shadow (Bgra8Unorm)
@@ -21,7 +21,7 @@
 namespace parity_m2
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { pictures() } } }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } { pictures() } }
 }
 /// All commands but `cards`, for a program that provides the rest itself (apps/parity/map-memory).
 pub fn pictures() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock } { answered("finish|arrows|passes|held|view|shots|modes|flight|late", { bench, mut card, mut out => try by_name(bench, mut card, mut out) }) }
@@ -29,7 +29,7 @@ pub fn pictures() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 pub fn cards() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("cards", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_card(hour, mut slot, mut told) } }) }
 
 /// The program of unit card-play (apps/parity/card-play) calls this: played.blood by itself.
-pub fn while_it_plays() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("played", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try played(hour, mut slot, mut told) } }) }
+pub fn while_it_plays() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("played|damaged|battles|battles-damaged|battles-others|battles-damaged-others", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => if bench.args[0] == "damaged" { try damaged(hour, mut slot, mut told) } else if bench.args[0].starts_with("battles") { try battle_cards(hour, mut slot, mut told) } else { try played(hour, mut slot, mut told) } } }) }
 
 /// The program of unit map-smooth (apps/parity/map-smooth) calls this: with everything else that is compared here the compiler needs more memory than a sandbox has.
 pub fn flights() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
@@ -41,12 +41,13 @@ pub fn behind_the_hand() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.
 
 priv fn answered(commands: str, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) -> u8 needs { All, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: $commands GAME USER CACHE OUT DXC CASES ..")
+    if args.len() < 6 {
+        std.sys.Stdio.eprintln("usage: $commands GAME USER CACHE OUT CASES ..")
         return 2
     }
     let out = Out { bytes: std.bytes.Bytes.new() }
-    let result = try run(args, mut out, work)
+    let damages = args[0] == "damaged" || args[0].starts_with("battles-damaged")
+    let result = if damages { try run_on_copy(args, mut out, work) } else { try run(args, mut out, work) }
     if result is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
     let Out { bytes } = move out
     if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
@@ -103,9 +104,20 @@ struct Bench {
     args: view Vec<str>
 }
 
+/// Open the copy for the readers as well as for the changed bytes. An interruption leaves only the copy damaged.
+priv fn run_on_copy(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All, std.sys.Env, std.sys.Stdio } fails { Broken } {
+    let folder = "${args[4]}.damage-${std.os.current_pid()}"
+    std.sys.Fs.create_dir(folder) catch { _ => fail Broken { why: "cannot make a new folder $folder" } }
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let copy = args.clone()
+    copy[6] = "$folder/own.battleplan"
+    let _ = std.sys.Fs.copy_file(args[5], copy[6]) catch { _ => fail Broken { why: "cannot copy ${args[5]} into $folder" } }
+    run(copy, mut out, work)?
+}
+
 priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All, std.sys.Env, std.sys.Stdio } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
-    let game_version: str = if args[0] == "shots" || args[0] == "modes" { build_of(args[6])? } else { "" }
+    let game_version: str = if args[0] == "shots" || args[0] == "modes" { build_of(args[5])? } else { "" }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     if std.sys.Env.var("M2_VISUAL") is .Some(chosen) {
@@ -121,7 +133,7 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
         cache: if args[0] is "shots" | "memory" { .Some("${args[3]}/kept") } else { .None }
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let read = try load_basis(move mount, ask, shaders)
     match move read {
         .Err(failure) => {
@@ -236,7 +248,7 @@ priv fn finish(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fa
     let notes: Vec<str> = []
     let part = made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_finish(given, mut uploads, mut own) }?
     out.lines("notes", notes)
-    let input = Input { bytes: read_file(bench.args[6])? }
+    let input = Input { bytes: read_file(bench.args[5])? }
     let (width, height, count) = (input.u(), input.u(), input.u())
     let cases: Vec<map.view.FinishCase> = []
     for _ in 0..count { cases.push(finish_case(bench, mut input)) }
@@ -300,12 +312,12 @@ priv fn told_sign(sign: Result<map.view.SignLook, str>) -> str {
 
 /// Parts without bodies yet: M19, M20, M21 and M23 write them.
 const UNWRITTEN: [map.world.Step; 4] = [.LandCombat, .NavalCombat, .Regions, .Controls]
-/// Reads the whole still map.
+/// Reads the whole still map; what the cards of battles are written with only for them.
 priv fn whole_map(bench: Bench, mut card: wgpu.Card, mut out: Out) -> (map.world.Parts, Option<str>) needs { All } {
     let parts = map.world.Parts.nothing()
     let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
     let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
-    let steps = map.world.later(UNWRITTEN.to_vec())
+    let steps = map.world.later(if bench.args[0].starts_with("battles") { [map.world.Step.Regions, .Controls] } else { UNWRITTEN.to_vec() })
     let read = try map.world.read_parts(given, steps, arrivals)
     let fault: Option<str> = if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
     std.sync.Channel.close_drain(move arrivals) { move arrival =>
@@ -339,9 +351,9 @@ priv fn pipelines(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All }
 priv fn held(bench: Bench, mut out: Out) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let done = try held_hours(bench, on, mut out)
@@ -397,9 +409,9 @@ priv const PICTURE: [u32; 2] = [1280, 720]
 priv fn drawn(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let (parts, fault) = whole_map(bench, mut card, mut out)
@@ -422,8 +434,8 @@ priv fn draw_all(bench: Bench, on: record.file.Recording, parts: map.world.Parts
     let given = map.view.MapGiven { world: parts.world(bench.basis), passes, shaders: bench.shaders }
     let options = every_option()
     let left_out = map.view.LeaveOut {}
-    if bench.args.len() > 7 { left_out = map.view.LeaveOut.parse(bench.args[7]) catch { content.Refused { why } => fail Broken { why } } }
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    if bench.args.len() > 6 { left_out = map.view.LeaveOut.parse(bench.args[6]) catch { content.Refused { why } => fail Broken { why } } }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, map.hour.Moment { at: record.file.RunHour { run, hour: first }, read_from: first })

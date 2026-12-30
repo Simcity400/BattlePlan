@@ -11,6 +11,10 @@ struct Board {
     buttons: Vec<BoardButton>
     /// Another number whenever other values are written.
     version: u64
+    /// When it was shown last.
+    clock: Option<f32> = .None
+    /// The files of this window and its row template are in the map's art.
+    has_files: bool = false
 }
 
 /// Whether a point lies in one of these rectangles.
@@ -61,11 +65,17 @@ fn Board.show(mut own: Board, now: map.windows.land_combat.host.WindowPicture, i
     let origin: [f32; 2] = [at[0].to_f32(), at[1].to_f32()]
     let local: Option<map.gui.files.PointerInput> = match input { .Some(pointer) => .Some(pointer.local(origin, 1.0f32)), .None => .None }
     let shown = map.windows.land_combat.host.Presented {
-        given: now.given, tick: map.gui.files.Tick { time: now.time, dt: 0.0 }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, input: seen(local)
+        given: now.given, tick: if now.advance { map.gui.files.Tick.since(mut own.clock, now.time) } else { map.gui.files.Tick { time: now.time, dt: 0.0 } }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, input: seen(local)
     }
     own.window.present(shown, values, groups, mut walk, mut refused)
 }
 priv fn seen(input: Option<map.gui.files.PointerInput>) -> Option<view map.gui.files.PointerInput> from { input } { match input { .Some(own) => .Some(own), .None => .None } }
+
+/// Hides it as the game does. False: it is gone at once.
+fn Board.leave(mut own: Board) -> bool {
+    own.clock = .None
+    own.window.leave()
+}
 
 /// Its buttons in the order in which they are drawn.
 fn Board.place_buttons(own: Board, mut out: Vec<Placed>) {
@@ -97,7 +107,7 @@ fn Board.take_clicks(own: Board, control_of: (u64) -> Option<Control>, mut out: 
 
 /// Which of the view's windows, for the batch. The numbers lie far from those of M19's window, which has the same view.
 @derive(Copy, Eq, std.arena.Ordinal)
-enum BoardKind { SmallMap, Bar, Modes, Find, Question }
+enum BoardKind { SmallMap, Bar, Modes, Find, Question, LeavingModes, LeavingAssign }
 fn BoardKind.key(kind: BoardKind, view_: u32) -> map.gui.sprites.WindowKey { map.gui.sprites.WindowKey { view_, id: 0x4d32_3100u64 + std.arena.Ordinal.index(kind) } }
 /// Paints it at a layer. What its pictures lack is told, and nothing of it is painted.
 fn Board.paint(own: Board, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> Option<str> needs { sys.maths.C } {

@@ -328,7 +328,6 @@ pub fn doctrine_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.doctrine", version: 3, choices: "", shape: .Countries { unplaced_of_each: false }, title: "Doctrine mastery", needs_content: true
         key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks"
-        missing: "The hour is refused, naming why, while who holds each tag, DoctrineFolders or DoctrineTracks is not complete; missing LexicalTokens marks doctrine names not recorded while keeping mastery figures; doctrine folders whose slot no country holds are counted as not placed"
         columns: [
             facts.all.Column { key: "folder-ordinal", label: "Folder Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine folder" }
             facts.all.Column { key: "folder-id", label: "Folder Key", kind: .Text, meaning: "The lexical token spelling of the doctrine folder" }
@@ -386,7 +385,6 @@ pub fn doctrine_folders_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.doctrine-folders", version: 1, choices: "", title: "Doctrine folders", needs_content: true
         key: "The authored doctrine folder token from the recording's content"
-        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read doctrine folders"
         columns: [
             facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
             facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }

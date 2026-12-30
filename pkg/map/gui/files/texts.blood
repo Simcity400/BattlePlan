@@ -234,6 +234,8 @@ fn Sight.text_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32,
     let effect: Result<EffectId, str> = match info.effect { .Ok(id) => .Ok(id), .Err(why) => .Err(why.clone()) }
     sight.bake(mut walk, element, object, BakeInfo { frames: info.frames, textured: info.kind is .Text { textured: true }, texture: info.texture, has_picture: info.missing is .None, sprite }, effect, baked, frame, state, at, centre, rotation, clip)?
 }
+/// No card takes a wider picture.
+priv const WIDEST_PICTURE: i32 = 32_768
 @derive(Copy)
 struct BakeInfo { frames: i32, textured: bool, texture: [i32; 2], has_picture: bool, sprite: SpriteId }
 @overflow(wrap)
@@ -298,7 +300,9 @@ fn Sight.bake<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object
     let top = if fixed && background is .Some(_) { (full - tall) / 2 } else { by }
     let format = draw.format
     let (letters_from, inlined_from, ends_from) = (walk.out.letters.len().to_u32(), walk.out.inlined.len().to_u32(), walk.out.ends.len().to_u32())
-    for strip_index in 0..std.num.max(frames, 0) {
+    // The painter refuses a picture by its size, so nobody lays its frames out.
+    if frames > WIDEST_PICTURE && size[0] < frames { return .None }
+    for strip_index in 0..(if size[0] > WIDEST_PICTURE { 0 } else { std.num.max(frames, 0) }) {
         let shift = strip_index * stride
         sight.draw_pieces(mut walk, holder.path, font, draw.special, top, { line, own => (if !fixed { bx } else if format == 2 { width / 2 - own / 2 } else if format == 0 { bx } else if line == 0 || format == 1 { width - bx - 1 - own } else { width - bx - 1 }) + shift }, colors) catch { Unlaid { why, .. } => fail refusal(holder.path, .UndefinedRead, why) }
         for index in 0..walk.pieces.len() {

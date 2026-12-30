@@ -498,7 +498,7 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
         .Err(refused) => say_two(mut out, "battles", refused.why, met.len())
     }
     let leaders = engine.land.LandCombatDetailsDetailsLeaders.new()
-    let shared = Carried { sources: engine.land.CombatSources.new(), groups: engine.army.GroupKeys.new(), names: [] }
+    let shared = Carried { sources: engine.land.CombatSources.new(), names: [] }
     let countries = try engine.country.CountryReader.new(state)
     for nth in 0..met.len() {
         let battle = met[nth]
@@ -547,12 +547,12 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
 }
 
 /// What the divisions of an hour share. Where a text lies in `names` is each side's own, so the lines hold the texts.
-struct Carried { sources: engine.land.CombatSources, groups: engine.army.GroupKeys, names: Vec<u8> }
+struct Carried { sources: engine.land.CombatSources, names: Vec<u8> }
 
 priv fn push_fighter(state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, mut shared: Carried, pointer: u64, handle: u64, twice: bool, mut out: str) needs { engine.memory.Game } {
     for own in [handle, handle ^ 1] {
         if own != handle && !twice { continue }
-        let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.groups, mut shared.names)
+        let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.sources, mut shared.names)
         say(mut out, "fighter", said(row))
         if row is .Ok(read) {
             let found = read
@@ -573,7 +573,7 @@ priv fn push_fighter(state: u64, countries: Result<engine.country.CountryReader,
         }
         let .Ok(reader) = countries else { continue }
         let tags: Vec<u32> = []
-        match (try engine.land.DivisionCombatInputs.capture_exile(reader, pointer, mut tags)) {
+        match (try engine.land.DivisionCombatInputs.capture_exile(reader, mut shared.sources, pointer, mut tags)) {
             .Ok(exile) => if exile is .Some(found) { say_two(mut out, "exile", found, tags) } else { say(mut out, "exile", Option<u8>.None) }
             .Err(refused) => say(mut out, "exile", refused.why)
         }

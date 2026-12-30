@@ -119,18 +119,49 @@ pub fn Watch.touched(watch: Watch, since: u32, mut keys: Vec<u64>) -> bool needs
     true
 }
 /// What was touched since a look, taken once: for a reader who asks for thousands of objects of which hardly any was touched. Each `Watch.is_same` goes to a place of its own in a large table, and these are a few names side by side.
-pub struct Touched { priv is_vouched: bool, priv keys: Set<u64> }
+///
+/// `places` is twice as long as what it holds at the least, and empty when that is nothing. A name stands as one more than it is, 0 where nobody does.
+pub struct Touched { priv is_vouched: bool, priv keys: Vec<u64>, priv places: Vec<u64> }
 /// Behind the closed gate, as everything here. With `since` 0 nobody vouches for anything.
 pub fn Watch.touched_since(watch: Watch, since: u32) -> Touched needs { Marking } {
     let keys: Vec<u64> = []
     let is_vouched = since != 0 && watch.touched(since, mut keys)
-    let names: Set<u64> = Set.new()
-    for key in keys { names.insert(key) }
-    Touched { is_vouched, keys: move names }
+    Touched.of(is_vouched, move keys)
+}
+/// `Watch.touched` names each once.
+fn Touched.of(is_vouched: bool, move keys: Vec<u64>) -> Touched {
+    if keys.is_empty() { return Touched { is_vouched, keys: move keys, places: [] } }
+    let room: u64 = 16
+    while room < keys.len() * 2 { room *= 2 }
+    let places: Vec<u64> = Vec.filled(room, 0u64)
+    for key in keys {
+        let at = first_place(key, room)
+        while places[at] != 0 { at = (at + 1) & (room - 1) }
+        places[at] = key.wrapping_add(1)
+    }
+    Touched { is_vouched, keys: move keys, places: move places }
+}
+@inline
+priv fn first_place(key: u64, room: u64) -> u64 { (key >> 2).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 & (room - 1) }
+priv fn Touched.has(touched: Touched, key: u64) -> bool {
+    if touched.places.is_empty() { return false }
+    let room = touched.places.len()
+    let at = first_place(key, room)
+    while touched.places[at] != 0 {
+        if touched.places[at] == key.wrapping_add(1) { return true }
+        at = (at + 1) & (room - 1)
+    }
+    false
 }
 /// As `Watch.is_same`, but that nobody is vouched for when one touch found no room.
 @inline
-pub fn Touched.is_same(touched: Touched, key: u64) -> bool { touched.is_vouched && key != std.u64.MAX && (touched.keys.is_empty() || !touched.keys.contains(key)) }
+pub fn Touched.is_same(touched: Touched, key: u64) -> bool { touched.is_vouched && key != std.u64.MAX && !touched.has(key) }
+/// What nobody was asked for.
+pub fn Touched.nothing() -> Touched { Touched { is_vouched: false, keys: [], places: [] } }
+/// Whether somebody vouches for everything that `names` doesn't say.
+pub fn Touched.is_vouched(touched: Touched) -> bool { touched.is_vouched }
+/// Who was touched, in no order: for a reader who knows his objects by their names and asks for none of the others.
+pub fn Touched.names(touched: Touched) -> [u64] from { touched } { touched.keys.view_of() }
 fn push_touched(table: u32, since: u32, mut keys: Vec<u64>) needs { Marking } {
     let some: Vec<u64> = Vec.filled(Marking.most(table, since), 0u64)
     let count = Marking.touched(table, since, mut some)

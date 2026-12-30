@@ -138,7 +138,7 @@ priv fn parts_beside(on: views.shared.Ground, ask_at: u64, mut work: views.share
     if out.parts.is_empty() { return out }
     let names = views.shared.Work.part_names(on, mut work, ask_at)?
     for place in 0..out.parts.len() {
-        out.parts[place].label = if names.labels[place].measured() is .Some(text) { text.text().to_owned() } else { value.missing.NOT_RECORDED.clone() }
+        out.parts[place].label = if names.labels[place].measured() is .Some(text) { text.text().to_owned() } else { value.missing.BLANK.clone() }
         out.parts[place].paint = if names.paints[place] is .Some(own) { .Some(views.shared.paint_of(own)) } else { .None }
     }
     out

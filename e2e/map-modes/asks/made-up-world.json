@@ -14,6 +14,7 @@
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0",
+    "\"The installed game is not compared with the recording's yet\" not in it.report.warnings",
     "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
     "now = it.report"]},
   {"check": [

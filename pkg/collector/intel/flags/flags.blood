@@ -28,16 +28,18 @@ priv fn owner_changes(mut call: collector.core.Call, receiver: engine.events.Scr
     flags_change(mut call, receiver)
 }
 
-pub fn set_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
-pub fn set_playthrough_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
-pub fn clear_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
-pub fn read_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
-pub fn clear_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
-pub fn assign_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Rows) }
-pub fn construct_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
-pub fn release_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
-pub fn destroy_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
-/// Runs once a day for every manager of the game, and nearly none has a flag that ends.
+pub fn set_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { flags_change(mut call, .Manager) }
+pub fn set_playthrough_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { flags_change(mut call, .Manager) }
+pub fn clear_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { flags_change(mut call, .Manager) }
+pub fn read_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Manager) }
+pub fn clear_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Manager) }
+pub fn assign_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Rows) }
+pub fn construct_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Manager) }
+pub fn release_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Manager) }
+pub fn destroy_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { owner_changes(mut call, .Manager) }
+/// The day passes for every manager of the game, some 2,100 in 1939 and 4,800 in 1942, all of them in the hour of midnight and on the one thread that everybody waits for. One without a flag has nothing to lose, and C sees that by itself. Before any hook stands.
+pub fn open_short_ways() needs { collector.core.Core } { collector.core.idles(.DailyFlags, 0, engine.equipment.FlagManager.ENTRY_COUNT.offset, .WhileNoInt) }
+/// Of the others nearly none has a flag that ends.
 pub fn daily_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     let manager = call.arguments[0]
     let writes: Option<bool> = .None

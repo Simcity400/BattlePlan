@@ -30,7 +30,8 @@ priv const WANTED_KEYS: [u32; 8] = [
 @derive(Copy, Eq)
 pub struct RetreatBans { pub leader: u64, pub ordinary: u8, pub alternate: u8, pub movement: [[Option<i64>; 6]; 2] }
 
-priv fn RetreatBans.read(leader: u64, memo: engine.world.DefinitionMemo) -> RetreatBans needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// What a commander says now. All that hangs on him in a division are these, what he adds to digging in (`ArmyLeader.entrenchment`), and which of his two sets it goes by, which its seed says.
+pub fn RetreatBans.read(leader: u64, memo: engine.world.DefinitionMemo) -> RetreatBans needs { engine.memory.Game } fails { engine.memory.Refused } {
     check_leader(leader)?
     let bans = RetreatBans { leader, ordinary: 0, alternate: 0, movement: [[.None; 6]; 2] }
     for set in 0..2 {

@@ -215,7 +215,11 @@ priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
 }
 
 /// What a mount knows of its files. Any thread may ask and tell.
-linear struct Standing { held: std.sync.Mutex<Held> }
+linear struct Standing {
+    held: std.sync.Mutex<Held>
+    /// Also seen by windows using the drawings of this mount, even if the map has since gone.
+    changed: std.sync.Shared<std.sync.Atomic<bool>>
+}
 struct Held {
     seen: Seen
     /// What a watcher tells of, while one does, and what it does not tell of.
@@ -235,7 +239,8 @@ struct Held {
     read: Map<str, u64>
     /// The first file that a read found changed.
     met: Option<str>
-    stale: bool
+    /// Paths changed since this installation was read, including changes before the watches began.
+    stale: Vec<str>
     /// Files that were read otherwise than their stamps said, as while another program is writing them.
     doubted: Vec<str>
     /// How many reads failed, and the last one that could be answered on another try. A malformed file is a final answer.
@@ -243,8 +248,12 @@ struct Held {
     interrupted: Option<(u64, str)> = .None
     /// Of a mount that is compared later (`Mount.compare_some`): what is found, what is under way, and whether the next one has to compare at once.
     comparison: Comparison = .NotPutOff
+    /// Changes since this map was opened. They affect only the warnings while its replacement loads.
+    mods: Vec<ModCheck> = []
     /// One or none. In a list, because that is handed over, and what lies in an option is copied: the hashes of all the game's files, 40 MB.
     comparing: Vec<Comparing> = []
+    /// What it says, one or none, until somebody may hear it.
+    weighed: Vec<Weighed> = []
     /// The indexes of names that are being made (`Mount.remember_some`).
     remembering: Option<Remembering> = .None
     /// What today's definitions may call otherwise, once somebody has asked, and for which layers. Several readers want it.
@@ -252,12 +261,16 @@ struct Held {
     compares_now: bool = false
     /// The book of digests that is still to be saved, with the folders of the game and of the player: whoever opens a campaign does not wait for that.
     unsaved: Option<(HashBook, str, str)> = .None
+    /// Layers whose digests were computed by `weigh` and are waiting for `keep_made` to write `layer-*.bin`.
+    unsaved_layers: Option<(str, Vec<Layer>)> = .None
 }
-fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0 }) } }
+fn Standing.new(move seen: Seen) -> Standing { Standing { changed: std.sync.Shared.new_atomic(false), held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: [], doubted: [], failed: 0 }) } }
 fn Standing.close(move standing: Standing) {
-    let Standing { held } = move standing
+    let Standing { held, changed } = move standing
+    std.sync.Shared.release_atomic(move changed)
     let _ = held.into_inner()
 }
+fn Standing.note_change(standing: Standing) { standing.changed.with { flag => flag.store(true, std.sync.Ordering.Release) } }
 /// Finds out anew what the watcher does not tell of.
 priv fn Held.sort_out(mut held: Held) {
     let outside: Vec<(str, Witness)> = []
@@ -326,14 +339,14 @@ fn Standing.reads_alike(standing: Standing, file: str, name: str, bytes: [u8], s
         let alike = (held.read.get_cloned(key) ?? digest) == digest
         if alike { held.read.insert(key, digest) }
         if shown { let _ = held.shown_read.insert(if name == "" { folder_above(file) } else { file.clone() }) }
-        held.stale = held.stale || !alike
+        if !alike { standing.note_change(); held.stale.push(file.clone()) }
         alike
     }
 }
 /// A read has found a file that is not the one that was mounted.
 fn Standing.meet(standing: Standing, why: str, path: str) {
     standing.held.with { mut held =>
-        if held.met is .None { held.met = .Some(why.clone()) }
+        if held.met is .None { standing.note_change(); held.met = .Some(why.clone()) }
         if !held.doubted.contains(path) { held.doubted.push(path.clone()) }
     }
 }
@@ -413,7 +426,7 @@ pub fn Mount.admit(mount: Mount) needs { content.Reading } fails { content.Failu
 priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { content.Failure } {
     // Whoever loads asks this when he has read everything.
     mount.rest()
-    let (met, stale, ticket, interrupted) = mount.standing.held.with { mut held => (held.met.clone(), held.stale, held.stirred, held.interrupted.clone()) }
+    let (met, stale, ticket, interrupted) = mount.standing.held.with { mut held => (held.met.clone(), !held.stale.is_empty(), held.stirred, held.interrupted.clone()) }
     if interrupted is .Some(last) { fail content.Failure { cause: .System, why: last.1.clone() } }
     if met is .Some(why) { fail content.Failure.invalid(why) }
     if stale { fail content.Failure.invalid("content generation needs to be refreshed") }
@@ -427,17 +440,18 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
     }
     let doubted = mount.standing.doubted()
     let answers = std.tasks.par_map(asked) { one => still(one.0, one.1, doubted) }
-    for at in 0..answers.len() {
-        if answers[at] { continue }
-        mount.standing.held.with { mut held => held.stale = true }
-        fail content.Failure.invalid("content generation changed since resolution: ${asked[at].0}")
+    let changed: Vec<str> = [asked[at].0.clone() for at in 0..answers.len() if !answers[at]]
+    if !changed.is_empty() {
+        mount.standing.note_change()
+        mount.standing.held.with { mut held => for path in changed { held.stale.push(path.clone()) } }
+        fail content.Failure.invalid("content generation changed since resolution: ${changed[0]}")
     }
     mount.standing.held.with { mut held => held.quiet = .Some(ticket) }
 }
 /// Whether nothing that is made from this mount may be kept: a file changed under it, or one could not be read.
-pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || held.stale || held.interrupted is .Some(_) } }
+pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || !held.stale.is_empty() || held.interrupted is .Some(_) } }
 /// Whether a file under this mount changed since it was mounted (not merely could not be read).
-pub fn Mount.has_changed(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || held.stale } }
+pub fn Mount.has_changed(mount: Mount) -> bool { mount.standing.changed.with { flag => flag.load(std.sync.Ordering.Acquire) } }
 /// How many reads have failed. A result is whole only if this is the same before and after it was made.
 pub fn Mount.failed_reads(mount: Mount) -> u64 { mount.standing.held.with { mut held => held.failed } }
 /// For work behind an open campaign, take `failed_reads` before it and ask here before keeping the answer. A successful retry can stand even though the mount must be checked again before it is saved.

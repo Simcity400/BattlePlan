@@ -36,6 +36,7 @@ pub fn ground(key: draw.marks.Key) -> draw.marks.Key { key.child("ground") }
 priv fn Popups.place(p: Popups, key: draw.marks.Key) -> Option<u64> { p.all.find_index { own => own.key == key } }
 pub fn Popups.is_open(p: Popups, key: draw.marks.Key) -> bool { p.all.any { own => own.key == key && !own.is_closing } }
 pub fn Popups.is_any_open(p: Popups) -> bool { p.all.any { own => !own.is_closing } }
+pub fn Popups.is_dialog_open(p: Popups) -> bool { p.all.any { own => own.is_dialog && !own.is_closing } }
 /// All that is to be drawn, from the lowest to the highest, with those that fade out.
 pub fn Popups.shown(p: Popups, each: (draw.marks.Key) -> ()) { for own in p.all { each(own.key) } }
 /// How much of it is seen, and how much of its way in is left, both from 0 to 1.

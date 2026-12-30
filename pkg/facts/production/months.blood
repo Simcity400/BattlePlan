@@ -298,7 +298,6 @@ pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: Spent
     let answer = facts.kit.Answer.new(at, LINE_DECIMALS)
     let (blind, held) = spending_blind(tables)
     let month = MonthHour.at(found, entry, at.hour, blind)
-    let short = entry.short(month)
     for own in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), which) {
         let parts = slot_month(tables, scope, month, found, entry, own.countries)
         for part in 0..MONTH_PARTS {
@@ -307,7 +306,7 @@ pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: Spent
             answer.keys.push(key)
             answer.ids.push(.Number(part))
             let figure: facts.kit.Figure = match parts[part].reading() {
-                .Ok(units) => if short.is_empty() || part == REPAIR_PART { .Known(units) } else { .Incomplete { units, remark: .AtLeast, why: short.clone() } }
+                .Ok(units) => .Known(units)
                 .Err(why) => facts.kit.Figure.missing(why)
             }
             // The figure stands in the column of its part.
@@ -423,7 +422,6 @@ priv fn MonthsDrawing.draw(mut drawing: MonthsDrawing, found: SpentMonths, entry
         drawing.is_moved = Vec.filled(drawing.slots.len(), false)
         out.start_over()
     }
-    let short = entry.short(now)
     let is_edge = all || past.hour >= drawing.repairs_edge
     for at in 0..drawing.slots.len() {
         let has_repairs = drawing.repairs_anew(at, past.hour, is_edge)
@@ -433,7 +431,7 @@ priv fn MonthsDrawing.draw(mut drawing: MonthsDrawing, found: SpentMonths, entry
         let slot = drawing.slots[at].slot
         // Nearly always everything of it is known, and then no reason is looked for.
         if !drawing.lacks_kinds && drawing.known_sums(now, drawing.slots[at].countries) is .Some((sums, there)) {
-            for part in 0..MONTH_PARTS { if there[part] { out.put(facts.shared.part_line(slot, part.to_u32()), if short.is_empty() { .Value(sums[part]) } else { .AtLeast { units: sums[part], why: out.why(short) } }) } }
+            for part in 0..MONTH_PARTS { if there[part] { out.put(facts.shared.part_line(slot, part.to_u32()), .Value(sums[part])) } }
         } else {
             let parts = no_month()
             for country in drawing.slots[at].countries {
@@ -442,7 +440,7 @@ priv fn MonthsDrawing.draw(mut drawing: MonthsDrawing, found: SpentMonths, entry
             for part in 0..MONTH_PARTS {
                 if !parts[part].is_there { continue }
                 let reading: facts.kit.Reading = match parts[part].reading() {
-                    .Ok(units) => if short.is_empty() { .Value(units) } else { .AtLeast { units, why: out.why(short) } }
+                    .Ok(units) => .Value(units)
                     .Err(why) => .Missing(out.why(why))
                 }
                 out.put(facts.shared.part_line(slot, part.to_u32()), reading)
@@ -602,7 +600,7 @@ const MONTH_DECIMALS: [u8; 3] = [0, 0, 5]
 /// Stands for the whole month in place of a part.
 const WHOLE_MONTH: u8 = 255
 
-/// What a table row says: `units`, or at least so much, or that it is not known, and why.
+/// What a table row says: `units`, or why nothing was recorded.
 @derive(Copy, Eq)
 struct ShownMonth { units: i64, slot: u32, month: i32, why: u32, part: u8, told: Told }
 impl facts.kit.Parted for ShownMonth {
@@ -622,13 +620,28 @@ impl facts.kit.Parted for ShownMonth {
 }
 const SHOWN_SLOT: u64 = 0
 const SHOWN_MONTH: u64 = 1
+/// Completed months of one earlier run, evaluated on demand for only the queried countries (`which`) out of its `SpentMonths` finding.
+struct PriorMonths {
+    run: u32
+    from: i32
+    gapped: bool
+    last: i32
+    is_over: bool
+    start: Option<i32>
+    unended: Option<(i32, Vec<u32>)>
+    running: MonthEntry
+}
 /// What a line has shown when a run of it is left, one for each scope: it passes into every run, as Rust's three datasets of `monthly.rs` do.
 pub struct MonthsShown {
     /// The first hour of the hours without a gap that the line stands in, and whether hours were ever missed before a run.
     from: i32
     gapped: bool
-    /// Months that are over, by slot, month and part. `why`: one more than a place in `texts`. Every run of a line has all months before it: with 22 years 100,000 rows and more.
+    /// Months closed directly from tables when no `is_last` end stood in the finding (nearly always empty; also populated directly in tests).
     shown: facts.kit.HeldList<ShownMonth>
+    /// Earlier runs whose completed months are evaluated on demand for the asked countries.
+    prior: Vec<PriorMonths> = []
+    /// Months already closed by earlier runs.
+    closed_months: Vec<i32> = []
     texts: Vec<str>
     /// The month that was still running, the slots that had rows in it, and those rows themselves for when the next run starts dark.
     open: Option<i32>
@@ -638,48 +651,106 @@ pub struct MonthsShown {
     running: MonthEntry
 }
 pub fn MonthsShown.first(from: i32) -> MonthsShown { MonthsShown { from, gapped: false, shown: facts.kit.HeldList.of<ShownMonth>([]), texts: [], open: .None, open_slots: [], open_rows: [], running: MonthEntry.first(from) } }
-/// `found`: what was found in the run that is left.
+priv fn spent_months_in(all_found: [facts.all.Found], run: u32) -> Option<view SpentMonths> {
+    let .Some(at) = facts.all.place_of_run(all_found, run) else { return .None }
+    facts.all.lent(all_found[at].spent_months)
+}
+/// `found`: what was found in the run that is left. Evaluates only the single load-hour month rather than re-packing every earlier month of every country.
 pub fn MonthsShown.handed_on(entry: MonthsShown, tables: facts.kit.Tables, over: facts.kit.Handover, found: SpentMonths, scope: MonthScope) -> MonthsShown needs { facts.kit.Content } {
     let texts = entry.texts.clone()
-    let month = game.time.month_index(over.at.hour)
-    let rows = entry.rows_at(tables, found, scope, over.at.hour, .All, mut texts)
-    let is_over = game.time.month_last_hour(month) == over.at.hour && months_refused(tables) is .None
+    let hour = over.at.hour
+    let month = game.time.month_index(hour)
+    let start = facts.kit.campaign_start(tables)
+    let is_told = months_refused(tables) is .None
+    let is_over = game.time.month_last_hour(month) == hour && is_told
+    let unended: Option<(i32, Vec<u32>)> = .None
+    let open_has_end = false
+    if entry.open is .Some(open_m) {
+        open_has_end = found.ends.any({ end => end.hour <= hour && end.hour >= entry.running.from && game.time.month_index(end.hour) == open_m })
+        if open_m < month && !open_has_end { unended = .Some((open_m, entry.open_slots.clone())) }
+    }
+    let closed_months = entry.closed_months.clone()
+    if unended is .Some((m, _)) && !closed_months.contains(m) { closed_months.push(m) }
+    let has_last_end_for_month = false
+    let month_end_at: Option<u64> = .None
+    for at in 0..found.ends.len() {
+        let end: view FoundMonthEnd = found.ends[at]
+        if end.hour > hour { break }
+        if end.hour < entry.running.from { continue }
+        let m = game.time.month_index(end.hour)
+        if at + 1 < found.ends.len() && found.ends[at + 1].hour <= hour && game.time.month_index(found.ends[at + 1].hour) == m { continue }
+        if m == month {
+            if end.is_last { has_last_end_for_month = true }
+            if end.is_last || !is_told { month_end_at = .Some(at) }
+            if is_over && !closed_months.contains(m) { closed_months.push(m) }
+        } else if !closed_months.contains(m) { closed_months.push(m) }
+    }
+    let has_come = entry.open is .None && (entry.closed_months.contains(month) || entry.shown.has(SHOWN_MONTH, month.to_i64()))
     let open_slots: Vec<u32> = []
     let open_rows: Vec<ShownMonth> = []
+    let extra_shown: Vec<ShownMonth> = []
     if !is_over {
-        for one in rows {
-            if one.month == month {
-                open_rows.push(one)
-                if one.part == WHOLE_MONTH { open_slots.push(one.slot) }
-            }
+        let current: Vec<ShownMonth> = []
+        if entry.open == .Some(month) && !is_told && !open_has_end {
+            for one in entry.open_rows { current.push(one) }
+        }
+        if month_end_at is .Some(at) {
+            let end: view FoundMonthEnd = found.ends[at]
+            let blind: Option<str> = if end.unknown == 0 { .None } else { .Some(std.text.from_utf8_lossy(found.texts[end.unknown.to_u64() - 1])) }
+            let own = MonthHour.at(found, entry.running, end.hour, blind)
+            let (standing, short) = (entry.standing(own, start), entry.running.short(own))
+            for one in slots_in(found.places_at(at), .All) { put_month(mut current, one.slot, month, standing, short, slot_month_found(scope, own, found, entry.running, one.countries), mut texts) }
+        } else if is_told && !has_come {
+            let own = MonthHour.at(found, entry.running, hour, spending_blind(tables).0)
+            let (standing, short) = (entry.standing(own, start), entry.running.short(own))
+            for one in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), .All) { put_month(mut current, one.slot, month, standing, short, slot_month(tables, scope, own, found, entry.running, one.countries), mut texts) }
+        }
+        current.sort_by_key { one => (one.slot, one.month, one.part) }
+        for one in current {
+            open_rows.push(one)
+            if one.part == WHOLE_MONTH { open_slots.push(one.slot) }
+        }
+    } else {
+        if !closed_months.contains(month) { closed_months.push(month) }
+        if !has_come && !has_last_end_for_month {
+            let own = MonthHour.at(found, entry.running, hour, spending_blind(tables).0)
+            let (standing, short) = (entry.standing(own, start), entry.running.short(own))
+            for one in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), .All) { put_month(mut extra_shown, one.slot, month, standing, short, slot_month(tables, scope, own, found, entry.running, one.countries), mut texts) }
         }
     }
+    let shown = if extra_shown.is_empty() { entry.shown.clone() } else {
+        let combined = entry.shown.rows()
+        for one in extra_shown { combined.push(one) }
+        combined.sort_by_key { one => (one.slot, one.month, one.part) }
+        facts.kit.HeldList.of(combined)
+    }
+    let prior = entry.prior.clone()
+    prior.push(PriorMonths { run: over.at.run, from: entry.from, gapped: entry.gapped, last: hour, is_over, start, unended, running: entry.running.clone() })
     let is_joined = over.joined && over.seam is .Some(_)
-    let shown: Vec<ShownMonth> = [one for one in rows if is_over || one.month != month]
     MonthsShown {
-        from: if is_joined { entry.from } else { over.counted_from }, gapped: entry.gapped || !over.joined, shown: facts.kit.HeldList.of(shown), texts
+        from: if is_joined { entry.from } else { over.counted_from }, gapped: entry.gapped || !over.joined, shown, prior, closed_months, texts
         open: if is_over { .None } else { .Some(month) }, open_slots, open_rows, running: entry.running.handed_on(tables, over, found)
     }
 }
 
 /// How much of a month is told.
 priv enum MonthStanding { Whole, From(i32), Unknown(str) }
-priv fn MonthsShown.standing(entry: MonthsShown, month: MonthHour, start: Option<i32>) -> MonthStanding {
+priv fn standing_of(from_hour: i32, gapped: bool, month: MonthHour, start: Option<i32>) -> MonthStanding {
     // Nothing happened before the campaign's first hour.
     let began = start ?? std.i32.MIN
-    let late: Option<i32> = if entry.from > month.first && entry.from > began { .Some(entry.from) } else { .None }
-    if entry.gapped && late is .Some(_) { return .Unknown(STRETCH_LATE) }
+    let late: Option<i32> = if from_hour > month.first && from_hour > began { .Some(from_hour) } else { .None }
+    if gapped && late is .Some(_) { return .Unknown(STRETCH_LATE) }
     let why = month.unknown()
     if !why.is_empty() { return .Unknown(why) }
     let since: Option<i32> = if month.since is .Some(own) { if own > month.first && own > began { .Some(own) } else { .None } } else { .None }
     let .Some(from) = late else { return if since is .None { .Whole } else { .Unknown(COUNTED_LATE) } }
     if since is .Some(own) && own > from { .Unknown(COUNTED_LATE) } else { .From(from) }
 }
+priv fn MonthsShown.standing(entry: MonthsShown, month: MonthHour, start: Option<i32>) -> MonthStanding { standing_of(entry.from, entry.gapped, month, start) }
 priv fn standing_reason(mut texts: Vec<str>, text: str) -> u32 { if text.is_empty() { 0 } else { reason_number(mut texts, text) } }
 /// Puts in the rows of a slot's month.
 priv fn put_month(mut rows: Vec<ShownMonth>, slot: u32, month: i32, standing: MonthStanding, short: str, parts: [MonthSum], mut texts: Vec<str>) {
-    let bound: str = if standing is .From(from) { "From ${value.date.format_day(from)}, when the recording began" } else { "" }
-    let missed = standing_reason(mut texts, if bound.is_empty() { short } else if short.is_empty() { bound } else { "$bound; $short" })
+    let missed = standing_reason(mut texts, short)
     if standing is .Unknown(why) {
         let own = standing_reason(mut texts, why)
         rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: .Missing, why: own })
@@ -687,14 +758,12 @@ priv fn put_month(mut rows: Vec<ShownMonth>, slot: u32, month: i32, standing: Mo
     }
     for part in 0..MONTH_PARTS {
         if !parts[part].is_there { continue }
-        // Repairs are read again in every hour, so a load takes nothing from them.
-        let bound_only = if part == REPAIR_PART { standing_reason(mut texts, bound) } else { missed }
         match parts[part].reading() {
-            .Ok(units) => rows.push(ShownMonth { slot, month, part: part.to_u8(), units, told: if bound_only == 0 { .Known } else { .AtLeast }, why: bound_only })
+            .Ok(units) => rows.push(ShownMonth { slot, month, part: part.to_u8(), units, told: .Known, why: 0 })
             .Err(why) => { let own = standing_reason(mut texts, why); rows.push(ShownMonth { slot, month, part: part.to_u8(), units: 0, told: .Missing, why: own }) }
         }
     }
-    rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: if missed == 0 { .Known } else { .AtLeast }, why: missed })
+    rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: if missed == 0 { .Known } else { .Missing }, why: missed })
 }
 /// The rows of months that were over when the run began. They stand by slot, so those of a few countries are looked for by halves.
 fn MonthsShown.shown_of(entry: MonthsShown, which: facts.kit.Which) -> Vec<ShownMonth> {
@@ -703,9 +772,35 @@ fn MonthsShown.shown_of(entry: MonthsShown, which: facts.kit.Which) -> Vec<Shown
     for slot in slots { rows.append_move(entry.shown.between(entry.shown.below(SHOWN_SLOT, slot.to_i64()), entry.shown.below(SHOWN_SLOT, slot.to_i64() + 1))) }
     rows
 }
+/// Appends completed months from one prior run for the requested countries.
+priv fn append_prior_rows(prior: PriorMonths, all_found: [facts.all.Found], scope: MonthScope, which: facts.kit.Which, mut rows: Vec<ShownMonth>, mut texts: Vec<str>) {
+    if prior.unended is .Some((m, slots)) { put_unended(mut rows, m, slots, which, mut texts) }
+    let .Some(found) = spent_months_in(all_found, prior.run) else { return }
+    let last_month = game.time.month_index(prior.last)
+    for at in 0..found.ends.len() {
+        let end: view FoundMonthEnd = found.ends[at]
+        if end.hour > prior.last { break }
+        if end.hour < prior.running.from { continue }
+        let month = game.time.month_index(end.hour)
+        if month == last_month && !prior.is_over { continue }
+        if at + 1 < found.ends.len() && found.ends[at + 1].hour <= prior.last && game.time.month_index(found.ends[at + 1].hour) == month { continue }
+        let places = found.places_at(at)
+        if !end.is_last && month < last_month {
+            let slots: Vec<u32> = [place.slot for place in places]
+            slots.dedup()
+            put_unended(mut rows, month, slots, which, mut texts)
+            continue
+        }
+        let blind: Option<str> = if end.unknown == 0 { .None } else { .Some(std.text.from_utf8_lossy(found.texts[end.unknown.to_u64() - 1])) }
+        let own = MonthHour.at(found, prior.running, end.hour, blind)
+        let (standing, short) = (standing_of(prior.from, prior.gapped, own, prior.start), prior.running.short(own))
+        for one in slots_in(places, which) { put_month(mut rows, one.slot, month, standing, short, slot_month_found(scope, own, found, prior.running, one.countries), mut texts) }
+    }
+}
 /// Every row at an hour, by slot, month and part.
-priv fn MonthsShown.rows_at(entry: MonthsShown, tables: facts.kit.Tables, found: SpentMonths, scope: MonthScope, hour: i32, which: facts.kit.Which, mut texts: Vec<str>) -> Vec<ShownMonth> needs { facts.kit.Content } {
+priv fn MonthsShown.rows_at(entry: MonthsShown, tables: facts.kit.Tables, all_found: [facts.all.Found], found: SpentMonths, scope: MonthScope, hour: i32, which: facts.kit.Which, mut texts: Vec<str>) -> Vec<ShownMonth> needs { facts.kit.Content } {
     let rows = entry.shown_of(which)
+    for prior in entry.prior { append_prior_rows(prior, all_found, scope, which, mut rows, mut texts) }
     let now = game.time.month_index(hour)
     let start = facts.kit.campaign_start(tables)
     let is_told = months_refused(tables) is .None
@@ -737,7 +832,7 @@ priv fn MonthsShown.rows_at(entry: MonthsShown, tables: facts.kit.Tables, found:
         for one in slots_in(places, which) { put_month(mut rows, one.slot, month, standing, short, slot_month_found(scope, own, found, entry.running, one.countries), mut texts) }
     }
     // After a load in a month's last hour the month came with the line, and this run reads that hour again.
-    let has_come = entry.open is .None && entry.shown.has(SHOWN_MONTH, now.to_i64())
+    let has_come = entry.open is .None && (entry.closed_months.contains(now) || entry.shown.has(SHOWN_MONTH, now.to_i64()))
     let is_over = has_come || found.ends.any({ end => end.is_last && end.hour <= hour && end.hour >= entry.running.from && game.time.month_index(end.hour) == now })
     if is_told && !is_over {
         let own = MonthHour.at(found, entry.running, hour, spending_blind(tables).0)
@@ -756,26 +851,25 @@ priv fn put_unended(mut rows: Vec<ShownMonth>, month: i32, slots: [u32], which: 
 /// told the rows are those of the last one that could, with the reason beside them.
 ///
 /// Some 30,000 rows late in a campaign, 250 of one country, which is all that the two month charts ask: four searches by halves for each
-/// month of its run. The months of the runs before stand ready.
-pub fn month_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, entry: MonthsShown, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+/// month of its run. The months of earlier runs are read on demand for the asked countries.
+pub fn month_totals(tables: facts.kit.Tables, at: record.file.RunHour, all_found: [facts.all.Found], found: SpentMonths, entry: MonthsShown, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
     let answer = facts.kit.Answer.new(at, MONTH_DECIMALS)
     if months_refused(tables) is .Some(why) { answer.missing = .Some(why) }
     let texts = entry.texts.clone()
-    let rows = entry.rows_at(tables, found, scope, at.hour, which, mut texts)
+    let rows = entry.rows_at(tables, all_found, found, scope, at.hour, which, mut texts)
     let words: Vec<facts.kit.NameId> = [answer.word(part.word()) for part in [MonthPart.New, .Refit, .Repair, .Unrecorded, .Converted]]
-    let said: Vec<[u16; 2]> = [[0u16; 2] for _ in texts]
+    let said: Vec<u16> = Vec.filled(texts.len(), 0)
     for one in rows {
         let key = facts.kit.RowKey { high: one.slot.to_u64() << 32, low: (one.month.to_u64() << 8) | one.part.to_u64() }
         if !which.takes(.Some(one.slot), key) { continue }
         answer.keys.push(key)
         answer.push_said(MONTH_SLOT, one.slot.to_i64(), 0)
         answer.push_said(MONTH_NUMBER, one.month.to_i64(), 0)
-        let kind: u64 = if one.told == .Missing { 1 } else { 0 }
         let number: u16 = 0
         if one.why != 0 {
             let place = one.why.to_u64() - 1
-            if said[place][kind] == 0 { said[place][kind] = answer.say(if kind == 1 { .NotRecorded } else { .AtLeast }, value.Reason.of(texts[place])) }
-            number = said[place][kind]
+            if said[place] == 0 { said[place] = answer.say(.NotRecorded, value.Reason.of(texts[place])) }
+            number = said[place]
         }
         answer.push_said(MONTH_AMOUNT, one.units, number)
         answer.ids.push(if one.part == WHOLE_MONTH { facts.kit.NameId.Nothing } else { words[one.part.to_u64()] })

@@ -22,7 +22,9 @@ fn App.take_card(mut a: App, move opened: Result<OpenedCard, str>) needs { Drawi
             a.leave_paper()
             match move open_screen(move both, a.shell.shape.size) {
                 .Ok(screen) => {
-                    a.own.maps.lend_card(screen.card)
+                    screen.is_unpaced = is_unpaced()
+                    a.own.maps.lend_card(screen.card, .Some(screen.format))
+                    a.own.is_card_lent = false
                     a.own.maps.forget_early()
                     a.asked.samples = [screen.card.sample_counts([screen.format])]
                     a.own.screen.push_linear(move screen)
@@ -40,8 +42,14 @@ fn App.take_card(mut a: App, move opened: Result<OpenedCard, str>) needs { Drawi
 }
 /// The start without a card. `is_laying`: a picture is on its way into the window. `at`: when the last one was painted, by the clock of the turns. `is_over`: a card has come.
 struct PaperState { is_laying: bool = false, at: f64 = -1.0, is_over: bool = false }
-/// How often in a second the processor paints at most.
+/// How often in a second the processor paints at most for content or user input, and for idle animations while waiting for the card.
 priv const PAPER_RATE: f64 = 60.0
+priv const PAPER_MOTION_RATE: f64 = 4.0
+/// Remaining seconds before the processor may paint another paper frame for this turn's kind.
+fn App.paper_wait(a: App) -> f64 {
+    let rate = if a.has_begun && a.clock.drawn_for is .Motion { PAPER_MOTION_RATE } else { PAPER_RATE }
+    (1.0 / rate - (a.clock.now - a.paper.at)).max(0.0)
+}
 /// It is in the window.
 fn App.is_laid(mut a: App) needs { Drawing } {
     a.paper.is_laying = false
@@ -73,28 +81,57 @@ fn App.stop(mut a: App, why: str) {
     a.exits = true
 }
 /// With what the window is drawn with, in the format that its surface takes, else in the one that pictures are read back in. Whoever opens the card does it, beside the turns.
-fn OpenedCard.equipped(move opened: OpenedCard) -> Result<OpenedCard, str> needs { wgpu.Gpu, std.tasks.Tasks } {
+///
+/// `size`: that of the window, whose surface is then set up here as well, with the beat from the first picture. A driver may take from ten milliseconds to more than a second for it, and the task that draws
+/// has none of them. One that refuses it here is asked again by the turns, which know what to do then.
+fn OpenedCard.equipped(move opened: OpenedCard, size: Option<window.Size> = .None, wanted: Shows = .ByBeat) -> Result<OpenedCard, str> needs { wgpu.Gpu, std.tasks.Tasks } {
     if opened.kit is .Some(_) { return .Ok(move opened) }
     let format: wgpu.TextureFormat = .Rgba8Unorm
-    if opened.surface is .Some(surface) {
-        match (try surface.offer(opened.card)) {
-            .Ok(offer) => if offer.format() is .Some(own) { format = own }
+    let first: Option<Fitted> = .None
+    let OpenedCard { card, surface, kit } = move opened
+    if move kit is .Some(none) { drop_kit(move none) }
+    let surfaces: Vec<wgpu.Surface> = Vec.new_linear()
+    if move surface is .Some(own) { surfaces.push_linear(move own) }
+    let offered: Option<wgpu.Offer> = .None
+    if !surfaces.is_empty() {
+        match (try surfaces[0].offer(card)) {
+            .Ok(offer) => {
+                if offer.format() is .Some(own) { format = own }
+                offered = .Some(offer)
+            }
             .Err(fault) => {
-                opened.close()
+                close_card(move card, move surfaces)
                 return .Err(fault.told())
             }
         }
     }
-    match move (try draw.card.Store.open(opened.card, format)) {
+    let store_read = store_beside({ => try draw.card.Store.open(card, format) }, { =>
+        if !surfaces.is_empty() && offered is .Some(offer) && size is .Some(own) && own.width != 0 && own.height != 0 {
+            first = (try set_up(mut surfaces[0], card, offer, own, format, wanted)).ok()
+        }
+    })
+    match move store_read {
         .Ok(store) => {
-            let OpenedCard { card, surface, kit } = move opened
-            if move kit is .Some(none) { drop_kit(move none) }
-            .Ok(OpenedCard { card, surface, kit: .Some(CardKit { store: move store, format }) })
+            let tools = CardKit { store: move store, format, first }
+            let shown = try surfaces.pop_linear()
+            for more in move surfaces { more.close() }
+            match move shown {
+                .Ok(own) => .Ok(OpenedCard { card, surface: .Some(move own), kit: .Some(move tools) })
+                .Err(_) => .Ok(OpenedCard { card, surface: .None, kit: .Some(move tools) })
+            }
         }
         .Err(fault) => {
-            opened.close()
+            close_card(move card, move surfaces)
             .Err(fault.told())
         }
+    }
+}
+/// The card is lent through the callback. Only this task touches the surface, while the other makes the store.
+priv fn store_beside(make: () -> Result<draw.card.Store, wgpu.CardFault>, fit: () -> ()) -> Result<draw.card.Store, wgpu.CardFault> needs { std.tasks.Tasks } {
+    scope {
+        let making = fork { make() }
+        fit()
+        std.tasks.Task.join_ok(move making)
     }
 }
 fn drop_kit(move kit: CardKit) needs { wgpu.Gpu } {
@@ -111,7 +148,7 @@ priv fn open_screen(move opened: OpenedCard, size: window.Size) -> Result<Screen
         close_card(move card, move surfaces)
         return .Err(app.base.NOT_DRAWN)
     }
-    let CardKit { store, format } = move tools
+    let CardKit { store, format, first } = move tools
     let picture = match move (try draw.card.Picture.open(card, store, std.num.max(size.width, 1), std.num.max(size.height, 1))) {
         .Ok(own) => own
         .Err(fault) => {
@@ -121,16 +158,19 @@ priv fn open_screen(move opened: OpenedCard, size: window.Size) -> Result<Screen
         }
     }
     let drawing = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.TRANSPARENT), glass: true, clock: 0.0 }
-    .Ok(Screen { card: move card, surface: move surfaces, ring: wgpu.Ring.new(), frame: draw.Frame.new(), store: move store, picture: move picture, drawing, format, size, health: SurfaceHealth.new(), next: .None, is_set_up: false, is_vsync: true, has_drawn: false, is_awake: false, last_sent: .None, apart: Vec.new_linear() })
+    let times = wgpu.FrameTimes.open(card)
+    let fitted_at = if first is .Some(_) { std.perf.now_ns() } else { 0 }
+    .Ok(Screen { card: move card, surface: move surfaces, ring: wgpu.Ring.new(), frame: draw.Frame.new(), store: move store, picture: move picture, drawing, format, health: SurfaceHealth.new(), next: .None, is_set_up: first is .Some(_), fitted: first ?? Fitted { size, shows: .ByBeat }, fitted_at, has_drawn: false, is_awake: false, last_sent: .None, times: move times, apart: Vec.new_linear() })
 }
 priv fn close_card(move card: wgpu.Card, move surface: Vec<wgpu.Surface>) needs { wgpu.Gpu } {
     for one in move surface { one.close() }
     card.close()
 }
 fn Screen.close(move screen: Screen) needs { wgpu.Gpu } {
-    let Screen { card, surface, ring, frame, store, picture, next, apart, .. } = move screen
+    let Screen { card, surface, ring, frame, store, picture, next, times, apart, .. } = move screen
     close_all_apart(move apart)
     if next is .Some(texture) { texture.release() }
+    times.close()
     frame.close(mut ring)
     picture.close()
     store.close()
@@ -163,8 +203,9 @@ fn App.card_is_lost(mut a: App, why: str) needs { Drawing } {
 /// The one place where the task waits for the screen: until the window has room for another picture. At most one refresh, nothing at all while there is room, in a hidden window and without a
 /// window. Before `take_in`, so that the input is read after the wait.
 ///
-/// Only when a picture is likely to be made. Whatever makes one necessary behind it gets its room in `turn`, where it is there nearly always.
-pub fn App.make_room(mut a: App) needs { Drawing } { if a.clock.is_due || a.is_moving() { a.get_room() } }
+/// Only when a visual picture is already due (`App.next_visual`) and no previous picture is held for its beat (`App.holds_picture`). Background polls stay out, so rest never reserves a picture, and whatever makes one necessary behind it gets its room in `turn`.
+pub fn App.make_room(mut a: App) needs { Drawing } { if wants_room(a.next_visual(), a.holds_picture()) { a.get_room() } }
+fn wants_room(next_visual: Option<f64>, holds: u64) -> bool { holds == 0 && next_visual is .Some(left) && left <= 0.0 }
 fn App.get_room(mut a: App) needs { Drawing } {
     if a.own.screen.is_empty() || a.own.screen[0].surface.is_empty() { return }
     if a.own.screen[0].next is .Some(texture) {
@@ -184,8 +225,9 @@ fn App.get_room(mut a: App) needs { Drawing } {
     // Bound first: a field read straight from what a function lends is a copy of all of it.
     let own_settings = a.state.settings().value()
     let vsync = own_settings.map.vsync
-    if !a.own.screen[0].is_set_up || a.own.screen[0].is_vsync != vsync || a.own.screen[0].size != a.shell.shape.size {
-        let made = try a.own.screen[0].set_up(a.shell.shape.size, vsync)
+    let wanted = Shows.wanted(vsync, a.own.screen[0].is_unpaced)
+    if !a.own.screen[0].is_set_up || a.own.screen[0].fitted.shows != wanted || a.own.screen[0].fitted.size != a.shell.shape.size {
+        let made = try a.own.screen[0].set_up(a.shell.shape.size, wanted)
         if made is .Err(fault) {
             if fault.lost { return a.card_is_lost(fault.why) }
             let remedy = a.own.screen[0].health.refused(fault.why, a.clock.now)
@@ -200,14 +242,38 @@ fn App.get_room(mut a: App) needs { Drawing } {
     if given is .Ok(.Occluded) { a.show_window() }
     a.help_surface(remedy)
 }
-priv fn Screen.set_up(mut screen: Screen, size: window.Size, vsync: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn Screen.set_up(mut screen: Screen, size: window.Size, wanted: Shows) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let offer = screen.surface[0].offer(screen.card)?
-    let usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST
-    let present = offer.present(vsync)
-    screen.surface[0].configure(screen.card, wgpu.SurfaceAsk { width: size.width, height: size.height, format: screen.format, usage, present, latency: present.latency() })?
-    screen.size = size
-    screen.is_vsync = vsync
+    screen.fitted = set_up(mut screen.surface[0], screen.card, offer, size, screen.format, wanted)?
+    screen.fitted_at = std.perf.now_ns()
     screen.is_set_up = true
+    // The driver's own switch goes with the surface that it was set for.
+    screen.is_awake = false
+}
+priv fn set_up(mut surface: wgpu.Surface, card: wgpu.Card, offer: wgpu.Offer, size: window.Size, format: wgpu.TextureFormat, wanted: Shows) -> Fitted needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST
+    let present = offer.present(wanted is .ByBeat)
+    surface.configure(card, wgpu.SurfaceAsk { width: size.width, height: size.height, format, usage, present, latency: present.latency() })?
+    Fitted { size, shows: wanted, present }
+}
+fn present_mode_word(mode: wgpu.PresentMode) -> str {
+    match mode {
+        .Undefined => "Undefined"
+        .Fifo => "Fifo"
+        .FifoRelaxed => "FifoRelaxed"
+        .Immediate => "Immediate"
+        .Mailbox => "Mailbox"
+    }
+}
+fn Screen.begin_gpu_ahead(mut s: Screen) needs { wgpu.Gpu } { s.times.begin_ahead(mut s.card) }
+fn Screen.end_gpu_ahead(mut s: Screen) needs { wgpu.Gpu } { s.times.end_ahead(mut s.card) }
+fn Screen.cancel_gpu_time(mut s: Screen) { s.times.cancel() }
+fn Screen.collect_gpu_times(mut s: Screen, wait_all: bool, mut out: Vec<wgpu.FrameTime>) needs { wgpu.Gpu } { s.times.collect(s.card, wait_all, mut out) }
+priv fn begin_gpu_in(mut frame: draw.Frame, card: wgpu.Card, mut times: wgpu.FrameTimes) needs { wgpu.Gpu } {
+    if times.is_on() { frame.record(card) { mut encoder => times.begin_in(mut encoder) } }
+}
+priv fn end_gpu_in(mut frame: draw.Frame, card: wgpu.Card, mut times: wgpu.FrameTimes) needs { wgpu.Gpu } {
+    if times.is_recording() { frame.record(card) { mut encoder => times.end_in(mut encoder) } }
 }
 priv fn App.help_surface(mut a: App, remedy: Remedy) needs { Drawing } {
     match remedy {
@@ -244,12 +310,6 @@ fn App.draw_all(mut a: App, still: MapStill) -> Drew needs { Drawing } {
     if is_window && a.own.screen[0].next is .None { return .NoRoom }
     a.follow_ground()
     let refused: Vec<str> = []
-    let pictures = std.mem.replace(mut a.asked.pictures, [])
-    // The sheets above saw stand-ins. Build them once more after the card has the pictures.
-    if !pictures.is_empty() {
-        a.asked.needs_art_frame = true
-        a.clock.is_due = true
-    }
     let size = a.shell.shape.size
     a.own.screen[0].drawing.clock = a.clock.now
     a.shell.apart_pictures += 1
@@ -257,13 +317,14 @@ fn App.draw_all(mut a: App, still: MapStill) -> Drew needs { Drawing } {
     let step = MapStep.of(still, a.map_area(false), a.is_map_page(), a.is_apart(MAIN))
     a.clock.laps.lap(.Room)
     a.own.screen[0].laps.begin(a.clock.laps.is_on())
-    let sent = try a.own.screen[0].send_all(mut a.ui, mut a.page, mut a.own.windows, mut a.own.maps, step, mut a.own.films.studio, mut a.own.stage, a.dress.scale, mut a.own.art, a.own.text, a.dress.tokens, a.are_ramps_new, move pictures, size, a.is_page_shown(), a.shell.apart_pictures, mut refused)
+    let sent = try a.own.screen[0].send_all(mut a.ui, mut a.page, mut a.own.windows, mut a.own.maps, step, mut a.own.films.studio, mut a.own.stage, a.dress.scale, mut a.own.art, a.own.text, a.dress.tokens, a.are_ramps_new, size, a.is_page_shown(), a.shell.apart_pictures, mut refused)
     a.are_ramps_new = false
     a.clock.laps.join(mut a.own.screen[0].laps)
     match sent {
         .Ok(_) => {
             a.lost_cards = 0
             a.own.screen[0].has_drawn = true
+            if a.own.screen[0].handed is .Some(own) && !a.own.maps.live.is_empty() { a.own.maps.live[0].hands_over(own) }
             a.read_controls()
             for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
             let is_awake = a.is_hour_moving()
@@ -276,6 +337,7 @@ fn App.draw_all(mut a: App, still: MapStill) -> Drew needs { Drawing } {
             .Sent
         }
         .Err(fault) => {
+            a.own.screen[0].cancel_gpu_time()
             a.own.maps.lost()
             a.own.stage.lost()
             a.own.films.studio.lost()
@@ -285,9 +347,26 @@ fn App.draw_all(mut a: App, still: MapStill) -> Drew needs { Drawing } {
         }
     }
 }
+/// Pictures of the game's files that have come lie on the card before the sheets are made: those of this very picture show them, and none is made a second time for them.
+fn App.put_pictures(mut a: App) needs { Drawing } {
+    if a.asked.pictures.is_empty() || (a.own.screen.is_empty() && a.own.paper.is_empty()) { return }
+    let pictures = std.mem.replace(mut a.asked.pictures, [])
+    if a.own.screen.is_empty() {
+        let _ = try a.own.paper[0].put_art(mut a.own.art, move pictures)
+        return
+    }
+    if (try a.own.screen[0].put_art(mut a.own.art, move pictures)) is .Err(fault) {
+        if fault.lost { a.card_is_lost(fault.why) } else { a.post(.Fact(app.bars.ABOUT_FRAME), "The frame couldn\u{2019}t be drawn: ${fault.why}", .ByUser) }
+    }
+}
+priv fn Screen.put_art(mut s: Screen, mut art: campaign.art.Shelf, move pictures: Vec<campaign.art.Loaded>) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } { art.put(mut s.store, s.card, mut s.ring, mut s.frame, move pictures)? }
 /// The window is open, so the processor may paint until its card is there. What pictures need lies ready before the first one is built.
 fn App.begin_on_paper(mut a: App) needs { Drawing } {
     if !a.is_windowed || a.paper.is_over || !a.own.paper.is_empty() || !a.own.screen.is_empty() || !(std.os.target() is .Windows) { return }
+    a.open_paper()
+}
+/// What the processor paints on, for one that has none.
+fn App.open_paper(mut a: App) needs { Drawing } {
     let opened = open_screen(OpenedCard.alone(wgpu.Card.on_paper()), a.shell.shape.size)
     match move opened { .Ok(screen) => a.own.paper.push_linear(move screen), .Err(_) => return }
     a.are_ramps_new = true
@@ -301,34 +380,29 @@ fn App.begin_on_paper(mut a: App) needs { Drawing } {
 priv fn App.draw_on_paper(mut a: App) -> Drew needs { Drawing } {
     let size = a.shell.shape.size
     if a.own.paper.is_empty() || size.width == 0 || size.height == 0 { return .NoCard }
-    if a.paper.is_laying || a.clock.now - a.paper.at < 1.0 / PAPER_RATE { return .NoRoom }
+    if a.paper.is_laying || a.paper_wait() > 0.0 { return .NoRoom }
     a.follow_ground()
     let refused: Vec<str> = []
-    let pictures = std.mem.replace(mut a.asked.pictures, [])
-    if !pictures.is_empty() {
-        a.asked.needs_art_frame = true
-        a.clock.is_due = true
-    }
     a.own.paper[0].drawing.clock = a.clock.now
     a.own.paper[0].drawing.glass = a.dress.tier is .Full
-    let sent = try a.own.paper[0].send_on_paper(mut a.ui, mut a.page, mut a.own.windows, mut a.own.art, a.own.text, a.dress.tokens, a.are_ramps_new, move pictures, size, a.is_page_shown(), mut refused)
+    let sent = try a.own.paper[0].send_on_paper(mut a.ui, mut a.page, mut a.own.windows, mut a.own.art, a.own.text, a.dress.tokens, a.are_ramps_new, size, a.is_page_shown(), mut refused)
     a.are_ramps_new = false
     // The card says it better, and it is on its way.
-    if sent is .Err(_) { return .NoCard }
+    let changed = match sent { .Ok(own) => own, .Err(_) => return .NoCard }
     for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
+    if !changed { return .Same }
     a.paper.at = a.clock.now
     a.paper.is_laying = true
     let shows = !a.has_begun
-    a.has_begun = true
     Errands.ask(.Lay { window: MAIN, picture: window.Picture { whole: size, part: window.Area { x: 0, y: 0, width: size.width.to_i32(), height: size.height.to_i32() }, bytes: a.own.paper[0].picture.rows() }, shows })
     .Sent
 }
-/// Every sheet, and then the whole picture on the processor.
+/// Every sheet, and then the whole picture on the processor. Answers whether any pixel changed.
 priv fn Screen.send_on_paper(
-    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool, move pictures: Vec<campaign.art.Loaded>
+    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool
     size: window.Size, has_page: bool, mut refused: Vec<str>,
-) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
-    s.send_sheets(mut ui, mut page, mut windows, mut art, text, tokens, are_ramps_new, move pictures, size, has_page, mut refused)?
+) -> bool needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    s.send_sheets(mut ui, mut page, mut windows, mut art, text, tokens, are_ramps_new, size, has_page, mut refused)?
     ui.steps.clear()
     ui.news.clear()
     ui.surfaces.steps(.Page, mut ui.steps)
@@ -340,7 +414,7 @@ priv fn Screen.send_on_paper(
     let previews: Vec<draw.card.Step> = []
     if has_page { page.preview_steps(mut previews) }
     ui.surfaces.steps_after(.Over, if previews.is_empty() { .None } else { .Some(app.dialogs.DialogSurface.AddWidgets.key()) }, previews, mut ui.steps)
-    let _ = s.picture.draw_on_paper(s.card, mut s.ring, mut s.frame, mut s.store, s.drawing, ui.steps, ui.news)?
+    s.picture.draw_on_paper(s.card, mut s.ring, mut s.frame, mut s.store, s.drawing, ui.steps, ui.news)?
 }
 /// The background and the map share all four pixel edges, including at fractional scales.
 fn page_pixels(area: draw.marks.Rect, scale: f32) -> draw.marks.Rect { grown(area, scale).rounded() }
@@ -356,9 +430,9 @@ priv fn App.follow_ground(mut a: App) {
     let ground = app.pages.window_ground(theme, a.dress.tokens, a.asked.grounds, .Some(main))
     if a.own.screen.is_empty() { a.own.paper[0].drawing.ground = move ground } else { a.own.screen[0].drawing.ground = move ground }
 }
-/// Pictures, ramps and every owner's sheets, for the card or for the processor. What a sheet was refused for goes into `refused`; that sheet keeps its last picture.
+/// Ramps and every owner's sheets, for the card or for the processor. What a sheet was refused for goes into `refused`; that sheet keeps its last picture.
 priv fn Screen.send_sheets(
-    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool, move pictures: Vec<campaign.art.Loaded>
+    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool
     size: window.Size, has_page: bool, mut refused: Vec<str>,
 ) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
     if s.picture.target().width != size.width || s.picture.target().height != size.height {
@@ -366,7 +440,7 @@ priv fn Screen.send_sheets(
         std.mem.replace(mut s.picture, move next).close()
     }
     if are_ramps_new { for kind in [draw.style.RampKind.Sequential, .Diverging] { s.store.set_ramp(s.card, mut s.ring, mut s.frame, widget.core.ramp_of(kind), tokens.ramp(kind))? } }
-    if !pictures.is_empty() || art.has_news() { art.put(mut s.store, s.card, mut s.ring, mut s.frame, move pictures)? }
+    if art.has_news() { art.put(mut s.store, s.card, mut s.ring, mut s.frame, [])? }
     if has_page {
         let lacks = page.send(mut s.store, s.card, mut s.ring, mut s.frame, text)?
         for why in lacks { refused.push(why.clone()) }
@@ -377,12 +451,13 @@ priv fn Screen.send_sheets(
     let of_menus = ui.surfaces.send(mut s.store, s.card, mut s.ring, mut s.frame, text)?
     for list in [of_bars, of_edit, of_windows, of_menus] { for why in list { refused.push(why.clone()) } }
 }
-/// All of a picture: pictures and ramps, every owner's sheets, then what changed of the window. What an owner's sheet was refused for goes into `refused`; that sheet keeps its last picture.
+/// All of a picture: ramps, every owner's sheets, then what changed of the window. What an owner's sheet was refused for goes into `refused`; that sheet keeps its last picture.
 priv fn Screen.send_all(
-    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut maps: Maps, map_step: MapStep, mut studio: app.film.Studio, mut stage: StageKept, stage_scale: f32, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool, move pictures: Vec<campaign.art.Loaded>
+    mut s: Screen, mut ui: Ui, mut page: dash.page.Page, mut windows: app.details.DetailWindows, mut maps: Maps, map_step: MapStep, mut studio: app.film.Studio, mut stage: StageKept, stage_scale: f32, mut art: campaign.art.Shelf, text: glyph.Text, tokens: draw.style.Tokens, are_ramps_new: bool
     size: window.Size, has_page: bool, number: u64, mut refused: Vec<str>,
 ) needs { sys.process.Native, wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
-    s.send_sheets(mut ui, mut page, mut windows, mut art, text, tokens, are_ramps_new, move pictures, size, has_page, mut refused)?
+    begin_gpu_in(mut s.frame, s.card, mut s.times)
+    s.send_sheets(mut ui, mut page, mut windows, mut art, text, tokens, are_ramps_new, size, has_page, mut refused)?
     s.laps.lap(.Sheets)
     studio.release_gone(mut s.store)
     maps.send(map_step, s.card, mut s.ring, mut s.frame)?
@@ -414,11 +489,15 @@ priv fn Screen.send_all(
     if s.next is .Some(texture) { s.picture.show(s.card, mut s.frame, texture) }
     let clock = s.drawing.clock
     if map_step.is_apart { s.draw_controls(mut ui.steps, mut ui.news, ui.bars, ui.surfaces, mut maps, map_step, size, clock, number)? }
+    end_gpu_in(mut s.frame, s.card, mut s.times)
     s.laps.lap(.Drawn)
     let (from, worked) = (std.perf.now_ns(), sys.process.Native.thread_cycles())
     let sent = s.frame.send(mut s.card, mut s.ring)?
+    let send_to = std.perf.now_ns()
+    s.times.submitted(from, send_to, sent)
     s.last_sent = sent
     maps.sent(map_step, sent)
+    if s.surface.is_empty() && sent is .Some(own) { s.keep_pace(own)? }
     if sent is .Some(own) {
         stage.sent()
         studio.sent(own)
@@ -429,8 +508,26 @@ priv fn Screen.send_all(
         texture.release()
         if shown is .Err(fault) { fail fault }
     }
-    s.handed = .Some(HandOver { from, to: std.perf.now_ns(), cycles: sys.process.Native.thread_cycles().saturating_sub(worked) })
+    s.handed = .Some(map.view.HandOver { from, to: std.perf.now_ns(), cycles: sys.process.Native.thread_cycles().saturating_sub(worked) })
     s.laps.lap(.HandOver)
+}
+
+/// A window's screen holds up whoever is ahead of it. Without one nothing does, and a card that is slower than the turns had hundreds of pictures waiting, each with memory of its own: 2 MB a picture that never came back, 5 GB in 40 seconds
+/// of a map on the graphics of a processor. So the task that draws waits for the card as soon as it has more than one picture beside the one that it is at. None is left out.
+priv fn Screen.keep_pace(mut s: Screen, sent: wgpu.Sent) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    s.on_card.push(sent)
+    while s.on_card.len() > PICTURES_ON_CARD {
+        let .Ok(oldest) = try s.on_card.remove(0) else { return }
+        s.card.wait(oldest)?
+    }
+}
+priv const PICTURES_ON_CARD: u64 = 2
+/// Whether a session that draws only what is asked for leaves out a picture in which nothing but what moves by itself is another: only while the card is still at one. What it was to bring is laid out anew for the next.
+fn App.leaves_to_card(a: App, draws: bool) -> bool needs { Drawing } {
+    if a.is_windowed || draws || !(a.clock.drawn_for is .Motion) || a.own.screen.is_empty() || a.own.screen[0].on_card.is_empty() { return false }
+    let on_card = a.own.screen[0].on_card
+    // A card that says nothing any more is dealt with by whoever draws.
+    (try a.own.screen[0].card.done(on_card[on_card.len() - 1])) is .Ok(false)
 }
 
 // Told on.

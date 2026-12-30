@@ -25,7 +25,8 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 import blood
 
 FAULTS = blood.TREE / "toolchain" / "faults"
-REFUSAL = re.compile(r"^\[\w+\] (?:rejected|unsupported) (\w+).*? at src/(\w+\.blood):(\d+):", re.M)
+REFUSAL = re.compile(r"^(\w+)\tpkg/[^/]+/src/([\w.-]+\.blood):(\d+):\d+\t", re.M)
+REASONS = {"syntax": "syntax_error"}
 CASE = re.compile(r"^pub fn (\w+)\(\) -> ([^{]+?) (?:needs \{ (\w+) \} )?\{", re.M)
 VARYING = re.compile(r"\d+(?= MiB)|(?<=resident )\d+")
 SHOWN = {"str": "{}", "(Four, u64)": '{{ let r = {}; "${{r.0.x}} ${{r.1}}" }}'}
@@ -44,8 +45,13 @@ pub fn main() -> u8 needs {{ std.sys.Stdio }} {{
 """
 
 
-def compiler(work, *arguments, **environment):
-    done = subprocess.run([shutil.which("blood"), *arguments], cwd=work, env={**os.environ, **environment}, capture_output=True, encoding="utf-8", errors="replace")
+def compiler(work, command, *arguments, **environment):
+    kit = blood.toolchain()
+    workspace = work.parent.parent
+    package = work.relative_to(workspace).as_posix()
+    done = subprocess.run([*blood.driver(kit), command, package, "--target", "linux", *arguments],
+                          cwd=workspace, env=blood.environment(kit, **environment),
+                          capture_output=True, encoding="utf-8", errors="replace")
     return done.returncode, (done.stdout + done.stderr).replace("\r", "")
 
 
@@ -68,15 +74,17 @@ def without_refused(work):
     """Takes out the functions the compiler refuses, until it accepts the rest, and says which and why."""
     refused = []
     while True:
-        code, said = compiler(work, "check", "--all-errors")
+        code, said = compiler(work, "check")
         if code == 0:
             return sorted(refused)
+        if code != 1:
+            raise SystemExit(f"{work.name}: check failed with exit {code}:\n{said}")
         found, before = set(REFUSAL.findall(said)), len(refused)
         for file in {file for _, file, _ in found}:
             path = work / "src" / file
             lines = path.read_text(encoding="utf-8").split("\n")
             for first, after, name in functions(lines):
-                if reasons := {reason for reason, where, line in found if where == file and first < int(line) <= after}:
+                if reasons := {REASONS.get(reason, reason) for reason, where, line in found if where == file and first < int(line) <= after}:
                     refused.append(f"refused {name}: {', '.join(sorted(reasons))}")
                     del lines[first:after]
             path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
@@ -93,14 +101,7 @@ def write_program(work):
             shown = SHOWN.get(kind, '"${{{}}}"').format(f"{work.name}.{name}()")
             row = f'row(mut out, "{name}", {shown}, "{want.get(name, "?")}")'
             rows.append(f"    provide {{ {work.name}.{service} }} {{ {row} }}" if service else f"    {row}")
-    (work / "src" / "run.blood").write_text(PROGRAM.format(name=work.name, rows="\n".join(rows)), encoding="utf-8", newline="\n")
-
-
-def entry(work):
-    for path in (work / "src").glob("*.blood"):
-        text = path.read_text(encoding="utf-8")
-        if "pub fn main(" in text:
-            return re.search(r"^namespace (\S+)", text, re.M)[1] + ".main"
+    (work / "main.blood").write_text(PROGRAM.format(name=work.name, rows="\n".join(rows)), encoding="utf-8", newline="\n")
 
 
 def ran(work, program, **environment):
@@ -117,16 +118,20 @@ def ran(work, program, **environment):
     return out
 
 
-def answers(folder, work):
+def answers(folder, workspace):
+    work = workspace / "pkg" / folder.name
     shutil.copytree(folder, work)
+    (workspace / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n', encoding="utf-8")
     out = []
     if (work / "want.txt").is_file():
         out += without_refused(work)
         write_program(work)
+    else:
+        (work / "src/main.blood").rename(work / "main.blood")
     first = None
     for built, cpu in (("dev", {}), ("release", {"BLOOD_CPU": "generic"})):
-        program = work / f"{built}{blood.EXE}"
-        code, said = compiler(work, "build", f"--{built}", entry(work), "-o", str(program), **cpu)
+        program = workspace / built
+        code, said = compiler(work, "build", "--opt", "0" if built == "dev" else "2", "-o", str(program), **cpu)
         if code:
             raise SystemExit(f"{folder.name}: the {built} build failed:\n{said[-3000:]}")
         for memory in ({}, {"BLOOD_RT_SCRUB": "1"}, {"BLOOD_RT_GUARD": "1"}):
@@ -147,7 +152,7 @@ def main():
     failed = []
     for folder in [FAULTS / name for name in asked.names] or sorted(FAULTS.iterdir()):
         with blood.ticket(["heavy"], f"accept {folder.name}"), tempfile.TemporaryDirectory(prefix="blood-accept-", ignore_cleanup_errors=True) as place:
-            said = answers(folder, Path(place) / folder.name)
+            said = answers(folder, Path(place))
         kept = folder / "expected.txt"
         expected = kept.read_text(encoding="utf-8") if kept.is_file() else ""
         if asked.write:

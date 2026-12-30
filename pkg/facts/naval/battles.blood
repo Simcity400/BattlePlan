@@ -43,7 +43,8 @@ priv const BATTLE_READS: [facts.kit.Field; 14] = [
     SOURCE_HOUR, SOURCE_RESULT, SOURCE_COMBAT, SOURCE_CREATED, LINK_SLOT
 ]
 /// What tells how a battle goes: the ships in it, what was lost and who won. The cells of a battle's planes and the losses of its ships change nearly every hour.
-priv const COURSE_READS: [facts.kit.Field; 7] = [MEMBER_SHIP, MEMBER_STATE, MEMBER_VARIANT, COMBAT_SIDES, VARIANT_COST, RESULT_PORT_STRIKE, RESULT_WINNER]
+priv const RESULT_SIDES: facts.kit.Field = facts.kit.NAVAL_COMBAT_RESULT_DETAILS.field("sides")
+priv const COURSE_READS: [facts.kit.Field; 8] = [MEMBER_SHIP, MEMBER_STATE, MEMBER_VARIANT, COMBAT_SIDES, VARIANT_COST, RESULT_PORT_STRIKE, RESULT_WINNER, RESULT_SIDES]
 /// Those of both sides.
 priv const SIDED_READS: [[facts.kit.Field; 2]; 6] = [BATTLE_SUNK, BATTLE_CONVOYS_SUNK, SEEN_SHIPS, SEEN_CONVOYS, SEEN_SUNK, SEEN_CONVOYS_SUNK]
 
@@ -148,9 +149,14 @@ priv fn is_sunk(members: facts.kit.TableAt, row: u32) -> bool { if members.numbe
 /// What the design of a ship in a battle costs.
 priv fn cost_of(tables: facts.kit.Tables, member: record.file.Key) -> Option<i64> {
     let ships: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_SHIPS)
-    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
-    if !ships.complete() || !stats.complete() { return .None }
+    if !ships.complete() { return .None }
     let variant = handle_in(ships, MEMBER_VARIANT, ships.find(member.high, member.low)?)?
+    variant_cost(tables, variant)
+}
+/// A copied result also has the design. Its cached hull cost leaves out equipment fitted to the ship.
+priv fn variant_cost(tables: facts.kit.Tables, variant: u64) -> Option<i64> {
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    if variant == 0 || !stats.complete() { return .None }
     stats.number(VARIANT_COST, stats.find(0, variant)?)
 }
 fn pair_in(table: facts.kit.TableAt, fields: [facts.kit.Field; 2], row: u32) -> [Option<u32>; 2] { [number_u32(table, fields[0], row), number_u32(table, fields[1], row)] }
@@ -217,8 +223,7 @@ pub struct RosterSight { pub hour: i32, pub battle: u32, pub roster: u32, pub co
 /// The battle is no longer among those that go on. `unharmed`: everybody in it is still there, and it left no result.
 @derive(Copy, Eq, record.rows.Value)
 pub struct LiveGone { pub hour: i32, pub battle: u32, pub unharmed: bool }
-/// What an hour says of a result, whenever that is something new. `combat`: the battle that it belongs to with its first hour, or 0. `is_seen`:
-/// the recorder saw that battle, and the counts are its own.
+/// What an hour says of a result. A copied result can supply the counts even when the battle was never observed.
 @derive(Copy, Eq, record.rows.Value)
 pub struct ResultSight {
     pub hour: i32
@@ -229,7 +234,8 @@ pub struct ResultSight {
     pub status: u8
     pub combat: u64
     pub first_hour: i32
-    pub is_seen: bool
+    pub has_counts: bool
+    pub copied_ic: Option<[Option<i64>; 2]>
     pub ships: [Option<u32>; 2]
     pub convoys: [Option<u32>; 2]
     pub sunk: [Option<u32>; 2]
@@ -265,12 +271,12 @@ pub struct NavalBattles {
     pub links: BattleLinks
     pub details: BattleDetails
 }
-priv fn NavalBattles.nothing() -> NavalBattles {
+fn NavalBattles.nothing() -> NavalBattles {
     NavalBattles { lives: [], live: [], fallen: [], rosters: [], gone: [], results: [], results_gone: [], first: [], crews: [], sides: [], dark: [], reasons: [], links: BattleLinks.nothing(), details: BattleDetails.nothing() }
 }
 impl facts.sweep.Lasting for NavalBattles {
     fn name() -> str { "naval-battles" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: NavalBattles, first: i32, through: i32) -> bool {
         let hours: [Vec<i32>; 6] = [
             [own.hour for own in found.live], [own.hour for own in found.fallen], [own.hour for own in found.rosters], [own.hour for own in found.gone]
@@ -329,6 +335,10 @@ pub fn NavalBattles.take_parts(mut found: NavalBattles, move more: NavalBattles,
     if parts.links { found.links = move links }
     if parts.details { found.details = move details }
 }
+/// Whether a battle is told to have ended without any loss.
+pub fn NavalBattles.has_unharmed(found: NavalBattles) -> bool { found.gone.any({ own => own.unharmed }) }
+/// They ended, and no more is known of it.
+pub fn NavalBattles.forget_unharmed(mut found: NavalBattles) { for own in mut found.gone { own.unharmed = false } }
 fn sides_bytes(sides: Vec<FoundCountries>) -> u64 {
     let bytes = facts.sweep.list_bytes(sides)
     for side in sides { bytes += facts.sweep.list_bytes(side.slots) }
@@ -399,8 +409,8 @@ pub fn BattleParts.without(parts: BattleParts, other: BattleParts) -> BattlePart
 /// Whether how the battles go is looked at.
 priv fn BattleParts.has_courses(parts: BattleParts) -> bool { parts.log || parts.details }
 /// Goes through a run for `NavalBattles`. All three logs look at a battle only when a row about it moved.
-/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`: the combats that are looked at, and who fought in them where that is known; all where none is named.
-pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], has_more: bool = false }
+/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`, `results`: the combats that are looked at, and who fought in them and what came of them where that is known; all where none is named. `given_sides`: so many of `found.sides` were given out already (`shed`). `behind`: the hour before its stretch, which it looks at first, and `taken` what it had noted then (battle_parts.blood).
+pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, courses: CourseBook = CourseBook.nothing(), origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], results: Vec<u64> = [], has_more: bool = false, given_sides: u64 = 0, behind: Option<i32> = .None, taken: Option<TakenOver> = .None }
 /// `run`: the number of the run, by which the changes of its rows are found.
 pub fn BattleSweep.new(run: u32) -> BattleSweep { BattleSweep.of(run, WHOLE_BATTLES) }
 pub fn BattleSweep.of(run: u32, parts: BattleParts) -> BattleSweep { BattleSweep { parts, found: NavalBattles.nothing(), sights: SightWatch.new(), links: LinkWatch.new(run), details: DetailWatch.new(run), sides: SideBook.nothing(), origins: Origins.nothing(), lives: [], is_lit: false } }
@@ -430,10 +440,16 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.only = if asked.combats.is_empty() { [0] } else { asked.combats.clone() }
         sweep.ships = [0]
         sweep.ships.append_copy(asked.ships)
+        // The other two logs also go by what a result is said to come from, whoever fought there.
+        if !sweep.parts.links && !sweep.parts.details {
+            sweep.results = [0]
+            sweep.results.append_copy(asked.results)
+        }
         true
     }
     fn only(sweep: BattleSweep) -> Vec<facts.kit.KeyRange> {
         let ranges = rows_about(sweep.only)
+        ranges.append_copy(rows_of_results(sweep.results))
         if sweep.parts.log { for ship in sweep.ships { ranges.push(facts.kit.SHIPS.between(record.file.Key { high: 0, low: ship }, record.file.Key { high: 0, low: ship })) } }
         ranges
     }
@@ -449,12 +465,23 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.is_lit = dark is .None
         if !sweep.is_lit { return }
         sweep.follow(past, is_anew)
-        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results: moved_results(past), all_results: all_results(past, is_anew) }
-        if sweep.parts.has_courses() { sweep.sides.follow(past, is_anew) }
+        let courses = sweep.parts.has_courses()
+        let every = all_results(past, is_anew) || (courses && (past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood || past.moves(facts.kit.VARIANT_STATS).stood))
+        let results = moved_results(past)
+        if courses {
+            sweep.sides.follow(past, is_anew)
+            sweep.courses.follow(past, is_anew)
+            if !every {
+                sweep.courses.learned(past, mut results)
+                sweep.courses.repriced(past, mut results)
+            }
+        }
+        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results, all_results: every }
         let crowds = CrowdBook.nothing()
-        if sweep.parts.log { sweep.sights.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.found) }
+        if sweep.parts.log { sweep.sights.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.courses, mut sweep.found) }
+        if sweep.behind == .Some(past.hour) { sweep.taken = .Some(TakenOver.of(sweep.found)) }
         if sweep.parts.links { sweep.links.hour(past, at, mut sweep.found.links) }
-        if sweep.parts.details { sweep.details.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.found.details) }
+        if sweep.parts.details { sweep.details.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.courses, mut sweep.found.details) }
     }
     fn wake(sweep: BattleSweep) -> i32 { sweep.details.wake }
     fn remembers(_sweep: BattleSweep) -> i32 { std.i32.MAX }
@@ -464,8 +491,29 @@ impl facts.sweep.Sweep for BattleSweep {
         facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
         if sweep.parts.links { sweep.links.end(through, mut sweep.found.links) }
         if sweep.parts.details { sweep.details.end(through, mut sweep.found.details) }
+        if sweep.given_sides > 0 { sweep.found.sides = sweep.found.sides.slice(sweep.given_sides, sweep.found.sides.len()) }
+    }
+    /// The sides are looked for again, so the sweep keeps all of them and gives out the new ones.
+    fn shed(mut sweep: BattleSweep) -> Option<Vec<u8>> {
+        let found: view NavalBattles = sweep.found
+        let own = found.live.len() * std.mem.size_of<LiveSight>() + found.rosters.len() * std.mem.size_of<RosterSight>() + found.crews.len() * CREW_BYTES + found.results.len() * std.mem.size_of<ResultSight>()
+        if own + sweep.links.weight(found.links) + sweep.details.weight(found.details) < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, NavalBattles.nothing())
+        sweep.sights.gone_crews += part.crews.len().to_u32()
+        sweep.found.reasons = std.mem.take(mut part.reasons)
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        let links = sweep.links.shed(mut part.links)
+        sweep.found.links = std.mem.replace(mut part.links, move links)
+        let details = sweep.details.shed(mut part.details)
+        sweep.found.details = std.mem.replace(mut part.details, move details)
+        sweep.found.sides = part.sides.clone()
+        if sweep.given_sides > 0 { part.sides = part.sides.slice(sweep.given_sides, part.sides.len()) }
+        sweep.given_sides = sweep.found.sides.len()
+        facts.sweep.part_of(part)
     }
 }
+/// A list of ships and what it leads to, about.
+priv const CREW_BYTES: u64 = 256
 /// Keeps the battles that go on, by the number of the combat: only rows that moved are looked at.
 priv fn BattleSweep.follow(mut sweep: BattleSweep, past: facts.sweep.Past, is_anew: bool) {
     let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_BATTLES)
@@ -500,15 +548,15 @@ priv fn all_results(past: facts.sweep.Past, is_anew: bool) -> bool {
 }
 /// The results to look at in this hour, by their numbers: the rows of the table.
 fn BattleHour.result_rows(at: BattleHour, results: facts.kit.TableAt) -> Vec<u32> {
-    if at.all_results { return results.rows() }
+    if at.all_results { return results.named_rows() }
     let rows: Vec<u32> = []
     for result in at.results { if results.find(0, result) is .Some(row) { rows.push(row) } }
     rows
 }
 
 /// What was told of a battle last, for the log that goes on over loads.
-/// `is_air_clear`: what `SideBook` said when its ships were called together last, or nothing when that made no difference.
-priv struct Watched { combat: u64, first_hour: i32, last: Option<LiveSight>, fallen: Vec<FoundLoss>, ships: Vec<RosterShip>, convoy_only: bool, has_roster: bool, is_air_clear: Option<bool> }
+/// `is_air_clear`: what `SideBook` said when its ships were called together last, or nothing when that made no difference. `roster`: where its ships stand among the lists of the run.
+priv struct Watched { combat: u64, first_hour: i32, last: Option<LiveSight>, fallen: Vec<FoundLoss>, ships: Vec<RosterShip>, convoy_only: bool, has_roster: bool, is_air_clear: Option<bool>, roster: u32 }
 /// Notes for `naval.battles-log` what the tables say of battles and results.
 priv struct SightWatch {
     /// By place in `NavalBattles.lives`, and the places by combat and first hour.
@@ -520,9 +568,11 @@ priv struct SightWatch {
     aboard: Map<u64, u64>
     clean: Map<record.file.Key, bool>
     results: Map<u64, ResultSight>
+    /// How many lists of ships were given out already.
+    gone_crews: u32
 }
-priv fn SightWatch.new() -> SightWatch { SightWatch { battles: [], places: Map.new(), active: [], aboard: Map.new(), clean: Map.new(), results: Map.new() } }
-priv fn SightWatch.hour(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, mut crowds: CrowdBook, mut sides: SideBook, mut found: NavalBattles) {
+priv fn SightWatch.new() -> SightWatch { SightWatch { battles: [], places: Map.new(), active: [], aboard: Map.new(), clean: Map.new(), results: Map.new(), gone_crews: 0 } }
+priv fn SightWatch.hour(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, mut crowds: CrowdBook, mut sides: SideBook, mut courses: CourseBook, mut found: NavalBattles) {
     if at.is_first && found.first.is_empty() { found.first.push(first_hour_of(past.tables, origins)) }
     watch.forget_hits(past, at.is_anew)
     let is_all = at.is_anew || stirred(past, facts.kit.COUNTRY_LINKS) || [facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.NAVAL_COMBAT_SHIPS, facts.kit.VARIANT_STATS].any({ table => past.moves(table).stood })
@@ -535,7 +585,7 @@ priv fn SightWatch.hour(mut watch: SightWatch, past: facts.sweep.Past, at: Battl
         let battle = known ?? watch.battles.len().to_u32()
         if known is .None {
             watch.places.insert((live.combat, live.first_hour), battle)
-            watch.battles.push(Watched { combat: live.combat, first_hour: live.first_hour, last: .None, fallen: [], ships: [], convoy_only: false, has_roster: false, is_air_clear: .None })
+            watch.battles.push(Watched { combat: live.combat, first_hour: live.first_hour, last: .None, fallen: [], ships: [], convoy_only: false, has_roster: false, is_air_clear: .None, roster: 0 })
             found.lives.push(LiveBattle { combat: live.combat, first_hour: live.first_hour })
         }
         now.push(battle)
@@ -553,7 +603,7 @@ priv fn SightWatch.hour(mut watch: SightWatch, past: facts.sweep.Past, at: Battl
         watch.battles[battle.to_u64()].has_roster = false
     }
     watch.active = now
-    watch.see_results(past, at, mut found)
+    watch.see_results(past, at, mut courses, mut found)
 }
 /// Drops what was known of hits that moved, and all of it after hours in which nobody looked at what moved.
 priv fn SightWatch.forget_hits(mut watch: SightWatch, past: facts.sweep.Past, is_anew: bool) {
@@ -625,18 +675,15 @@ priv fn SightWatch.muster(mut watch: SightWatch, tables: facts.kit.Tables, hour:
     watch.battles[place].is_air_clear = is_air_clear
     let convoy_only = is_air_clear == .Some(true)
     if watch.battles[place].has_roster && watch.battles[place].ships == crew && watch.battles[place].convoy_only == convoy_only { return }
-    if !watch.battles[place].has_roster || watch.battles[place].ships != crew { found.crews.push(RosterShips { ships: crew.clone() }) }
-    let roster = watch.last_crew(found, battle, crew)
+    if !watch.battles[place].has_roster || watch.battles[place].ships != crew {
+        found.crews.push(RosterShips { ships: crew.clone() })
+        watch.battles[place].roster = watch.gone_crews + found.crews.len().to_u32() - 1
+    }
+    let roster = watch.battles[place].roster
     watch.battles[place].ships = crew
     watch.battles[place].convoy_only = convoy_only
     watch.battles[place].has_roster = true
     found.rosters.push(RosterSight { hour, battle, roster, convoy_only })
-}
-/// The place of the battle's list of ships: the one that was put in last, or the one that it had already.
-priv fn SightWatch.last_crew(watch: SightWatch, found: NavalBattles, battle: u32, crew: [RosterShip]) -> u32 {
-    let own = watch.battles[battle.to_u64()].has_roster && watch.battles[battle.to_u64()].ships == crew
-    if own { for at in 0..found.rosters.len() { let held = found.rosters[found.rosters.len() - 1 - at]; if held.battle == battle { return held.roster } } }
-    found.crews.len().to_u32() - 1
 }
 /// Whether no plane hit a ship, and nothing but convoys was hit without sinking.
 priv fn SightWatch.is_clean(mut watch: SightWatch, tables: facts.kit.Tables, key: record.file.Key) -> bool {
@@ -703,7 +750,93 @@ priv fn first_hour_of(tables: facts.kit.Tables, origins: Origins) -> FirstHour {
     let going: Option<Vec<u64>> = if combats.complete() { .Some([combats.key(row).low for row in combats.named_rows()]) } else { .None }
     FirstHour { hour: tables.hour, ships: afloat, combats: going, sources: origins.told(tables) }
 }
-priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, mut found: NavalBattles) {
+/// A saved result owns a copy of each participant. The game counts a loss by
+/// the nonempty sunk-by field, including for convoys.
+/// By result, for all who ask: a result is asked about whenever a row beside it moves, and its own cell is one of the largest and hardly ever another one. Nothing stands for a cell that cannot be read.
+/// `is_old`: the cell moved since. `bytes`: as it was read, of one that has moved before; none of the others, which are most.
+struct KeptCell { is_old: bool, bytes: Vec<u8>, sides: Option<[ResultSideGlance; 2]> }
+struct CourseBook { of: Map<u64, KeptCell> }
+fn CourseBook.nothing() -> CourseBook { CourseBook { of: Map.new() } }
+/// Drops what moved, and all of it after hours in which nobody looked at what moved.
+priv fn CourseBook.follow(mut book: CourseBook, past: facts.sweep.Past, is_anew: bool) {
+    if is_anew || past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood { book.of = Map.new(); return }
+    for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { if book.of.remove(result) is .Some(own) { book.of.insert(result, KeptCell { is_old: true, ..own }) } }
+}
+/// Adds the results whose own cell says something else than before. Most of those that moved say the same, for only their commanders have learned.
+priv fn CourseBook.learned(mut book: CourseBook, past: facts.sweep.Past, mut results: Vec<u64>) {
+    let details: view facts.kit.TableAt = past.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
+    let more: Vec<u64> = []
+    for row in past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).all() {
+        let result = details.key(row).low
+        let stands = details.complete() && details.holds(row) && book.of.get_view(result) is .Some(own) && details.bytes(RESULT_SIDES, row) is .Some(bytes) && own.stands(bytes)
+        if !stands {
+            // What is told of it in an hour in which its cell can't be read is that nobody knows, so the same cell is news again later.
+            if !details.complete() || !details.holds(row) { let _ = book.of.remove(result) }
+            more.push(result)
+            continue
+        }
+        if book.of.remove(result) is .Some(own) { book.of.insert(result, KeptCell { is_old: false, ..own }) }
+    }
+    if more.is_empty() { return }
+    results.append_copy(more)
+    results.sort_u64()
+    results.dedup()
+}
+/// A design can arrive after the saved result, without any change to the participant list.
+priv fn CourseBook.repriced(book: CourseBook, past: facts.sweep.Past, mut results: Vec<u64>) {
+    if !past.moved(facts.kit.VARIANT_STATS) { return }
+    let changed = moved_keys(past, facts.kit.VARIANT_STATS)
+    changed.sort_u64()
+    for result in book.of.keys_view() {
+        let .Some(cell) = book.of.get_view(result) else { continue }
+        let .Some(sides) = cell.sides else { continue }
+        if sides.any({ side => side.ships.variants.any({ variant => holds_number(changed, variant) }) }) { results.push(result) }
+    }
+    results.sort_u64()
+    results.dedup()
+}
+fn CourseBook.course(mut book: CourseBook, tables: facts.kit.Tables, result: u64, status: u8) -> Option<FoundCourse> {
+    let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
+    if !details.complete() { return .None }
+    let row = details.find(0, result)?
+    if !(book.of.get_view(result) is .Some(own) && !own.is_old) {
+        let before = book.of.remove(result)
+        let read = cell_again(move before, details, row)
+        book.of.insert(result, read)
+    }
+    let .Some(cell) = book.of.get_view(result) else { return .None }
+    let .Some(sides) = cell.sides else { return .None }
+    let (one, other): (view ShipTally, view ShipTally) = (sides[0].ships, sides[1].ships)
+    .Some(FoundCourse {
+        status, resulted: true, ships: [.Some(one.ships), .Some(other.ships)], convoys: [.Some(one.convoys), .Some(other.convoys)]
+        sunk: [.Some(one.variants.len().to_u32()), .Some(other.variants.len().to_u32())], convoys_sunk: [.Some(one.convoys_sunk), .Some(other.convoys_sunk)]
+        ic: [lost_variants(tables, one.variants), lost_variants(tables, other.variants)]
+    })
+}
+/// `before`: the cell as it was read last, or none.
+priv fn cell_again(move before: Option<KeptCell>, details: facts.kit.TableAt, row: u32) -> KeptCell {
+    let .Some(bytes) = details.bytes(RESULT_SIDES, row) else { return KeptCell { is_old: false, bytes: [], sides: .None } }
+    let has_moved = before is .Some(_)
+    if move before is .Some(own) { if own.stands(bytes) { return KeptCell { is_old: false, ..own } } }
+    KeptCell { is_old: false, bytes: if has_moved { bytes.to_vec() } else { [] }, sides: facts.kit.decoded(details, RESULT_SIDES, row) }
+}
+priv fn KeptCell.stands(cell: KeptCell, bytes: [u8]) -> bool {
+    let .Some(sides) = cell.sides else { return false }
+    if cell.bytes.is_empty() { return false }
+    let learns = sides[0].learns.clone()
+    learns.append_copy(sides[1].learns)
+    stands_as_read(cell.bytes, bytes, learns)
+}
+/// Only the ship list belongs to the result. A later reading may know more of the designs.
+fn lost_variants(tables: facts.kit.Tables, variants: [u64]) -> Option<i64> {
+    let sum: i64 = 0
+    for variant in variants {
+        let cost = variant_cost(tables, variant)?
+        sum = (try sum.checked_add(cost)).ok()?
+    }
+    .Some(sum)
+}
+priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, mut courses: CourseBook, mut found: NavalBattles) {
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
     let gone: Vec<u64> = []
     if at.is_anew || past.moves(facts.kit.NAVAL_RESULTS).stood {
@@ -720,11 +853,14 @@ priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at
         let (attackers, defenders) = (side_place(mut found.sides, its_attackers), side_place(mut found.sides, its_defenders))
         let sight = ResultSight {
             hour: at.hour, result, result_hour, province: number_u32(results, RESULT_PROVINCE, row), port_strike: is_port_strike(results, row), status: winner_of(results, row)
-            combat: 0, first_hour: 0, is_seen: false, ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None], sides: [attackers, defenders]
+            combat: 0, first_hour: 0, has_counts: false, copied_ic: .None, ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None], sides: [attackers, defenders]
         }
         if observation_of(past.tables, result) is .Some(own) {
-            sight = ResultSight { is_seen: true, ships: pair_in(seen, SEEN_SHIPS, own), convoys: pair_in(seen, SEEN_CONVOYS, own), sunk: pair_in(seen, SEEN_SUNK, own), convoys_sunk: pair_in(seen, SEEN_CONVOYS_SUNK, own), ..sight }
+            sight = ResultSight { has_counts: true, ships: pair_in(seen, SEEN_SHIPS, own), convoys: pair_in(seen, SEEN_CONVOYS, own), sunk: pair_in(seen, SEEN_SUNK, own), convoys_sunk: pair_in(seen, SEEN_CONVOYS_SUNK, own), ..sight }
             if handle_in(seen, SEEN_COMBAT, own) is .Some(combat) && seen.small_number(SEEN_BEGAN, own) is .Some(first_hour) && first_hour <= result_hour { sight = ResultSight { combat, first_hour, ..sight } }
+        }
+        if courses.course(past.tables, result, sight.status) is .Some(course) {
+            sight = ResultSight { has_counts: true, copied_ic: .Some(course.ic), ships: course.ships, convoys: course.convoys, sunk: course.sunk, convoys_sunk: course.convoys_sunk, ..sight }
         }
         let is_same = if watch.results.get_cloned(result) is .Some(last) { ResultSight { hour: at.hour, ..last } == sight } else { false }
         if is_same { continue }

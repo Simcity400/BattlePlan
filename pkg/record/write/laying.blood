@@ -93,8 +93,7 @@ fn Laying.work(mut laying: Laying, role: Role, move work: Work) -> record.file.E
 
 /// Takes a section over as it is. Several that name the same one share it.
 fn Laying.carry(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
-    // What a section builds on may be given up, so it gets to stand on its own.
-    if extent.codec == .ZstdOn { return laying.repack(role, extent) }
+    if extent.codec == .ZstdOn { return laying.take_linked(role, extent) }
     let key = extent.offset * 16 + role_number(role) * 2
     if laying.copied.get_cloned(key) is .Some(part) { return part_extent(part) }
     let placed = laying.add(role, .Copied(extent))
@@ -102,10 +101,13 @@ fn Laying.carry(mut laying: Laying, role: Role, extent: record.file.Extent) -> r
     placed
 }
 
-fn Laying.repack(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
+fn Laying.repack(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent { laying.take_anew(role, extent, .Repack(extent)) }
+/// Takes a section over that builds on another one.
+priv fn Laying.take_linked(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent { laying.take_anew(role, extent, .Linked { extent, from: laying.from }) }
+priv fn Laying.take_anew(mut laying: Laying, role: Role, extent: record.file.Extent, move work: Work) -> record.file.Extent {
     let key = extent.offset * 16 + role_number(role) * 2 + 1
     if laying.copied.get_cloned(key) is .Some(part) { return part_extent(part) }
-    let placed = laying.work(role, .Repack(extent))
+    let placed = laying.work(role, work)
     laying.copied.insert(key, laying.image.parts.len() - 1)
     placed
 }

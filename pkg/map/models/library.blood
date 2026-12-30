@@ -46,6 +46,8 @@ pub struct Model {
     pub bound: f32
     /// The same without what hangs on it.
     pub own_radius: f32
+    /// Scaled Z limits of the root mesh before adding any attached entities.
+    pub mesh_z: Option<[f32; 2]> = .None
     /// Half of the box around a ship that sails in a convoy, where the game knows one.
     pub convoy_radius: Option<f32>
     pub attachments: u32
@@ -420,7 +422,7 @@ priv fn Library.read(mut library: Library, shelf: Shelf, names: Vec<str>, mut mi
         let _ = library.places.insert(name.clone(), library.counts().models)
         library.models.push(Model {
             name: name.clone(), path: own.0.clone(), scale: own.1, lod_distances: own.2.clone(), radius: reach.radius, height: reach.height, bound: reach.bound, own_radius: reach.own_radius
-            convoy_radius: reach.convoy_radius(), attachments: reach.attachments, cull_distance_squared: distance, pick, bodies, rig, is_visual: batch.is_visual, is_recorded
+            mesh_z: reach.mesh_z, convoy_radius: reach.convoy_radius(), attachments: reach.attachments, cull_distance_squared: distance, pick, bodies, rig, is_visual: batch.is_visual, is_recorded
         })
     }
     batch
@@ -489,6 +491,7 @@ priv struct Reach {
     height: f32 = 0.0f32
     bound: f32 = 0.0f32
     own_radius: f32 = 0.0f32
+    mesh_z: Option<[f32; 2]> = .None
     attachments: u32 = 0
     no_convoy: bool = false
     box: Option<([f32; 3], [f32; 3])> = .None
@@ -589,6 +592,9 @@ priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From
         let body = library.body(mut batch, from_, name, number, file.mesh, resolved, path)?
         made.bodies.push(body)
         measure(mut made.reach, file, own, skinning, is_frozen, depth == 0)
+        if depth == 0 && made.reach.box is .Some(bounds) {
+            made.reach.mesh_z = .Some([bounds.0[2], bounds.1[2]])
+        }
     }
     if inherited is .Some(attached) && !attached.attachments.is_empty() {
         let links = [(own_one.joint.clone(), own_one.entity.clone(), own_one.handle().to_owned()) for own_one in attached.attachments]

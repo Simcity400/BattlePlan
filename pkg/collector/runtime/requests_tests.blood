@@ -5,8 +5,10 @@ priv const SESSION: str = "/session"
 priv const CAMPAIGN: str = "21b7cc84-3028-4f65-8e0d-adf2f37ca1a6"
 
 /// What the spool was asked for, and what it answers. One that `takes_its_turn` says each time first that the answer is on its way, as the real one does.
-priv struct Model { closed: Vec<Option<i64>> = [], lent: u64 = 0, taken_back: u64 = 0, is_busy: bool = false, is_in_use: bool = false, is_recording: bool = false, takes_its_turn: bool = false, is_under_way: bool = false, now: u64 = 0 }
-priv fn Model.reply(mut model: Model, asked: collector.spool.Asked) -> collector.spool.Answered {
+priv struct Model { closed: Vec<Option<i64>> = [], lent: u64 = 0, owner: str = "", taken_back: u64 = 0, is_busy: bool = false, is_in_use: bool = false, is_recording: bool = false, takes_its_turn: bool = false, is_under_way: bool = false, now: u64 = 0 }
+priv fn Model.reply(mut model: Model, token: str, asked: collector.spool.Asked) -> collector.spool.Answered {
+    if asked == .TakeBack && token != model.owner { return .Done }
+    if (asked is .Lend | .Release) && model.owner != "" { return if token == model.owner { .Done } else { .Waits } }
     if model.is_busy { return .Waits }
     if model.takes_its_turn && !model.is_under_way {
         model.is_under_way = true
@@ -15,14 +17,15 @@ priv fn Model.reply(mut model: Model, asked: collector.spool.Asked) -> collector
     model.is_under_way = false
     match asked {
         .Close { load_signal } => model.closed.push(load_signal)
-        .Lend => { model.lent += 1 }
-        .Release => {
-            if model.is_recording { return .Refused("the campaign is recording") }
+        .Lend | .Release => {
+            if asked == .Release && model.is_recording { return .Refused("the campaign is recording") }
+            model.owner = token.clone()
             model.lent += 1
         }
         .TakeBack => {
             model.taken_back += 1
             if model.is_in_use { return .Refused("the file is in use") }
+            model.owner = ""
         }
     }
     .Done
@@ -33,7 +36,7 @@ priv fn Requests.turn(mut requests: Requests, mut model: Model) -> Looked needs 
     model.now = now
     requests.look_at(now, mut model)
 }
-priv fn Requests.look_at(mut requests: Requests, now: u64, mut model: Model) -> Looked needs { std.sys.Fs } { requests.answer(SESSION, now, { _token, _failures => () }, { _token, _campaign, asked => model.reply(asked) }) }
+priv fn Requests.look_at(mut requests: Requests, now: u64, mut model: Model) -> Looked needs { std.sys.Fs } { requests.answer(SESSION, now, { _token, _failures => () }, { token, _campaign, asked => model.reply(token, asked) }) }
 
 priv fn ask_for(token: str, wish: str) needs { std.sys.Fs } fails { Trouble } {
     std.sys.Fs.make_dir_all(path_in(SESSION, QUESTIONS)) catch { error => fail Trouble.of(error) }
@@ -69,7 +72,7 @@ test "a refusal is an answer, also to a word that we don't know" {
         ask_for("0002", "rename $CAMPAIGN")?
         assert requests.turn(mut model) == .Settled
         assert answer_to("0001", "ack") == "0001 refused the campaign is recording" && answer_to("0002", "ack") == "0002 refused unknown request"
-        assert !is_over("0001") && is_over("0002") && requests.loans.is_empty()
+        assert !is_over("0001") && is_over("0002") && model.owner == ""
         // Whoever was refused gives back all the same, and nothing is taken back that was never lent.
         give_back("0001")?
         let _ = requests.turn(mut model)
@@ -93,7 +96,7 @@ test "a file that can't be held again yet isn't lent to the next one, and the re
         assert model.lent == 2 && is_over("0001") && answer_to("0001", "returned") == "0001 ok" && answer_to("0002", "ack") == "0002 ok"
         give_back("0002")?
         let _ = requests.turn(mut model)
-        assert model.taken_back == 5 && is_over("0002") && requests.loans.is_empty()
+        assert model.taken_back == 5 && is_over("0002") && model.owner == ""
         let _ = requests.turn(mut model)
         assert model.taken_back == 5
     }
@@ -138,19 +141,19 @@ test "whoever has nothing neither gets nor gives back what another one has" {
     }
 }
 
-test "a loan that is given back before it was answered is taken back only once it was lent" {
+test "a trap and a lost acknowledgement still give the file back before another recorder gets it" {
     provide { std.sys.MemFs } {
-        let (requests, model) = (Requests.none(), Model { is_busy: true })
+        let (requests, model) = (Requests.none(), Model {})
         ask_for("0001", "lend $CAMPAIGN")?
-        assert requests.turn(mut model) == .Waits
+        assert requests.turn(mut model) == .Settled && model.lent == 1
+        std.sys.Fs.remove(file_of(SESSION, "0001", "ack"))?
         give_back("0001")?
-        assert requests.turn(mut model) == .Waits && model.lent == 0 && model.taken_back == 0
-        // Another one has to wait for it, though nothing was lent yet.
         ask_for("0002", "lend $CAMPAIGN")?
-        let _ = requests.turn(mut model)
-        model.is_busy = false
-        let _ = requests.turn(mut model)
-        assert model.lent == 2 && model.taken_back == 1 && is_over("0001") && answer_to("0002", "ack") == "0002 ok"
+        let again = Requests.behind(Attempt { token: "0001" }, model.now)
+        let now = model.now
+        assert again.look_at(now, mut model) == .Waits && model.owner == "0001"
+        let _ = again.turn(mut model)
+        assert model.lent == 2 && model.taken_back == 1 && is_over("0001") && model.owner == "0002"
     }
 }
 

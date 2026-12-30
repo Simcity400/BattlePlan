@@ -99,6 +99,17 @@ priv fn keys_of(on: record.file.Recording, run: u64, table: record.tables.Table,
     if kept is .Some(own) { on.keys_of(own, held)? } else { on.keys_of(record.hour.Kept.nothing(), held)? }
 }
 
+priv fn near_keys(on: record.file.Recording, run: u64, table: record.tables.Table, lately: record.file.Shelf, read: record.file.Shelf) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.runs[run].directory.table(.Recorded(table.id())) else { return [] }
+    let keys: Vec<record.file.Key> = []
+    for block in held.key_blocks {
+        let shelf: view record.file.Shelf = if lately.holds(block.section.extent) { lately } else { read }
+        let own = on.container.sections_beside(shelf, [block.section.extent]).keys([block])?
+        keys.append_copy(own)
+    }
+    keys
+}
+
 priv fn rows_by_key(keys: [record.file.Key]) -> Map<u64, u32> {
     let rows: Map<u64, u32> = Map.new()
     for row in 0..keys.len() { rows.insert(keys[row].low, row.to_u32()) }
@@ -111,9 +122,15 @@ priv enum KeysRead {
     Rows(Map<u64, u32>)
 }
 
-priv fn BattleRows.read(on: record.file.Recording, run: u64, kept: Option<view record.hour.Kept>) -> BattleRows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+priv fn BattleRows.read(on: record.file.Recording, run: u64, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> BattleRows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if kept is .None && lately is .Some(shelf) {
+        let blocks: Vec<record.file.Extent> = []
+        for table in keyed_tables() { if on.runs[run].directory.table(table) is .Some(held) { for block in held.key_blocks { blocks.push(block.section.extent) } } }
+        unpacked.used.append_copy(blocks)
+        unpacked.read.join(on.container.sections_beside(shelf, move blocks).into_read())
+    }
     let read = std.tasks.par_map_dynamic(KEYED, 1) { one =>
-        let keys = try keys_of(on, run, one.0, kept)
+        let keys = if kept is .None && lately is .Some(shelf) { try near_keys(on, run, one.0, shelf, unpacked.read) } else { try keys_of(on, run, one.0, kept) }
         let own: Result<KeysRead, record.file.Refused> = match move keys {
             .Ok(all) => .Ok(if one.1 { KeysRead.Rows(rows_by_key(all)) } else { KeysRead.Keys(all) })
             .Err(why) => .Err(why)
@@ -149,8 +166,8 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64, kept: Option<view r
 /// What the colours need besides their columns: which rows belong together, and which of them the tables show.
 struct BattleGround { rows: BattleRows, marks: Vec<Marks> }
 
-fn BattleGround.find(on: record.file.Recording, run: u64, first: i32, through: i32, kept: Option<view record.hour.Kept>) -> BattleGround needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    BattleGround { rows: BattleRows.read(on, run, kept)?, marks: marks_of(on, run, first, through) }
+fn BattleGround.find(on: record.file.Recording, run: u64, first: i32, through: i32, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> BattleGround needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    BattleGround { rows: BattleRows.read(on, run, kept, lately, mut unpacked)?, marks: marks_of(on, run, first, through) }
 }
 
 fn marks_of(on: record.file.Recording, run: u64, first: i32, through: i32) -> Vec<Marks> needs { record.file.Reading } { [Marks.find(on, run, first, through, table) for (_, table) in ALIVE_COLUMNS] }
@@ -201,7 +218,8 @@ priv fn Marks.show(marks: Marks, on: record.file.Recording, run: u64, rules: Rul
     if marks.inputs.wanted.is_empty() { return .None }
     let .Some(own) = on.runs[run].directory.table(.Recorded(marks.table.id())) else { return .None }
     let inputs = marks.inputs.clone()
-    let read = inputs.read(on.container, rules, span.from, span.to, stop)?
+    let alone = record.file.Unpacked.nothing()
+    let read = inputs.read(on.container, rules, span.from, span.to, stop, .None, mut alone)?
     let trace = record.file.Trace.over(span.from, span.to)
     let start = record.file.Plane.with_capacity(.Number, own.rows())
     let moves: Vec<(u64, i32, bool)> = []

@@ -38,6 +38,7 @@ pub struct CharacterStatus {
     pub character: u64
     pub advisor: Option<bool>
     pub unit_leader: Option<bool>
+    pub scientist: Option<bool>
 }
 
 @derive(Eq)
@@ -149,7 +150,12 @@ priv fn statuses(country: content.save.Fields, key: str) -> Vec<CharacterStatus>
     let .Some(characters) = country.block("characters")? else { return list }
     for at in characters.places(key) {
         let fields = characters.inside(at)?
-        list.push(CharacterStatus { character: fields.required_handle("character", "character_status lacks its character")?, advisor: fields.boolean("advisor")?, unit_leader: fields.boolean("unit_leader")? })
+        list.push(CharacterStatus {
+            character: fields.required_handle("character", "character_status lacks its character")?
+            advisor: fields.boolean("advisor")?
+            unit_leader: fields.boolean("unit_leader")?
+            scientist: fields.boolean("scientist")?
+        })
     }
     list
 }

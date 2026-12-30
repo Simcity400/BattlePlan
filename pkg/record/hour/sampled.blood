@@ -51,9 +51,52 @@ pub struct Sampling {
 /// Reads the notes of a run, once for all questions about it. A recording that was made before the recorder kept them has none.
 pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(table) = on.marks_log(run)? else { return on.unmarked() }
-    let marks = ReadMarks { tables: [] }
-    for block in table.log_blocks { marks.read_block(on, table, block, .None, mut unpacker)? }
+    let (marks, index): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])
+    for block in table.log_blocks { marks.read_block_indexed(on, table, block, .None, mut index, mut unpacker)? }
     .Some(marks)
+}
+/// Reads the notes of a run across its log blocks in parallel when there are multiple blocks.
+pub fn record.file.Recording.read_marks_parallel(on: record.file.Recording, run: record.file.Run) -> Option<ReadMarks> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(table) = on.marks_log(run)? else { return on.unmarked() }
+    if table.log_blocks.len() <= 1 {
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        return on.read_marks(run, mut unpacker)?
+    }
+    let blocks = table.log_blocks.view_of()
+    let parts = std.tasks.par_map_dynamic(Vec.from_fn(blocks.len()) { i => i }, 1) { i =>
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        let (own, idx): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])
+        let res = try own.read_block_indexed(on, table, blocks[i], .None, mut idx, mut unpacker)
+        let done: Result<ReadMarks, record.file.Refused> = match res { .Ok(_) => .Ok(own), .Err(why) => .Err(why.clone()) }
+        done
+    }
+    let (marks, index): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])
+    for part in move parts {
+        let own = part?
+        for tm in move own.tables {
+            let at = table_slot(mut marks, mut index, tm.table)
+            if !tm.read.is_empty() { marks.tables[at].check_next(tm.read[0])? }
+            if !tm.unread.is_empty() { marks.tables[at].check_next(tm.unread[0])? }
+            if !tm.whole.is_empty() { marks.tables[at].check_next(tm.whole[0])? }
+            if !tm.read.is_empty() { marks.tables[at].read.append_copy(tm.read) }
+            if !tm.unread.is_empty() { marks.tables[at].unread.append_copy(tm.unread) }
+            if !tm.whole.is_empty() { marks.tables[at].whole.append_copy(tm.whole) }
+        }
+    }
+    .Some(marks)
+}
+/// O(1) table slot lookup in `marks.tables`, backed by a table-id array (0 = absent, else slot + 1).
+priv fn table_slot(mut marks: ReadMarks, mut index: Vec<u64>, table: u16) -> u64 {
+    let key = table.to_u64()
+    while index.len() <= key { index.push(0u64) }
+    let slot = index[key]
+    if slot != 0 { return slot - 1 }
+    let at = marks.tables.len()
+    marks.tables.push(TableMarks { table, read: [], unread: [], whole: [] })
+    index[key] = at + 1
+    at
 }
 /// The log of the notes, or none.
 priv fn record.file.Recording.marks_log(on: record.file.Recording, run: record.file.Run) -> Option<view record.file.TableDirectory> from { run } fails { record.file.Refused } {
@@ -70,6 +113,10 @@ priv fn record.file.Recording.unmarked(on: record.file.Recording) -> Option<Read
 }
 /// Takes in a block of the log, of all tables or of `only` this one.
 priv fn ReadMarks.read_block(mut marks: ReadMarks, on: record.file.Recording, table: record.file.TableDirectory, block: record.file.LogBlock, only: Option<u16>, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let index: Vec<u64> = []
+    marks.read_block_indexed(on, table, block, only, mut index, mut unpacker)?
+}
+priv fn ReadMarks.read_block_indexed(mut marks: ReadMarks, on: record.file.Recording, table: record.file.TableDirectory, block: record.file.LogBlock, only: Option<u16>, mut index: Vec<u64>, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
     let wide = table.columns.len() > 1
     let rows = on.container.log_rows(table, block, mut unpacker) catch { why => fail if why.is_damage() { record.file.damaged("$READS, the log block of hours ${block.first} to ${block.last}:", why.text()) } else { why.clone() } }
     for at in 0..rows.born.len() {
@@ -77,7 +124,7 @@ priv fn ReadMarks.read_block(mut marks: ReadMarks, on: record.file.Recording, ta
         if only is .Some(own) && rows.keys[at].low != own.to_u64() { continue }
         let (read, whole) = (flag_of(rows, 0, at)?, wide && flag_of(rows, 1, at)?)
         if whole && !read { fail marks_refused("say of a table that it is whole and not read") }
-        marks.add(rows.keys[at].low.to_u16(), rows.born[at], read, whole)?
+        marks.add_indexed(mut index, rows.keys[at].low.to_u16(), rows.born[at], read, whole)?
     }
 }
 
@@ -157,9 +204,8 @@ priv fn flag_of(rows: record.file.LogRows, column: u64, at: u64) -> bool fails {
 }
 
 /// Notes come in the order of their hours.
-priv fn ReadMarks.add(mut marks: ReadMarks, table: u16, hour: i32, read: bool, whole: bool) fails { record.file.Refused } {
-    let at = marks.tables.find_index({ held => held.table == table }) ?? marks.tables.len()
-    if at == marks.tables.len() { marks.tables.push(TableMarks { table, read: [], unread: [], whole: [] }) }
+priv fn ReadMarks.add_indexed(mut marks: ReadMarks, mut index: Vec<u64>, table: u16, hour: i32, read: bool, whole: bool) fails { record.file.Refused } {
+    let at = table_slot(mut marks, mut index, table)
     marks.tables[at].check_next(hour)?
     if whole { marks.tables[at].whole.push(hour) } else if read { marks.tables[at].read.push(hour) } else { marks.tables[at].unread.push(hour) }
 }

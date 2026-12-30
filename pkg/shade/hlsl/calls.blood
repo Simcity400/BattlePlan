@@ -1,0 +1,595 @@
+/// Calls: the language's own functions, pictures that are asked for a colour, and the shader's functions, each written out where it is called.
+namespace shade.hlsl
+
+/// How one of the language's own functions is written.
+@derive(Copy, Eq)
+priv enum Way {
+    /// One step for real numbers of any width, component by component.
+    Plain
+    /// The same, with other steps between whole numbers.
+    Numbers
+    /// Between vectors as a whole.
+    Whole
+    /// Between vectors as a whole, and comes to one number.
+    Single
+    Mul
+    Dot
+    Saturate
+    Clip
+    SineAndCosine
+    /// Whether any or all components are something.
+    Any
+    All
+}
+
+priv struct Given {
+    name: str
+    takes: u64
+    way: Way
+    op: u32 = 0
+    signed: u32 = 0
+    unsigned: u32 = 0
+}
+
+priv const GIVEN_FUNCTIONS: [Given; 44] = [
+    Given { name: "mul", takes: 2, way: .Mul }, Given { name: "dot", takes: 2, way: .Dot }, Given { name: "saturate", takes: 1, way: .Saturate }
+    Given { name: "lerp", takes: 3, way: .Plain, op: MIX }, Given { name: "normalize", takes: 1, way: .Whole, op: NORMALIZE }
+    Given { name: "max", takes: 2, way: .Numbers, op: MOST, signed: MOST_OF_SIGNED, unsigned: MOST_WHOLE }
+    Given { name: "min", takes: 2, way: .Numbers, op: LEAST, signed: LEAST_OF_SIGNED, unsigned: LEAST_WHOLE }
+    Given { name: "clamp", takes: 3, way: .Numbers, op: CLAMP, signed: CLAMP_SIGNED, unsigned: CLAMP_UNSIGNED }
+    Given { name: "abs", takes: 1, way: .Numbers, op: ABSOLUTE, signed: ABSOLUTE_SIGNED }
+    Given { name: "sign", takes: 1, way: .Numbers, op: SIGN_REAL, signed: SIGN_WHOLE }
+    Given { name: "pow", takes: 2, way: .Plain, op: POWER }, Given { name: "floor", takes: 1, way: .Plain, op: FLOOR }
+    Given { name: "ceil", takes: 1, way: .Plain, op: CEILING }, Given { name: "frac", takes: 1, way: .Plain, op: FRACTION }
+    Given { name: "round", takes: 1, way: .Plain, op: ROUND_EVEN }, Given { name: "trunc", takes: 1, way: .Plain, op: TRUNCATE }
+    Given { name: "sin", takes: 1, way: .Plain, op: SINE }, Given { name: "cos", takes: 1, way: .Plain, op: COSINE }, Given { name: "tan", takes: 1, way: .Plain, op: TANGENT }
+    Given { name: "asin", takes: 1, way: .Plain, op: ARC_SINE }, Given { name: "acos", takes: 1, way: .Plain, op: ARC_COSINE }, Given { name: "atan", takes: 1, way: .Plain, op: ARC_TANGENT }
+    Given { name: "atan2", takes: 2, way: .Plain, op: ARC_TANGENT_OF }, Given { name: "sqrt", takes: 1, way: .Plain, op: ROOT }, Given { name: "rsqrt", takes: 1, way: .Plain, op: INVERSE_ROOT }
+    Given { name: "exp", takes: 1, way: .Plain, op: EXPONENT }, Given { name: "exp2", takes: 1, way: .Plain, op: POWER_OF_TWO }
+    Given { name: "log", takes: 1, way: .Plain, op: LOGARITHM }, Given { name: "log2", takes: 1, way: .Plain, op: LOG_OF_TWO }
+    Given { name: "step", takes: 2, way: .Plain, op: STEP }, Given { name: "smoothstep", takes: 3, way: .Plain, op: SMOOTH_STEP }
+    Given { name: "length", takes: 1, way: .Single, op: LENGTH }, Given { name: "distance", takes: 2, way: .Single, op: DISTANCE }
+    Given { name: "cross", takes: 2, way: .Whole, op: CROSS }, Given { name: "reflect", takes: 2, way: .Whole, op: REFLECT }
+    Given { name: "ddx", takes: 1, way: .Plain, op: SLOPE_X }, Given { name: "ddy", takes: 1, way: .Plain, op: SLOPE_Y }, Given { name: "fwidth", takes: 1, way: .Plain, op: FWIDTH }
+    Given { name: "clip", takes: 1, way: .Clip }, Given { name: "sincos", takes: 3, way: .SineAndCosine }, Given { name: "fmod", takes: 2, way: .Plain, op: REST }
+    Given { name: "any", takes: 1, way: .Any }, Given { name: "all", takes: 1, way: .All }, Given { name: "sign", takes: 0, way: .Plain }
+]
+
+fn Writer.call(mut w: Writer, node: Node) -> Got fails { Refused } {
+    let found: Vec<u64> = []
+    for at in 0..w.tree.functions.len() { if w.tree.functions[at].name == node.word && w.tree.functions[at].takes.len() == node.c.to_u64() && w.tree.functions[at].seen < w.here { found.push(at) } }
+    if !found.is_empty() { return w.call_own(node, found)? }
+    let name = w.tree.source.names.text(node.word)
+    for own in GIVEN_FUNCTIONS { if own.name == name && own.takes == node.c.to_u64() { return w.call_given(node, own)? } }
+    fail w.refusal(node.line, "the function $name with ${node.c} values, which isn't known")
+}
+
+/// The language's own functions take their values first, all converted to one type.
+priv fn Writer.call_given(mut w: Writer, node: Node, own: Given) -> Got fails { Refused } {
+    if own.way == .SineAndCosine { return w.sine_and_cosine(node)? }
+    let line = node.line
+    let given = w.given(node)?
+    if own.way == .Mul { return w.multiplied(given[0], given[1], line)? }
+    let (ty, is_written, are_truths) = (given[0].ty, true, given.len() > 1 && own.way == .Numbers)
+    for got in given {
+        if !got.stays_written() { is_written = false }
+        if w.m.component(got.ty) != TRUTH { are_truths = false }
+    }
+    for k in 1..given.len() {
+        ty = w.common(ty, given[k].ty)
+        if ty == NONE { fail w.refusal(line, "${own.name} between ${w.type_text(given[0].ty)} and ${w.type_text(given[k].ty)}") }
+    }
+    if !w.m.is_plain(ty) { fail w.refusal(line, "${own.name} of ${w.type_text(ty)}") }
+    if (ty == WRITTEN_WHOLE || ty == WRITTEN_REAL) && (own.op == LEAST || own.op == MOST) { return w.outermost(given[0], given[1], own.op == LEAST, ty) }
+    // Between truths alone the smaller or the larger is a real number.
+    if are_truths { ty = w.m.vector(REAL, w.m.width(ty)) }
+    if is_written {
+        let is_real = ty == WRITTEN_REAL || w.m.is_real(ty)
+        if !is_real && own.op == ABSOLUTE { fail w.refusal(line, "${own.name} of ${w.type_text(ty)}") }
+        let is_vector_like = own.way == .Single || own.way == .Whole || own.way == .Dot || w.m.width(ty) > 1
+        for k in 0..given.len() { given[k] = w.beside_written(if is_vector_like { given[k].worked_out() } else { given[k] }, is_real) }
+        // What takes real numbers alone makes a `float` of whole ones.
+        is_written = is_real || own.way == .Numbers || own.way == .Dot
+        if !is_real && own.way == .Dot {
+            if w.m.width(ty) != 1 { fail w.refusal(line, "${own.name} of ${w.type_text(ty)}") }
+            return Got { is_written, ..w.pair('*', Got { is_written: false, ..given[0] }, Got { is_written: false, ..given[1] }, line)? }
+        }
+    }
+    let width = w.m.width(ty)
+    let part = w.m.component(ty)
+    if part == WRITTEN_WHOLE && own.way == .Numbers { part = SIGNED }
+    let is_whole = (own.way == .Numbers || own.way == .Dot) && (part == SIGNED || part == UNSIGNED || part == TRUTH)
+    if is_whole && (own.way == .Dot || part == TRUTH) { fail w.refusal(line, "${own.name} of ${w.type_text(ty)}") }
+    if own.way == .Any || own.way == .All { part = TRUTH } else if !is_whole { part = REAL }
+    ty = w.m.vector(part, width)
+    let values: Vec<u32> = []
+    for got in given { values.push(w.convert(got, ty, false, line)?.id) }
+    if own.op == CLAMP && w.is_fixed(values[1]) && w.is_fixed(values[2]) {
+        let (low, high) = (w.fixed_result(values[1]), w.fixed_result(values[2]))
+        let most = if part == REAL { MOST } else if part == SIGNED { MOST_OF_SIGNED } else { MOST_WHOLE }
+        if low != NONE && high != NONE && w.m.each_result(most, ty, low, high, NONE) != high { fail w.refusal(line, "clamp between ends that stand the wrong way round") }
+    }
+    // DXC and the game make a vector of one of it, see `is_size`.
+    if own.way == .Whole && width == 1 { fail w.refusal(line, "${own.name} of a single number") }
+    let made = w.call_with(own, values, ty, line)?
+    Got { is_written: is_written && made.ty != TRUTH && made.ty != VOID, ..made }
+}
+
+/// The call itself, once all of its values are of one type.
+priv fn Writer.call_with(mut w: Writer, own: Given, values: Vec<u32>, ty: u32, line: u32) -> Got fails { Refused } {
+    let (width, part) = (w.m.width(ty), w.m.component(ty))
+    let is_whole = own.way == .Numbers && part != REAL
+    match own.way {
+        .Dot => Got { id: w.put(if width == 1 { MULTIPLY } else { DOT }, REAL, values, []), ty: REAL }
+        .Saturate => {
+            let (zero, one) = (w.m.real(0.0f32), w.m.real(1.0f32))
+            let (zeros, ones) = (w.m.same(ty, zero), w.m.same(ty, one))
+            Got { id: w.put(CLAMP, ty, [values[0], zeros, ones], []), ty }
+        }
+        .Clip => {
+            w.clip(values[0], ty)
+            Got { id: NONE, ty: VOID }
+        }
+        .Any | .All => {
+            if width == 1 { return Got { id: values[0], ty: TRUTH } }
+            Got { id: w.put(if own.way == .Any { ANY } else { ALL }, TRUTH, values, []), ty: TRUTH }
+        }
+        .Single => Got { id: w.put(own.op, REAL, values, []), ty: REAL }
+        _ => {
+            let op = if !is_whole { own.op } else if part == SIGNED { own.signed } else { own.unsigned }
+            if own.op == SIGN_REAL {
+                if part == UNSIGNED { fail w.refusal(line, "sign of an unsigned number") }
+                let sign = w.value(op, ty, values)
+                let result = w.m.vector(SIGNED, width)
+                return w.convert(sign, result, false, line)?
+            }
+            // A whole number without a sign is its own size.
+            if op == 0 { return Got { id: values[0], ty } }
+            if (own.op == SLOPE_X || own.op == SLOPE_Y || own.op == FWIDTH) && !w.is_pixel { fail w.refusal(line, "${own.name} outside of a pixel shader") }
+            if own.op == SLOPE_X || own.op == SLOPE_Y || own.op == FWIDTH { w.goes_twice = true }
+            Got { id: w.put(op, ty, values, []), ty }
+        }
+    }
+}
+
+/// The smaller or the larger of two written numbers, which DXC works out while it reads.
+priv fn Writer.outermost(w: Writer, a: Got, b: Got, is_least: bool, ty: u32) -> Got {
+    let (x, y) = (written_value(a), written_value(b))
+    let one = if x < y == is_least { a } else { b }
+    if ty == WRITTEN_WHOLE { one } else { Got { ty, bits: written_value(one).to_bits(), ..one } }
+}
+
+/// Rows of a matrix stand where SPIR-V has its columns, so the order of the two is turned round.
+priv fn Writer.multiplied(mut w: Writer, a: Got, b: Got, line: u32) -> Got fails { Refused } {
+    let (x, y) = (w.m.type_at(a.ty), w.m.type_at(b.ty))
+    if x.shape != .Matrix && y.shape != .Matrix {
+        if !w.m.is_plain(a.ty) || !w.m.is_plain(b.ty) { fail w.refusal(line, "mul of ${w.type_text(a.ty)} and ${w.type_text(b.ty)}") }
+        if w.m.width(a.ty) > 1 && w.m.width(b.ty) > 1 {
+            let ty = w.common(a.ty, b.ty)
+            if ty == NONE || !w.m.is_real(ty) { fail w.refusal(line, "mul of ${w.type_text(a.ty)} and ${w.type_text(b.ty)}") }
+            let (p, q) = (w.convert(a, ty, false, line)?, w.convert(b, ty, false, line)?)
+            return Got { id: w.put(DOT, REAL, [p.id, q.id], []), ty: REAL }
+        }
+        // Between truths alone it is a product of real numbers, and between written ones DXC doesn't work it out while it reads.
+        if w.m.component(a.ty) == TRUTH && w.m.component(b.ty) == TRUTH {
+            let (wide, high) = (w.m.vector(REAL, w.m.width(a.ty)), w.m.vector(REAL, w.m.width(b.ty)))
+            let (p, q) = (w.convert(a, wide, false, line)?, w.convert(b, high, false, line)?)
+            return w.pair('*', p, q, line)?
+        }
+        if a.id != NONE || b.id != NONE { return w.pair('*', a, b, line)? }
+        let is_real = w.is_written_real(a) || w.is_written_real(b)
+        let (p, q) = (w.beside_written(a, is_real), w.beside_written(b, is_real))
+        return Got { is_written: true, ..w.pair('*', p, q, line)? }
+    }
+    let (p, q) = (w.read(a), w.read(b))
+    if x.shape == .Matrix && y.shape == .Matrix {
+        if w.m.width(x.part) != y.count { fail w.refusal(line, "mul of ${w.type_text(a.ty)} and ${w.type_text(b.ty)}") }
+        let ty = w.m.type_of(.Matrix, y.part, x.count)
+        return Got { id: w.put(MATRIX_TIMES_MATRIX, ty, [q.id, p.id], []), ty }
+    }
+    let (matrix, other) = if x.shape == .Matrix { (x, q) } else { (y, p) }
+    if !w.m.is_plain(other.ty) { fail w.refusal(line, "mul of ${w.type_text(a.ty)} and ${w.type_text(b.ty)}") }
+    if w.m.width(other.ty) == 1 {
+        let number = w.convert(other, REAL, false, line)?
+        let whole = if x.shape == .Matrix { p } else { q }
+        return Got { id: w.put(SCALE_MATRIX, whole.ty, [whole.id, number.id], []), ty: whole.ty }
+    }
+    let takes = if x.shape == .Matrix { w.m.width(matrix.part) } else { matrix.count }
+    // HLSL drops trailing columns (or rows) beyond the vector, just as
+    // in an explicit matrix cast. No fourth coordinate is supplied.
+    if w.m.width(other.ty) < takes && w.m.is_real(other.ty) {
+        if x.shape == .Matrix {
+            let short = w.m.type_of(.Matrix, other.ty, matrix.count)
+            p = w.convert(p, short, true, line)?
+        } else {
+            let short = w.m.type_of(.Matrix, matrix.part, w.m.width(other.ty))
+            q = w.convert(q, short, true, line)?
+        }
+    } else if w.m.width(other.ty) != takes || !w.m.is_real(other.ty) {
+        fail w.refusal(line, "mul of ${w.type_text(a.ty)} and ${w.type_text(b.ty)}")
+    }
+    if x.shape == .Matrix {
+        let ty = w.m.vector(REAL, matrix.count)
+        return Got { id: w.put(VECTOR_TIMES_MATRIX, ty, [q.id, p.id], []), ty }
+    }
+    Got { id: w.put(MATRIX_TIMES_VECTOR, matrix.part, [q.id, p.id], []), ty: matrix.part }
+}
+
+/// Ends the block at hand with ways that part, and goes on in the first of them.
+priv fn Writer.part_ways(mut w: Writer, condition: u32, yes: u32, no: u32, frame: Frame, merge: u32, again: u32) {
+    w.m.end_with(w.block, BRANCH_IF, [condition], [yes, no])
+    let own = w.block.to_u64()
+    w.m.blocks[own].frame = frame
+    w.m.blocks[own].merge = merge
+    w.m.blocks[own].again = again
+}
+
+/// Goes on in a block, which stands behind all others.
+priv fn Writer.go_to(mut w: Writer, block: u32) {
+    w.m.order.push(block)
+    w.block = block
+}
+
+/// Goes over into a block unless the one at hand has ended.
+priv fn Writer.lead_to(mut w: Writer, block: u32) { if w.m.blocks[w.block.to_u64()].end == NONE { w.m.end_with(w.block, BRANCH, [], [block]) } }
+
+/// Throws the pixel away where a component is below zero.
+priv fn Writer.clip(mut w: Writer, value: u32, ty: u32) {
+    if ty == REAL && w.is_fixed(value) {
+        let fixed = w.fixed_result(value)
+        if fixed != NONE && w.m.value(fixed) < 0.0f32 {
+            w.m.end_with(w.block, DISCARD, [], [])
+            return
+        }
+    }
+    let zero = w.m.real(0.0f32)
+    let zeros = w.m.same(ty, zero)
+    let width = w.m.width(ty)
+    let truths = w.m.vector(TRUTH, width)
+    let below = w.put(BELOW, truths, [value, zeros], [])
+    if width > 1 { below = w.put(ANY, TRUTH, [below], []) }
+    let (gone, behind) = (w.m.new_block(), w.m.new_block())
+    w.part_ways(below, gone, behind, .Choice, behind, NONE)
+    w.go_to(gone)
+    w.m.end_with(gone, DISCARD, [], [])
+    w.go_to(behind)
+}
+
+/// DXC writes the angle down anew for the cosine, behind the place that has got the sine.
+priv fn Writer.sine_and_cosine(mut w: Writer, node: Node) -> Got fails { Refused } {
+    let given = w.tree.listed(node)
+    for k in 1u64..3 {
+        let angle = w.expression(given[0])?
+        if !w.m.is_plain(angle.ty) { fail w.refusal(node.line, "sincos of ${w.type_text(angle.ty)}") }
+        let ty = w.m.vector(REAL, w.m.width(angle.ty))
+        let value = w.convert(angle, ty, false, node.line)?
+        let made = Got { id: w.put(if k == 1 { SINE } else { COSINE }, ty, [value.id], []), ty }
+        let place = w.expression(given[k])?
+        if place.ty != ty { fail w.refusal(node.line, "sincos into ${w.type_text(place.ty)}") }
+        w.store(place, made, node.line)?
+    }
+    Got { id: NONE, ty: VOID }
+}
+
+/// `picture.Sample( sampler, place )` and its kin.
+fn Writer.sampled(mut w: Writer, node: Node) -> Got fails { Refused } {
+    let line = node.line
+    let picture = w.expression(node.a)?
+    let shape = w.m.type_at(picture.ty)
+    let name = w.tree.source.names.text(node.word)
+    if shape.shape != .Picture { fail w.refusal(line, "$name of ${w.type_text(picture.ty)}") }
+    if node.word == W_LOAD && picture.ty == FLAT_PICTURE && node.c == 1 {
+        // Texture2D.Load takes an int3. OpImageFetch has separate operands for the texel and its mip level.
+        let image = w.read(picture)
+        let place = w.expression(w.tree.listed(node)[0])?
+        let triple = w.m.vector(SIGNED, 3)
+        let location = w.convert(place, triple, false, line)?
+        let pair = w.m.vector(SIGNED, 2)
+        let texel = w.put(SHUFFLE, pair, [location.id, location.id], [0, 1])
+        let level = w.put(EXTRACT, SIGNED, [location.id], [2])
+        let colour = w.m.vector(REAL, 4)
+        let id = w.put(FETCH, colour, [image.id, texel, level], [2])
+        return Got { id, ty: colour }
+    }
+    let takes: u32 = if node.word == W_SAMPLE { 2 } else if node.word == W_SAMPLE_LEVEL || node.word == W_SAMPLE_BIAS { 3 } else { 0 }
+    if takes == 0 || node.c != takes { fail w.refusal(line, "$name with ${node.c} values, which isn't known") }
+    if node.word != W_SAMPLE_LEVEL && !w.is_pixel { fail w.refusal(line, "$name outside of a pixel shader") }
+    let image = w.read(picture)
+    let given = w.tree.listed(node)
+    let sampler = w.read(w.expression(given[0])?)
+    if sampler.ty != SAMPLER { fail w.refusal(line, "$name with ${w.type_text(sampler.ty)}") }
+    let place = w.expression(given[1])?
+    let wide = w.m.vector(REAL, if shape.part == 0 { 2 } else { 3 })
+    let at = w.convert(place, wide, false, line)?
+    let values: Vec<u32> = [NONE, at.id].to_vec()
+    if takes == 3 {
+        let level = w.expression(given[2])?
+        values.push(w.convert(level, REAL, false, line)?.id)
+    }
+    values[0] = w.put(SAMPLED_IMAGE, if shape.part == 0 { FLAT_SAMPLED } else { CUBE_SAMPLED }, [image.id, sampler.id], [])
+    let colour = w.m.vector(REAL, 4)
+    // What goes with the sample: 1 for a bias, 2 for a level, and 0 is written down as DXC does it.
+    let id = match node.word {
+        W_SAMPLE => w.put(SAMPLE, colour, values, [0])
+        W_SAMPLE_BIAS => w.put(SAMPLE, colour, values, [1])
+        _ => w.put(SAMPLE_EXPLICIT, colour, values, [2])
+    }
+    Got { id, ty: colour }
+}
+
+/// How far a value is from what a function takes, as DXC reckons it: the dearest change counts first, however many of the cheaper ones there are.
+/// Each kind of change is a digit of the sum over all values: a truth to something else or a whole number to a real one, a real number to
+/// a whole one or anything to a truth, `int` to `uint`, `uint` to `int`, and one number in all components of a vector.
+priv const TO_REAL: u64 = 1u64 << 48
+priv const TO_WHOLE: u64 = 1u64 << 36
+priv const TO_UNSIGNED: u64 = 1u64 << 24
+priv const TO_SIGNED: u64 = 1u64 << 12
+priv const SPREAD: u64 = 1
+
+priv fn Writer.distance(w: Writer, from: u32, to: u32) -> Option<u64> {
+    if from == to { return .Some(0) }
+    if !w.m.is_plain(from) || !w.m.is_plain(to) { return .None }
+    let (a, b) = (w.m.width(from), w.m.width(to))
+    if a != b && a != 1 { return .None }
+    let (x, y) = (w.m.component(from), w.m.component(to))
+    if x == WRITTEN_REAL { x = REAL }
+    let kind: u64 = if x == y || x == WRITTEN_WHOLE && (y == SIGNED || y == UNSIGNED) { 0 } else if x == TRUTH || y == REAL { TO_REAL } else if x == REAL || y == TRUTH { TO_WHOLE } else if y == UNSIGNED { TO_UNSIGNED } else { TO_SIGNED }
+    .Some(kind + if a != b { SPREAD } else { 0 })
+}
+
+/// Which of the functions of a name is meant.
+priv fn Writer.best_of(w: Writer, name: str, gots: Vec<Got>, found: Vec<u64>, line: u32) -> u64 fails { Refused } {
+    let (best, least, is_even, is_unsure): (Option<u64>, u64, bool, bool) = (.None, 0, false, false)
+    for at in found {
+        let (sum, fits): (u64, bool) = (0, true)
+        for k in 0..gots.len() {
+            let (to, comes_out) = (w.tree.functions[at].takes[k].ty, w.tree.functions[at].takes[k].comes_out)
+            if w.distance(if gots[k].is_written && gots[k].ty == SIGNED { WRITTEN_WHOLE } else { gots[k].ty }, to) is .Some(own) { sum += own } else {
+                fits = false
+            }
+            // What is changed on its way out as well, and what lies between numbers and matrices, counts in ways that this doesn't know.
+            if found.len() > 1 && gots[k].ty != to && (comes_out || w.m.type_at(gots[k].ty).shape == .Matrix || w.m.type_at(to).shape == .Matrix) { is_unsure = true }
+        }
+        if !fits { continue }
+        if best is .None || sum < least {
+            best = .Some(at)
+            least = sum
+            is_even = false
+        } else if sum == least {
+            is_even = true
+        }
+    }
+    let .Some(at) = best else { fail w.refusal(line, "no function $name takes these values") }
+    if is_even || is_unsure && least > 0 { fail w.refusal(line, "several functions $name fit as well") }
+    // The game's compiler takes the shader's own function before the language's. When it has to change a value for it we don't know that.
+    if least > 0 { for own in GIVEN_FUNCTIONS { if own.name == name && own.takes == gots.len() { fail w.refusal(line, "$name, which the language has too, takes other values") } } }
+    at
+}
+
+/// A call of one of the shader's functions: the one that fits best among those of the name.
+priv fn Writer.call_own(mut w: Writer, node: Node, found: Vec<u64>) -> Got fails { Refused } {
+    let line = node.line
+    let given = w.tree.listed(node)
+    // Each value is handed over before the next is worked out, which is only known when the function is: a step keeps the place.
+    let (gots, held): (Vec<Got>, Vec<u32>) = ([], [])
+    for i in given {
+        gots.push(w.expression(i)?)
+        held.push(w.put(UNDEFINED, REAL, [], []))
+    }
+    let name = w.tree.source.names.text(node.word)
+    let at = w.best_of(name, gots, found, line)?
+    if w.tree.functions[at].is_open { fail w.refusal(line, "$name calls itself") }
+    let takes = w.tree.functions[at].takes.clone()
+    let (places, back): (Vec<Local>, Vec<(u64, u32)>) = ([], [])
+    for k in 0..takes.len() {
+        let (own, got, first) = (takes[k], gots[k], w.m.steps.len())
+        // What the function changes lies where the caller has it, when it is a whole variable or a part of one.
+        if own.comes_out && got.is_place && got.chosen < 2 && got.ty == own.ty && !w.m.holds_picture(own.ty) {
+            let id = if got.chosen == 1 {
+                let index = w.m.signed(got.order[0].to_i32())
+                w.component_place(got.id, got.ty, index, false)
+            } else { got.id }
+            if !w.m.is_local(w.m.root(id)) { fail w.refusal(line, "$name changes something that can't be changed") }
+            places.push(Local { word: own.name, got: Got { id, ty: own.ty, is_place: true } })
+            // DXC goes over a stage twice when it hands on a place that is no variable of its own.
+            if w.m.op(id) != VARIABLE { w.goes_twice = true }
+            w.hand_over(first, held[k])
+            continue
+        }
+        let place = w.variable(own.ty)
+        if own.goes_in {
+            let value = w.convert(got, own.ty, false, line)?
+            let _ = w.put(STORE, NONE, [place, value.id], [])
+        }
+        w.hand_over(first, held[k])
+        places.push(Local { word: own.name, got: Got { id: place, ty: own.ty, is_place: true } })
+        if own.comes_out { back.push((k, place)) }
+    }
+    let result = w.written_here(at, places, line)?
+    for (k, place) in back {
+        let changed = Got { id: w.put(LOAD, takes[k].ty, [place], []), ty: takes[k].ty }
+        let value = w.convert(changed, gots[k].ty, false, line)?
+        w.store(gots[k], value, line)?
+    }
+    result
+}
+
+/// Moves the steps from a number on to where a place was kept for them.
+priv fn Writer.hand_over(mut w: Writer, first: u64, held: u32) {
+    w.move_steps(first, w.m.step(held).block, held)
+    w.m.drop(held)
+}
+
+/// How many returns stand in a statement, and whether one of them is not the very last thing.
+priv fn Writer.count_returns(w: Writer, i: u32) -> u32 {
+    let node = w.tree.node(i)
+    match node.form {
+        .Return => 1
+        .If => w.count_returns(node.b) + w.count_returns(node.c)
+        .For => w.count_returns(node.d)
+        .Block => {
+            let sum: u32 = 0
+            for own in w.tree.listed(node) { sum += w.count_returns(own) }
+            sum
+        }
+        _ => 0
+    }
+}
+priv fn Writer.ends_with_return(w: Writer, i: u32) -> bool {
+    let node = w.tree.node(i)
+    if node.form != .Block || node.c == 0 { return false }
+    w.tree.node(w.tree.lists[(node.b + node.c - 1).to_u64()]).form == .Return
+}
+
+/// Writes the body of a function at the place at hand. Answers what it returns.
+fn Writer.written_here(mut w: Writer, at: u64, places: Vec<Local>, line: u32) -> Got fails { Refused } {
+    let body = w.tree.body_of(mut w.m, at)?
+    w.goes_in(body)?
+    let ty = w.tree.functions[at].ty
+    let returns = w.count_returns(body)
+    let is_simple = returns == 0 || returns == 1 && w.ends_with_return(body)
+    if ty != VOID && returns == 0 { fail w.refusal(w.tree.functions[at].line, "${w.tree.source.names.text(w.tree.functions[at].name)} returns nothing") }
+    let variable = if ty == VOID { NONE } else { w.variable(ty) }
+    let leave = Leave { variable, behind: NONE, ty, loops: w.breaks.len(), is_framed: !is_simple }
+    if !is_simple {
+        // Every return leaves one frame around the whole body.
+        leave.behind = w.m.new_block()
+        let inner = w.m.new_block()
+        let zero = w.m.whole(0)
+        w.m.end_with(w.block, SWITCH, [zero], [inner])
+        w.m.blocks[w.block.to_u64()].frame = .Choice
+        w.m.blocks[w.block.to_u64()].merge = leave.behind
+        w.go_to(inner)
+    }
+    let (from, count, here) = (w.from, w.locals.len(), w.here)
+    w.from = count
+    w.here = w.tree.functions[at].begins
+    for own in places { w.locals.push(own) }
+    w.leaves.push(leave)
+    w.tree.functions[at].is_open = true
+    w.statement(body)?
+    w.tree.functions[at].is_open = false
+    w.goes_out(body)
+    w.leaves.truncate(w.leaves.len() - 1)
+    w.locals.truncate(count)
+    w.from = from
+    w.here = here
+    if !is_simple {
+        w.lead_to(leave.behind)
+        w.go_to(leave.behind)
+    } else {
+        // A function can end by discarding the pixel. Its caller writes the
+        // continuation (including main's return) in an unreachable block.
+        w.go_on()
+    }
+    if ty == VOID { return Got { id: NONE, ty: VOID } }
+    Got { id: w.put(LOAD, ty, [variable], []), ty }
+}
+
+/// Steps behind the end of a block go into one that no way reaches.
+priv fn Writer.go_on(mut w: Writer) {
+    if w.m.blocks[w.block.to_u64()].end == NONE { return }
+    let behind = w.m.new_block()
+    w.go_to(behind)
+}
+
+fn Writer.statement(mut w: Writer, i: u32) fails { Refused } {
+    if i == 0 { return }
+    let node = w.tree.node(i)
+    let end = w.m.blocks[w.block.to_u64()].end
+    w.go_on()
+    match node.form {
+        .Block => {
+            let count = w.locals.len()
+            for own in w.tree.listed(node) { w.statement(own)? }
+            // Several variables that were declared at once belong to the block around them.
+            if node.word == 0 { w.locals.truncate(count) }
+        }
+        .Declare => {
+            let place = w.variable(node.ty)
+            // What it begins with already sees it, and nothing of its name further out.
+            w.locals.push(Local { word: node.word, got: Got { id: place, ty: node.ty, is_place: true }, is_fixed: node.bits == 1 })
+            if node.a != 0 {
+                let value = w.initial(node.a, node.ty, node.line)?
+                let _ = w.put(STORE, NONE, [place, value.id], [])
+                // Asked at once, so that no later question goes back through all the locals before it.
+                if node.bits == 1 && is_number(node.ty) && w.is_fixed(value.id) { w.begun.insert(place, w.fixed_result(value.id)) }
+            }
+        }
+        .Value => { let _ = w.expression(node.a)? }
+        .If => w.if_statement(node)?
+        .For => w.for_statement(node)?
+        .Return => {
+            let leave = w.leaves[w.leaves.len() - 1]
+            // The return after discard or clip(-1) is unreachable. Keep
+            // checking its type, but it cannot leave the enclosing loop.
+            if leave.loops != w.breaks.len() && (end == NONE || w.m.op(end) != DISCARD) { fail w.refusal(node.line, "a return inside a loop") }
+            if (node.a == 0) != (leave.ty == VOID) { fail w.refusal(node.line, "a return that doesn't fit its function") }
+            if node.a != 0 {
+                let own = w.expression(node.a)?
+                let value = w.convert(own, leave.ty, false, node.line)?
+                let _ = w.put(STORE, NONE, [leave.variable, value.id], [])
+            }
+            if leave.is_framed { w.m.end_with(w.block, BRANCH, [], [leave.behind]) }
+        }
+        .Break => {
+            if w.breaks.is_empty() { fail w.refusal(node.line, "a break outside of a loop") }
+            w.m.end_with(w.block, BRANCH, [], [w.breaks[w.breaks.len() - 1]])
+        }
+        .Discard => {
+            if !w.is_pixel { fail w.refusal(node.line, "discard outside of a pixel shader") }
+            w.m.end_with(w.block, DISCARD, [], [])
+        }
+        _ => fail w.refusal(node.line, "a value in the place of a statement")
+    }
+}
+
+priv fn Writer.condition(mut w: Writer, i: u32, line: u32) -> u32 fails { Refused } {
+    let own = w.expression(i)?
+    if !w.m.is_plain(own.ty) || w.m.width(own.ty) != 1 { fail w.refusal(line, "a condition of ${w.type_text(own.ty)}") }
+    w.convert(own, TRUTH, false, line)?.id
+}
+
+priv fn Writer.if_statement(mut w: Writer, node: Node) fails { Refused } {
+    let condition = w.condition(node.a, node.line)?
+    let (yes, behind) = (w.m.new_block(), w.m.new_block())
+    let no = if node.c != 0 { w.m.new_block() } else { behind }
+    w.part_ways(condition, yes, no, .Choice, behind, NONE)
+    let count = w.locals.len()
+    w.go_to(yes)
+    w.statement(node.b)?
+    w.lead_to(behind)
+    // What a body without brackets declares ends with it all the same.
+    w.locals.truncate(count)
+    if node.c != 0 {
+        w.go_to(no)
+        w.statement(node.c)?
+        w.lead_to(behind)
+    }
+    w.locals.truncate(count)
+    w.go_to(behind)
+}
+
+/// What the head declares belongs to the block around the loop, as in DXC.
+priv fn Writer.for_statement(mut w: Writer, node: Node) fails { Refused } {
+    w.statement(node.a)?
+    let (check, body, again, behind) = (w.m.new_block(), w.m.new_block(), w.m.new_block(), w.m.new_block())
+    w.lead_to(check)
+    w.go_to(check)
+    let condition = if node.b != 0 { w.condition(node.b, node.line)? } else { w.m.truth(true) }
+    if w.block != check { fail w.refusal(node.line, "a loop whose condition has ways of its own") }
+    w.part_ways(condition, body, behind, .Loop, behind, again)
+    w.m.blocks[check.to_u64()].loop_control = node.word
+    w.breaks.push(behind)
+    w.go_to(body)
+    let inside = w.locals.len()
+    w.statement(node.d)?
+    w.locals.truncate(inside)
+    w.lead_to(again)
+    w.breaks.truncate(w.breaks.len() - 1)
+    w.go_to(again)
+    if node.c != 0 { let _ = w.expression(node.c)? }
+    if w.block != again { fail w.refusal(node.line, "a loop whose next step has ways of its own") }
+    w.lead_to(check)
+    w.go_to(behind)
+}

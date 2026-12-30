@@ -37,6 +37,7 @@ priv struct StateNote {
     railway_infrastructure: Option<i64>
     infrastructure: Option<engine.world.StateInfrastructureMapInfrastructure>
     has_marked: bool
+    panel_revision: u64
 }
 
 pub struct States {
@@ -61,9 +62,12 @@ pub fn States.new(maps: collector.core.ScriptedMaps) -> States {
 }
 
 /// Its kept pictures, for `each_picture` of the folder above.
-pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { visit(mut states.census.picture) }
+pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { visit(mut states.census.picture); states.census.panel.each_picture(visit) }
 
-/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+/// Behind the closed gate, before the pass: whom the hooks have told of (`Panel.asks_heard`).
+pub fn States.asks_heard(mut states: States, look: u32) needs { collector.timing.Marking } { states.census.panel.asks_heard(look) }
+
+/// Behind the closed gate. False when there was no memory for the jobs: give up the capture then.
 ///
 /// **Cost, counted and not measured.** For a state whose people, category, marks or construction differ from the picture these; for one that was touched its owner, names and movement too; for one whose resistance was touched
 /// the inputs of its hover text and the trees of its modifiers, which states of the same country share. The daily update touches every state that has a resistance, so the readers' crew shares them then.
@@ -156,6 +160,7 @@ priv fn note_of(census: Census, place: u64, mut record: collector.projection.Rec
         railway_infrastructure: railway_of(census, place)
         infrastructure: row.infrastructure
         has_marked: row.marked_owners.is_some()
+        panel_revision: census.panel.rows[place].revision
     }))
 }
 priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateRow {
@@ -184,6 +189,10 @@ priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateR
         single_controller: .Value(if row.single_controller is .Some(is_single) { .Some(if is_single { 1u32 } else { 0 }) } else { .None })
         infrastructure: .Value(infrastructure)
         marked_owners: .Value(move marked)
+        controller_weights: .Value(census.panel.rows[place].weights())
+        building_limits: .Value(census.panel.rows[place].buildings())
+        province_limits: .Value(census.panel.rows[place].provincial())
+        slot_queues: .Value(census.panel.rows[place].slots())
     }
 }
 pub fn States.missed(mut states: States, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {

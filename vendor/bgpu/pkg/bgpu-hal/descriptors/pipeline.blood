@@ -19,8 +19,6 @@ pub enum ShaderInput {
     MetalLib { file: [u8], num_workgroups: [NumWorkgroups] },
     Msl { shader: view str, num_workgroups: [NumWorkgroups] },
     SpirV([u32]),
-    Dxil([u8]),
-    Hlsl(view str),
     Glsl(view str),
 }
 

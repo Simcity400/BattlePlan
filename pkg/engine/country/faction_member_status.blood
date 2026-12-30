@@ -108,15 +108,47 @@ pub const FactionUpgradeNode.DEFINITION: engine.memory.Field<FactionUpgradeNode,
 pub struct FactionUpgradeDefinition {}
 pub const FactionUpgradeDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2797c10 }
 pub const FactionUpgradeDefinition.TOKEN: engine.memory.Field<FactionUpgradeDefinition, u32> = engine.memory.Field { offset: 0x08 }
+pub const FactionUpgradeDefinition.MANPOWER_SHARE: engine.memory.Field<FactionUpgradeDefinition, i64> = engine.memory.Field { offset: 0x68 }
+
+/// The game checks actual faction membership before looking up the controller's
+/// chosen manpower upgrade in the account at its canonical country index.
+pub fn FactionMemberStatus.manpower_share(game: u64, country: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if faction_of(country.pointer)? == 0 { return 0 }
+    let selected = account(FactionSystem.accounts(game)?, country.canonical_slot)?
+    if selected.expect(FactionMemberStatus.COUNTRY, ACCOUNT_FIELD)? != country.id { return refused("manpower account belongs to another country")? }
+    share_of(selected.address_of(FactionMemberStatus.UPGRADES))?
+}
+
+fn share_of(table: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wanted = exe.sites.proven(.FactionMemberManpowerUpgrade) catch { exe.Invalid { why } => fail engine.memory.Refused { why: why.clone() } }
+    let share: Option<i64> = .None
+    visit_upgrades(table) { choice =>
+        if choice.group != wanted { return }
+        if share.is_some() { fail engine.memory.Refused { why: "repeated faction manpower selection" } }
+        share = .Some(choice.definition.expect(FactionUpgradeDefinition.MANPOWER_SHARE, ACCOUNT_FIELD)?)
+    }?
+    share ?? 0
+}
 
 /// What a country has chosen, in the order of the game's table, instead of what was in `output`.
 pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.clear()
+    visit_upgrades(table) { choice => output.push(choice.recorded()?) }?
+}
+
+/// Keep the group and the checked definition together through the visit. The
+/// native reader needs the source of both fields to verify the account.
+priv struct SelectedUpgrade { group: u32, definition: engine.memory.Object<FactionUpgradeDefinition> }
+
+priv fn SelectedUpgrade.recorded(choice: SelectedUpgrade) -> FactionMemberStatusUpgrade needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definition = choice.definition
+    FactionMemberStatusUpgrade { group: choice.group, token: definition.expect(FactionUpgradeDefinition.TOKEN, ACCOUNT_FIELD)? }
+}
+
+priv fn visit_upgrades(table: u64, visit: (SelectedUpgrade) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let at = object<FactionUpgradeTable>(table)
     let count = at.expect(FactionUpgradeTable.COUNT, ACCOUNT_FIELD)?.to_u64()
-    if count == 0 {
-        output.clear()
-        return
-    }
+    if count == 0 { return }
     let nodes = at.expect(FactionUpgradeTable.NODES, ACCOUNT_FIELD)?
     let mask = at.expect(FactionUpgradeTable.MASK, ACCOUNT_FIELD)?
     let tail = at.expect(FactionUpgradeTable.TAIL, ACCOUNT_FIELD)?
@@ -125,7 +157,7 @@ pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemb
     if slots > std.u32.MAX.to_u64() { return refused("faction upgrade slot count overflow")? }
     if nodes == 0 || count > slots { return refused("faction upgrade selection geometry invalid")? }
     if slots * FactionUpgradeNode.STRIDE > std.u64.MAX - nodes { return refused("faction member account address overflow")? }
-    output.clear()
+    let visited = 0u64
     for slot in 0..slots {
         let node = object<FactionUpgradeNode>(nodes + slot * FactionUpgradeNode.STRIDE)
         let distance = node.expect(FactionUpgradeNode.DISTANCE, ACCOUNT_FIELD)?
@@ -136,8 +168,9 @@ pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemb
         let mismatch = "faction member upgrade definition vtable mismatch"
         if exe.sites.at(FactionUpgradeDefinition.VTABLE_RVA).is_none() || definition.address == 0 { return refused(mismatch)? }
         expect_table(definition, FactionUpgradeDefinition.VTABLE_RVA, mismatch, mismatch)?
-        output.push(FactionMemberStatusUpgrade { group, token: definition.expect(FactionUpgradeDefinition.TOKEN, ACCOUNT_FIELD)? })
-        if output.len() == count { return }
+        visit(SelectedUpgrade { group, definition })?
+        visited += 1
+        if visited == count { return }
     }
     return refused("faction upgrade selection is short of its count")?
 }

@@ -1,141 +1,280 @@
-/// What a job of the crew reads of the organisations of some countries, and what is taken over from the day before.
+/// What a job of the crew reads of the organisations of some countries, and what is told of them.
 namespace collector.production.organisations
 
-/// An organisation as it was read last. `since` is the look at which each of its parts was read, or at which nobody had touched it since.
-struct Known { slot: u32, pointer: u64, since: u32, row: engine.production.IndustrialOrganisationDetailsRow }
-/// The policies of a country, whose names and scores the game works out once.
-struct KnownPolicies { slot: u32, status: u64, since: u32, row: game.values.industrial_organisations.CountryPolicies }
+/// The countries in the slots `number`, `number + SHARES` and so on: `countries` has each at its place.
+struct Share { number: u64, picture: collector.raw.Picture, countries: Vec<Country>, withheld: collector.memory.Withheld }
+fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.beside("IndustrialOrganisations"), countries: [], withheld: collector.memory.Withheld.nothing() } } }
 
-/// The countries in the slots from `from` up to `to`, with what is known of them.
-struct Slots {
-    world: u64
-    look: u32
-    from: u32
-    to: u32
-    variables: collector.timing.Watch
-    flags: collector.timing.Watch
-    known: Vec<Known>
-    policies: Vec<KnownPolicies>
+/// The slot of a country. Without one `id` is 0.
+struct Country {
+    id: u32
+    pointer: u64
+    status: u64
+    /// Why it can't be read, and with it nothing of any country; and why its policies can't.
+    refusal: Option<str>
+    policies_refusal: Option<str>
+    policies: KnownPolicies
+    members: Vec<Member>
+    /// Organisations that were told from here and aren't here any more.
+    gone: Vec<u64>
 }
-fn Slots.new(at: collector.projection.At, from: u32, to: u32, variables: collector.timing.Watch, flags: collector.timing.Watch) -> Slots { Slots { world: at.game, look: at.look, from, to, variables, flags, known: [], policies: [] } }
+priv fn Country.nobody() -> Country { Country { id: 0, pointer: 0, status: 0, refusal: .None, policies_refusal: .None, policies: KnownPolicies.nobody(), members: [], gone: [] } }
+/// The policies of a country. Their names and scores the game works out once: `since` is the look at which they were read, or at which nobody had touched them since. What they cost and how long they last stands in a piece of the picture.
+struct KnownPolicies { status: u64, since: u32, row: game.values.industrial_organisations.CountryPolicies }
+priv fn KnownPolicies.nobody() -> KnownPolicies { KnownPolicies { status: 0, since: 0, row: game.values.industrial_organisations.CountryPolicies { country: 0, policies: [], cost_modifier_raw: .None } } }
 
-/// What came of it, or of several jobs together. The names and icons of `organisations` lie in `bytes`.
-struct Found {
-    organisations: Vec<engine.production.IndustrialOrganisationRow>
-    history: Vec<engine.production.HistoryRow>
-    bytes: Vec<u8>
-    details: Vec<Known>
-    policies: Vec<KnownPolicies>
-    has_country: bool
-    /// Why there is nothing at all, and why one of the other tables has nothing.
+/// An organisation as it was read last. Its piece in the picture has its address.
+struct Member {
+    pointer: u64
+    reference: u64
+    country: u32
+    ordinal: u32
+    /// The look at which each part that a hook vouches for was read, or at which nobody had touched it since. `is_known`: these parts of `row` stand.
+    since: u32
+    is_known: bool
+    row: engine.production.IndustrialOrganisationDetailsRow
+    /// Why it can't be read, or its designs, or its details.
     refusal: Option<str>
     history_refusal: Option<str>
     details_refusal: Option<str>
-    policies_refusal: Option<str>
-    withheld: collector.memory.Withheld
+    /// In this hour: its place among the others is another one; it is new, or another country's; its piece is another one; `row` was read anew; and something in `row` is another one.
+    is_moved: bool
+    is_new: bool
+    is_copied: bool
+    is_touched: bool
+    is_other: bool
 }
-fn Found.nothing() -> Found {
-    Found { organisations: [], history: [], bytes: [], details: [], policies: [], has_country: false, refusal: .None, history_refusal: .None, details_refusal: .None, policies_refusal: .None, withheld: collector.memory.Withheld.nothing() }
-}
-
-/// Whom the walk has met. What more is to be read of them is read behind it, for a visitor can't read.
-struct Met { countries: Vec<(engine.memory.Country, u64)>, organisations: Vec<(u32, u64, u64, u32)> }
-impl engine.production.IndustrialOrganisationVisitor for Met {
-    fn country(mut met: Met, country: engine.memory.Country, status: u64) { met.countries.push((country, status)) }
-    fn organisation(mut met: Met, pointer: u64, row: engine.production.IndustrialOrganisationRow) {
-        let slot = if met.countries.is_empty() { 0 } else { met.countries[met.countries.len() - 1].0.canonical_slot }
-        met.organisations.push((slot, pointer, row.reference, row.country))
+priv fn Member.at(pointer: u64) -> Member {
+    Member {
+        pointer, reference: 0, country: 0, ordinal: 0, since: 0, is_known: false, row: engine.production.IndustrialOrganisationDetailsRow.new(), refusal: .None, history_refusal: .None, details_refusal: .None, is_moved: true
+        is_new: true, is_copied: false, is_touched: false, is_other: false
     }
 }
 
-fn found_of(move slots: Slots) -> Found needs { engine.memory.Game, collector.timing.Marking } {
-    let found = Found.nothing()
-    let withheld = collector.memory.Withheld.nothing()
-    let met = Met { countries: [], organisations: [] }
-    let (walked, has_country) = withheld.reading(.IndustrialOrganisations, { =>
-        engine.production.IndustrialOrganisation.walk_slots_with(slots.world, (slots.from, slots.to), mut found.organisations, mut found.history, mut found.bytes, mut met)
-    })
-    found.has_country = has_country
-    if walked.organisations is .Unavailable(why) {
-        // Nothing that was known is given back, so all is read anew the next time.
-        found.refusal = .Some(why.clone())
-        found.withheld = move withheld
-        return found
-    }
-    if walked.history is .Unavailable(why) { found.history_refusal = .Some(why.clone()) }
-    let read = withheld.reading(.IndustrialOrganisationPolicies, { => try push_policies(met, mut slots, mut found.policies) })
-    if read is .Err(refused) { found.policies_refusal = .Some(refused.why.clone()) }
-    read = withheld.reading(.IndustrialOrganisationDetails, { => try push_details(met, mut slots, mut found.details) })
-    if read is .Err(refused) { found.details_refusal = .Some(refused.why.clone()) }
-    found.withheld = move withheld
-    found
-}
+struct Job { share: Share, world: u64, count: u64, look: u32, is_forced: bool, variables: collector.timing.Watch, flags: collector.timing.Watch }
 
-/// The policies of every country. What they cost and how long they last is read each time, and so is the country's modifier.
-priv fn push_policies(met: Met, mut slots: Slots, mut policies: Vec<KnownPolicies>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
-    let next: u64 = 0
-    for (country, status) in met.countries {
-        while next < slots.policies.len() && slots.policies[next].slot < country.canonical_slot { next += 1 }
-        let own = KnownPolicies { slot: country.canonical_slot, status, since: slots.look, row: game.values.industrial_organisations.CountryPolicies { country: country.id, policies: [], cost_modifier_raw: .None } }
-        let is_same = false
-        if next < slots.policies.len() {
-            let held = slots.policies[next]
-            is_same = held.slot == country.canonical_slot && held.row.country == country.id && held.status == status && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(held.since)
+fn read_share(move job: Job) -> Share needs { engine.memory.Game, collector.timing.Marking } {
+    let share = std.mem.replace(mut job.share, Share { number: 0, picture: collector.raw.Picture.beside(""), countries: [], withheld: collector.memory.Withheld.nothing() })
+    share.withheld = collector.memory.Withheld.nothing()
+    for country in mut share.countries {
+        country.refusal = .None
+        country.gone.clear()
+    }
+    let (place, all): (u64, u64) = (0, 0)
+    share.picture.is_due()
+    while place < share.countries.len() || share.number + place * collector.production.SHARES < job.count {
+        if place == share.countries.len() { share.countries.push(Country.nobody()) }
+        let number = (share.number + place * collector.production.SHARES).to_u32()
+        let read = share.withheld.reading(.IndustrialOrganisations, { => try country_in(job.world, number) })
+        if read is .Err(refused) {
+            // The countries behind it aren't looked at, and there is no table without this one.
+            share.countries[place].refusal = .Some(refused.why.clone())
+            break
         }
-        if is_same { own.row.policies = std.mem.take(mut slots.policies[next].row.policies) }
-        engine.production.IndustrialOrganisationDetails.capture_policies_selected(status, mut own.row.policies, !is_same)?
-        own.row.cost_modifier_raw = (try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(country.pointer)).ok()
-        policies.push(move own)
+        if read is .Ok(.Some(found)) {
+            share.countries[place].takes(found.0, found.1, found.2)
+            all += found.2.len()
+        } else { share.countries[place].leaves() }
+        place += 1
+    }
+    // In a first hour everything is walked, and the game waits while its room grows.
+    if share.picture.len() == 0 { share.picture.expects(all * READS, all * BYTES) }
+    for i in 0..place {
+        if share.countries[i].id == 0 { continue }
+        read_policies(mut share.picture, job.look, job.is_forced, mut share.countries[i], mut share.withheld)
+        read_members(job, mut share.picture, mut share.countries[i], mut share.withheld)
+    }
+    share
+}
+/// What most organisations take in a picture, or less.
+priv const READS: u64 = 16
+priv const BYTES: u64 = 640
+/// The country whose own slot this is, its production status and where its organisations lie.
+priv fn country_in(world: u64, number: u32) -> Option<(engine.memory.Country, u64, Vec<u64>)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(world)?
+    if number == 0 || number >= countries.count() { return .None }
+    let .Some(country) = countries.at(number)? else { return .None }
+    let (status, members) = engine.production.IndustrialOrganisation.members_of(country)?
+    .Some((country, status, move members))
+}
+/// Nobody has the slot any more.
+priv fn Country.leaves(mut country: Country) {
+    for member in country.members { country.gone.push(member.reference) }
+    country.members.clear()
+    country.policies = KnownPolicies.nobody()
+    country.policies_refusal = .None
+    country.id = 0
+}
+/// These are its organisations now. Whoever was here before keeps what is known of him.
+priv fn Country.takes(mut country: Country, own: engine.memory.Country, status: u64, pointers: [u64]) {
+    let id = own.id
+    country.id = id
+    country.pointer = own.pointer
+    country.status = status
+    let are_same = country.members.len() == pointers.len()
+    for i in 0..pointers.len() { if are_same && country.members[i].pointer != pointers[i] { are_same = false } }
+    if !are_same {
+        let before = std.mem.take(mut country.members)
+        let places: Map<u64, u64> = Map.new()
+        for i in 0..before.len() { places.insert(before[i].pointer, i) }
+        country.members.reserve(pointers.len())
+        for pointer in pointers {
+            if places.remove(pointer) is .Some(place) { country.members.push(std.mem.replace(mut before[place], Member.at(0))) } else { country.members.push(Member.at(pointer)) }
+        }
+        for member in before { if member.pointer != 0 { country.gone.push(member.reference) } }
+    }
+    for i in 0..country.members.len() {
+        let ordinal = i.to_u32()
+        country.members[i].is_new = country.members[i].country != id
+        country.members[i].is_moved = country.members[i].is_new || country.members[i].ordinal != ordinal
+        country.members[i].ordinal = ordinal
+        country.members[i].country = id
     }
 }
 
-/// Everything else of every organisation: its state and its tasks each time, its traits, variables and flags only when somebody has touched them.
-priv fn push_details(met: Met, mut slots: Slots, mut details: Vec<Known>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
-    let places: Map<u64, u64> = Map.new()
-    for i in 0..slots.known.len() { places.insert(slots.known[i].pointer, i) }
-    for (slot, pointer, reference, country) in met.organisations {
-        let own = Known { slot, pointer, since: slots.look, row: engine.production.IndustrialOrganisationDetailsRow.new() }
-        let fresh = engine.production.IndustrialOrganisationDetailsFreshness.ALL
-        if places.lookup(pointer) is .Some(place) {
-            if slots.known[place].row.organisation == reference {
-                let since = slots.known[place].since
-                fresh = engine.production.IndustrialOrganisationDetailsFreshness {
-                    rosters: !collector.observe.changes.world_inputs.ORGANISATION_ROSTERS.is_same(pointer, since)
-                    variables: !slots.variables.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.VARIABLES.offset), since)
-                    flags: !slots.flags.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.FLAGS.offset), since)
-                }
-                own.row = std.mem.replace(mut slots.known[place].row, engine.production.IndustrialOrganisationDetailsRow.new())
+/// The key of the policies of a country is its production status with this bit.
+priv const POLICIES_OF: u64 = 1 << 63
+/// They are read when their piece is another one or a hook has named them, and the country's modifier each time.
+priv fn read_policies(mut picture: collector.raw.Picture, look: u32, is_forced: bool, mut country: Country, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let (status, id, pointer) = (country.status, country.id, country.pointer)
+    let are_same = picture.piece(POLICIES_OF | status, { mut log => copy_policies(status, mut log) }) == .Same
+    let policies = KnownPolicies { status, since: look, row: game.values.industrial_organisations.CountryPolicies { country: id, policies: [], cost_modifier_raw: .None } }
+    let before = std.mem.replace(mut country.policies, KnownPolicies.nobody())
+    let is_same = !is_forced && country.policies_refusal.is_none() && before.row.country == id && before.status == status && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(before.since)
+    if is_same { policies.row.policies = std.mem.take(mut before.row.policies) }
+    let read = withheld.reading(.IndustrialOrganisationPolicies, { =>
+        let went: Result<(), engine.memory.Refused> = if is_same && are_same { .Ok(()) } else { try engine.production.IndustrialOrganisationDetails.capture_policies_selected(status, mut policies.row.policies, !is_same) }
+        policies.row.cost_modifier_raw = (try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(pointer)).ok()
+        went
+    })
+    country.policies_refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    country.policies = move policies
+}
+
+priv fn read_members(job: Job, mut picture: collector.raw.Picture, mut country: Country, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let table = exe.sites.at(engine.parts.IndustrialOrganisation.VTABLE_RVA) ?? 0
+    for member in mut country.members {
+        let pointer = member.pointer
+        let seen = picture.piece(pointer) { mut log => copy_organisation(pointer, mut log) }
+        member.is_copied = seen != .Same
+        member.is_touched = false
+        member.is_other = false
+        // Whoever isn't an organisation is refused once the gate is open, and with him all tables.
+        let is_one = true
+        // The share can still know the piece by address when this country has never seen it.
+        if member.is_copied || member.is_new {
+            let reference: u64 = 0
+            is_one = false
+            if (try picture.bytes(pointer)) is .Ok(bytes) && bytes.len() >= 16 {
+                is_one = std.bytes.load_u64_le(bytes, 0) == table
+                reference = std.bytes.load_u64_le(bytes, 8)
+            }
+            // Another one at the same address.
+            if reference != member.reference {
+                if member.reference != 0 { country.gone.push(member.reference) }
+                member.reference = reference
+                member.is_known = false
+                member.is_moved = true
+                member.is_new = true
             }
         }
-        engine.production.IndustrialOrganisationDetails.capture_selected(pointer, reference, country, mut own.row, fresh)?
-        details.push(move own)
+        let fresh = engine.production.IndustrialOrganisationDetailsFreshness.ALL
+        if member.is_known && !job.is_forced {
+            fresh = engine.production.IndustrialOrganisationDetailsFreshness {
+                rosters: !collector.observe.changes.world_inputs.ORGANISATION_ROSTERS.is_same(pointer, member.since)
+                variables: !job.variables.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.VARIABLES.offset), member.since)
+                flags: !job.flags.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.FLAGS.offset), member.since)
+            }
+        }
+        member.since = job.look
+        if !(fresh.rosters || fresh.variables || fresh.flags) || !is_one { continue }
+        member.is_touched = true
+        let before = member.row.clone()
+        let read = withheld.reading(.IndustrialOrganisationDetails, { => try engine.production.IndustrialOrganisationDetails.capture_selected(pointer, member.reference, member.country, mut member.row, fresh) })
+        member.went(read)
+        member.is_other = member.row != before
     }
+}
+/// What couldn't be read whole is read anew the next time.
+priv fn Member.went(mut member: Member, read: Result<(), engine.memory.Refused>) {
+    member.is_known = read.is_ok()
+    member.details_refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
 }
 
 @c_fn("collector_production_organisations")
 fn organisations_door(job: u64) -> u32 {
     provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking } {
-        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Slots, Found>(job, { move slots => found_of(move slots) }) } } ?? 0
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Job, Share>(job, { move job => read_share(move job) }) } } ?? 0
     }
 }
 
-/// Puts the countries of the next job behind these. The first reason counts, in the order of the countries.
-fn Found.add(mut found: Found, move next: Found) {
-    let Found { organisations, history, bytes, details, policies, has_country, refusal, history_refusal, details_refusal, policies_refusal, withheld } = move next
-    found.withheld.add(withheld)
-    found.has_country = found.has_country || has_country
-    if found.refusal.is_none() { found.refusal = refusal.clone() }
-    if found.history_refusal.is_none() { found.history_refusal = history_refusal.clone() }
-    if found.details_refusal.is_none() { found.details_refusal = details_refusal.clone() }
-    if found.policies_refusal.is_none() { found.policies_refusal = policies_refusal.clone() }
-    let behind = found.bytes.len()
-    for row in organisations {
-        found.organisations.push(engine.production.IndustrialOrganisationRow {
-            name: engine.equipment.TextSpan { start: row.name.start + behind, len: row.name.len }, icon: engine.equipment.TextSpan { start: row.icon.start + behind, len: row.icon.len }, ..row
-        })
+/// Once the gate is open: the rows of whoever may be another one than the day before, out of the copies, and why a table has none.
+fn Share.push_rows(mut share: Share, whole: Whole, mut rows: Rows, mut why: Reasons, mut withheld: collector.memory.Withheld) needs { exe.sites.Sites } {
+    for place in 0..share.countries.len() {
+        let slot = share.number + place * collector.production.SHARES
+        for reference in share.countries[place].gone { rows.covers.adds(reference) }
+        if share.countries[place].refusal is .Some(reason) {
+            why.all.says(slot, 0, reason)
+            return
+        }
+        if share.countries[place].policies_refusal is .Some(reason) { why.policies.says(slot, 0, reason) }
+        if share.countries[place].id != 0 { rows.has_country = true }
+        for i in 0..share.countries[place].members.len() {
+            push_member(mut share.picture, mut share.countries[place].members[i], whole, mut rows, mut withheld)
+            let member = share.countries[place].members[i]
+            if member.refusal is .Some(reason) { why.all.says(slot, i, reason) }
+            if member.history_refusal is .Some(reason) { why.history.says(slot, i, reason) }
+            if member.details_refusal is .Some(reason) { why.details.says(slot, i, reason) }
+        }
     }
-    found.bytes.append_move(move bytes)
-    found.history.append_move(move history)
-    found.details.append_move(move details)
-    found.policies.append_move(move policies)
+}
+priv fn push_member(mut picture: collector.raw.Picture, mut member: Member, whole: Whole, mut rows: Rows, mut withheld: collector.memory.Withheld) needs { exe.sites.Sites } {
+    let differs = if member.is_copied { differing(picture, member) } else { Differs { identity: false, designs: false } }
+    let has_other_details = member.is_other || member.is_new
+    if member.is_copied && !member.is_touched && member.is_known {
+        let (state, tasks) = (member.row.state, member.row.tasks.clone())
+        let read = withheld.reading(.IndustrialOrganisationDetails, { => try details_over(mut picture, mut member) })
+        member.went(read)
+        if member.row.state != state || member.row.tasks != tasks { has_other_details = true }
+    }
+    if whole.organisations || whole.history || differs.identity || differs.designs || member.is_moved {
+        let (history, bytes): (Vec<engine.production.HistoryRow>, Vec<u8>) = ([], [])
+        let read = withheld.reading(.IndustrialOrganisations, { => try identity_over(mut picture, mut member, mut history, mut bytes) })
+        member.refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        if read is .Ok(row) {
+            if whole.organisations || differs.identity || member.is_moved {
+                rows.organisations.push(organisation_row(row, bytes))
+                rows.covers.organisations.push(row_of(member.reference))
+            }
+            // A new one's designs are nobody's yet, also where its table looks like that of the one before.
+            if whole.history || differs.designs || member.is_new {
+                for one in history { rows.history.push(record.tables.domains.economy.IndustrialOrganisationHistoryRow { organisation: one.organisation, variant: one.variant, units: one.units, design_hour: .Value(one.design_hour) }) }
+                rows.covers.history.push(designs_of(member.reference))
+            }
+        }
+    }
+    if whole.details || has_other_details {
+        member.row.organisation = member.reference
+        member.row.country = member.country
+        rows.details.push(details_row(member.row))
+        rows.covers.details.push(row_of(member.reference))
+    }
+}
+priv fn details_over(mut picture: collector.raw.Picture, mut member: Member) needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let log = picture.open(member.pointer)?
+    provide { engine.memory.Memory.Kept(log), engine.memory.Known.Nothing } {
+        engine.production.IndustrialOrganisationDetails.capture_selected(member.pointer, member.reference, member.country, mut member.row, engine.production.IndustrialOrganisationDetailsFreshness.NONE)?
+    }
+}
+priv fn identity_over(mut picture: collector.raw.Picture, mut member: Member, mut history: Vec<engine.production.HistoryRow>, mut bytes: Vec<u8>) -> engine.production.IndustrialOrganisationRow needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let log = picture.open(member.pointer)?
+    provide { engine.memory.Memory.Kept(log), engine.memory.Known.Nothing } { engine.production.IndustrialOrganisation.read_at(member.pointer, member.country, member.ordinal, mut history, mut member.history_refusal, mut bytes)? }
+}
+/// What of a piece that differs is another one. One that lacks something, or that nobody has told yet, is another one in all.
+priv fn differing(picture: collector.raw.Picture, member: Member) -> Differs {
+    let all = Differs { identity: true, designs: true }
+    let .Some(before) = picture.bytes_before(member.pointer) else { return all }
+    let failed = try picture.has_failed(member.pointer, HERE)
+    if !(failed is .Ok(false)) { return all }
+    if (try picture.bytes(member.pointer)) is .Ok(now) { front_differs(before, now) } else { all }
 }

@@ -163,13 +163,13 @@ priv fn units_of(part: value.number.Ratio, decimals: u8) -> Option<(game.number.
     let rounded = (try top.checked_div(bottom)).ok()?
     .Some((if decimals >= 6 { rounded.wrapping_mul(value.number.power_of_ten(decimals - 6)) } else { rounded }, false))
 }
-/// `lack`: it is only a lower bound, for this reason.
+/// `lack` explains a missing share if the sum cannot be represented.
 priv fn push_part(mut answer: facts.kit.Answer, part: value.number.Ratio, decimals: u8, lack: Option<str>) {
     let .Some((units, is_exact)) = units_of(part, decimals) else {
         answer.push(TERRITORY_VALUE, facts.kit.Figure.missing(lack ?? "The state share is too large to show"))
         return
     }
-    let said: u16 = if lack is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else if is_exact { 0 } else { answer.say(.Partial, value.Reason.of(LAND_ROUNDED)) }
+    let said: u16 = 0
     answer.push_wide(TERRITORY_VALUE, units, said)
 }
 
@@ -183,7 +183,7 @@ pub fn territory_regions_refused(tables: facts.kit.Tables) -> Option<value.missi
 /// What somebody has in a region, or that it was not recorded.
 @derive(Copy)
 priv struct Piece { area: u32, part: Option<value.number.Ratio> }
-/// A figure of the table of regions: a part, why it is only a lower bound, or nothing for land of which nothing was recorded.
+/// A holder's recorded land and whether some regions were unread.
 @derive(Copy)
 priv struct Land { part: Option<value.number.Ratio>, is_least: bool }
 /// What one holder has. `rest`: what his regions lack of his whole, with what is said of it.
@@ -224,7 +224,7 @@ pub fn territory_regions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
         let total: Option<value.number.Ratio> = if slot == NOWHERE || !totals.complete() { .None } else if totals.find(0, slot.to_u64()) is .Some(row) { whole_of(totals.number(own_total, row)) } else { .None }
         let holder = holder_with(slot, pieces, total)
         if holder.whole.is_least || holder.whole.part is .None { is_whole = false }
-        // Also a lower bound counts for the world; regions that cannot be added do not.
+        // Include every region that could be added.
         sum = if sum is .Some(so_far) && counted(holder) is .Some(more) { added(so_far, more) } else { .None }
         holders.push(move holder)
     }
@@ -317,7 +317,7 @@ pub fn territory_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: 
         }
         let name: value.Value<value.Text> = match kind_of_place(key.low) {
             KNOWN_REGION => facts.air.region_name(key.low.to_u32(), facts.air.NO_REGION)
-            UNKNOWN_REGION => facts.air.shown("Region Not Recorded")
+            UNKNOWN_REGION => value.not_recorded(value.Reason.of(facts.air.NO_REGION))
             REST_OF_REGIONS => facts.air.shown(if beside == .Some(UNSUMMED) { "Regions Not Added Up" } else { "Regions Not Read" })
             _ => match kind_of_place(key.high) {
                 NO_HOLDER => facts.air.shown("Held By No Country")

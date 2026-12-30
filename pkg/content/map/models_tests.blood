@@ -110,6 +110,42 @@ test "a movement: joints that move have a row for each frame, the others stay as
         assert content.map.failed(try content.map.mesh.animation.read_animation(made_movement([1.0, 2.0]))) == "Invalid: a PDX animation of 3 frames declares 1 joints with a \"t\" channel, so its [samples] \"t\" needs 9 floats and has 2"
     }
 }
+test "of joints with one name the last that has a pose counts, and joints that hang on one another in a circle have no place" {
+    provide { sys.maths.C } {
+        let (model, moves) = (read(made_model())?, content.map.mesh.animation.read_animation(made_movement([2.0, 0.0, 0.0, 4.0, 0.0, 0.0, 8.0, 0.0, 0.0]))?)
+        let still = moves.joints[1].clone()
+        let arm = moves.joints.find_index({ own => own.name == "arm" }) ?? 9
+        assert arm < moves.joints.len()
+        still.name = "arm"
+        still.channels = ""
+        for own in 0..3 {
+            still.translation = [10.0 + own.to_f32(), 0.0, 0.0]
+            moves.joints.push(still.clone())
+        }
+        let binding = PoseBinding.new(model, moves)
+        let (out, memo): (Vec<Transform>, Vec<Option<Option<Transform>>>) = ([], [])
+        let poses = moves.frame_trs(1)
+        binding.sample_into(poses, mut out, mut memo)
+        assert out[1].translation == [12.0, 0.0, 0.0]
+        // Without the last two poses the one before them counts, and without all three the first.
+        binding.sample_into(poses[..poses.len() - 2], mut out, mut memo)
+        assert out[1].translation == [10.0, 0.0, 0.0]
+        binding.sample_into(poses[..poses.len() - 3], mut out, mut memo)
+        assert out[1].translation == [4.0, 0.0, 0.0]
+        // The first joints' poses alone are those of the whole movement, and more than there are is all.
+        let first: Vec<content.map.mesh.animation.JointPose> = []
+        moves.first_poses(1, moves.channel_joints(), 2, mut first)
+        assert first.len() == 2 && first.view_of() == poses[..2]
+        moves.first_poses(1, moves.channel_joints(), 99, mut first)
+        assert first == poses
+        // Two that hang on each other, and a thousand on them.
+        let round = model.clone()
+        round.skeleton = [Joint { name: "a$at", index: at.to_u32(), parent: .Some(if at == 0 { 1 } else { 0 }), inverse_bind: model.skeleton[0].inverse_bind } for at in 0..1_000u64]
+        let circle = PoseBinding.new(round, moves)
+        circle.sample_into(poses, mut out, mut memo)
+        assert out.len() == 1_000 && out.all({ own => own == Transform.IDENTITY })
+    }
+}
 test "transforms: one after the other, and back" {
     let turned = Transform.from_trs([1.0, 2.0, 3.0], [0.0, 0.0, 1.0, 0.0], 2.0)
     assert turned.transform_point([1.0, 1.0, 1.0]) == [-1.0, 0.0, 5.0] && turned.uniform_scale() == 2.0 && turned.determinant() == 8.0
@@ -154,6 +190,20 @@ test "entities: what a clone takes over, and the model that is shown in the end"
         assert material.diffuse == "other.dds" && material.shader == .Some("Made") && definition.material("hull", part).diffuse == "body_d.dds"
     }
 }
+test "an entity that stands for a thousand million others is refused, one that stands for some is not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-models")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // Each hangs the next one on itself twice.
+        let text = "entity = { name = \"e30\" }"
+        for at in 0..30 { text.push(" entity = { name = \"e$at\" attach = { left = \"e${at + 1}\" } attach = { right = \"e${at + 1}\" } }") }
+        let roster = roster_of(folder.join("doubled")?, text)?
+        assert roster.lookup().bodies("e30") == 1 && roster.lookup().bodies("e28") == 7 && roster.lookup().bodies("e0") == content.map.mesh.descriptors.MOST_BODIES + 1
+        assert roster.refused_declaration("e20") is .None && roster.refused_declaration("e0") is .Some(why) && std.text.contains(why, "more than 4096 entities")
+        let round = roster_of(folder.join("round")?, "entity = { name = \"a\" attach = { x = \"b\" } } entity = { name = \"b\" attach = { x = \"a\" } }")?
+        assert round.refused_declaration("a") is .Some(why) && std.text.contains(why, "cycle") && round.lookup().bodies("a") == 3
+    }
+}
 test "a state whose text is cut within a letter is told, and what it does at a hit or a miss is not" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-models")?
@@ -194,4 +244,32 @@ priv fn kept_movement(root: str) -> (str, bool) needs { content.Reading, sys.mat
     if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
     let .Some(own) = roster.descriptors.animations.get_view("made_walk") else { fail content.Failure.content("no movement") }
     (own.file.clone(), is_made)
+}
+test "model textures kept on disk are reused when unchanged and rebuilt when a texture arrives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-model-textures")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$root/game/gfx/models/a")?
+        std.sys.Fs.write("$root/game/gfx/models/a/hull.dds", b"dds")?
+        for (comes, expected, is_made) in [(false, "gfx/models/a/hull.dds", true), (false, "gfx/models/a/hull.dds", false), (true, "gfx/models/b/turret.dds", true), (false, "gfx/models/b/turret.dds", false)] {
+            if comes {
+                std.sys.Fs.make_dir_all("$root/game/gfx/models/b")?
+                std.sys.Fs.write("$root/game/gfx/models/b/turret.dds", b"dds")?
+            }
+            let (resolved, made) = kept_texture(root, if comes || expected.contains("turret") { "turret.tga" } else { "hull.tga" })?
+            assert resolved == expected && made == is_made
+        }
+    }
+}
+priv fn kept_texture(root: str, name: str) -> (str, bool) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(root, [])?
+    defer content.script.close_sample(move mount)
+    mount.words.identity = [7u8; 32]
+    mount.keep_in("$root/cache", "test")
+    let index = mount.layers().kept_joined("model-textures", "1", { stack => try content.map.mesh.descriptors.TextureIndex.read(stack) })?
+    let is_made = !mount.made().is_empty()
+    let faults = mount.keep_made()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (index.resolve("gfx/models", name)?, is_made)
 }

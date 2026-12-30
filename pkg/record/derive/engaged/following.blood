@@ -66,12 +66,15 @@ pub fn MarksFold.back_from(on: record.file.Recording, run: record.file.RunDirect
     own
 }
 /// From which hour on nothing that a run tells rests on what was before it: mostly its first. None: up to `through` something does. For a run that goes on from no other one the hour before its first.
-pub fn settled_in(on: record.file.Recording, run: record.file.RunDirectory, through: i32) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
+pub fn settled_in(on: record.file.Recording, run: record.file.RunDirectory, through: i32) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } { settled_unless(on, run, through, std.sync.Atomic.new(false)) }
+/// The same for whoever may lose interest: once `left` is set the answer says nothing.
+pub fn settled_unless(on: record.file.Recording, run: record.file.RunDirectory, through: i32, left: std.sync.Atomic<bool>) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
     if run.start.join is .None { return .Some(run.first.saturating_sub(1)) }
     let (own, nobody, hours): (MarksFold, MarksWriter, i32) = (MarksFold.of_run(run), MarksWriter.new(run.run, std.i32.MAX), 1)
     let keys = keys_of(on, run.run)
-    while own.next <= through {
-        own.pass(on, keys, Way.read(on, keys, run.run, own.next, std.num.min(through, own.next.saturating_add(hours - 1)), []), std.i32.MAX, { => true }, mut nobody)
+    while own.next <= through && !left.load(.Acquire) {
+        let way = Way.read(on, keys, run.run, own.next, std.num.min(through, own.next.saturating_add(hours - 1)), [], left)
+        own.pass(on, keys, way, std.i32.MAX, { => true }, left, mut nobody)
         if own.fold.settled is .Some(hour) { return .Some(hour) }
         hours = std.num.min(hours * 8, HOURS_AT_ONCE)
     }
@@ -88,7 +91,9 @@ pub fn MarksFold.is_whole(own: MarksFold) -> bool { !own.has_lost }
 /// Goes on up to `through` and gives the marks of the hours that it passed, from hour `told_from` on. `goes_on` is asked after every
 /// `HOURS_AT_ONCE` hours, and sooner where damage has tables read hour by hour; whoever says no goes on another time. Each call gets further by
 /// an hour at least. It belongs on a thread of its own.
-pub fn MarksFold.follow(mut own: MarksFold, on: record.file.Recording, through: i32, told_from: i32, goes_on: () -> bool) -> RunMarks needs { record.file.Reading, std.tasks.Tasks } {
+pub fn MarksFold.follow(mut own: MarksFold, on: record.file.Recording, through: i32, told_from: i32, goes_on: () -> bool) -> RunMarks needs { record.file.Reading, std.tasks.Tasks } { own.follow_unless(on, through, told_from, goes_on, std.sync.Atomic.new(false)) }
+/// The same for whoever may lose interest: once `left` is set, which nobody takes back before this has ended, all of it ends within some ms, also before the first hour, and neither the marks nor the fold are of use to anybody.
+pub fn MarksFold.follow_unless(mut own: MarksFold, on: record.file.Recording, through: i32, told_from: i32, goes_on: () -> bool, left: std.sync.Atomic<bool>) -> RunMarks needs { record.file.Reading, std.tasks.Tasks } {
     let writer = MarksWriter.new(own.run, std.num.max(own.next, told_from))
     let keys = keys_of(on, own.run)
     // What lies before the hour that somebody waits for is read side by side.
@@ -100,12 +105,13 @@ pub fn MarksFold.follow(mut own: MarksFold, on: record.file.Recording, through: 
             starts.push(start)
             start = start.saturating_add(HOURS_AT_ONCE)
         }
-        let read = std.tasks.par_map_dynamic(starts, 1) { first => Way.read(on, keys, own.run, first, std.num.min(until, first.saturating_add(HOURS_AT_ONCE - 1)), own.asked) }
-        for way in move read { while own.next <= way.until { own.pass(on, keys, way, told_from, goes_on, mut writer) } }
-        if !goes_on() { return writer.done() }
+        let read = std.tasks.par_map_dynamic(starts, 1) { first => Way.read(on, keys, own.run, first, std.num.min(until, first.saturating_add(HOURS_AT_ONCE - 1)), own.asked, left) }
+        for way in move read { while own.next <= way.until && !left.load(.Acquire) { own.pass(on, keys, way, told_from, goes_on, left, mut writer) } }
+        if left.load(.Acquire) || !goes_on() { return writer.done() }
     }
-    while own.next <= through {
-        own.pass(on, keys, Way.read(on, keys, own.run, own.next, std.num.min(through, own.next.saturating_add(HOURS_AT_ONCE - 1)), []), told_from, goes_on, mut writer)
+    while own.next <= through && !left.load(.Acquire) {
+        let way = Way.read(on, keys, own.run, own.next, std.num.min(through, own.next.saturating_add(HOURS_AT_ONCE - 1)), [], left)
+        own.pass(on, keys, way, told_from, goes_on, left, mut writer)
         if !goes_on() { break }
     }
     writer.done()
@@ -123,10 +129,11 @@ priv fn keys_of(on: record.file.Recording, run: u32) -> Vec<(Vec<record.file.Key
 }
 /// What is read of the hours from `first` to `until`, for a fold that comes there.
 priv struct Way { until: i32, wishes: Vec<record.hour.Wish>, steps: Vec<record.hour.Steps> }
-priv fn Way.read(on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, run: u32, first: i32, until: i32, only: [AskedBattles]) -> Way needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Way.read(on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, run: u32, first: i32, until: i32, only: [AskedBattles], left: std.sync.Atomic<bool>) -> Way needs { record.file.Reading, std.tasks.Tasks } {
     let kept = record.hour.Kept.nothing()
     let wishes = wishes_between(on, kept, run, first, until, only, keys)
-    let steps = record.hour.steps(on, kept, wishes, run, first, until)
+    // Nobody passes a way without steps: whoever has left never comes back.
+    let steps: Vec<record.hour.Steps> = if left.load(.Acquire) { [] } else { record.hour.steps(on, kept, wishes, run, first, until) }
     Way { until, wishes, steps }
 }
 
@@ -154,7 +161,8 @@ priv fn needs_battle(table: record.tables.Table) -> Option<CombatKind> {
 priv fn is_of_countries(table: record.tables.Table) -> bool { table is .CountryLinks | .Players | .HumanControllers | .FactionMembers | .WarRelations | .Subjects | .CountryCounterInputs | .ReservedCountryNaming }
 
 /// The hours that were read, from `own.next` on, or fewer when many tables have to be read anew and `goes_on` says no.
-priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, way: Way, told_from: i32, goes_on: () -> bool, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, way: Way, told_from: i32, goes_on: () -> bool, left: std.sync.Atomic<bool>, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
+    if left.load(.Acquire) { return }
     let kept = record.hour.Kept.nothing()
     let (first, until) = (own.next, way.until)
     let steps: view Vec<record.hour.Steps> = way.steps
@@ -168,6 +176,7 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
     let is_new = true
     let reads: u32 = 0
     for hour in first..until + 1 {
+        if left.load(.Acquire) { return }
         if reads >= READS_AT_ONCE {
             if !goes_on() { return }
             reads = 0

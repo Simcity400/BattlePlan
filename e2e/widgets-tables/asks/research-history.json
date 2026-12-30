@@ -1,0 +1,30 @@
+{
+ "about": "Completed technologies keep their names and distinct icons in a narrow and a wide table after leaving and returning to the page.",
+ "from": [],
+ "recordings": {"campaign": "uk8"},
+ "stack": "uk",
+ "drawn": true,
+ "steps": [
+  {"pages": {
+    "history": [
+     {"view": "research/technologies", "cell": ["0", 0, "1/3", 19]},
+     {"view": "research/technologies", "cell": ["1/3", 0, "2/3", 19]}],
+    "other": ["factories/country"]}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"seek": 60821256}, 2,
+    {"settled": "first"}, {"shot": "first"},
+    {"app": {"Pages": {"Show": "other"}}}, {"settled": "away"},
+    {"app": {"Pages": {"Show": "history"}}}, {"settled": "back"}, {"shot": "back"}],
+   "size": "1360x820", "points": true, "with": ["--game", "$(game)", "--user", "$(user)"],
+   "so": [
+    "away.app.page.id == 'other'",
+    "expected = ['Improved Medium Tank', 'Logistics Company II', 'Armor Piercing Bombs', 'Improved Anti-Air', 'Signal Company II', 'Improved Artillery Upgrade II']",
+    "cells = lambda seen, place: parts(seen, place, role='Cell', name='Technology')[:len(expected)]",
+    "all([cell.value for cell in cells(seen, place)] == expected for seen in (first, back) for place in (1, 2))",
+    "icons = lambda shot, rows: [shot.part([x, y, x + 36, bottom], 2).tobytes() for x, y, right, bottom in [cell.shown for cell in rows]]",
+    "for_view = lambda name, seen: [icons(picture(run + '/' + name + '.png'), cells(seen, place)) for place in (1, 2)]",
+    "before = for_view('first', first)",
+    "all(len(set(column)) == len(expected) for column in before)",
+    "for_view('back', back) == before"]}
+ ]
+}

@@ -100,6 +100,20 @@ pub fn SegmentName.of(name: str) -> Option<SegmentName> {
     .Some(SegmentName { capture, segment })
 }
 
+/// The name of a segment that was set apart. `copy`: how many of this name were there already.
+pub fn SegmentName.kept(name: SegmentName, copy: u32) -> str { if copy == 0 { "${name.text()}$KEPT" } else { "${name.text()}.$copy$KEPT" } }
+
+/// The segment and the copy that such a name names.
+pub fn SegmentName.of_kept(name: str) -> Option<(SegmentName, u32)> {
+    let .Some(dot) = (try name.find(".h4j.")).ok() else { return .None }
+    if !name.ends_with(KEPT) { return .None }
+    let segment = SegmentName.of(name[..dot + 4])?
+    if dot + 4 + KEPT.len() == name.len() { return .Some((segment, 0)) }
+    if counted(name[dot + 5..name.len() - KEPT.len()]) is .Some(copy) && copy > 0 { .Some((segment, copy)) } else { .None }
+}
+
+pub fn is_kept_segment(path: str) -> bool { SegmentName.of_kept(game.text.path_name(path)).is_some() }
+
 priv fn counted(number: str) -> Option<u32> {
     let digits = std.bytes.of_str(number)
     if digits.is_empty() || (digits[0] == 48 && digits.len() > 1) { return .None }

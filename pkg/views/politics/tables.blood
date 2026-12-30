@@ -53,7 +53,7 @@ priv fn stronger(a: Option<value.number.Fixed>, b: Option<value.number.Fixed>) -
 priv fn shown_figure(own: value.Value<value.number.Fixed>, format: value.format.Format) -> str {
     let .Some(amount) = own.figure() else { return "" }
     let shown = value.format.format_shown(amount, format) catch { _ => return "" }
-    if own is .Part { bound: .AtLeast, .. } { "$shown${value.format.AT_LEAST}" } else { shown }
+    shown
 }
 
 priv const NO_SCHEDULE: str = "The recording holds no election schedule for this country at this hour."

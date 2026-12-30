@@ -393,7 +393,7 @@ fn Telling.raid_progress(telling: Telling, mut w: Work, item: content.parser.Ite
     telling.native(mut w, "EFFECT_REDUCE_SPECIAL_PROJECT_PROGRESS", [("PROJECT", .Text(name)), ("PROGRESS", .Fixed5(shown)), ("DAYS", .Int32(days))], scopes, true)?
 }
 /// What the first enemy in the raided state is working on. Nothing: there is no such place, or it stands still.
-priv fn Telling.raided_project(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.projects.ProjectRow> from { telling } fails { content.Refused } {
+priv fn Telling.raided_project(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<view script.triggers.ProjectRow> from { telling } fails { content.Refused } {
     telling.texts.given.world.look_at(.Provinces)
     let .State(state) = scopes.this else { fail refused("raid_reduce_project_progress_ratio requires THIS state") }
     let .Raid(reference) = scopes.root else { fail refused("raid_reduce_project_progress_ratio requires ROOT RAID") }

@@ -28,9 +28,18 @@ pub struct CombatLogManagerRow {
 }
 pub fn CombatLogManagerRow.key(row: CombatLogManagerRow) -> (u32, u32, u8, u16, u32) { (row.country, row.group, row.kind, row.month, row.variant) }
 
+/// A closed month whose rows are already held by the caller and were carried over without reading its pool.
+@derive(Copy, Eq)
+pub struct CarriedMonth { pub country: u32, pub group: u32, pub kind: u8, pub month: u16 }
+
 /// Months that the game no longer writes to, kept from hour to hour. Of each list only the last two still change, so
 /// the others are read again only when the caller asks for a whole reading.
-pub struct SealedMonths { priv countries: Map<u32, CountryMonths>, priv differences: Vec<SealedDifference> }
+pub struct SealedMonths {
+    priv countries: Map<u32, CountryMonths>
+    priv differences: Vec<SealedDifference>
+    /// The closed months that the last walk carried from what was kept.
+    priv carried: Vec<CarriedMonth>
+}
 
 /// A month that was not what had been kept of it.
 @derive(Copy, Eq)
@@ -43,13 +52,19 @@ priv struct SealedPool { identity: PoolIdentity, rows: Vec<CombatLogManagerRow> 
 priv struct PoolIdentity { entry: u64, items: engine.memory.List, date: i32, reason: i32 }
 priv const WINDOW_ENTRIES: u32 = 2
 
-pub fn SealedMonths.new() -> SealedMonths { SealedMonths { countries: Map.new(), differences: [] } }
+pub fn SealedMonths.new() -> SealedMonths { SealedMonths { countries: Map.new(), differences: [], carried: [] } }
 /// Forgets all countries, as after a refusal. The differences that were found stay until somebody takes them.
-pub fn SealedMonths.clear(mut sealed: SealedMonths) { sealed.countries.clear() }
+pub fn SealedMonths.clear(mut sealed: SealedMonths) {
+    sealed.countries.clear()
+    sealed.carried.clear()
+}
 /// Forgets a country that will not be read for a while.
 pub fn SealedMonths.forget(mut sealed: SealedMonths, country: u32) { let _ = sealed.countries.remove(country) }
 /// What the whole readings since the last call have found, the last difference of each country.
 pub fn SealedMonths.take_differences(mut sealed: SealedMonths) -> Vec<SealedDifference> { std.mem.take(mut sealed.differences) }
+
+/// The closed months that the last walk took from what was kept: their rows match the walk before.
+pub fn SealedMonths.carried(sealed: SealedMonths) -> [CarriedMonth] from { sealed } { sealed.carried.view_of() }
 
 /// How months are read: `Everything` keeps nothing, `Whole` reads all and compares them with what was kept, `Window`
 /// takes the months that no longer change from there.
@@ -151,6 +166,14 @@ priv fn log_handle(table: u64, reference: u64, tables: LogTables) -> u64 fails {
 /// Pushes the losses of all armies of the countries that `select` wants. It answers `.None` to leave a country out, and
 /// otherwise whether to read it whole.
 pub fn CombatLogManager.walk(game_state: u64, select: (u32) -> Option<bool> fails E, mut sealed: SealedMonths, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    walk_with(game_state, select, mut sealed, mut rows, false)?
+}
+/// Like `walk`, without pushing rows of carried closed months: `sealed.carried()` names each omitted month.
+pub fn CombatLogManager.walk_uncarried(game_state: u64, select: (u32) -> Option<bool> fails E, mut sealed: SealedMonths, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    walk_with(game_state, select, mut sealed, mut rows, true)?
+}
+priv fn walk_with(game_state: u64, select: (u32) -> Option<bool> fails E, mut sealed: SealedMonths, mut rows: Vec<CombatLogManagerRow>, omit_carried: bool) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    sealed.carried.clear()
     let tables = log_tables()?
     let designs: Map<u64, u32> = Map.new()
     let logs = CountryLogs.of(game_state)?
@@ -161,17 +184,18 @@ pub fn CombatLogManager.walk(game_state: u64, select: (u32) -> Option<bool> fail
         let wanted = select(log.country)?
         let .Some(whole) = wanted else { continue }
         let kept = sealed.countries.remove(log.country) ?? CountryMonths { pools: Map.new() }
-        let reading = LogReading { mode: if whole { .Whole } else { .Window }, kept: move kept, next: CountryMonths { pools: Map.new() }, difference: .None }
+        let reading = LogReading { mode: if whole { .Whole } else { .Window }, omit_carried, kept: move kept, next: CountryMonths { pools: Map.new() }, difference: .None, carried: std.mem.take(mut sealed.carried) }
         let read = try read_country(tables, log, mut reading, mut designs, mut group_room, mut month_room, mut variant_room, mut rows)
-        let LogReading { next, difference, .. } = move reading
+        let LogReading { next, difference, carried, .. } = move reading
+        sealed.carried = move carried
         if difference is .Some(found) { sealed.differences.push(found) }
         settled(read)?
         sealed.countries.insert(log.country, move next)
     }
 }
 /// `kept` is what the last hour left, `next` what the next one will find.
-priv struct LogReading { mode: MonthReading, kept: CountryMonths, next: CountryMonths, difference: Option<SealedDifference> }
-priv fn LogReading.everything() -> LogReading { LogReading { mode: .Everything, kept: CountryMonths { pools: Map.new() }, next: CountryMonths { pools: Map.new() }, difference: .None } }
+priv struct LogReading { mode: MonthReading, omit_carried: bool, kept: CountryMonths, next: CountryMonths, difference: Option<SealedDifference>, carried: Vec<CarriedMonth> }
+priv fn LogReading.everything() -> LogReading { LogReading { mode: .Everything, omit_carried: false, kept: CountryMonths { pools: Map.new() }, next: CountryMonths { pools: Map.new() }, difference: .None, carried: [] } }
 
 priv fn read_country(tables: LogTables, log: CountryLog, mut reading: LogReading, mut designs: Map<u64, u32>, mut group_room: engine.memory.GatherRoom, mut month_room: engine.memory.GatherRoom, mut variant_room: engine.memory.GatherRoom, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let page: [u64; 64] = [0; 64]
@@ -239,7 +263,8 @@ priv fn read_month(tables: LogTables, key: MonthKey, month: u16, identity: PoolI
     let is_same = kept is .Some(known) && known.identity == identity
     if reading.mode == .Window && is_sealed && identity.items.count != 0 && is_same {
         let .Some(pool) = move kept else { return }
-        rows.append_copy(pool.rows)
+        if !reading.omit_carried { rows.append_copy(pool.rows) }
+        reading.carried.push(CarriedMonth { country: key.country, group: key.group, kind: key.kind, month })
         reading.next.pools.insert(place, move pool)
         return
     }

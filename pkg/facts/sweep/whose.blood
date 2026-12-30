@@ -1,0 +1,272 @@
+/// A finding by country. Whoever shows the rows of one country reads the finding as it is about that country alone (a leaf), which lies in the file beside the whole (`record.write.leaves_table`).
+///
+/// A leaf is a finding like any other: its rows are numbered anew, and it names no text, place or list that it doesn't bring along. So whatever is made of findings is made of leaves in the same way, over loads too, and says of the
+/// country what the whole says of it.
+namespace facts.sweep
+
+/// A finding that can be told by country.
+pub trait Whose {
+    /// Whom each thing belongs to that the finding tells of (a battle, a contract, a row): its number, with the slot of every country that ever has a part in it, or with `NOBODY` where there may be none. Two things may share a number:
+    /// then a leaf holds both, which does no harm, for a page picks the rows of its country out of it.
+    fn whose(found: Self) -> Vec<(u64, u32)>
+    /// Whether a thing keeps its number in a run that goes on from this one. Then the leaf of a country also holds what becomes of a thing in which it had a part only before, or comes to have one only later.
+    fn goes_on() -> bool { false }
+    /// The finding with these things alone, their numbers in rising order, and with whatever belongs to none: the hours in which it could not be told.
+    fn about_these(found: Self, things: [u64]) -> Self
+    /// The leaf of nobody, with what every other one needs and doesn't hold itself. `first`: the hour in which the run began. `left`: the hour at which it left the run that it goes on from.
+    fn nobody(found: Self, first: i32, left: Option<i32>) -> Self { let _ = first; let _ = left; Whose.about_these(found, []) }
+    /// Puts into it what has to be known of a run from which this one goes on, the nearest first: `run`, which began in hour `first` and was left at `left`. Returns from which hour on an earlier one has to be looked at too, the lowest number there is for
+    /// any and the highest for none.
+    fn look_back(mut nobody: Self, run: u32, first: i32, left: i32, earlier: Self) -> i32 { let _ = nobody; let _ = run; let _ = first; let _ = left; let _ = earlier; std.i32.MAX }
+    /// Puts all that into the leaves of a country in the runs of a history, one for each. `has_shares`: whether there is any. False where they don't belong together.
+    fn shares(mut own: Vec<Self>, runs: [u32], nobodies: Vec<Self>) -> bool { let _ = nobodies; let _ = runs; let _ = own; true }
+    fn has_shares() -> bool { false }
+    fn looks_back() -> bool { false }
+    /// A smaller form for a leaf whose rows are mostly numbers (`put_columns`), if `packs` says that there is one.
+    fn packs() -> bool { false }
+    fn pack(found: Self, mut out: std.bytes.Bytes) fails { record.Invalid } { let _ = found; let _ = out; fail record.Invalid { why: "no smaller form" } }
+    fn unpack(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid } { let _ = bytes; let _ = at; fail record.Invalid { why: "no smaller form" } }
+}
+priv fn leaf_bytes<T: Whose + Lasting + record.rows.Value>(found: T) -> Vec<u8> fails { record.Invalid } {
+    if !Whose.packs<T>() { return bytes_of(found)? }
+    let out = std.bytes.Bytes.new()
+    Whose.pack(found, mut out)?
+    out.view_of().to_vec()
+}
+priv fn leaf_from<T: Whose + Lasting + record.rows.Value>(bytes: [u8], first: i32, through: i32) -> Option<T> from {} {
+    if !Whose.packs<T>() { return from_bytes<T>(bytes, first, through) }
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try Whose.unpack<T>(bytes, mut at)
+    match move read { .Ok(own) => if at == bytes.len() { sound(.Some(move own), first, through) } else { .None }, .Err(_) => .None }
+}
+
+/// Goes up when leaves are cut in another way. Those of a finding also go with the finding's own version.
+priv const WHOSE_CUT: u32 = 6
+/// A run goes on from the hour of a save or from the one before it, or from the one behind. So many hours to both sides are looked at.
+pub const NEAR: i32 = 2
+/// The leaf that says whose the things of a run are, for a run that goes on from it.
+priv const THINGS: u32 = std.u32.MAX - 2
+/// `things`, `slots`: whose they are, by thing, each also once with `NOBODY`. `earlier`, `later_things`, `later_slots`: who came to have a part in a thing of an earlier run only since, in this run or one between.
+@derive(record.rows.Value)
+priv struct WhoseThings { things: Vec<u64>, slots: Vec<u32>, earlier: Vec<u32>, later_things: Vec<u64>, later_slots: Vec<u32> }
+/// What a run from which one goes on had, with what later ones added to it.
+/// `first`, `left`: the hour in which it began, and at which the history left it.
+priv struct Kin { run: u32, first: i32, left: i32, own: Vec<(u64, u32)>, added: Vec<(u64, u32)> }
+priv fn Kin.has(kin: Kin, thing: u64, slot: u32) -> bool { has_pair(kin.own, (thing, slot)) || has_pair(kin.added, (thing, slot)) }
+priv fn has_pair(pairs: [(u64, u32)], own: (u64, u32)) -> bool { let at = pairs.partition_point({ held => held < own }); at < pairs.len() && pairs[at] == own }
+
+pub fn whose_name<T: Lasting>() -> str { "${record.write.WHOSE}${Lasting.name<T>()}" }
+pub fn whose_version<T: Lasting>() -> u32 { Lasting.version<T>() * 1_000 + WHOSE_CUT }
+
+pub fn is_among(things: [u64], thing: u64) -> bool {
+    let at = things.partition_point({ own => own < thing })
+    at < things.len() && things[at] == thing
+}
+/// A number for something that is named by bytes.
+pub fn thing_of(bytes: [u8]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(bytes), 0) }
+pub fn thing_of_key(high: u64, low: u64) -> u64 {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(high)
+    bytes.push_u64_le(low)
+    thing_of(bytes)
+}
+
+/// Whose leaf it is that a run has in the place of an earlier run's: a country may come to have a part in a battle only after a load, and then what the run before had of it belongs to the country as well. Nothing for numbers that no game has.
+priv fn instead_of(run: u32, slot: u32) -> Option<u32> { if run < 0xfff0 && slot < 0x1_0000 { .Some(((run + 1) << 16) | slot) } else { .None } }
+
+/// The leaves of a finding, for a run that ended. `made`: tables of this and of earlier runs that no file has yet. Nothing where what the runs before had can't be read: then a leaf might lack something.
+pub fn whose_of<T: Lasting + Whose + record.rows.Value>(on: record.file.Recording, run: record.file.RunDirectory, found: T, made: [record.write.FoundTable], mut unpacker: record.file.Unpacker) -> Option<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } {
+    let own = Whose.whose(found)
+    for at in 0..own.len() { own.push((own[at].0, record.write.NOBODY)) }
+    own.sort()
+    own.dedup()
+    let kins: Vec<Kin> = if Whose.goes_on<T>() { kins_of<T>(on, run, made, mut unpacker)? } else { [] }
+    // What had to do with a country in any run before goes on being its. The nearest one may have been unable to tell of anything, and a log goes on over such a run.
+    if !kins.is_empty() {
+        let more: Vec<(u64, u32)> = []
+        for kin in kins { for pairs in [kin.own.view_of(), kin.added.view_of()] { for pair in pairs { if has_pair(own, (pair.0, record.write.NOBODY)) { more.push(pair) } } } }
+        own.append_copy(more)
+        own.sort()
+        own.dedup()
+    }
+    let leaves = cut_by_slot(found, own, { slot => .Some(slot) }, { _ => true })?
+    // And what has to do with one now was its before, in every run that has it. Where another thing had the number a leaf holds one too many, which does no harm.
+    for at in 0..kins.len() {
+        let news: Vec<(u64, u32)> = [pair for pair in own if has_pair(kins[at].own, (pair.0, record.write.NOBODY)) && !kins[at].has(pair.0, pair.1)]
+        if news.is_empty() { continue }
+        let slots: Vec<u32> = [pair.1 for pair in news]
+        slots.sort()
+        slots.dedup()
+        kins[at].added.append_copy(news)
+        kins[at].added.sort()
+        let all: Vec<(u64, u32)> = kins[at].own.clone()
+        all.append_copy(kins[at].added)
+        all.sort()
+        let earlier = whole_of<T>(on, kins[at].run, made)?
+        let number = kins[at].run
+        leaves.append_move(cut_by_slot(earlier, all, { slot => instead_of(number, slot) }, { slot => slots.contains(slot) })?)
+    }
+    let nobody = Whose.nobody(found, run.first, if run.start.join is .Some(join) { .Some(join.hour) } else { .None })
+    if Whose.looks_back<T>() {
+        let from = std.i32.MIN
+        for kin in kins {
+            if from > kin.left.saturating_add(NEAR) { break }
+            let earlier = whole_of<T>(on, kin.run, made)?
+            from = Whose.look_back(mut nobody, kin.run, kin.first, kin.left, earlier)
+        }
+    }
+    leaves.push(record.write.Leaf { whose: record.write.NOBODY, bytes: (try leaf_bytes(nobody)).ok()? })
+    if Whose.goes_on<T>() {
+        let told = WhoseThings { things: [pair.0 for pair in own], slots: [pair.1 for pair in own], earlier: [], later_things: [], later_slots: [] }
+        for kin in kins { for pair in kin.added { told.earlier.push(kin.run); told.later_things.push(pair.0); told.later_slots.push(pair.1) } }
+        let out = std.bytes.Bytes.new()
+        if (try record.rows.Value.put(told, mut out)) is .Err(_) { return .None }
+        leaves.push(record.write.Leaf { whose: THINGS, bytes: out.view_of().to_vec() })
+    }
+    (try record.write.leaves_table(run.run, whose_name<T>(), whose_version<T>(), run.through, move leaves)).ok()
+}
+/// A leaf for each slot that `takes` says, side by side. `pairs`: whose the things are. Nothing where one can't be written.
+priv fn cut_by_slot<T: Lasting + Whose + record.rows.Value>(found: T, pairs: [(u64, u32)], named: (u32) -> Option<u32>, takes: (u32) -> bool) -> Option<Vec<record.write.Leaf>> needs { std.tasks.Tasks } {
+    let all: Vec<(u32, u64)> = [(pair.1, pair.0) for pair in pairs if pair.1 != record.write.NOBODY && takes(pair.1)]
+    all.sort()
+    all.dedup()
+    let groups: Vec<(u64, u64)> = []
+    for at in 0..all.len() { if at == 0 || all[at].0 != all[at - 1].0 { groups.push((at, at + 1)) } else { groups[groups.len() - 1].1 = at + 1 } }
+    let cut = std.tasks.par_map_dynamic(groups, 1) { span =>
+        let things: Vec<u64> = [one.1 for one in all.view_of()[span.0..span.1]]
+        (try leaf_bytes(Whose.about_these(found, things))).ok()
+    }
+    let (leaves, next): (Vec<record.write.Leaf>, u64) = ([], 0)
+    for one in move cut {
+        leaves.push(record.write.Leaf { whose: named(all[groups[next].0].0)?, bytes: (move one)? })
+        next += 1
+    }
+    .Some(leaves)
+}
+/// The runs from which one goes on, the nearest first, as the recording names them.
+priv fn kins_of<T: Lasting + Whose>(on: record.file.Recording, run: record.file.RunDirectory, made: [record.write.FoundTable], mut unpacker: record.file.Unpacker) -> Option<Vec<Kin>> needs { record.file.Reading } {
+    let kins: Vec<Kin> = []
+    let next = run.start.join
+    // What the nearest one says was added to all of them.
+    let added: Vec<(u32, u64, u32)> = []
+    while next is .Some(join) {
+        let number = join.run
+        let .Some(parent) = on.run(number) else { break }
+        if kins.any({ kin => kin.run == number }) { return .None }
+        let told = things_of<T>(on, parent, made, mut unpacker)?
+        if kins.is_empty() { for at in 0..told.earlier.len() { added.push((told.earlier[at], told.later_things[at], told.later_slots[at])) } }
+        kins.push(Kin { run: number, first: parent.directory.first, left: join.hour, own: [(told.things[at], told.slots[at]) for at in 0..told.things.len()], added: [(one.1, one.2) for one in added if one.0 == number] })
+        next = parent.directory.start.join
+    }
+    .Some(kins)
+}
+/// Whose the things of a run are, out of its leaves: those that `made` has, else those of the recording.
+priv fn things_of<T: Lasting + Whose>(on: record.file.Recording, run: record.file.Run, made: [record.write.FoundTable], mut unpacker: record.file.Unpacker) -> Option<WhoseThings> needs { record.file.Reading } {
+    let name = whose_name<T>()
+    let bytes: Option<Vec<u8>> = if made.find_index({ table => table.run == run.directory.run && table.name == name }) is .Some(at) { record.write.leaf_of(made[at], THINGS) } else {
+        let table = whose_in<T>(on, run)?
+        let list = record.write.leaves_listed(on.container, table, mut unpacker)?
+        record.write.leaf_in(on.container, table, list, THINGS, mut unpacker)
+    }
+    let told = one_of<WhoseThings>(bytes?)?
+    if told.things.len() != told.slots.len() || told.earlier.len() != told.later_things.len() || told.earlier.len() != told.later_slots.len() { return .None }
+    .Some(move told)
+}
+/// The whole finding of a run.
+priv fn whole_of<T: Lasting + record.rows.Value>(on: record.file.Recording, number: u32, made: [record.write.FoundTable]) -> Option<T> from {} needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(number) else { return .None }
+    let (name, first, through) = (table_name(Lasting.name<T>()), run.directory.first, run.directory.through)
+    if made.find_index({ table => table.run == number && table.name == name }) is .Some(at) { return from_bytes<T>(made[at].columns[0].bytes(0), first, through) }
+    let held = held_in(on, run, [(Lasting.name<T>(), Lasting.version<T>())])
+    let .Some(parts) = held[0] else { return .None }
+    from_parts<T>(parts, first, through)
+}
+priv fn whose_in<T: Lasting>(on: record.file.Recording, run: record.file.Run) -> Option<view record.file.TableDirectory> from { run } {
+    if !run.directory.finished { return .None }
+    let table = form_of(on.container.root.forms, whose_name<T>(), whose_version<T>())?
+    run.directory.table(table)
+}
+/// Whether the recording names leaves of this finding for a run. Reads nothing.
+pub fn has_leaves<T: Lasting>(on: record.file.Recording, run: record.file.Run) -> bool { whose_in<T>(on, run) is .Some(_) }
+/// What a finding says of a country in each run of a history, in their order, read side by side. Nothing where that has to be asked of the whole ones.
+pub fn leaves_read<T: Lasting + Whose + record.rows.Value + std.Portable>(on: record.file.Recording, runs: [u32], slot: u32) -> Option<Vec<T>> from {} needs { record.file.Reading, std.tasks.Tasks } {
+    let lists: Vec<Option<Vec<u32>>> = std.tasks.par_map_dynamic(runs, 1) { number => listed_in<T>(on, number) }
+    // Where each run's leaf lies: whose it is there, and in the table of which run.
+    let places: Vec<(u64, u64, u32)> = []
+    for at in 0..runs.len() {
+        let .Some(own) = lists[at] else { return .None }
+        let place: (u64, u64, u32) = (at, at, if own.contains(slot) { slot } else { record.write.NOBODY })
+        if Whose.goes_on<T>() {
+            let there = instead_of(runs[at], slot)?
+            // The last of them that says more of this run knows all that those between know.
+            for later in at + 1..runs.len() { if lists[later] is .Some(list) && list.contains(there) { place = (at, later, there) } }
+        }
+        places.push(place)
+    }
+    // And that of nobody, once for each run.
+    if Whose.has_shares<T>() { for at in 0..runs.len() { places.push((at, at, record.write.NOBODY)) } }
+    let read = std.tasks.par_map_dynamic(places, 1) { place => leaf_read<T>(on, runs, lists, place) }
+    let (all, nobodies): (Vec<T>, Vec<T>) = ([], [])
+    for one in move read { if all.len() < runs.len() { all.push((move one)?) } else { nobodies.push((move one)?) } }
+    if Whose.has_shares<T>() && !Whose.shares(mut all, runs, nobodies) { return .None }
+    .Some(all)
+}
+priv fn listed_in<T: Lasting>(on: record.file.Recording, number: u32) -> Option<Vec<u32>> needs { record.file.Reading } {
+    let run = on.run(number)?
+    let table = whose_in<T>(on, run)?
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    record.write.leaves_listed(on.container, table, mut unpacker)
+}
+priv fn leaf_read<T: Lasting + Whose + record.rows.Value>(on: record.file.Recording, runs: [u32], lists: [Option<Vec<u32>>], place: (u64, u64, u32)) -> Option<T> from {} needs { record.file.Reading } {
+    let (.Some(run), .Some(there)) = (on.run(runs[place.0]), on.run(runs[place.1])) else { return .None }
+    let (.Some(table), .Some(list)) = (whose_in<T>(on, there), lists[place.1].clone()) else { return .None }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let (first, through) = (run.directory.first, run.directory.through)
+    let .Some(bytes) = record.write.leaf_in(on.container, table, list, place.2, mut unpacker) else { return .None }
+    leaf_from<T>(bytes, first, through)
+}
+
+/// The items of a list that a leaf names, in the order in which it comes to them, and what their places are in it.
+pub struct Moved { to: Vec<u32>, from: Vec<u32> }
+pub fn Moved.of(count: u64) -> Moved { Moved { to: Vec.filled(count, 0u32), from: [] } }
+/// The place in the leaf. A number that is no place of the list stays what it is: some stand for nothing.
+pub fn Moved.place(mut moved: Moved, place: u32) -> u32 {
+    let at = place.to_u64()
+    if at >= moved.to.len() { return place }
+    if moved.to[at] == 0 {
+        moved.from.push(place)
+        moved.to[at] = moved.from.len().to_u32()
+    }
+    moved.to[at] - 1
+}
+pub fn Moved.maybe(mut moved: Moved, place: Option<u32>) -> Option<u32> { if place is .Some(own) { .Some(moved.place(own)) } else { .None } }
+/// The same where the items are counted from 1 on, and 0 is none.
+pub fn Moved.counted(mut moved: Moved, number: u32) -> u32 { if number == 0 { 0 } else { moved.place(number - 1) + 1 } }
+/// Whether the leaf names it by now.
+pub fn Moved.has(moved: Moved, place: u32) -> bool { place.to_u64() < moved.to.len() && moved.to[place.to_u64()] != 0 }
+pub fn Moved.taken(moved: Moved) -> [u32] from { moved } { moved.from.view_of() }
+pub fn Moved.texts(moved: Moved, all: [Vec<u8>]) -> Vec<Vec<u8>> { [all[at.to_u64()].clone() for at in moved.from] }
+
+/// The rows of a log that a leaf takes, numbered anew. `rows`, `changes`: which they are among those of the whole, and which of its `amended`.
+pub struct RowsTaken { pub log: facts.kit.LogRows, pub rows: Vec<u32>, pub changes: Vec<u32> }
+/// `takes`: for each row whether it is one of them.
+pub fn rows_taken(log: facts.kit.LogRows, takes: Vec<bool>) -> RowsTaken {
+    let (to, rows): (Vec<u32>, Vec<u32>) = (Vec.filled(takes.len(), 0u32), [])
+    for at in 0..takes.len() { if takes[at] { to[at] = rows.len().to_u32(); rows.push(at.to_u32()) } }
+    let changes: Vec<u32> = [at.to_u32() for at in 0..log.amended.len() if takes[log.amended[at].row.to_u64()]]
+    let own = facts.kit.LogRows {
+        born: [log.born[at.to_u64()] for at in rows], chosen: [facts.kit.Chosen { row: to[one.row.to_u64()], ..one } for one in log.chosen if takes[one.row.to_u64()]]
+        dark: log.dark.clone(), reasons: log.reasons.clone(), chosen_before: log.chosen_before.clone()
+        amended: [facts.kit.Amended { row: to[log.amended[at.to_u64()].row.to_u64()], ..log.amended[at.to_u64()] } for at in changes]
+    }
+    RowsTaken { log: own, rows, changes }
+}
+/// For a log whose rows are the things: which of them are among these, and whose they are by what they are found under in a column.
+pub fn rows_named(log: facts.kit.LogRows, things: [u64]) -> Vec<bool> {
+    let takes: Vec<bool> = Vec.filled(log.born.len(), false)
+    for thing in things { if thing < takes.len() { takes[thing] = true } }
+    takes
+}
+pub fn whose_rows(log: facts.kit.LogRows, column: u8) -> Vec<(u64, u32)> { [(one.row.to_u64(), (one.value & 0xffff_ffff).to_u32()) for one in log.chosen if one.column == column.to_u32()] }

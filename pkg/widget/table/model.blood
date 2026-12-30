@@ -52,6 +52,13 @@ pub fn Model.is_idle(model: Model, column: u64) -> bool {
     }
     has_rows
 }
+/// Two flags without a name or picture look alike even when the recording gives different reasons for the missing names.
+priv fn Cell.is_blank_flag(cell: Cell) -> bool {
+    let .Flags(list) = cell else { return false }
+    if list.items.len() != 1 { return false }
+    let who = list.items[0]
+    who.name is .Absent { gap: .NotRecorded, .. } && who.art is .None && who.note is .None && who.sub is .None && who.paint is .None
+}
 /// The first row of a column in which all rows say the same, or are 0. Such a column says no more than a sentence.
 pub fn Model.constant(model: Model, column: u64) -> Option<u64> {
     let own = model.columns[column]
@@ -69,7 +76,10 @@ pub fn Model.constant(model: Model, column: u64) -> Option<u64> {
             first = .Some(row)
             continue
         }
-        if if is_worded { cell != model.cell(leader, column) } else { !cell.is_zero() } { return .None }
+        if is_worded {
+            let other = model.cell(leader, column)
+            if cell != other && !(cell.is_blank_flag() && other.is_blank_flag()) { return .None }
+        } else if !cell.is_zero() { return .None }
         others += 1
     }
     if others > 0 { first } else { .None }

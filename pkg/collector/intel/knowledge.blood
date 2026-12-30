@@ -83,7 +83,7 @@ fn Knowledge.settle(mut knowledge: Knowledge) {
 
 // ---- behind the closed gate ----
 
-/// False when a thread that helped has trapped.
+/// False when there was no memory for the jobs.
 fn Knowledge.walk(mut knowledge: Knowledge, given: Given, grounds: collector.governance.Grounds, events: [collector.core.Event]) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     knowledge.reads = KnowledgeReads {}
     let reads = KnowledgeReads {}
@@ -227,7 +227,7 @@ priv fn push_slots(run: SlotRun, mut rows: Vec<engine.country.CountryIntelRow>, 
 /// So many threads read what countries know, each some of them. Rust's number: more of them wait for the same memory.
 priv const INTEL_SHARES: u64 = 4
 
-/// `roots` become those of all countries, when all of them were read, and stay empty otherwise. False when a thread that helped has trapped.
+/// `roots` become those of all countries, when all of them were read, and stay empty otherwise. False when there was no memory for the jobs.
 priv fn walk_country_intel(given: Given, mut reads: KnowledgeReads, mut roots: Vec<Root>, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     if !given.is_due(.CountryIntel) { return true }
     let game = given.at.game

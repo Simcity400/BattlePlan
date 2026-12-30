@@ -37,6 +37,7 @@ uint64_t slots_local_load(uint32_t at) { return own()[at]; }
 void slots_local_store(uint32_t at, uint64_t value) { own()[at] = value; }
 static void (*_Atomic turns_away)(void);
 void slots_turn_away(void (*how)(void)) { atomic_store(&turns_away, how); }
+void slots_when_held_up(void (*how)(void)) { (void)how; }
 void slots_pause(uint32_t tries) {
     if (tries < 64) return;
     void (*how)(void) = atomic_load(&turns_away);

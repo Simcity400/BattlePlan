@@ -4,9 +4,11 @@
 /// | Behind the last whole hour, or in the recording       | Saved                       | Kept as `NAME.kept`                 | The user reads |
 /// |--------------------------------------------------------|-----------------------------|-------------------------------------|----------------|
 /// | nothing                                                | every hour                  | nothing                             | nothing        |
-/// | one record that was never finished                     | every whole hour            | nothing                             | `Unfinished`   |
+/// | an hour that was never finished                       | every whole hour            | nothing                             | `Unfinished`   |
+/// | an unidentified tail or a lost linked segment         | every whole hour            | nothing                             | `Uncertain`    |
 /// | damage with whole records behind it, a torn segment    | every hour before it, and   | the segments from the damage to the | `Unread`       |
-/// | before another one, or a record that contradicts others | those of the next whole run | next whole run, or to the end       |                |
+/// | before another one, or a record that contradicts others | those of the next known run | next known run, or to the end       |                |
+/// | two different starts for one branch of a session      | every hour before the clash | the rest of the journal             | `Unread`       |
 /// | the recording is damaged in hours of this session      | what comes from now on      | every segment that is still there   | `Damaged`      |
 /// | the recording is damaged elsewhere                     | every hour                  | nothing                             | `Earlier`, once |
 /// | the recording can't be written on at all               | nothing more                | every segment that is still there   | `Closed`       |
@@ -20,8 +22,10 @@ namespace publish.live
 pub enum Concern {
     /// This hour was being recorded when everything stopped.
     Unfinished { hour: i32 }
+    /// A link or a segment was cut off. Nothing identifies the next hour.
+    Uncertain { last: Option<i32> }
     /// `last`: the last hour before what can't be read. `goes_on`: later hours are recorded again.
-    Unread { last: Option<i32>, goes_on: bool, folder: str }
+    Unread { last: Option<i32>, goes_on: bool, folder: str, cause: Option<str> }
     Damaged { folder: str }
     Earlier
     Closed { folder: str }
@@ -30,16 +34,21 @@ pub enum Concern {
 }
 
 /// `5 March 1936, 14:00`, as the game shows it.
-priv fn moment(hour: i32) -> str {
+fn moment(hour: i32) -> str {
     let .Some(date) = game.time.game_date(hour) else { return "hour $hour" }
     "${date.day} ${game.time.month_name(date.month)} ${date.year}, ${if date.hour < 10 { "0" } else { "" }}${date.hour}:00"
 }
 
 pub fn Concern.text(concern: Concern) -> str {
     match concern {
-        .Unfinished { hour } => "${moment(hour)} was being recorded when the game or the computer stopped, so that hour is missing. Every hour before it is in the recording."
-        .Unread { last, goes_on, folder } => {
+        .Unfinished { hour } => "${moment(hour)} was being recorded when the game or the computer stopped. That hour is missing, and later hours may be missing too."
+        .Uncertain { last } => {
+            let when = if last is .Some(hour) { " after ${moment(hour)}" } else { "" }
+            "The recording stopped unexpectedly. Hours$when may be missing."
+        }
+        .Unread { last, goes_on, folder, cause } => {
             let kept = "What was recorded of them is kept in $folder."
+            if cause is .Some(why) { kept = "$kept $why" }
             let .Some(hour) = last else { return "The hours of this session couldn\u{2019}t be read back after the game or the computer stopped. $kept" }
             "The hours after ${moment(hour)} couldn\u{2019}t be read back after the game or the computer stopped${if goes_on { "; later ones are in the recording again" } else { "" }}. $kept"
         }
@@ -54,14 +63,29 @@ pub fn Concern.text(concern: Concern) -> str {
 priv const EARLIER: str = "An earlier part of the recording is damaged"
 priv const OWN: str = "A part that this session wrote is damaged"
 
-/// Reads everything that this session wrote, before anything of its journal is given up, and once in a recording's life what others wrote. `session`
-/// is the one of the cursor, or nothing for a capture that has nothing in the recording yet.
-fn LiveWriter.prove(mut writer: LiveWriter, container: record.file.Container, session: Option<u64>, notes: [record.records.RecoveryNote], mut unpacker: record.file.Unpacker) needs { publish.Outside } fails { Failed } {
+/// Reads what this session wrote of the hours that its journal still holds, before anything of it is given up, and once in a recording's life what others wrote. `session`
+/// is the one of the cursor, or nothing for a capture that has nothing in the recording yet. `kept`: the branch and the first hour of each segment that is there. What lies before them was
+/// given up long ago, so damage in it changes nothing here, and a campaign of 22 years would be read for half a minute; without `kept` everything is read.
+fn LiveWriter.prove(mut writer: LiveWriter, container: record.file.Container, session: Option<u64>, kept: Option<Vec<(u64, i32)>>, notes: [record.records.RecoveryNote], mut unpacker: record.file.Unpacker) needs { publish.Outside } fails { Failed } {
     let own: Vec<u32> = []
-    for run in writer.runs { if writer.known.start_of(run.branch) is .Some(start) && session == .Some(start.session) { own.push(run.run) } }
-    if damage_of(try container.verify_runs({ run => own.contains(run) }, mut unpacker))? is .Some(why) {
+    // From which hour on the journal could tell each of them again.
+    let needed: Map<u32, i32> = Map.new()
+    let has_retired = false
+    for run in writer.runs {
+        if writer.known.start_of(run.branch) is .Some(start) && session == .Some(start.session) {
+            own.push(run.run)
+            let first = writer.needed_from(run.branch, kept)
+            if first > run.first_hour { has_retired = true }
+            needed.insert(run.run, first)
+        }
+    }
+    if damage_of(try container.verify_runs({ run => needed.get_cloned(run.run) ?? std.i32.MAX }, mut unpacker))? is .Some(why) {
         writer.is_doubted = true
         writer.note_once(OWN, why, notes, .Damaged { folder: "" })
+    }
+    if has_retired && !writer.told_scope {
+        std.sys.Stdio.eprintln("Recovery checked only the hours still covered by this session's journal in ${container.path}.")
+        writer.told_scope = true
     }
     // The journal has nothing of what other sessions wrote, so whatever is wrong with it changes nothing here.
     if writer.is_finished || notes.any({ note => note.reason.starts_with(EARLIER) }) { return }
@@ -69,6 +93,21 @@ fn LiveWriter.prove(mut writer: LiveWriter, container: record.file.Container, se
     if elsewhere is .Some(why) { writer.note_once(EARLIER, why, notes, .Earlier) }
 }
 
+/// The hour of a branch from which on the journal could tell it again.
+priv fn LiveWriter.needed_from(writer: LiveWriter, branch: u64, kept: Option<Vec<(u64, i32)>>) -> i32 {
+    let .Some(segments) = kept else { return std.i32.MIN }
+    let from = std.i32.MAX
+    for (told, hour) in segments { if writer.number_of(told) == .Some(branch) { from = std.num.min(from, hour) } }
+    from
+}
+/// The same of a journal that nobody has opened yet. Nothing where nobody knows where it lies or it can't be read: then everything is looked at.
+fn Opening.kept_hours(opening: Opening) -> Option<Vec<(u64, i32)>> needs { publish.Outside } {
+    let .Some(earlier) = opening.earlier else { return .None }
+    let journal = record.journal.Journal.open(sys.files.join(sys.files.join(earlier.sessions, opening.source), earlier.campaign), opening.capture, true)
+    let told = try journal.first_hours()
+    journal.close()
+    (move told).ok()
+}
 /// Damage is an answer. A file that can't be reached at the moment is none.
 priv fn damage_of(read: Result<record.file.Verified, record.file.Refused>) -> Option<str> fails { Failed } {
     let .Err(why) = read else { return .None }
@@ -111,7 +150,8 @@ fn LiveWriter.let_go_of(mut writer: LiveWriter, mut journal: record.journal.Jour
 /// their own; if one ever comes back, its hours are not thrown away because an earlier one is saved.
 fn LiveWriter.is_same_capture(writer: LiveWriter, journal: record.journal.Journal, orders: Orders) -> bool needs { publish.Outside } fails { Failed } {
     let is_strange = false
-    for (branch, hour, load) in journal.run_starts() catch { why => fail .Journal(why) } {
+    for (told, hour, load) in journal.run_starts() catch { why => fail .Journal(why) } {
+        let branch = writer.number_of(told) ?? told
         if writer.recorded.any({ held => held.0 == branch && held.1 <= hour && hour <= held.2 }) { return true }
         // Nobody wanted these.
         let marker: Option<i64> = if load is .Some(raw) { record.records.load_marker(raw) } else { .None }
@@ -128,7 +168,7 @@ priv fn LiveWriter.has_all_of(writer: LiveWriter, journal: record.journal.Journa
     let later = journal.later() catch { why => fail .Journal(why) }
     if later is .Some(next) && !(journal.empty_last(next) catch { why => fail .Journal(why) }) { return false }
     let behind = journal.last_behind() catch { why => fail .Journal(why) }
-    behind is .Some((branch, hour)) && writer.last_place() is .Some((own, last)) && own == branch && hour <= last
+    behind is .Some((told, hour)) && writer.last_place() is .Some((own, last)) && writer.number_of(told) == .Some(own) && hour <= last
 }
 
 /// The hour that comes next, if somebody wants it and the recording doesn't have it.
@@ -140,6 +180,7 @@ priv fn LiveWriter.next_wanted(writer: LiveWriter) -> Option<i32> {
 /// Goes on at a later segment when that needs nothing of what is damaged or missing before it. `broken`: why the record at hand can't be taken,
 /// though it is whole.
 fn LiveWriter.resume_later(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, broken: Option<str>) -> bool needs { publish.Outside } fails { Failed } {
+    if writer.has_conflicting_start { return false }
     let .Some(later) = (journal.later() catch { why => fail .Journal(why) }) else { return false }
     if writer.begun.is_none() || (journal.empty_last(later) catch { why => fail .Journal(why) }) { return false }
     let (segment, valid_bytes) = (journal.segment(), journal.position())
@@ -152,9 +193,10 @@ fn LiveWriter.resume_later(mut writer: LiveWriter, mut journal: record.journal.J
         writer.next_segment()?
         return true
     }
-    let branches: Vec<u64> = [start.id for start in writer.known.branches]
-    for own in writer.branches { branches.push(own.id) }
-    let found = journal.next_run(branches) catch { why => fail .Journal(why) }
+    let branches: Vec<u64> = [start.id for start in writer.known.branches if writer.session_id == .Some(start.session)]
+    // Admitted branches already have their starts above. The rest still follow this capture's admission decisions.
+    for own in writer.branches { if own.is_admitted != .Some(true) { branches.push(own.id) } }
+    let found = journal.next_run({ told => writer.number_of(told) is .Some(own) && branches.contains(own) }) catch { why => fail .Journal(why) }
     let .Some(next) = found else { return false }
     let here = if broken.is_some() { record.journal.Behind.Unread } else { journal.behind_here() catch { why => fail .Journal(why) } }
     let first = if here == .Unread { segment } else { segment.saturating_add(1) }
@@ -162,8 +204,10 @@ fn LiveWriter.resume_later(mut writer: LiveWriter, mut journal: record.journal.J
     // Everything before the damage is on the disk before a name changes.
     writer.settle_run(orders, mut heard, lent)?
     let has_kept = journal.keep_apart(first, next.to_u64()) catch { why => fail .Journal(why) }
-    writer.note_cut(segment, valid_bytes, "The journal can't be read from segment $segment at byte $valid_bytes to segment $next; recovery continues with the run that begins there", journal)
-    if has_kept { heard.concerns.push(.Unread { last: if last is .Some((_, hour)) { .Some(hour) } else { .None }, goes_on: true, folder: journal.folder() }) } else if here is .Unfinished { is_hour: true } && missed is .Some(hour) { heard.concerns.push(.Unfinished { hour }) }
+    let reason = "The journal can't be read from segment $segment at byte $valid_bytes to segment $next; recovery continues with the run that begins there"
+    if broken is .Some(why) { reason = "$reason. $why" }
+    writer.note_cut(segment, valid_bytes, reason, journal)
+    if has_kept { heard.concerns.push(.Unread { last: if last is .Some((_, hour)) { .Some(hour) } else { .None }, goes_on: true, folder: journal.folder(), cause: broken.clone() }) } else if here is .Unfinished { is_hour: true } && missed is .Some(hour) { heard.concerns.push(.Unfinished { hour }) }
     writer.catching = .None
     writer.segments = next
     writer.read = 0
@@ -185,13 +229,15 @@ priv fn LiveWriter.settle_run(mut writer: LiveWriter, orders: Orders, mut heard:
 /// What the first record behind a torn link goes on with. A run starts with whole tables but still needs its branch start. A continuation
 /// needs the preceding hour too.
 priv fn LiveWriter.follows_cut(writer: LiveWriter, next: Option<record.journal.JournalRecord>) -> Option<str> {
-    if next is .Some(.Run { branch, first_hour, .. }) {
+    if next is .Some(.Run { branch: told, first_hour, .. }) {
+        let .Some(branch) = writer.number_of(told) else { return .None }
         let is_known = writer.known.start_of(branch).is_some() || writer.branches.any({ own => own.id == branch })
         return if is_known { .Some("branch $branch starting at hour $first_hour") } else { .None }
     }
     if next is .Some(.Hour { manifest, .. }) {
         let at: u64 = 0
-        let .Ok((branch, hour)) = try record.columnar.section.Manifest.take_place(manifest, mut at) else { return .None }
+        let .Ok((told, hour)) = try record.columnar.section.Manifest.take_place(manifest, mut at) else { return .None }
+        let .Some(branch) = writer.number_of(told) else { return .None }
         let is_next = writer.run is .Some(run) && run.branch == branch && run.first_hour.to_i64() + run.hours.to_i64() == hour.to_i64()
         if is_next { return .Some("branch $branch at hour $hour") }
     }
@@ -213,8 +259,14 @@ fn LiveWriter.end_here(mut writer: LiveWriter, mut journal: record.journal.Journ
     let shorter: Option<(u32, u64)> = if damage.is_none() && writer.catching.is_some() { .Some((journal.segment(), journal.position())) } else { .None }
     let last = writer.last_place()
     let concern: Option<Concern> = .None
-    if behind == .Unread { concern = .Some(.Unread { last: if last is .Some((_, hour)) { .Some(hour) } else { .None }, goes_on: false, folder: journal.folder() }) }
-    if behind is .Unfinished { is_hour: true } && writer.next_wanted() is .Some(hour) { concern = .Some(.Unfinished { hour }) }
+    if behind == .Unread { concern = .Some(.Unread { last: if last is .Some((_, hour)) { .Some(hour) } else { .None }, goes_on: false, folder: journal.folder(), cause: broken.clone() }) }
+    if behind is .Unfinished { is_hour } {
+        if is_hour && writer.next_wanted() is .Some(hour) {
+            concern = .Some(.Unfinished { hour })
+        } else {
+            concern = .Some(.Uncertain { last: if last is .Some((_, hour)) { .Some(hour) } else { .None } })
+        }
+    }
     let stop = record.journal.JournalStop { branch: writer.context ?? 0, last_hour: .None, reason: reason.clone() }
     // The power may go between a run's beginning and its first hour. Then the run before it is the last one that was recorded.
     if last is .Some((branch, hour)) {
@@ -240,7 +292,7 @@ fn LiveWriter.end_here(mut writer: LiveWriter, mut journal: record.journal.Journ
         let done = try writer.end_stopped(through, damage, shorter, stop, broken, orders, mut heard, lent)
         writer.tell_compactions(mut heard)
         done?
-        if !writer.is_doubted { writer.prove_again()? }
+        if !writer.is_doubted { writer.prove_again(journal)? }
     }
     if concern is .Some(own) { heard.concerns.push(own.clone()) }
     writer.tell_concerns(journal, mut heard)
@@ -248,14 +300,14 @@ fn LiveWriter.end_here(mut writer: LiveWriter, mut journal: record.journal.Journ
 }
 
 /// Before the journal of a capture goes that was never ended, the recording is read once more.
-priv fn LiveWriter.prove_again(mut writer: LiveWriter) needs { publish.Outside } fails { Failed } {
-    let .Some(path) = writer.wrote.now() else { return }
-    let container = record.file.Container.open(path, .Today) catch { why => fail .Recording(.Held(why)) }
+priv fn LiveWriter.prove_again(mut writer: LiveWriter, journal: record.journal.Journal) needs { publish.Outside } fails { Failed } {
+    // A replacement under the old name cannot prove what this writer saved.
+    let container = writer.wrote.container()?
     defer container.close()
     let unpacker = container.unpacker()
     defer unpacker.close()
     let session = writer.session_id()?
-    writer.prove(container, .Some(session), [], mut unpacker)?
+    writer.prove(container, .Some(session), .Some(journal.first_hours() catch { why => fail .Journal(why) }), [], mut unpacker)?
 }
 
 priv fn LiveWriter.end_stopped(mut writer: LiveWriter, through: u32, damage: Option<(u32, u64)>, shorter: Option<(u32, u64)>, stop: record.journal.JournalStop, broken: Option<str>, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
@@ -273,5 +325,7 @@ priv fn LiveWriter.end_stopped(mut writer: LiveWriter, through: u32, damage: Opt
     writer.catching = .None
     writer.segments = through
     writer.next_segment()?
-    writer.finish(.Some(stop.clone()), false, orders, mut heard, lent)?
+    // Before the first accepted hour, a broken record can name a branch of another session.
+    let end: Option<record.journal.JournalStop> = if broken.is_some() && stop.last_hour.is_none() { .None } else { .Some(stop.clone()) }
+    writer.finish(end, false, orders, mut heard, lent)?
 }

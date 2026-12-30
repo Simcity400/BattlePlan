@@ -5,6 +5,9 @@ namespace collector.divisions
 pub fn each_picture(mut army: collector.capture.sampling.Army, visit: (mut collector.raw.Picture) -> ()) {
     army.census.each_picture(visit)
     army.divisions.each_picture(visit)
+    army.panels.each_picture(visit)
+    army.battles.each_picture(visit)
+    army.speeds.each_picture(visit)
 }
 
 /// Nothing that was kept stands.

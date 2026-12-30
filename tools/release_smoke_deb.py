@@ -29,7 +29,7 @@ import release_linux as rl
 
 MANIFEST = rl.PACKAGING / "deb" / "shipped.json"
 MEMBERS = ["debian-binary", "control.tar.xz", "data.tar.xz"]
-UNSHIPPED_LIBRARIES = ("libdxil.so",)
+UNSHIPPED_LIBRARIES = ("libdxcompiler.so", "libdxil.so")
 
 
 class Slice:

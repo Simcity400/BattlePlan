@@ -18,6 +18,8 @@ linear struct Campaign {
     broken: Option<str> = .None
     /// The recording as it was when it couldn't be taken up. While it is the same nobody reads it again.
     refusal: Option<NotTakenUp> = .None
+    /// A malformed segment in a capture that is still being written. A read error is retried normally.
+    blocked: Option<Blocked> = .None
     /// The journal of a capture was set apart, because the recording can't be written on.
     gave_up: bool = false
     /// What the user has to know, in words.
@@ -29,6 +31,8 @@ linear struct Campaign {
     /// Whether every hour of the recording was heard of here.
     heard_all: bool
     waiting: Option<publish.live.Asked>
+    /// The loads that somebody was asked about at the end.
+    asked: Vec<i64> = []
     /// Why it isn't written, and when that is tried again.
     error: Option<(str, u64)>
     /// The user saved it while the game still held its last hours.
@@ -38,6 +42,10 @@ linear struct Campaign {
     base: Option<Option<publish.names.Contents>>
     /// Whether the user gave the recording another name that is not noted yet.
     was_renamed: bool
+    /// It was saved and named while hours still waited, which come behind it now.
+    is_early: bool = false
+    /// The last try to open it found that hours of the session before still come first.
+    awaits: bool = false
 }
 
 fn Campaign.new(name: str) -> Campaign {
@@ -64,6 +72,16 @@ enum Fault {
     Recording
 }
 fn Fault.of(why: publish.live.Failed) -> Fault { if why.closes_recording() { .Recording } else if why.is_wrong() { .Journal } else { .Passing } }
+
+struct Blocked { segment: str, state: (i64, u64) }
+
+/// A new capture ends the broken one. Finalization always tries to recover it, even unchanged.
+fn Campaign.still_blocked(campaign: Campaign, places: Places) -> bool needs { publish.Outside } {
+    let .Some(blocked) = campaign.blocked else { return false }
+    if state_of(blocked.segment) != .Some(blocked.state) { return false }
+    let .Ok(captures) = try captures_in(places.campaign(campaign.name)) else { return false }
+    !captures.any({ capture => capture > campaign.capture })
+}
 
 priv struct NotTakenUp { path: str, state: (i64, u64), why: str, fault: Fault }
 
@@ -93,6 +111,29 @@ enum Reached {
     Undecided
 }
 
+fn Campaign.orders(campaign: Campaign, places: Places, way: Way) -> publish.live.Orders needs { publish.Outside } fails { publish.Failed } {
+    let admissions = session_admissions(places.session)?
+    publish.live.Orders {
+        admits: admits_of(admissions, campaign.name, way.is_over, campaign.asked), saves: way.saves, facts: .File { path: sys.files.join(places.session, record.session.FACTS_FILE) }
+        is_packing_facts: way.is_packing_facts, is_placed: campaign.is_early, is_over: way.is_over, rhythm: way.rhythm
+    }
+}
+/// Does what the end can find done already (`publish.live.LiveWriter.work_ahead`).
+fn Campaign.work_ahead(mut campaign: Campaign, places: Places, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+    if campaign.writer.is_none() || campaign.journal.is_none() { return }
+    let orders = campaign.orders(places, way)?
+    campaign.fault = .Passing
+    let (writer, journal) = campaign.take_writer()?
+    let done = try writer.work_ahead(orders, mut campaign.heard, lent)
+    let path = writer.wrote.path.clone()
+    campaign.put_back(move writer, move journal)
+    campaign.tell_news()
+    if done is .Err(why) {
+        campaign.fault = Fault.of(why)
+        fail failure(path, why.text())
+    }
+}
+
 /// Writes on, capture after capture. `loads` are the session's.
 fn Campaign.write(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, way: Way, lent: publish.live.Lent, stop: () -> bool) -> Reached needs { publish.Outside } fails { publish.Failed } {
     let folder = places.campaign(campaign.name)
@@ -101,15 +142,11 @@ fn Campaign.write(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, 
             let .Some(capture) = campaign.next_capture(places, way.is_over)? else { return .Journal }
             if (try campaign.open(places, capture, way, lent)) is .Err(why) {
                 if !way.is_over || campaign.fault == .Passing { fail why }
-                campaign.give_up(folder, capture)?
+                campaign.give_up(folder, capture, why.why)?
                 continue
             }
         }
-        let admissions = session_admissions(places.session)?
-        let orders = publish.live.Orders {
-            admits: admits_of(admissions, campaign.name, way.is_over), saves: way.saves, facts: .File { path: sys.files.join(places.session, record.session.FACTS_FILE) }
-            is_packing_facts: way.is_packing_facts, is_over: way.is_over, rhythm: way.rhythm
-        }
+        let orders = campaign.orders(places, way)?
         let progress = campaign.read_on(places, mut loads, orders, lent, stop)?
         // Not before: a campaign that can't be written for a while still waits for the answer about its load.
         campaign.waiting = .None
@@ -151,19 +188,26 @@ priv fn captures_in(folder: str) -> Vec<u32> needs { publish.Outside } fails { p
 
 /// Once the recorder has retired the earlier segments, a power cut can leave no file at all naming
 /// the open capture. Finish it from the recording's cursor before going on to a later capture.
-priv fn Campaign.next_capture(campaign: Campaign, places: Places, is_over: bool) -> Option<u32> needs { publish.Outside } fails { publish.Failed } {
+priv fn Campaign.next_capture(mut campaign: Campaign, places: Places, is_over: bool) -> Option<u32> needs { publish.Outside } fails { publish.Failed } {
     let folder = places.campaign(campaign.name)
     let captures = captures_in(folder)?
     let next: Option<u32> = if captures.find_index({ capture => !campaign.done.contains(capture) }) is .Some(at) { .Some(captures[at]) } else { .None }
+    if campaign.gave_up && campaign.fault == .Recording { return next }
     // A retired capture can reappear after a power cut. Skipping it says nothing about the
     // latest cursor. Only finishing a capture we wrote ourselves proves that cursor is closed.
     if campaign.heard.written.count > 0 && campaign.done.contains(campaign.capture) { return next }
     if next == .Some(0) || (next.is_none() && !is_over) || !is_file(sys.files.join(folder, WRITING_FILE)) { return next }
     let .Some(path) = recording_for(campaign.own_place(), places.recordings, campaign.name)? else { return next }
-    let read = try records_of(path)
-    // Whoever set the journal apart was stopped before the session could say so.
-    if read.is_err() && next.is_none() && is_beyond_use(path) && has_kept(folder) { return next }
-    let records = read?
+    let records = read_history(path) catch { why => {
+        // A stop after setting the journal apart can leave a readable root but
+        // a broken link in the recorder's history. Keep the original diagnosis.
+        if next.is_some() || !why.is_damage() || !has_kept(folder) { fail failure(path, why.text()) }
+        let concern = publish.live.Concern.Closed { folder: folder.clone() }
+        campaign.tell_concern("${concern.text()} $path: ${why.text()}")
+        campaign.fault = .Recording
+        campaign.gave_up = true
+        return .None
+    } }
     if records.cursors.is_empty() { return next }
     let last = records.cursors[records.cursors.len() - 1]
     if last.finished || campaign.done.contains(last.capture) || last.source != source_of(places.session)? { return next }
@@ -177,11 +221,12 @@ fn is_beyond_use(path: str) -> bool needs { publish.Outside } { (try record.sess
 fn has_kept(folder: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.list(folder) ?? []).any({ entry => entry.name.ends_with(record.journal.KEPT) }) }
 
 /// As `advance`. A record that can't be taken stops only a capture that somebody still writes: any other one waits for its end from there.
-priv fn Campaign.read_on(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, orders: publish.live.Orders, lent: publish.live.Lent, stop: () -> bool) -> publish.live.Progress needs { publish.Outside } fails { publish.Failed } {
+fn Campaign.read_on(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, orders: publish.live.Orders, lent: publish.live.Lent, stop: () -> bool) -> publish.live.Progress needs { publish.Outside } fails { publish.Failed } {
     let done = try campaign.advance(places, mut loads, orders, lent, stop)
     if done is .Err(publish.Failed { why }) && campaign.fault != .Passing {
         let is_left = orders.is_over || captures_in(places.campaign(campaign.name))?.any({ capture => capture > campaign.capture })
         if is_left {
+            campaign.blocked = .None
             campaign.broken = .Some(why.clone())
             return .Waiting
         }
@@ -195,6 +240,10 @@ priv fn Campaign.advance(mut campaign: Campaign, places: Places, mut loads: Vec<
     let (writer, journal) = campaign.take_writer()?
     let done = try write_on(mut writer, mut journal, mut campaign.heard, places.session, campaign.name, mut loads, orders, lent, stop)
     let path = writer.wrote.path.clone()
+    if !orders.is_over && done is .Err(.Journal(.Wrong { .. })) {
+        let segment = journal.path(journal.segment())
+        if state_of(segment) is .Some(state) { campaign.blocked = .Some(Blocked { segment, state }) }
+    }
     campaign.put_back(move writer, move journal)
     campaign.tell_news()
     match done {
@@ -225,7 +274,7 @@ priv fn write_on(mut writer: publish.live.LiveWriter, mut journal: record.journa
 }
 
 /// Takes the writer and its journal out. `put_back` comes next, whatever became of them.
-priv fn Campaign.take_writer(mut campaign: Campaign) -> (publish.live.LiveWriter, record.journal.Journal) needs { publish.Outside } fails { publish.Failed } {
+fn Campaign.take_writer(mut campaign: Campaign) -> (publish.live.LiveWriter, record.journal.Journal) needs { publish.Outside } fails { publish.Failed } {
     let writer = std.mem.replace(mut campaign.writer, .None)
     let journal = std.mem.replace(mut campaign.journal, .None)
     match move writer {
@@ -238,7 +287,7 @@ priv fn Campaign.take_writer(mut campaign: Campaign) -> (publish.live.LiveWriter
     fail publish.Failed { why: "Campaign ${campaign.name} has no journal open" }
 }
 
-priv fn Campaign.put_back(mut campaign: Campaign, move writer: publish.live.LiveWriter, move journal: record.journal.Journal) needs { publish.Outside } {
+fn Campaign.put_back(mut campaign: Campaign, move writer: publish.live.LiveWriter, move journal: record.journal.Journal) needs { publish.Outside } {
     if std.mem.replace(mut campaign.writer, .Some(move writer)) is .Some(before) { before.close() }
     if std.mem.replace(mut campaign.journal, .Some(move journal)) is .Some(before) { before.close() }
 }
@@ -255,17 +304,19 @@ priv fn Campaign.has_producer(mut campaign: Campaign, folder: str) -> bool needs
 
 /// Ends a capture that nobody writes any more, or goes on behind what is missing of it (true). There is no journal and no recording with which
 /// this fails every time: what can't be brought into the recording is set apart.
-priv fn Campaign.end_left(mut campaign: Campaign, places: Places, way: Way, orders: publish.live.Orders, lent: publish.live.Lent) -> bool needs { publish.Outside } fails { publish.Failed } {
+fn Campaign.end_left(mut campaign: Campaign, places: Places, way: Way, orders: publish.live.Orders, lent: publish.live.Lent) -> bool needs { publish.Outside } fails { publish.Failed } {
     let capture = campaign.capture
     let broken = std.mem.replace(mut campaign.broken, .None)
     let ended = try campaign.end_stopped(orders, lent, broken)
     if ended is .Ok(_) || campaign.fault == .Passing { return ended? }
     let why = if ended is .Err(publish.Failed { why: words }) { words.clone() } else { "" }
+    let is_conflicting = campaign.writer is .Some(writer) && writer.has_conflicting_start
     // The writer may hold part of an hour that it can't write. The last commit has none of it.
     campaign.let_go()
     let opened = try campaign.open(places, capture, way, lent)
     if opened is .Ok(_) {
-        ended = try campaign.end_stopped(orders, lent, .Some(why))
+        if is_conflicting { campaign.keep_conflict()? }
+        ended = try campaign.end_stopped(orders, lent, .Some(broken ?? why))
         if ended is .Ok(goes_on) { return goes_on }
     }
     if campaign.fault == .Passing {
@@ -273,18 +324,27 @@ priv fn Campaign.end_left(mut campaign: Campaign, places: Places, way: Way, orde
         return ended?
     }
     campaign.let_go()
-    campaign.give_up(places.campaign(campaign.name), capture)?
+    let cause = if opened is .Err(refused) { refused.why.clone() } else if ended is .Err(refused) { refused.why.clone() } else { why }
+    campaign.give_up(places.campaign(campaign.name), capture, cause)?
     false
 }
 
+/// A writer that was opened anew has not met the two starts of one branch. It must not read on under the first of them.
+priv fn Campaign.keep_conflict(mut campaign: Campaign) needs { publish.Outside } fails { publish.Failed } {
+    let (writer, journal) = campaign.take_writer()?
+    writer.has_conflicting_start = true
+    campaign.put_back(move writer, move journal)
+}
+
 /// Sets the journal of a capture apart, because its hours can't go into the recording.
-priv fn Campaign.give_up(mut campaign: Campaign, folder: str, capture: u32) needs { publish.Outside } fails { publish.Failed } {
+priv fn Campaign.give_up(mut campaign: Campaign, folder: str, capture: u32, cause: str) needs { publish.Outside } fails { publish.Failed } {
     if is_producing(folder)? { fail failure(folder, "its journal is held open, so this ended session's hours wait for it; journal retained") }
     let journal = record.journal.Journal.open(folder, capture, false)
     defer journal.close()
     let _ = journal.keep_apart(0, std.u32.MAX.to_u64() + 1) catch { why => fail failure(folder, why.text()) }
-    campaign.heard.concerns.push(if campaign.fault == .Recording { publish.live.Concern.Closed { folder: folder.clone() } } else { .Unread { last: .None, goes_on: false, folder: folder.clone() } })
+    let concern = if campaign.fault == .Recording { publish.live.Concern.Closed { folder: folder.clone() } } else { publish.live.Concern.Unread { last: .None, goes_on: false, folder: folder.clone(), cause: .None } }
     campaign.tell_news()
+    campaign.tell_concern("${concern.text()} $cause")
     campaign.capture = capture
     campaign.done.push(capture)
     campaign.gave_up = true
@@ -300,7 +360,9 @@ priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders
         if ended is .Err(why) { done = .Err(why.clone()) }
     }
     let path = writer.wrote.path.clone()
+    let folder = journal.folder()
     campaign.put_back(move writer, move journal)
+    campaign.heard.concerns.retain({ concern => !is_brought(folder, campaign.capture, concern) })
     campaign.tell_news()
     match done {
         .Ok(resumes) => resumes
@@ -311,12 +373,25 @@ priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders
     }
 }
 
-priv fn Campaign.tell_news(mut campaign: Campaign) needs { publish.Outside } {
-    for concern in std.mem.take(mut campaign.heard.concerns) {
-        let words = concern.text()
-        warn("Campaign ${campaign.name}: $words")
-        campaign.told.push(words)
+/// Whether the hour with which a capture stopped comes behind it in a later one, which only the spool had. What the user has to know of it was told then (`bring_spools`).
+priv fn is_brought(folder: str, capture: u32, concern: publish.live.Concern) -> bool needs { publish.Outside } {
+    let next: Option<i64> = match concern {
+        .Unfinished { hour } => .Some(hour.to_i64())
+        .Uncertain { last } => if last is .Some(hour) { .Some(hour.to_i64() + 1) } else { .None }
+        _ => return false
     }
+    let .Ok(later) = try record.journal.hours_in(folder, .Some(capture)) else { return false }
+    if next is .Some(hour) { later.any({ span => span.1.to_i64() <= hour && hour <= span.2.to_i64() }) } else { !later.is_empty() }
+}
+
+priv fn Campaign.tell_concern(mut campaign: Campaign, text: str) needs { std.sys.Stdio } {
+    let words = "Campaign ${campaign.name}: $text"
+    warn(words)
+    campaign.told.push(words)
+}
+
+priv fn Campaign.tell_news(mut campaign: Campaign) needs { publish.Outside } {
+    for concern in std.mem.take(mut campaign.heard.concerns) { campaign.tell_concern(concern.text()) }
     for ended in campaign.heard.compactions { say("Campaign ${campaign.name}: ${ended.text()}") }
     campaign.heard.compactions.clear()
 }
@@ -335,6 +410,9 @@ fn Campaign.own_place(campaign: Campaign) -> Option<str> needs { publish.Outside
     if campaign.writer is .Some(writer) { return writer.wrote.now() }
     if campaign.wrote is .Some(wrote) { wrote.now() } else { .None }
 }
+
+/// Whether the recording is there and its writer has it.
+fn Campaign.has_file(campaign: Campaign) -> bool { if campaign.writer is .Some(writer) { writer.has_file() } else { false } }
 
 /// The path that the writer goes by.
 fn Campaign.path(campaign: Campaign) -> Option<str> { if campaign.writer is .Some(writer) { .Some(writer.wrote.path.clone()) } else { .None } }
@@ -379,8 +457,18 @@ fn choose_name(naming: Naming, folder: str, campaign: str, is_chosen: bool) need
 }
 
 /// Opens the recording for a capture, and makes the note beside the journal before anything is written.
-priv fn Campaign.open(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+fn Campaign.open(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
     campaign.fault = .Passing
+    campaign.awaits = false
+    // The collector went on behind that session's last hour. Taken over before, our hours would stand in front of those.
+    if game.text.parent_path(places.session) is .Some(sessions) {
+        let earlier = publish.live.Earlier { sessions, campaign: campaign.name.clone() }
+        for before in sessions_before(places.session, campaign.name) {
+            if !earlier.is_awaited(before) { continue }
+            campaign.awaits = true
+            fail failure(places.campaign(campaign.name), "the last hours of session $before are still being added to the recording and come first; journal retained")
+        }
+    }
     if way.has_names { return campaign.open_named(places, capture, way, lent)? }
     let lock = names_lock(places.recordings)?
     let done = try campaign.open_named(places, capture, way, lent)

@@ -2,19 +2,16 @@
 /// without reading them again.
 namespace record.hour
 
-/// A cell of a column that becomes another one in `hour`.
+/// A cell of a column that becomes another one in `hour`. The order of the fields leaves no room between them: a chart has millions of these, and what they weigh is what it costs.
 @derive(Copy)
 pub struct Step {
+    /// The value of a number column, or the reason of a missing cell. For a value of bytes it says where these lie (`ColumnSteps.bytes`), and is no number.
+    pub number: i64
     pub hour: i32
     pub place: u32
-    pub state: record.file.State
-    /// The value of a number column, or the reason of a missing cell.
-    pub number: i64
-    /// Where its bytes lie, in a column of bytes.
-    priv from: u32
-    priv length: u32
     /// 1 more than the number of the step before at the same place, or 0 when that is the cell the stretch begins with.
     priv before: u32
+    pub state: record.file.State
 }
 
 pub struct ColumnSteps {
@@ -25,7 +22,13 @@ pub struct ColumnSteps {
 }
 
 /// The bytes that a step puts into its cell.
-pub fn ColumnSteps.bytes(column: ColumnSteps, step: Step) -> [u8] { column.heap.view_of()[step.from.to_u64()..step.from.to_u64() + step.length.to_u64()] }
+pub fn ColumnSteps.bytes(column: ColumnSteps, step: Step) -> [u8] { if column.kind == .Bytes && step.state == .Value { bytes_at(column.heap, step.number) } else { [] } }
+/// The number of a step to a value that has so many bytes from there on.
+priv fn place_in_heap(from: u64, length: u64) -> i64 { (length << 32 | from).to_i64() }
+priv fn bytes_at(heap: [u8], number: i64) -> [u8] {
+    let both = number.to_u64()
+    heap[both & 0xffff_ffff..(both & 0xffff_ffff) + (both >> 32)]
+}
 
 /// The steps of one wish in one run.
 pub struct Steps {
@@ -56,11 +59,31 @@ struct Collector {
     /// The rows that are wanted, or none for all, and the row at the first place of what is decoded.
     listed: Option<Vec<u32>>
     first_row: u64
+    /// The cells at that hour. `tells_start`: nobody has read them (`begin`), and the first epoch tells them on the way to the changes behind it. `next`: the first hour behind it in which a wanted row changed.
+    start: record.file.Plane
+    tells_start: bool
+    next: i32
     /// The cells that the epoch before ended with.
     ended: Option<record.file.Plane>
+    /// Each changes its cell. The first `settled` lie by hour and by place (`settle`), those behind them as they are heard: a row's in the order of their hours.
     steps: Vec<Step>
+    settled: u64
     heap: Vec<u8>
+    /// By place: 1 more than the number of its last step, or 0.
+    latest: Vec<u32>
+    /// Whether none that is not settled is earlier than the one before it, and the hour of the last of them.
+    in_order: bool
+    last: i32
+    room: SettlingRoom
     refused: Option<record.file.Refused>
+}
+/// What `Collector.settle` needs beside the steps. One after the other uses it, so that it is asked for once; its lists may be longer than what is in use.
+struct SettlingRoom { steps: Vec<Step>, begins: Vec<u32> }
+fn SettlingRoom.new() -> SettlingRoom { SettlingRoom { steps: [], begins: [] } }
+
+/// `start`: the cells at the hour, or anything where the first epoch tells them. `room`: how many steps are expected.
+fn Collector.new(after: i32, listed: Option<Vec<u32>>, first_row: u64, move start: record.file.Plane, tells_start: bool, room: u64) -> Collector {
+    Collector { after, listed: listed.clone(), first_row, start, tells_start, next: std.i32.MAX, ended: .None, steps: Vec.with_capacity(room), settled: 0, heap: [], latest: [], in_order: true, last: std.i32.MIN, room: SettlingRoom.new(), refused: .None }
 }
 
 /// The place that a decoded row has among the wanted ones.
@@ -76,38 +99,160 @@ priv fn Collector.place(collector: Collector, row: u64) -> Option<u32> {
     if low < rows.len() && rows[low].to_u64() == number { .Some(low.to_u32()) } else { .None }
 }
 
-priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+/// The last step of a place, as `Step.before` says it.
+@inline
+priv fn Collector.last_of(mut collector: Collector, place: u64) -> u32 {
+    if place >= collector.latest.len() { collector.reach(place) }
+    collector.latest[place]
+}
+@cold
+priv fn Collector.reach(mut collector: Collector, place: u64) {
+    if collector.latest.is_empty() { collector.latest = Vec.filled(std.num.max(collector.start.len(), place + 1), 0) }
+    while collector.latest.len() <= place { collector.latest.push(0) }
+}
+@inline @overflow(wrap)
+priv fn Collector.add(mut collector: Collector, place: u64, step: Step) {
+    if step.hour < collector.last { collector.in_order = false }
+    collector.last = step.hour
+    collector.steps.push(step)
+    collector.latest[place] = collector.steps.len().to_u32()
+}
+
+/// A cell without bytes of its own: a number, or one without a value.
+@inline
+priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64) {
     let .Some(place) = collector.place(row) else { return }
+    let at = place.to_u64()
+    let before = collector.last_of(at)
+    let is_same = if before > 0 {
+        let last = collector.steps[before.to_u64() - 1]
+        last.state == state && last.number == number
+    } else { collector.start.state(at) == state && (!state.carries() || collector.start.number(at) == number) }
+    if !is_same { collector.add(at, Step { number, hour, place, before, state }) }
+}
+priv fn Collector.push_bytes(mut collector: Collector, row: u64, hour: i32, bytes: [u8]) {
+    let .Some(place) = collector.place(row) else { return }
+    let at = place.to_u64()
+    let before = collector.last_of(at)
+    let is_same = if before > 0 {
+        let last = collector.steps[before.to_u64() - 1]
+        last.state == .Value && bytes_at(collector.heap, last.number) == bytes
+    } else { collector.start.state(at) == .Value && collector.start.bytes(at) == bytes }
+    if is_same { return }
     let from = collector.heap.len()
     if from + bytes.len() > std.u32.MAX.to_u64() {
         collector.refused = .Some(record.file.damaged("a stretch of changes", "holds more than 4 GiB of text"))
         return
     }
     collector.heap.push_bytes(bytes)
-    collector.steps.push(Step { hour, place, state, number, from: from.to_u32(), length: bytes.len().to_u32(), before: 0 })
+    collector.add(at, Step { number: place_in_heap(from, bytes.len()), hour, place, before, state: .Value })
+}
+/// A cell of the epoch before that is another one in this.
+priv fn Collector.push_cell(mut collector: Collector, plane: record.file.Plane, row: u64, hour: i32) {
+    if plane.state(row) == .Value && plane.kind == .Bytes { collector.push_bytes(row, hour, plane.bytes(row)) } else { collector.push(row, hour, plane.state(row), plane.number(row)) }
 }
 
+/// The cells that the first epoch opens with.
+priv fn Collector.open(mut collector: Collector, plane: record.file.Plane) {
+    if !collector.tells_start { return }
+    let .Some(rows) = collector.listed else {
+        collector.start = plane.clone()
+        return
+    }
+    collector.start = record.file.Plane.with_capacity(plane.kind, rows.len())
+    for row in rows {
+        let put = try collector.start.push_cell(plane, row.to_u64() - collector.first_row)
+        if put is .Err(why) { collector.refused = .Some(why) }
+    }
+}
+/// A change up to the hour that the stretch begins with. The last of each row stays.
+priv fn Collector.begin(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    if !collector.tells_start { return }
+    let .Some(place) = collector.place(row) else { return }
+    collector.start.since = std.num.max(collector.start.since, hour)
+    let put = try collector.start.set(place.to_u64(), state, number, bytes)
+    if put is .Err(why) { collector.refused = .Some(why) }
+}
+/// Whether an hour lies behind the one that the stretch begins with. Then something of a wanted row changes there.
+@inline
+priv fn Collector.is_behind(mut collector: Collector, hour: i32) -> bool {
+    if hour <= collector.after { return false }
+    if hour < collector.next { collector.next = hour }
+    true
+}
+
+/// So many rows are held against those of the epoch before at once.
+priv const ROWS_TOGETHER: u64 = 256
 impl record.file.Watcher for Collector {
     fn hears(watcher: Collector) -> bool { let _ = watcher; true }
+    fn passes(watcher: Collector, row: u64) -> bool { watcher.listed is .Some(_) && watcher.place(row) is .None }
+    fn lasts_until(watcher: Collector) -> i32 { watcher.after }
+    fn hours_go_on(mut watcher: Collector) { watcher.settle() }
     fn opened(mut watcher: Collector, plane: record.file.Plane, hour: i32) {
         // An epoch opens with whole cells. The recorder writes the ones that the epoch before ended with, so this finds no
         // change in any recording at hand; if there is one, a step must not pass over it.
         let ended = std.mem.replace(mut watcher.ended, .None)
-        let .Some(before) = move ended else { return }
-        for row in 0..std.num.max(plane.len(), before.len()) {
-            if plane.same_cell(row, before, row) { continue }
-            watcher.push(row, hour, plane.state(row), plane.number(row), plane.bytes(row))
+        let .Some(before) = move ended else { return watcher.open(plane) }
+        if watcher.listed is .Some(rows) {
+            for number in rows {
+                let row = number.to_u64() - watcher.first_row
+                if !plane.same_cell(row, before, row) { watcher.push_cell(plane, row, hour) }
+            }
+            return
+        }
+        let count = std.num.max(plane.len(), before.len())
+        let from: u64 = 0
+        while from < count {
+            let to = std.num.min(from + ROWS_TOGETHER, count)
+            if !plane.is_plainly_same(before, from, to) { for row in from..to { if !plane.same_cell(row, before, row) { watcher.push_cell(plane, row, hour) } } }
+            from = to
         }
     }
-    fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) {
-        if hour > watcher.after { watcher.push(row, hour, .Value, number, []) }
+    fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) { if watcher.is_behind(hour) { watcher.push(row, hour, .Value, number) } else { watcher.begin(row, hour, .Value, number, []) } }
+    @overflow(wrap)
+    fn numbers(mut watcher: Collector, row: u64, hours: [i32], numbers: [i64]) {
+        let gone = hours.partition_point({ hour => hour <= watcher.after })
+        // Up to the hour that the stretch begins with only the last one counts.
+        if gone > 0 { watcher.number(row, hours[gone - 1], numbers[gone - 1]) }
+        if gone == hours.len() { return }
+        let .Some(place) = watcher.place(row) else { return }
+        watcher.next = std.num.min(watcher.next, hours[gone])
+        let at = place.to_u64()
+        let before = watcher.last_of(at)
+        // What the cell holds now, and whether that is a number.
+        let (is_number, held) = if before > 0 {
+            let last = watcher.steps[before.to_u64() - 1]
+            (last.state == .Value, last.number)
+        } else { (watcher.start.state(at) == .Value, watcher.start.number(at)) }
+        let since = watcher.last
+        for i in gone..hours.len() {
+            let number = numbers[i]
+            if is_number && number == held { continue }
+            let hour = hours[i]
+            if hour < since { watcher.in_order = false }
+            since = hour
+            watcher.steps.push(Step { number, hour, place, before, state: .Value })
+            before = watcher.steps.len().to_u32()
+            is_number = true
+            held = number
+        }
+        watcher.last = since
+        watcher.latest[at] = before
     }
-    fn bytes(mut watcher: Collector, row: u64, hour: i32, value: [u8]) {
-        if hour > watcher.after { watcher.push(row, hour, .Value, 0, value) }
+    @overflow(wrap)
+    fn counts_up(mut watcher: Collector, row: u64, hours: [i32], number: i64) {
+        let gone = hours.partition_point({ hour => hour <= watcher.after })
+        // Up to the hour that the stretch begins with only the last one counts, and behind it each is another number than the one before.
+        for hour in hours[gone.saturating_sub(1)..std.num.min(gone + 1, hours.len())] { watcher.number(row, hour, number.wrapping_add(hour.to_i64() - hours[0].to_i64())) }
+        if gone + 1 >= hours.len() { return }
+        let .Some(place) = watcher.place(row) else { return }
+        for hour in hours[gone + 1..] {
+            let before = watcher.latest[place.to_u64()]
+            watcher.add(place.to_u64(), Step { number: number.wrapping_add(hour.to_i64() - hours[0].to_i64()), hour, place, before, state: .Value })
+        }
     }
-    fn emptied(mut watcher: Collector, row: u64, hour: i32, state: record.file.State, reason: i64) {
-        if hour > watcher.after { watcher.push(row, hour, state, reason, []) }
-    }
+    fn bytes(mut watcher: Collector, row: u64, hour: i32, value: [u8]) { if watcher.is_behind(hour) { watcher.push_bytes(row, hour, value) } else { watcher.begin(row, hour, .Value, 0, value) } }
+    fn emptied(mut watcher: Collector, row: u64, hour: i32, state: record.file.State, reason: i64) { if watcher.is_behind(hour) { watcher.push(row, hour, state, reason) } else { watcher.begin(row, hour, state, reason, []) } }
 }
 
 /// One column whose steps are to be collected.
@@ -117,15 +262,48 @@ priv struct StepJob {
     source: u64
     epochs: Vec<record.file.EpochPlace>
     chunks: record.file.Chunks
+    /// Whether its cells at the start come out of its first epoch as well (`Collector.start`).
+    tells_start: bool
+    lists_rows: bool
 }
 
 /// Every change of the wished cells after the hour `from` and up to `through`, in one run, and the cells at `from`. The rows
 /// of a wish for equal cells are the ones that are equal at `from`. The recording's epochs should be held.
+///
+/// Each epoch is unpacked and decoded once: the first one tells the cells at `from` on the way.
+///
+/// A stretch that ends before it begins has no hour: each wish is refused.
 pub fn steps(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, from: i32, through: i32) -> Vec<Steps> needs { record.file.Reading, std.tasks.Tasks } {
-    let planes = read(on, kept, wishes, [record.file.RunHour { run, hour: from }])
+    if through < from { return [Steps.turned_round(wish, record.file.RunHour { run, hour: from }, through) for wish in wishes] }
+    let made = steps_by(on, kept, wishes, run, from, through, true)
+    for i in 0..made.len() {
+        if !(made[i].start.standing is .Unreadable(_)) { continue }
+        // What is damaged is told in the order in which whoever reads the first hour, and then the changes, meets it.
+        for own in move steps_by(on, kept, wishes[i..i + 1], run, from, through, false) { made[i] = move own }
+    }
+    made
+}
+
+@cold
+priv fn Steps.turned_round(wish: Wish, at: record.file.RunHour, through: i32) -> Steps {
+    let start = Planes.nothing()
+    start.table = wish.table
+    start.at = at
+    start.standing = .Unavailable { reason: "hours ${at.hour} to $through were asked, which end before they begin" }
+    start.held = Held.at(at.hour)
+    start.fields = wish.fields.clone()
+    Steps { start, through: at.hour, alive: no_steps(), read: .None, columns: [], standings: [], is_one_way: false }
+}
+
+/// `at_once`: the cells at `from` come out of the same pass as the changes, and are not read before.
+priv fn steps_by(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, from: i32, through: i32, at_once: bool) -> Vec<Steps> needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = on.container.unpacker()
+    let plans: Vec<Plan> = [plan(on, kept, wish, record.file.RunHour { run, hour: from }, mut unpacker) for wish in wishes]
+    let planes = begun(on, kept, wishes, plans, at_once)
     let last = if on.run(run) is .Some(held) { std.num.min(through, held.directory.through) } else { from }
     let broken: Vec<Option<Damage>> = [.None for _ in wishes]
-    let jobs = step_jobs(on, wishes, planes, last, mut broken)
+    let jobs = step_jobs(on, wishes, plans, planes, last, at_once, mut unpacker, mut broken)
+    unpacker.close()
     let wanted: Vec<record.file.Extent> = []
     for job in jobs {
         for place in job.epochs {
@@ -135,7 +313,7 @@ pub fn steps(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, fr
     let sections = kept.with(on, move wanted)
     let turns = turns_of(jobs)
     let read = std.tasks.par_map_dynamic(turns, 1) { turn => collect(turn, jobs, planes, sections, last) }
-    let collected: Vec<Collected> = [Collected { column: no_steps(), refused: .None } for _ in jobs]
+    let collected: Vec<Collected> = [Collected.nothing() for _ in jobs]
     for turn in move read { for (at, own) in move turn { collected[at.to_u64()] = move own } }
     let made: Vec<Steps> = Vec.with_capacity(wishes.len())
     let next: u64 = 0
@@ -144,8 +322,9 @@ pub fn steps(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, fr
         let held = Steps { start: move start, through: last, alive: no_steps(), read: .None, columns: [no_steps() for _ in wishes[i].fields], standings: [], is_one_way: false }
         if on.run(run) is .Some(found) { held.standings = standings_between(found, wishes[i].table, from, last) }
         while next < jobs.len() && jobs[next].wish == i {
-            let Collected { column, refused } = std.mem.replace(mut collected[next], Collected { column: no_steps(), refused: .None })
+            let Collected { start, column, refused } = std.mem.replace(mut collected[next], Collected.nothing())
             if refused is .Some(why) { broken[i] = .Some(why) }
+            if start is .Some(cells) { held.start.begin(jobs[next].source, move cells) }
             match jobs[next].source {
                 0 => { held.alive = move column }
                 1 => { held.read = .Some(column) }
@@ -157,6 +336,24 @@ pub fn steps(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, fr
         made.push(move held)
     }
     made
+}
+
+/// The planes at the first hour. `at_once`: those that lie in the file are hollow and come later (`Planes.begin`).
+priv fn begun(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, at_once: bool) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
+    if !at_once { return read_plans(on, kept, wishes, plans, []) }
+    let hollow: Vec<Result<record.file.Plane, record.file.Refused>> = []
+    for own in plans { for source in own.sources { if source is .Epoch(_) { hollow.push(.Ok(record.file.Plane.with_capacity(.Number, 0))) } } }
+    let (next, codes): (u64, Vec<u16>) = (0, [])
+    [assemble(plans[i], wishes[i], mut hollow, mut next, kept, mut codes, Planes.nothing()) for i in 0..plans.len()]
+}
+/// Puts the cells of a source of `StepJob` in the place of the hollow ones.
+priv fn Planes.begin(mut planes: Planes, source: u64, move cells: record.file.Plane) {
+    planes.held = planes.held.and(Held { from: cells.since, until: cells.until })
+    match source {
+        0 => { planes.alive = move cells }
+        1 => { planes.read = .Some(cells) }
+        _ => { planes.columns[source - 2] = move cells }
+    }
 }
 
 priv fn no_steps() -> ColumnSteps { ColumnSteps { kind: .Number, steps: [], heap: [] } }
@@ -190,10 +387,8 @@ priv fn Steps.refuse(mut steps: Steps, damage: Damage) {
 }
 
 /// The columns to go through, in the order of the wishes, with all epochs of each that the stretch touches.
-priv fn step_jobs(on: record.file.Recording, wishes: [Wish], planes: [Planes], through: i32, mut broken: Vec<Option<Damage>>) -> Vec<StepJob> needs { record.file.Reading } {
+priv fn step_jobs(on: record.file.Recording, wishes: [Wish], plans: [Plan], planes: [Planes], through: i32, at_once: bool, mut unpacker: record.file.Unpacker, mut broken: Vec<Option<Damage>>) -> Vec<StepJob> needs { record.file.Reading } {
     let jobs: Vec<StepJob> = []
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
     for i in 0..wishes.len() {
         if !planes[i].standing.has_values() { continue }
         let .Some(run) = on.run(planes[i].at.run) else { continue }
@@ -203,17 +398,30 @@ priv fn step_jobs(on: record.file.Recording, wishes: [Wish], planes: [Planes], t
         for source in 0..fields.len() {
             if source == 1 && planes[i].read is .None { continue }
             let .Some(column) = table.column(fields[source]) else { continue }
-            let found = try on.container.epochs_between(column, run.directory.first, planes[i].at.hour, through, mut unpacker)
+            // A plan has no place for the marks where nobody looks at them.
+            let from: view Source = plans[i].sources[if source > 1 && !plans[i].marks_reads { source - 1 } else { source }]
+            let found = try epochs_from(on, column, run.directory.first, from, planes[i].at.hour, through, mut unpacker)
             match found {
                 .Err(refused) => { broken[i] = .Some(Damage { epoch: .None, why: .Some(refused) }) }
                 .Ok(epochs) => {
                     if epochs.is_empty() { broken[i] = .Some(Damage { epoch: .None, why: .None }) }
-                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i], table) })
+                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i], table), tells_start: at_once && from is .Epoch(_), lists_rows: planes[i].listed is .Some(_) })
                 }
             }
         }
     }
     jobs
+}
+/// The epochs from the hour on, of which the plan has found the first one, or none when some hour has none.
+priv fn epochs_from(on: record.file.Recording, column: record.file.ColumnDirectory, run_first: i32, planned: Source, from: i32, through: i32, mut unpacker: record.file.Unpacker) -> Vec<record.file.EpochPlace> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Epoch(place) = planned else { return on.container.epochs_between(column, run_first, from, through, mut unpacker)? }
+    let epochs = [place.clone()]
+    if place.entry.last < through {
+        let more = on.container.epochs_between(column, run_first, place.entry.last.saturating_add(1), through, mut unpacker)?
+        if more.is_empty() { return [] }
+        for own in move more { epochs.push(own) }
+    }
+    epochs
 }
 
 /// The chunks that the listed rows lie in, with the ones between them.
@@ -224,9 +432,12 @@ priv fn chunks_of(planes: Planes, table: record.file.TableDirectory) -> record.f
 }
 
 priv struct Collected {
+    /// The cells at the first hour, where the pass told them.
+    start: Option<record.file.Plane>
     column: ColumnSteps
     refused: Option<Damage>
 }
+priv fn Collected.nothing() -> Collected { Collected { start: .None, column: no_steps(), refused: .None } }
 
 /// The columns by the section that they begin in, those with the most to do first. What the columns of a bundle share is read once for those that one
 /// thread goes through. A section with more than its share of the work is cut, so that nobody waits for one thread.
@@ -254,6 +465,13 @@ priv fn turns_of(jobs: [StepJob]) -> Vec<Vec<u32>> needs { std.tasks.Tasks } {
     out
 }
 priv fn StepJob.section(job: StepJob) -> u64 { if job.epochs.is_empty() { 0 } else { job.epochs[0].parts[0].section.extent.offset } }
+/// Room for its steps, so that the list isn't moved while it grows. A number in the file asks for no more than there are bytes; whoever wants some rows gets few.
+priv fn StepJob.room(job: StepJob, sections: record.file.Sections, through: i32) -> u64 {
+    if job.lists_rows { return 0 }
+    let (changes, parts): (u64, Vec<record.file.Extent>) = (0, [])
+    for epoch in job.epochs { for part in record.file.parts_due(epoch.parts, through) { changes += part.changes.to_u64(); parts.push(part.section.extent) } }
+    std.num.min(changes, sections.bytes_held(move parts))
+}
 priv fn StepJob.weight(job: StepJob) -> u64 {
     let weight: u64 = 0
     for epoch in job.epochs { weight += epoch.entry.keys.to_u64() + epoch.entry.changes.to_u64() }
@@ -266,97 +484,110 @@ priv fn collect(turn: Vec<u32>, jobs: Vec<StepJob>, planes: Vec<Planes>, section
     for at in turn {
         let job: view StepJob = jobs[at.to_u64()]
         let start: view Planes = planes[job.wish]
-        collectors.push(Collector { after: start.at.hour, listed: start.listed.clone(), first_row: job.chunks.first_row(), ended: .None, steps: [], heap: [], refused: .None })
+        let held: view record.file.Plane = start.column_of(if job.source > 1 && start.read is .None { job.source - 1 } else { job.source })
+        let begins = if job.tells_start { record.file.Plane.with_capacity(.Number, 0) } else { held.to_owned() }
+        collectors.push(Collector.new(start.at.hour, start.listed.clone(), job.chunks.first_row(), begins, job.tells_start, job.room(sections, through)))
         broken.push(.None)
         most = std.num.max(most, job.epochs.len())
     }
-    let events = record.file.SharedEvents.nothing()
+    let (events, room) = (record.file.SharedEvents.nothing(), SettlingRoom.new())
     for number in 0..most {
         for i in 0..turn.len() {
             let job: view StepJob = jobs[turn[i].to_u64()]
             if number >= job.epochs.len() || broken[i] is .Some(_) { continue }
             let epoch: view record.file.EpochPlace = job.epochs[number]
-            let plane = sections.watch_beside(epoch.entry, epoch.parts, through, job.chunks, mut events, mut collectors[i]) catch { refused => {
-                broken[i] = .Some(Damage { epoch: .Some(epoch.entry.first), why: .Some(refused) })
-                continue
-            } }
-            collectors[i].ended = .Some(plane)
+            std.mem.swap(mut collectors[i].room, mut room)
+            let told = try sections.watch_beside(epoch.entry, epoch.parts, through, job.chunks, mut events, mut collectors[i])
+            collectors[i].settle()
+            std.mem.swap(mut collectors[i].room, mut room)
+            match move told {
+                .Err(refused) => { broken[i] = .Some(Damage { epoch: .Some(epoch.entry.first), why: .Some(refused) }) }
+                .Ok(plane) => {
+                    if number == 0 { collectors[i].bound(epoch, plane.until) }
+                    collectors[i].ended = .Some(plane)
+                }
+            }
         }
     }
     let out: Vec<(u32, Collected)> = Vec.with_capacity(turn.len())
     for collector in move collectors {
         let at = turn[out.len()]
         let refused = std.mem.replace(mut broken[out.len()], .None)
-        out.push((at, if refused is .Some(_) { Collected { column: no_steps(), refused } } else { collector.finish(jobs[at.to_u64()], planes[jobs[at.to_u64()].wish]) }))
+        out.push((at, if refused is .Some(_) { Collected { start: .None, column: no_steps(), refused } } else { collector.finish(jobs[at.to_u64()]) }))
     }
     out
 }
-priv fn Collector.finish(move collector: Collector, job: StepJob, start: Planes) -> Collected {
-    let Collector { steps, heap, refused, .. } = move collector
-    if refused is .Some(why) { return Collected { column: no_steps(), refused: .Some(Damage { epoch: .None, why: .Some(why) }) } }
-    let nothing = record.file.Plane.with_capacity(.Number, 0)
-    let column = match job.source {
-        0 => in_order(move steps, move heap, start.alive)
-        1 => if start.read is .Some(read) { in_order(move steps, move heap, read) } else { in_order(move steps, move heap, nothing) }
-        _ => in_order(move steps, move heap, start.columns[job.source - 2])
+/// The hours in which nothing of the cells at the start changes, as whoever reads that hour alone is told them. `until`: when something changes behind the stretch, or the epoch ends.
+priv fn Collector.bound(mut collector: Collector, epoch: record.file.EpochPlace, until: i32) {
+    if !collector.tells_start { return }
+    collector.start.since = std.num.max(collector.start.since, epoch.entry.first)
+    if collector.listed is .Some(rows) && rows.is_empty() {
+        collector.start = record.file.Plane.with_capacity(.Number, 0)
+        collector.start.since = epoch.entry.first
+        collector.start.until = epoch.entry.last.saturating_add(1)
+        return
     }
-    Collected { column, refused: .None }
+    let due = record.file.parts_due(epoch.parts, collector.after)
+    let behind = if due.len() < epoch.parts.len() { epoch.parts[due.len()].after.saturating_add(1) } else { std.i32.MAX }
+    collector.start.until = std.num.min(std.num.min(collector.next, until), behind)
+}
+priv fn Collector.finish(move collector: Collector, job: StepJob) -> Collected {
+    let Collector { steps, heap, refused, start, .. } = move collector
+    if refused is .Some(why) { return Collected { start: .None, column: no_steps(), refused: .Some(Damage { epoch: .None, why: .Some(why) }) } }
+    let column = ColumnSteps { kind: start.kind, steps, heap }
+    Collected { start: if job.tells_start { .Some(start) } else { .None }, column, refused: .None }
 }
 
-/// Puts the steps in the order of their hours, leaves out the ones that change nothing, and ties each to the one before it at
-/// the same place.
-priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.Plane) -> ColumnSteps {
-    let order = by_hour(steps)
-    let places = start.len()
-    for step in steps { places = std.num.max(places, step.place.to_u64() + 1) }
-    let latest: Vec<u32> = [0 for _ in 0..places]
-    let column = ColumnSteps { kind: start.kind, steps: Vec.with_capacity(steps.len()), heap }
-    for at in order {
-        let step = steps[at.to_u64()]
-        let place = step.place.to_u64()
-        let before = latest[place]
-        let same = if before > 0 { column.same_step(column.steps[before.to_u64() - 1], step) } else { column.stands_at(start, place, step) }
-        if same { continue }
-        column.steps.push(Step { before, ..step })
-        latest[place] = column.steps.len().to_u32()
-    }
-    column
-}
-
-/// The places of the steps by their hours, those of one hour in the order in which they were heard. Hours are few and steps are many, so
-/// they are counted instead of compared, unless there are fewer steps than hours.
-priv fn by_hour(steps: [Step]) -> Vec<u32> {
-    let order: Vec<u32> = [at.to_u32() for at in 0..steps.len()]
-    let (first, last, sorted) = (std.i32.MAX, std.i32.MIN, true)
-    for step in steps {
-        sorted = sorted && step.hour >= last
+/// Puts the steps that came since the last time in the order of their hours, those of one hour as they were heard. A part of an epoch is small beside a campaign, so what is moved lies close together.
+@overflow(wrap)
+fn Collector.settle(mut collector: Collector) {
+    let from = collector.settled
+    let count = collector.steps.len() - from
+    let is_done = collector.in_order
+    collector.settled = collector.steps.len()
+    collector.in_order = true
+    collector.last = std.i32.MIN
+    if is_done { return }
+    let (room, latest) = (std.mem.replace(mut collector.room, SettlingRoom.new()), std.mem.replace(mut collector.latest, []))
+    if room.steps.len() < count { room.steps = Vec.filled(count, collector.steps[from]) }
+    let copy = room.steps.slice_mut(0, count)
+    sys.bytes.copy_items(mut copy, collector.steps.view_of()[from..])
+    let heard = room.steps.view_of()[..count]
+    let (first, last) = (std.i32.MAX, std.i32.MIN)
+    for step in heard {
         first = std.num.min(first, step.hour)
         last = std.num.max(last, step.hour)
     }
-    if sorted { return order }
+    let out = collector.steps.slice_mut(from, from + count)
+    // Hours are few and steps are many, so they are counted instead of compared, unless there are fewer steps than hours.
     let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
-    if hours / 16 > steps.len() {
-        order.sort_by_key { at => steps[at.to_u64()].hour }
-        return order
+    if hours / 16 > count {
+        let order: Vec<u32> = [at.to_u32() for at in 0..count]
+        order.sort_by_key { at => heard[at.to_u64()].hour }
+        for at in 0..count { lay(mut out, mut latest, from, heard[order[at].to_u64()], at) }
+    } else {
+        let begins: Vec<u32> = std.mem.replace(mut room.begins, [])
+        if begins.len() <= hours { begins = Vec.filled(hours + 1, 0) }
+        for at in 0..hours + 1 { begins[at] = 0 }
+        for step in heard { begins[(step.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
+        for at in 1..hours + 1 { begins[at] += begins[at - 1] }
+        for step in heard {
+            let hour = (step.hour.to_i64() - first.to_i64()).to_u64()
+            let place = begins[hour]
+            begins[hour] = place + 1
+            lay(mut out, mut latest, from, step, place.to_u64())
+        }
+        room.begins = begins
     }
-    let places: Vec<u32> = Vec.filled(hours + 1, 0)
-    for step in steps { places[(step.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
-    for at in 1..places.len() { places[at] += places[at - 1] }
-    for at in 0..steps.len() {
-        let hour = (steps[at].hour.to_i64() - first.to_i64()).to_u64()
-        order[places[hour].to_u64()] = at.to_u32()
-        places[hour] += 1
-    }
-    order
+    collector.room = room
+    collector.latest = latest
 }
-
-priv fn ColumnSteps.same_step(column: ColumnSteps, a: Step, b: Step) -> bool { a.state == b.state && a.number == b.number && column.bytes(a) == column.bytes(b) }
-
-/// Whether a plane already has the cell that a step makes.
-priv fn ColumnSteps.stands_at(column: ColumnSteps, plane: record.file.Plane, place: u64, step: Step) -> bool {
-    if plane.state(place) != step.state { return false }
-    if step.state == .Value && plane.kind == .Bytes { return plane.bytes(place) == column.bytes(step) }
-    !step.state.carries() || plane.numbers[place] == step.number
+/// Lays a step to its place among those from `from` on. The steps of a row come one after the other, so the last one of it that was laid is the one before this.
+@inline(always) @overflow(wrap)
+priv fn lay(mut out: [Step], mut latest: Vec<u32>, from: u64, step: Step, place: u64) {
+    let row = step.place.to_u64()
+    out[place] = Step { before: if step.before.to_u64() > from { latest[row] } else { step.before }, ..step }
+    latest[row] = (from + place + 1).to_u32()
 }
 
 priv fn standings_between(run: record.file.Run, id: record.file.TableId, from: i32, through: i32) -> Vec<StandingFrom> {

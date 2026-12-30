@@ -683,16 +683,15 @@ pub fn TimeChart.shows(c: TimeChart, line: u64, low: i32, high: i32) -> bool {
 
 /// What the layers of a stack come to together.
 @derive(Copy, Eq)
-pub enum Composition { Exact, Dark, Partial, Missing, Negative, Nothing }
+pub enum Composition { Exact, Dark, Missing, Negative, Nothing }
 /// Where a stretch ends, if it ends with a figure.
 pub fn ending(sum: value.series.Summary) -> Option<f32> { if sum.has_value() && !sum.breaks_after() { .Some(sum.last) } else { .None } }
 pub fn composition(column: [value.series.Summary], share: bool, known: bool) -> Option<Composition> {
-    let (any, missing, partial, negative, valued) = (false, false, false, false, false)
+    let (any, missing, negative, valued) = (false, false, false, false)
     let sum: f64 = 0.0
     for own in column {
         if !own.is_empty() { any = true }
         if own.is_missing() { missing = true }
-        if own.is_partial() { partial = true }
         let .Some(x) = ending(own) else { continue }
         valued = true
         if x < 0.0 { negative = true }
@@ -700,7 +699,6 @@ pub fn composition(column: [value.series.Summary], share: bool, known: bool) -> 
     }
     if !known && any { return .Some(.Dark) }
     if missing { return .Some(.Missing) }
-    if partial { return .Some(.Partial) }
     if share && negative { return .Some(.Negative) }
     if share && valued && sum <= 0.0 { return .Some(.Nothing) }
     if valued { .Some(.Exact) } else { .None }
@@ -720,8 +718,7 @@ pub fn TimeChart.held_column(c: TimeChart, hour: i32) -> Option<Composition> {
             }
             .At { figure, .. } => {
                 let y: f32 = if figure.figure() is .Some(x) { x.plotted() } else { 0.0 }
-                let kind = if figure is .Part { .. } { value.series.PARTIAL } else { value.series.EXACT }
-                column.push(value.series.Summary { first: y, last: y, min: y, max: y, partial_min: y, partial_max: y, flags: value.series.VALUE | kind })
+                column.push(value.series.Summary { first: y, last: y, min: y, max: y, flags: value.series.VALUE })
             }
             .Listed { .. } => column.push(value.series.Summary { flags: value.series.MISSING | breaks, ..value.series.Summary.EMPTY })
             .Absent { .. } => column.push(value.series.Summary { flags: value.series.ABSENT | breaks, ..value.series.Summary.EMPTY })

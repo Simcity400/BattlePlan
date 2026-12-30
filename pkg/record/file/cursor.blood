@@ -128,6 +128,19 @@ pub fn Cursor.varint(mut c: Cursor) -> u64 fails { Refused } {
 
 @overflow(wrap)
 pub fn Cursor.long_varint(mut c: Cursor, first: u8) -> u64 fails { Refused } {
+    if c.at + 7 <= c.bytes.len() {
+        // All of its bytes in one go, where they are eight at most.
+        let word = std.bytes.load_u64_le(c.bytes, c.at - 1)
+        let ends = ~word & 0x8080_8080_8080_8080
+        if ends != 0 {
+            let last = ends.trailing_zeros() / 8
+            c.at += last
+            let sevens = word & (std.u64.MAX >> (56 - 8 * last)) & 0x7f7f_7f7f_7f7f_7f7f
+            let pairs = (sevens & 0x007f_007f_007f_007f) | ((sevens & 0x7f00_7f00_7f00_7f00) >> 1)
+            let fours = (pairs & 0x0000_3fff_0000_3fff) | ((pairs & 0x3fff_0000_3fff_0000) >> 2)
+            return (fours & 0x0fff_ffff) | ((fours & 0x0fff_ffff_0000_0000) >> 4)
+        }
+    }
     let value = (first & 0x7f).to_u64()
     let shift: u64 = 7
     loop {
@@ -143,6 +156,14 @@ pub fn Cursor.long_varint(mut c: Cursor, first: u8) -> u64 fails { Refused } {
 /// Whether the next eight bytes are there and are 0.
 @inline(always)
 fn Cursor.begins_with_zeros(c: Cursor) -> bool { c.at + 8 <= c.bytes.len() && std.bytes.load_u64_le(c.bytes, c.at) == 0 }
+
+/// The next eight bytes, if each is a varint of its own.
+@inline(always)
+fn Cursor.short_ahead(c: Cursor) -> Option<u64> {
+    if c.at + 8 > c.bytes.len() { return .None }
+    let word = std.bytes.load_u64_le(c.bytes, c.at)
+    if word & 0x8080_8080_8080_8080 == 0 { .Some(word) } else { .None }
+}
 
 /// Passes over `count` varints by counting the bytes that end one.
 pub fn Cursor.skip_varints(mut c: Cursor, count: u64) fails { Refused } {

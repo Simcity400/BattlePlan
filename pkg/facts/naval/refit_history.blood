@@ -71,6 +71,7 @@ impl facts.sweep.Sweep for RefitSweep {
         if past.whole || stirred(past, facts.kit.NAVAL_REFIT_SHIPS) || stirred(past, facts.kit.SHIP_MODELS) { sweep.follow_ships(past) }
     }
     fn wake(_sweep: RefitSweep) -> i32 { std.i32.MAX }
+    fn goes_back(_sweep: RefitSweep) -> bool { true }
     fn remembers(_sweep: RefitSweep) -> i32 { std.i32.MAX }
     fn end(mut _sweep: RefitSweep, _through: i32) {}
 }
@@ -152,12 +153,10 @@ priv fn RefitLine.nothing(line: u64) -> RefitLine { RefitLine { line, country: 0
 priv fn RefitLine.twin(own: RefitLine) -> RefitLine { RefitLine { line: own.line, country: own.country, target: own.target, live: own.live, ended_at: own.ended_at, dockyards: own.dockyards, runs: own.runs.clone(), sources: own.sources.clone() } }
 
 /// The lines that the runs before knew, for a run that goes on from them, and the hours that none of them could count.
-pub struct RefitsEntry { lines: Vec<RefitLine>, uncounted: facts.kit.Uncounted }
-pub fn RefitsEntry.first() -> RefitsEntry { RefitsEntry { lines: [], uncounted: facts.kit.Uncounted.nothing() } }
+pub struct RefitsEntry { lines: Vec<RefitLine> }
+pub fn RefitsEntry.first() -> RefitsEntry { RefitsEntry { lines: [] } }
 pub fn RefitsEntry.handed_on(before: RefitsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: RefitLines) -> RefitsEntry {
-    let uncounted = before.uncounted.clone()
-    let _ = uncounted.taken_over(over, false)
-    RefitsEntry { lines: known_lines(tables, over.at.hour, found, before), uncounted }
+    RefitsEntry { lines: known_lines(tables, over.at.hour, found, before) }
 }
 
 /// Lines on their way, by number.
@@ -261,10 +260,9 @@ pub fn refit_history(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
     if !links.complete() { return facts.kit.Answer.refused(at, REFITTED_DECIMALS, links.refusal()) }
     let answer = facts.kit.Answer.new(at, REFITTED_DECIMALS)
     answer.held = found.held(at.hour)
-    let start = facts.kit.campaign_start(tables)
     for line in known_lines(tables, at.hour, found, entry) {
         if line.target == 0 { continue }
-        if desk.standing_slot(tables, line.country) is .Some(slot) { line.put(tables, slot, start, entry.uncounted, mut answer) } else { answer.population.unplaced += 1 }
+        if desk.standing_slot(tables, line.country) is .Some(slot) { line.put(tables, slot, mut answer) } else { answer.population.unplaced += 1 }
     }
     let why: Vec<str> = []
     if answer.population.unplaced > 0 { why.push(HISTORY_UNPLACED.clone()) }
@@ -275,8 +273,7 @@ pub fn refit_history(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
     answer
 }
 /// Puts a line in, and a row for each design that its ships had.
-priv fn RefitLine.put(line: RefitLine, tables: facts.kit.Tables, slot: u32, start: Option<i32>, uncounted: facts.kit.Uncounted, mut answer: facts.kit.Answer) {
-    let bound = line.bound(start, uncounted)
+priv fn RefitLine.put(line: RefitLine, tables: facts.kit.Tables, slot: u32, mut answer: facts.kit.Answer) {
     let designs: Vec<(u64, i64)> = []
     for own in line.sources {
         let last = designs.len()
@@ -286,8 +283,8 @@ priv fn RefitLine.put(line: RefitLine, tables: facts.kit.Tables, slot: u32, star
     let from: facts.kit.NameId = if designs.is_empty() { .Nothing } else if designs.len() == 1 { .Number(designs[0].0) } else { .Number(FROM_SEVERAL) }
     answer.keys.push(facts.kit.RowKey { high: line.line, low: 0 })
     line.push_ids(slot, from, kind, false, mut answer)
-    answer.push(REFITTED_IC, line.spent(bound))
-    answer.push(REFITTED_SHIPS, line.refitted(bound))
+    answer.push(REFITTED_IC, line.spent())
+    answer.push(REFITTED_SHIPS, line.refitted())
     answer.push(REFITTED_ON_LINE, .Known(line.sources.len().to_i64()))
     answer.push(REFITTED_DOCKYARDS, if line.live { count_or(line.dockyards, NO_DOCKYARDS) } else { does_not_apply(LINE_ENDED, false) })
     for (design, ships) in designs {
@@ -299,25 +296,17 @@ priv fn RefitLine.put(line: RefitLine, tables: facts.kit.Tables, slot: u32, star
         answer.push(REFITTED_DOCKYARDS, does_not_apply(SEVERAL, false))
     }
 }
-/// Why a line may have done more than was seen: it was not watched from its beginning, or hours are missing while it ran.
-priv fn RefitLine.bound(line: RefitLine, start: Option<i32>, uncounted: facts.kit.Uncounted) -> Option<str> {
-    if line.runs.is_empty() { return .None }
-    let first = line.runs[0]
-    let is_whole = first.observed || (if start is .Some(hour) { first.since <= hour } else { false })
-    if is_whole { return uncounted.within(first.since, if line.live { std.i32.MAX } else { line.ended_at ?? std.i32.MAX }) }
-    .Some(if game.time.game_date(first.since) is .Some(_) { "Counted since ${value.date.format_day(first.since)}; earlier refits were not recorded" } else { "Counted since hour ${first.since}; earlier refits were not recorded" })
-}
-priv fn RefitLine.spent(line: RefitLine, bound: Option<str>) -> facts.kit.Figure {
+priv fn RefitLine.spent(line: RefitLine) -> facts.kit.Figure {
     let sum = game.number.Wide.from_i64(0)
     for run in line.runs { if run.spent is .Some(own) { sum = sum.wrapping_add(game.number.Wide.from_i64(own)) } else { return facts.kit.Figure.missing(NO_SPENDING) } }
-    facts.shared.at_least(sum, bound)
+    facts.kit.Figure.of(sum)
 }
-priv fn RefitLine.refitted(line: RefitLine, bound: Option<str>) -> facts.kit.Figure {
+priv fn RefitLine.refitted(line: RefitLine) -> facts.kit.Figure {
     let sum = game.number.Wide.from_i64(0)
     for run in line.runs {
         if run.exact && run.units is .Some(own) { sum = sum.wrapping_add(game.number.Wide.from_i64(own)) } else { return .None { remark: .NotRecorded, why: INEXACT, label: true } }
     }
-    facts.shared.at_least(sum, bound)
+    facts.kit.Figure.of(sum)
 }
 /// The type of a design at an hour: the number of its word, and how that is spelled or why nobody knows.
 priv struct RefitType { word: u32, spelled: Result<str, str> }

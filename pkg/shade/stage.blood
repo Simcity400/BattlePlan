@@ -1,7 +1,8 @@
 /// The game's shaders, from their files to what the card's driver takes.
 ///
 /// 1. `stage_text` puts the text of one stage together from the game's shader file.
-/// 2. `Store` leaves out what the stage can't reach, has the rest compiled, once for equal texts, and keeps the compiler's own answer.
+/// 2. `Store` leaves out what the stage can't reach, has the rest compiled by our own reader (`shade.hlsl`), once for equal texts, and
+///    keeps the answer as it came.
 ///    The next start finds that by the text as the file has it.
 /// 3. `Compiled` holds both stages of a technique with Direct3D's number rules, and says what they read.
 /// 4. `Compiled.words` gives the final words for one pass, with the `State` of its file and what the pass asks for.
@@ -10,6 +11,8 @@
 /// 1 to 5 are for the moment a window or a layer is built. What a frame asks is kept in their answers: `Compiled.joins`,
 /// `Compiled.settles`, and the places in a `Pass`.
 namespace shade
+
+pub bundle Compiling = { wgpu.Memory }
 
 /// Why a shader can't be had.
 @derive(Eq)
@@ -100,43 +103,24 @@ pub fn stage_text(program: content.gui.pdxshader.program.Program, technique: con
     StageText { stage, hlsl, declared, key }
 }
 
-/// The words that make DXC lay shaders out as the viewer does.
+/// Keep the exact inputs of the stage keys already in the cache.
+const PINNED: str = "1.9 0d3ee6b5"
 priv const SETTINGS: [str; 7] = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-HV", "2016", "-E", "main"]
 priv const BIND: str = "-fvk-bind-register"
 
 priv fn profile(stage: Stage) -> str { if stage == .Vertex { "vs_6_0" } else { "ps_6_0" } }
 
-priv fn compiler_options(stage: Stage) -> Vec<str> {
-    let words = [word.clone() for word in SETTINGS]
-    for word in ["-T", profile(stage), "effect.hlsl"] { words.push(word.clone()) }
-    words
+/// Converts the source of a vertex or pixel stage into SPIR-V.
+pub fn read_stage(source: str, stage: Stage) -> Vec<u8> fails { ShaderFault } {
+    let words = hlsl.compile(source, stage == .Pixel) catch { refused => fail ShaderFault { why: refused.why } }
+    bytes_of(words)
 }
 
-/// The installed program and its package check must find the compiler by the same path.
-pub fn compiler_path(directory: str) -> str {
-    game.text.join_path(directory, if std.os.target() is .Windows { "dxcompiler.dll" } else { "libdxcompiler.so" })
-}
-
-/// A fresh compilation, including DXC's version check. A cached shader would hide a broken installation.
-pub fn check_compiler(directory: str) needs { Compiling } fails { ShaderFault } {
-    let compiler = ShaderCompiler.open(compiler_path(directory))?
-    let bytes = compiler.compile("float4 main() : SV_Target { return float4(1, 0, 0, 1); }", compiler_options(.Pixel))?
+/// Exercise the installed reader without the shader cache.
+pub fn check_reader() fails { ShaderFault } {
+    let bytes = read_stage("float4 main() : SV_Target { return float4(1, 0, 0, 1); }", .Pixel)?
     let _ = Spirv.read(bytes)?
 }
-
-/// Those words with every register at the binding that `binding_of` gave it.
-fn StageText.compiler_words(text: StageText) -> Vec<str> {
-    let words = compiler_options(text.stage)
-    for binding in text.declared.blocks { bind(mut words, "b", binding, 0) }
-    for binding in text.declared.samplers {
-        bind(mut words, "t", binding, 1)
-        bind(mut words, "s", binding, 2)
-    }
-    words
-}
-
-/// Slot n stands at 2n or 2n + 1.
-priv fn bind(mut words: Vec<str>, register: str, binding: u32, group: u32) { for word in [BIND, "$register${binding / 2}", "0", "$binding", "$group"] { words.push(word.clone()) } }
 
 /// What the viewer defines for a map of `size`, with three decimals. `padded` is the player's setting that gives pictures
 /// sides of a power of two; the shaders then learn which part of a picture holds something.

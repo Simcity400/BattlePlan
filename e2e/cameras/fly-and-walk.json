@@ -21,7 +21,7 @@
   ["app", "click", "Fly"],
   ["app", "wait", "--seconds", "2"],
   {"keep": "fly"},
-  ["app", "click", "Map", "--within", "Camera"],
+  ["app", "click", "Map", "--role", "button"],
   ["app", "wait", "--seconds", "2"],
   {"keep": "map-again"}
  ]

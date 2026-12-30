@@ -109,12 +109,24 @@ priv fn Book.stop(mut book: Book, site: str, why: str) needs { std.sys.Fs } {
         // A disk that refused an hour may refuse this too. Then it ends as in a crash.
         let _ = try journal.finish(.Some(record.journal.JournalStop { branch, last_hour, reason: reason.clone() }))
     }
-    let rest = std.mem.take(mut book.waiting)
-    book.waiting = book.facts.clone()
-    for control in move rest { if !book.facts.contains(control) { book.waiting.push(move control) } }
+    // On repeated failures to open, these facts are already at the front.
+    if !book.has_failed {
+        let rest = std.mem.take(mut book.waiting)
+        book.waiting = book.facts.clone()
+        for control in move rest { if !book.facts.contains(control) { book.waiting.push(move control) } }
+    }
     book.has_failed = true
     book.report.failures += 1
     book.report.stopped = .Some(reason)
+}
+
+/// Only an open journal needs a fresh run. The spool can still take ordinary frames while this one file is unavailable.
+fn Book.try_open(mut book: Book) -> bool needs { std.sys.Fs } {
+    if (try book.open()) is .Err(failed) {
+        book.stop(OPENING, words_of(failed))
+        return false
+    }
+    true
 }
 
 /// Writes what waits, if a capture is open.
@@ -147,7 +159,7 @@ fn Book.note(mut book: Book, records: [record.spool.SpoolRecord]) needs { std.sy
         book.waiting.push(bytes)
     }
     // Commands don't wait for an hour: the game may be paused, or crash before one ends.
-    if has_commands && !book.has_failed { if (try book.open()) is .Err(failed) { book.stop(OPENING, words_of(failed)) } }
+    if has_commands && !book.has_failed { let _ = book.try_open() }
     book.write_waiting()
 }
 
@@ -166,7 +178,7 @@ struct Journaled { is_written: bool, goes_on: bool }
 /// Writes an hour. `begins` says why a run begins with it, if one does. When `goes_on` is false the capture has ended, and the next hour has to begin a run.
 fn Book.write(mut book: Book, ready: record.journal.HourReady, witness: record.journal.Witness, begins: Option<u8>) -> Journaled needs { std.sys.Fs, codec.zstd.Library } {
     // An hour within a run can't stand at the beginning of a capture.
-    if begins.is_some() { if (try book.open()) is .Err(failed) { book.stop(OPENING, words_of(failed)) } }
+    if begins.is_some() { let _ = book.try_open() }
     book.write_waiting()
     let .Some(journal) = std.mem.replace(mut book.journal, .None) else {
         book.miss(ready.branch, ready.hour)
@@ -204,11 +216,25 @@ priv fn end_segment(mut journal: record.journal.JournalWriter) needs { std.sys.F
     if synced is .Err(error) { fail .File(error) }
 }
 
+/// Brings what the open segment has to the disk. The hours that wait there for the recorder are nowhere else: the spool has only the tables that name a campaign. A disk that refuses this has the
+/// hours all the same as long as the computer runs, and is asked again in a moment.
+fn Book.sync(book: Book) needs { std.sys.Fs } { if book.journal is .Some(journal) { let _ = try journal.sync() } }
+
 /// Notes that no capture has an hour which the spool holds. It is no fact of the session, and is said once.
 fn Book.miss(mut book: Book, branch: u64, hour: i32) needs { codec.zstd.Library } {
     book.report.lost_hours += 1
-    let gap = record.spool.SpoolRecord.Gap(record.records.Gap { branch, first_hour: hour, last_hour: hour, reason: (book.report.stopped ?? "the hour could not be journaled").clone() })
-    if (try gap.encode()) is .Ok(bytes) { book.waiting.push(bytes) }
+    let gap = record.records.Gap { branch, first_hour: hour, last_hour: hour, reason: (book.report.stopped ?? "the hour could not be journaled").clone() }
+    if !book.waiting.is_empty() {
+        let last = book.waiting.len() - 1
+        if (try record.spool.SpoolRecord.decode(book.waiting[last])) is .Ok(.Gap(before)) && before.branch == branch && before.reason == gap.reason && before.last_hour.to_i64() + 1 == hour.to_i64() {
+            gap.first_hour = before.first_hour
+            if (try record.spool.SpoolRecord.Gap(gap.clone()).encode()) is .Ok(bytes) {
+                book.waiting[last] = bytes
+                return
+            }
+        }
+    }
+    if (try record.spool.SpoolRecord.Gap(gap).encode()) is .Ok(bytes) { book.waiting.push(bytes) }
 }
 
 /// Ends the last capture. What waited for an hour that never came gets one of its own.

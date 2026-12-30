@@ -24,7 +24,10 @@ priv fn read_from(own: campaign.open.Campaign, line: u64, naming: Mutex<Naming>,
             // Before the history began there was nothing.
             if own.lines[line].stretches.is_empty() || hour < own.lines[line].stretches[0].first { return .Page(LogPage { total: 0, gaps: [], rows: [] }) }
             let given = take_given(mut kept, dataset.dataset)
-            let page = naming.with { mut held => try page_from(own, line, dataset, hour, facts.kit.PageAsk { offset, limit, tells_changes: true }, is_bare, mut held, mut given.answers) }
+            // The data log restarts land battle details with the battles log.
+            // A window can still follow a link to a fight in an earlier run.
+            let wanted = facts.kit.PageAsk { offset, limit, tells_changes: true, carried_only: dataset.dataset is .LandBattleDetails }
+            let page = naming.with { mut held => try page_from(own, line, dataset, hour, wanted, is_bare, mut held, mut given.answers) }
             kept.push(move given)
             .Page(page?)
         }
@@ -76,7 +79,7 @@ priv fn sheet_from(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour
 }
 priv fn one_sheet(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, mut answers: facts.all.Answers) -> Sheet needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {
     let questions = facts.all.Questions { rows: [facts.all.Question { dataset: dataset.dataset, which: .All, lists: dataset.lists.clone() }] }
-    if ask(own, line, hour, questions, mut answers)? is .Some(why) { return Sheet.untold(why) }
+    if ask(own, line, hour, questions, mut answers)? is .Some(why) { return Sheet { is_gap: true, ..Sheet.untold(why) } }
     if dataset.descriptor.shape == .Series { return series_sheet(dataset.descriptor, answers.of[0].answer) }
     let every = own.told_rows(line, mut answers, 0) catch { refused => fail unreadable(refused.text()) }
     let names = own.names(line, mut answers, 0, every) catch { refused => fail unreadable(refused.text()) }
@@ -145,19 +148,9 @@ priv fn hour_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> 
     .Some(hour.to_i32())
 }
 
-/// Tells what was asked out of a recording whose datasets are ready. The hours of it that were read late stand among the warnings.
+/// Tells what was asked out of a recording whose datasets are ready.
 fn tell_from(own: campaign.open.Campaign, line: ReadLine, naming: view Mutex<Naming>, all: Prepared, asker: app.agent.Asker, command: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
     let kept: Vec<Given> = []
-    let marked = marked_hours(own, line.place.index, all)
-    let (first, last): (i32, i32) = if marked.is_empty() { (0, std.i32.MIN) } else { (marked[0].hour, marked[marked.len() - 1].hour) }
-    // The envelope with the warnings goes out before the first hour.
-    let told = told_through(all, first, last, { asked => try read_from(own, line.place.index, naming, asker, mut kept, asked) })?
-    marked.retain { mark =>
-        let at = told.view_of().partition_point({ hour => hour < mark.hour })
-        at < told.len() && told[at] == mark.hour
-    }
-    if own.unread_marks() is .Some(why) { warnings.push(agent.Warning { code: UNCERTAIN, message: why }) }
-    for warning in mark_warnings(marked) { warnings.push(warning.clone()) }
     let head = Head { recording: all.path.clone(), branch: line.branch.number, warnings: warnings.clone() }
     if !command.is_empty() {
         out.before = head.envelope(command)

@@ -1,5 +1,4 @@
-#pragma comment(linker, "/SUBSYSTEM:WINDOWS")
-#pragma comment(linker, "/ENTRY:mainCRTStartup")
+__asm__(".section .drectve,\"yni\"\n.ascii \" /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup \"\n.text\n");
 
 extern const char battleplan_has_windows;
 const char battleplan_has_windows = 1;

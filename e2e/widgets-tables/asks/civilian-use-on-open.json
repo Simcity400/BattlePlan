@@ -1,0 +1,37 @@
+{
+ "about": "Open Country Overview before loading the UK campaign. At the first settled hour all five uses of civilian factories must be priced and in the same order as after a trip to Politics.",
+ "from": [],
+ "recordings": {"campaign": "uk8"},
+ "stack": "uk",
+ "steps": [
+  {
+   "play": [
+    {"app": {"Go": "Analytics"}},
+    {"app": {"Pages": {"Show": "country-overview"}}},
+    2,
+    {"app": {"Load": "$(campaign)"}},
+    3,
+    {"app": {"Pages": {"Show": "country-overview"}}},
+    2,
+    {"settled": "first"},
+    {"app": {"Pages": {"Show": "politics"}}},
+    2,
+    "settle",
+    {"app": {"Pages": {"Show": "country-overview"}}},
+    2,
+    {"settled": "back"}
+   ],
+   "points": true,
+   "size": "1920x1080",
+   "with": ["--game", "$(game)", "--user", "$(user)"],
+   "so": [
+    "first.app.playback.hour == back.app.playback.hour == 60821256",
+    "uses = ['Total', 'Construction', 'Consumer Goods', 'Trade Imports', 'National Projects', 'Market Contracts']",
+    "costs = lambda page: [(part.name, part['value']) for part in widget(page, 3).semantics if part.name in uses and part.role in ('ListItem', 'Label')]",
+    "[name for name, figure in costs(first)] == uses",
+    "[figure for name, figure in costs(first)] == ['Total 991,856.950001 IC', '728,480.075 73%', '131,999.166667 13%', '91,723.75 9%', '27,058.541667 3%', '12,595.416667 1%']",
+    "costs(back) == costs(first)"
+   ]
+  }
+ ]
+}

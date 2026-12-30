@@ -1,0 +1,95 @@
+/// Findings cut by country (`facts.sweep.Leaves`), as they lie in the recording. Each has a log with one column. Every part of it takes `LEAF_ROWS` rows, one for each country by its slot, and a row for what belongs to
+/// nobody comes first; most are empty. So the directory says where a country's leaf lies, and no list of leaves is kept. A block of the log ends where it is full, not where it has many rows: whoever wants one leaf unpacks
+/// a block, and nothing joins them later (`Laying.lay_log`).
+namespace record.write
+
+/// How the names of these logs begin.
+pub const LEAVES: str = "finding.leaves-"
+pub const LEAF_ROWS: u64 = 1_024
+/// The row that everybody reads.
+pub const LEAF_OF_ALL: u64 = 0
+/// The row of a country. When there are more countries than rows some share one, and a leaf there tells of each of them.
+pub fn leaf_row(slot: u32) -> u64 { 1 + slot.to_u64() % (LEAF_ROWS - 1) }
+/// From so many bytes on a block is full. Packed that is about a page of a disk, and a large leaf has a block for itself.
+pub const LEAF_BLOCK: u64 = 16_384
+
+/// `row`: its place among the rows of its part.
+pub struct LeafRow { pub row: u64, pub bytes: Vec<u8> }
+
+fn is_leaves(name: str) -> bool { name.starts_with(LEAVES) }
+
+/// Puts a part's rows behind the others, a block at a time. `rows`: in their order.
+fn LogTable.take_leaves(mut log: LogTable, hour: i32, rows: [LeafRow], mut waiting: Vec<Waiting>) fails { NotWritten } {
+    let (next, bytes) = (0u64, 0u64)
+    for row in 0..LEAF_ROWS {
+        let cell: Cell = if next < rows.len() && rows[next].row == row { .Bytes(rows[next].bytes) } else { .Absent }
+        if cell is .Bytes(_) {
+            bytes += rows[next].bytes.len()
+            next += 1
+        }
+        let _ = log.born(hour, record.file.Key { high: 0, low: 0 }, [cell])?
+        if bytes < LEAF_BLOCK { continue }
+        bytes = 0
+        log.flush(mut waiting)?
+    }
+    log.flush(mut waiting)?
+}
+/// The same rows as a table for a run that ended.
+pub fn table_of_leaves(rows: [LeafRow], run: u32, through: i32, name: str, version: u32, nanoseconds: u64) -> FoundTable fails { record.file.Refused } {
+    let cells = record.file.Plane.with_capacity(.Bytes, LEAF_ROWS)
+    let (next, bytes) = (0u64, 0u64)
+    for row in 0..LEAF_ROWS {
+        if next < rows.len() && rows[next].row == row {
+            cells.put_bytes(row, rows[next].bytes)?
+            bytes += rows[next].bytes.len()
+            next += 1
+        } else { cells.clear(row, .Absent, 0) }
+    }
+    FoundTable { run, name: name.clone(), version, keys: [record.file.Key { high: 0, low: 0 } for _ in 0..LEAF_ROWS], columns: [move cells], born: .Some(Vec.filled(LEAF_ROWS, through)), worth: nanoseconds / std.num.max(bytes, 1), block: LEAF_BLOCK }
+}
+
+/// The leaves of some countries and everybody's, part after part. All blocks are read side by side and none twice; each has its check in the directory. Nothing when one can't be read or lies otherwise than it should.
+pub fn leaves_of_rows(container: record.file.Container, table: record.file.TableDirectory, slots: [u32]) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+    let blocks = table.log_blocks.view_of()
+    if table.shape != .Log || blocks.is_empty() || !table.amendments.is_empty() { return .None }
+    let count = blocks[blocks.len() - 1].first_row + blocks[blocks.len() - 1].rows.to_u64()
+    if count % LEAF_ROWS != 0 { return .None }
+    let own: Vec<u64> = [LEAF_OF_ALL]
+    for slot in slots { own.push(leaf_row(slot)) }
+    own.sort()
+    own.dedup()
+    let wanted: Vec<(u64, Vec<u64>)> = []
+    for part in 0..count / LEAF_ROWS {
+        for row in own {
+            let number = part * LEAF_ROWS + row
+            let block = blocks.partition_point({ held => held.first_row <= number }) - 1
+            let last = wanted.len()
+            if last > 0 && wanted[last - 1].0 == block { wanted[last - 1].1.push(number) } else { wanted.push((block, [number])) }
+        }
+    }
+    let read = std.tasks.par_map_dynamic(wanted, 1) { one =>
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        cells_of(container, table, table.log_blocks[one.0], one.1, mut unpacker)
+    }
+    let leaves: Vec<Vec<u8>> = []
+    for one in move read {
+        let .Some(cells) = move one else { return .None }
+        leaves.append_move(cells)
+    }
+    .Some(leaves)
+}
+priv fn cells_of(container: record.file.Container, table: record.file.TableDirectory, block: record.file.LogBlock, numbers: [u64], mut unpacker: record.file.Unpacker) -> Option<Vec<Vec<u8>>> needs { record.file.Reading } {
+    let rows = (try container.log_rows(table, block, mut unpacker)).ok()?
+    if rows.columns.len() != 1 || rows.columns[0].kind != .Bytes { return .None }
+    let cells: Vec<Vec<u8>> = []
+    for number in numbers {
+        if number < rows.first_row || number - rows.first_row >= rows.born.len() { return .None }
+        match rows.columns[0].state(number - rows.first_row) {
+            .Value => cells.push(rows.columns[0].bytes(number - rows.first_row).to_vec())
+            .Absent => {}
+            _ => return .None
+        }
+    }
+    .Some(cells)
+}

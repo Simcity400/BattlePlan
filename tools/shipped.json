@@ -69,10 +69,6 @@
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/libwgpu_native.so", "linux-appimage-x86_64": "usr/lib/battleplan/libwgpu_native.so"}
     },
     {
-      "what": "the pinned Linux shader compiler",
-      "entries": {"linux-deb-amd64": "usr/lib/battleplan/libdxcompiler.so", "linux-appimage-x86_64": "usr/lib/battleplan/libdxcompiler.so"}
-    },
-    {
       "what": "the desktop icon",
       "entries": {"linux-deb-amd64": "usr/share/icons/hicolor/512x512/apps/battleplan.png", "linux-appimage-x86_64": "battleplan.png"}
     }

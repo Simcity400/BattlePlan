@@ -56,12 +56,23 @@ test "the height at which a text begins is that of the pixel under it" {
     assert text_height(field, 0.6f32, -3.0f32) == map.base.WATER_HEIGHT
 }
 
+test "the visible hour keeps a missed event warning from the same picture" {
+    let texts = FloatingTexts.new()
+    let _ = texts.miss(record.file.RunHour { run: 1, hour: 51 }, false, "events refused")
+    let _ = texts.miss(record.file.RunHour { run: 1, hour: 52 }, false, "layer refused")
+    assert texts.warnings() == ["events refused (1)", "layer refused (1)"]
+    texts.begin_picture()
+    assert texts.warnings().is_empty()
+}
+
 test "an hour without events ends what was shown when time went back" {
     let texts = FloatingTexts.new()
     let at = record.file.RunHour { run: 1, hour: 50 }
     assert !texts.miss(at, false, "no table") && texts.warnings() == ["no table (1)"] && !texts.moves()
     assert !texts.miss(record.file.RunHour { hour: 51, ..at }, false, "no table") && texts.miss(record.file.RunHour { hour: 50, ..at }, false, "no table")
-    assert texts.miss(record.file.RunHour { run: 2, hour: 60 }, false, "no table") && texts.miss(record.file.RunHour { run: 2, hour: 61 }, true, "again") && texts.warnings() == ["again (1)"]
+    assert texts.miss(record.file.RunHour { run: 2, hour: 60 }, false, "no table")
+    texts.begin_picture()
+    assert texts.miss(record.file.RunHour { run: 2, hour: 61 }, true, "again") && texts.warnings() == ["again (1)"]
 }
 
 test "a unit in the fog is seen when it is so whatever is not known" {
@@ -76,4 +87,18 @@ test "an empty list of events is a single zero" {
     let none: Vec<record.tables.domains.events.MapEvent> = []
     assert is_no_list(stored_value(none))
     assert building_key(.Bombed) == "BUILDING_BOMBED" && building_key(.Collateral) == "BUILDING_DAMAGE_REASON_COLLATERAL"
+}
+
+priv fn quiet_at(first: i32, last: i32) -> QuietHours { QuietHours { interval: EventInterval { run: 1, epoch: 4, from_hour: first - 1, to_hour: last, first: 9, next: 9 }, first_hour: first, is_settled: true } }
+test "a camera that was too high for texts misses nothing: the hours behind go on without a word, and what rises stays" {
+    for looks_away in [true, false] {
+        let texts = FloatingTexts.new()
+        texts.pass_quiet(quiet_at(51, 60))
+        texts.provinces.push(RisingTexts { province: 5, waiting: [waiting_text(.Siege)], rising: [] })
+        texts.pass_quiet(quiet_at(61, 61))
+        assert texts.provinces.len() == 1 && texts.warnings().is_empty() && texts.fence == 9
+        if looks_away { texts.look_away() }
+        texts.pass_quiet(quiet_at(70, 75))
+        assert texts.provinces.is_empty() != looks_away && texts.warnings().is_empty() == looks_away
+    }
 }

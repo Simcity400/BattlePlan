@@ -42,7 +42,7 @@ u32 core_spool_start(void);
 u32 core_reader_start(void);
 u32 core_readers_start(u32 threads, u32 beside);
 void core_admit(u32 batches);
-void core_reading_is_over(void);
+u32 core_reading_is_over(void);
 void core_notes_open(u32 yes), core_notes_end(void);
 u32 core_marks_open(u32 table, u64 rows);
 u32 core_marks_take(u32 table, u64 *out, size_t words);
@@ -53,4 +53,4 @@ void core_family_refuse(u32 family);
 typedef struct Traffic { u64 entered, inside, escaped; } Traffic;
 void core_traffic(u32 family, Traffic *sum);
 
-u64 enter_both(u64, u64, u64), enter_turned(u64, u64, u64), enter_short_answer(u64, u64, u64), enter_noted(u64, u64), enter_another(u64), enter_batch(u64), enter_hourly(u64, u64);
+u64 enter_both(u64, u64, u64), enter_turned(u64, u64, u64), enter_short_answer(u64, u64, u64), enter_noted(u64, u64), enter_passes(u64), enter_another(u64), enter_batch(u64), enter_hourly(u64, u64);

@@ -208,11 +208,7 @@ priv fn blending(lit: content.gui.pdxshader.BlendState, shadow: content.gui.pdxs
 
 /// Makes the ways of some models. Compiles shaders and makes pipelines, so it belongs on a task of its own. What a shader does wrong
 /// costs the models that it draws. A shard's models are named by the numbers that they will have: those before them stay without ways here.
-fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } { let _ = shop.open_for(opening, library, art, mut ways, models, .None) }
-
-/// The same for so many nanoseconds, if any are said. Whether models are left.
-fn Workshop.open_for(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, mut ways: Ways, models: [u32], share: Option<u64>) -> bool needs { map.world.Loading } {
-    let (begun, is_begun) = (std.perf.now_ns(), false)
+fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } {
     let first = library.first.models.to_u64()
     while ways.models.len() < first + library.models.len() {
         ways.starts.push(ways.bodies)
@@ -222,8 +218,6 @@ fn Workshop.open_for(mut shop: Workshop, opening: map.ground.Opening, library: L
     }
     for number in models {
         if ways.is_ready[number.to_u64()] { continue }
-        if is_begun && share is .Some(most) && std.perf.now_ns() - begun >= most { return true }
-        is_begun = true
         let model: view Model = library.model(number)
         let made: Vec<BodyWays> = []
         for body in model.bodies {
@@ -251,7 +245,6 @@ fn Workshop.open_for(mut shop: Workshop, opening: map.ground.Opening, library: L
         ways.models[number.to_u64()] = made
         ways.is_ready[number.to_u64()] = true
     }
-    false
 }
 
 priv fn Workshop.way(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, piece: Piece, paint: Paint, is_recorded: bool, kind: Kind) -> PieceWay needs { map.world.Loading } fails { shade.ShaderFault } {

@@ -69,8 +69,6 @@ SetCompressor zlib
   !insertmacro ${action} "${BP_RECORDER_EXE}"
   !insertmacro ${action} "${BP_CLI_EXE}"
   !insertmacro ${action} "${BP_COLLECTOR_DLL}"
-  !insertmacro ${action} "${BP_DXC_DLL}"
-  !insertmacro ${action} "${BP_DXIL_DLL}"
   !insertmacro ${action} "${BP_SDL_DLL}"
   !insertmacro ${action} "${BP_GRAPHICS_DLL}"
   !insertmacro ${action} "${BP_LICENSE_FILE}"
@@ -101,6 +99,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) BattlePlan contributors"
 
 Var BpPassiveMode
 Var BpRelaunchReplay
+Var BpReplayArguments
 Var BpRelaunchRecorder
 Var BpMenuApp
 Var BpMenuRecorder
@@ -233,6 +232,7 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
 !macro BP_PARSE_FLAGS
   StrCpy $BpPassiveMode 0
   StrCpy $BpRelaunchReplay 0
+  StrCpy $BpReplayArguments ""
   StrCpy $BpRelaunchRecorder 0
   StrCpy $BpInstalled 0
   StrCpy $BpLogFile ""
@@ -244,6 +244,15 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
   ${GetOptions} $0 "/R" $1
   ${IfNot} ${Errors}
     StrCpy $BpRelaunchReplay 1
+    ${GetOptions} $0 "/BATTLEPLANPROFILE" $1
+    ${IfNot} ${Errors}
+      GetFullPathName $1 "$EXEDIR\..\..\.."
+      StrCpy $2 $1 1 -1
+      ${If} $2 == "\"
+        StrCpy $1 "$1."
+      ${EndIf}
+      StrCpy $BpReplayArguments '--data "$1"'
+    ${EndIf}
   ${EndIf}
   ${GetOptions} $0 "/BATTLEPLANRECORDER" $1
   ${IfNot} ${Errors}
@@ -579,7 +588,10 @@ Section "BattlePlan" SecMain
   AllowSkipFiles on
   IfErrors bp_payload_failed
   StrCpy $BpWriting "$INSTDIR\${BP_UNINSTALL_EXE}"
-  WriteUninstaller "$BpStage\${BP_UNINSTALL_EXE}"
+  StrCpy $1 $INSTDIR
+  StrCpy $INSTDIR $BpStage
+  WriteUninstaller "$INSTDIR\${BP_UNINSTALL_EXE}"
+  StrCpy $INSTDIR $1
   IfErrors bp_payload_failed bp_payload_complete
 
   bp_payload_failed:

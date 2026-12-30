@@ -53,8 +53,17 @@ priv fn sorting(mut table: widget.table.Builder, key: str, label: str, format: v
     own
 }
 /// The columns of the comparison. `by_most`: only while the operatives are sorted by how many there may be.
-priv struct AgencyColumns { country: widget.table.Col<widget.table.Who>, by_level: widget.table.Col<widget.table.Figure>, defense: widget.table.Col<widget.table.Words>, by_most: Option<widget.table.Col<widget.table.Figure>>, active: widget.table.Col<widget.table.Figure>, agency: widget.table.Col<widget.table.Words>, upgrades: widget.table.Col<widget.table.Figure> }
-priv fn AgencyColumns.of(mut table: widget.table.Builder, labels: views.shared.Columns, rank: str) -> AgencyColumns {
+struct AgencyColumns {
+    country: widget.table.Col<widget.table.Who>
+    by_level: widget.table.Col<widget.table.Figure>
+    defense: widget.table.Col<widget.table.Words>
+    by_most: Option<widget.table.Col<widget.table.Figure>>
+    active: widget.table.Col<widget.table.Figure>
+    agency: widget.table.Col<widget.table.Words>
+    upgrades: widget.table.Col<widget.table.Figure>
+    completed: widget.table.Col<widget.table.Figure>
+}
+fn AgencyColumns.of(mut table: widget.table.Builder, labels: views.shared.Columns, rank: str) -> AgencyColumns {
     let country = table.names("country", "Country")
     table.pin(country)
     let by_level = sorting(mut table, "defense-level", labels.column("defense-level").label, .Amount)
@@ -66,8 +75,9 @@ priv fn AgencyColumns.of(mut table: widget.table.Builder, labels: views.shared.C
     let agency = table.words("agency", labels.column("agency").label)
     let upgrades = table.figures("upgrades", labels.column("upgrades").label, .Integer)
     table.columns[upgrades.at].has_bars = true
+    let completed = table.figures("completed-operations", labels.column("completed-operations").label, .Integer)
     if rank == BY_ACTIVE || rank == BY_MOST { table.sort(active, .Descending) } else { table.sort(defense, .Descending) }
-    AgencyColumns { country, by_level, defense, by_most, active, agency, upgrades }
+    AgencyColumns { country, by_level, defense, by_most, active, agency, upgrades, completed }
 }
 fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
@@ -77,6 +87,7 @@ fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut
     let answer = work.answer(0)?
     let table = widget.table.Builder.new(on.hour())
     let columns = AgencyColumns.of(mut table, labels, options.choice(RANK))
+    let has_history = false
     for place in 0..shown.rows.len() {
         let row = shown.rows[place].to_u64()
         let slot = answer.keys[row].high.to_u32()
@@ -91,6 +102,9 @@ fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut
             line.put(columns.agency, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.AGENCY_NAME, place, NO_READING) })
             line.amount(columns.upgrades, views.shared.figure_at(answer, facts.intelligence.AGENCY_LEVELS, row, NO_READING))
         } else { fill_line(mut line, columns, value.not_applicable(value.Reason.of(NO_AGENCY_YET)), fixed_words(NOT_CREATED)) }
+        let completed = views.shared.figure_at(answer, facts.intelligence.AGENCY_OPERATIONS, row, NO_READING)
+        if completed is .Known(_) { has_history = true }
+        line.amount(columns.completed, completed)
         let tag = views.shared.tag_part(line.key).to_owned()
         line.info.country = .Some(tag)
         table.push(move line)
@@ -100,9 +114,11 @@ fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut
         let line = widget.table.Line.new(tag)
         line.put(columns.country, views.shared.unheld_cell(on, tag, why.text().to_owned()))
         fill_line(mut line, columns, value.not_recorded(why), value.not_recorded(why))
+        line.amount(columns.completed, value.not_recorded(why))
         line.info.country = .Some(tag.clone())
         table.push(move line)
     }
+    if !has_history { table.columns[columns.completed.at].visibility = .Hidden }
     if shown.rows.is_empty() && shown.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Intelligence Agencies" }) }
     views.shared.rank_countries(options, on, answer, mut table)
     views.shared.built(move table)?
@@ -189,17 +205,16 @@ fn SeenUpgrade.levels(own: SeenUpgrade) -> Vec<value.Value<i32>> {
 fn hour_of(figure: value.Value<value.number.Fixed>) -> value.Value<i32> {
     match figure {
         .Known(own) => .Known(whole_of(own).to_i32())
-        .Part { value: own, reason, bound } => .Part { value: whole_of(own).to_i32(), reason: reason.clone(), bound }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }
 priv fn level_of(figure: value.Value<value.number.Fixed>) -> value.Value<u32> {
     let recorded = match figure {
-        .Known(own) | .Part { value: own, .. } => whole_of(own)
+        .Known(own) => whole_of(own)
         .Absent { gap, reason } => return .Absent { gap, reason: reason.clone() }
     }
     let .Some(level) = game.number.fit_u32(recorded) else { return value.not_recorded(value.Reason.of("The recording holds an invalid upgrade level")) }
-    if figure is .Part { reason, bound, .. } { value.part(level, reason, bound) } else { .Known(level) }
+    .Known(level)
 }
 
 /// The upgrades that the game's files know, branch by branch. `names`: of all rows.

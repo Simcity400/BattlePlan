@@ -104,12 +104,15 @@ priv const SOUNDS: [record.file.Column; 14] = [
     c(.LandCombats, "defenders")
 ]
 
-priv const STRIKES: [record.file.Column; 2] = [
+priv const STRIKES: [record.file.Column; 4] = [
+    c(.NuclearStrikes, "hour")
+    c(.NuclearStrikes, "impact_order")
     c(.NuclearStrikes, "province")
     c(.NuclearStrikes, "nuke_type")
 ]
 
-priv const MAP_TEXT: [record.file.Column; 22] = [
+priv const MAP_TEXT: [record.file.Column; 23] = [
+    c(.MapEvents, "bombardment_order")
     c(.MapEvents, "epoch")
     c(.MapEvents, "from_hour")
     c(.MapEvents, "to_hour")

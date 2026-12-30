@@ -11,6 +11,9 @@ test "a window stays where it was dragged, comes onto the screen, and goes aside
     assert window_corner([800, 50], [800, 50], [0, 0], covered, 1.0, [1000, 800], .None) == [700, 50]
     // While it glides in, it is moved by what it needs at rest.
     assert window_corner([900, 50], [800, 50], [0, 0], covered, 1.0, [1000, 800], .None) == [800, 50]
+    assert content.settings.fits_game_interface([1280, 720])
+    assert !content.settings.fits_game_interface([1279, 720])
+    assert !content.settings.fits_game_interface([1280, 719])
 }
 
 priv fn holder(scale: f32, clip: Option<[i32; 4]>) -> map.gui.files.Holder {

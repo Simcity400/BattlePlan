@@ -1,0 +1,4 @@
+{
+ "raid_active": {"is": {"lines": ["445d922e0e00", "107dec0b2aa0 1 120", "c7bd64a0280f"], "rows": [], "title": "d8dd2cdd0467"}, "allowed": "sweep-faults-5.toml: Raid cards for the Chinese Soviet Republic"},
+ "raid_offer": {"is": {"lines": ["406b969e674f"], "rows": [], "title": "c401466ceaa3"}, "allowed": "sweep-faults-5.toml: Raid cards for the Chinese Soviet Republic"}
+}

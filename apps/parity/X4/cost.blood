@@ -24,7 +24,7 @@ priv struct Asked {
     technique: u64
 }
 
-fn cost(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All, sys.process.Native } fails { Broken } {
+fn cost(layers: content.layers.Layers, work: str, mut out: std.bytes.Bytes) needs { All, sys.process.Native } fails { Broken } {
     let defines = shade.map_defines([5632, 2048], false)
     let folder = "$work/cost-shaders"
     let asked: Vec<Asked> = []
@@ -33,14 +33,14 @@ fn cost(layers: content.layers.Layers, work: str, library: str, mut out: std.byt
         let .Ok(own) = read else { continue }
         for t in 0..own.techniques.len() { asked.push(Asked { program: own.clone(), technique: t }) }
     }
-    let first = shade.Store.open(library, .Some(folder.clone()))
+    let first = shade.Store.open(.Some(folder.clone()))
     asked.retain { one => (try first.technique(one.program, one.program.techniques[one.technique], defines)) is .Ok(_) }
     shade.Store.close(move first)
     let many = asked.len()
     let (warm, again, texts): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     let (warm_made, again_made): (u64, u64) = (0, 0)
     for _ in 0..ROUNDS {
-        let store = shade.Store.open(library, .Some(folder.clone()))
+        let store = shade.Store.open(.Some(folder.clone()))
         let (from, held) = (cycles(), std.perf.heap_allocs())
         for one in asked { let _ = try store.technique(one.program, one.program.techniques[one.technique], defines) }
         warm.push(cycles() - from)
@@ -57,9 +57,9 @@ fn cost(layers: content.layers.Layers, work: str, library: str, mut out: std.byt
     told(mut out, "warm", warm, many, warm_made)
     told(mut out, "again", again, many, again_made)
     told(mut out, "texts", texts, many, 0)
-    kept(mut out, layers, files_of(work)?, defines, folder, library)
-    parts(mut out, asked, defines, folder, library)
-    let store = shade.Store.open(library, .Some(folder.clone()))
+    kept(mut out, layers, files_of(work)?, defines, folder)
+    parts(mut out, asked, defines, folder)
+    let store = shade.Store.open(.Some(folder.clone()))
     let ready: Vec<(shade.Compiled, shade.State)> = []
     for one in asked {
         let made = try store.technique(one.program, one.program.techniques[one.technique], defines)
@@ -92,11 +92,11 @@ fn cost(layers: content.layers.Layers, work: str, library: str, mut out: std.byt
 
 /// A map's load: what is missing of each file's techniques, and then every technique, without those that the compiler refuses. And a
 /// technique that was asked for before.
-priv fn kept(mut out: std.bytes.Bytes, layers: content.layers.Layers, files: Vec<str>, defines: Vec<str>, folder: str, library: str) needs { All, sys.process.Native } {
+priv fn kept(mut out: std.bytes.Bytes, layers: content.layers.Layers, files: Vec<str>, defines: Vec<str>, folder: str) needs { All, sys.process.Native } {
     let (load, spent, count, missing): (Vec<u64>, Vec<u64>, u64, u64) = ([], [], 0, 0)
     let good: Set<str> = Set.new()
     for round in 0..ROUNDS + 1 {
-        let store = shade.Store.open(library, .Some(folder.clone()))
+        let store = shade.Store.open(.Some(folder.clone()))
         let effects: Vec<shade.Effect> = []
         for name in files { if (try store.effect(layers, std.bytes.of_str(name), defines, [])) is .Ok(own) { effects.push(own.clone()) } }
         if round == 0 { for effect in effects { for technique in effect.program.techniques { if (try store.compiled(effect, technique.name)) is .Ok(own) { let _ = good.insert(own.name) } } } }
@@ -117,9 +117,9 @@ priv fn kept(mut out: std.bytes.Bytes, layers: content.layers.Layers, files: Vec
 
 /// What a technique's way from its file to its facts is made of. What the compiler gets of a text is worked out only when nobody knows
 /// the text, so `part-guard` and `part-lean` are no part of a start in which nothing changed.
-priv fn parts(mut out: std.bytes.Bytes, asked: Vec<Asked>, defines: Vec<str>, folder: str, library: str) needs { All, sys.process.Native } {
+priv fn parts(mut out: std.bytes.Bytes, asked: Vec<Asked>, defines: Vec<str>, folder: str) needs { All, sys.process.Native } {
     let (texts, halves): (Vec<shade.StageText>, Vec<shade.Half>) = ([], [])
-    let store = shade.Store.open(library, .Some(folder.clone()))
+    let store = shade.Store.open(.Some(folder.clone()))
     for one in asked {
         for stage in [shade.Stage.Vertex, shade.Stage.Pixel] { if (try shade.stage_text(one.program, one.program.techniques[one.technique], stage, defines)) is .Ok(text) { texts.push(text.clone()) } }
         if (try store.technique(one.program, one.program.techniques[one.technique], defines)) is .Ok(own) { for half in [own.vertex.clone(), own.pixel.clone()] { halves.push(half.clone()) } }
@@ -131,7 +131,7 @@ priv fn parts(mut out: std.bytes.Bytes, asked: Vec<Asked>, defines: Vec<str>, fo
     for text in texts { letters += text.hlsl.len() }
     for half in halves { words += half.raw_words().len() / 4 }
     for _ in 0..ROUNDS {
-        let store = shade.Store.open(library, .Some(folder.clone()))
+        let store = shade.Store.open(.Some(folder.clone()))
         for at in 0..names.len() {
             let from = cycles()
             match at {

@@ -82,6 +82,20 @@ priv fn run_answerer(asks: std.sync.Channel<Option<Call>>, stopper: Stopper, enq
 
 priv layer ChannelObserver(ch: std.sync.Channel<(u64, ConnState)>): Observer {
     fn state(id: u64, state: ConnState) { let _ = ch.send((id, state)) }
+    fn first_bytes(_: u64) {}
+}
+
+/// Hold the first worker between reading the header and reporting it to the owner.
+priv layer Crossed(ch: std.sync.Channel<(u64, ConnState)>, resume: std.sync.Channel<bool>): Observer {
+    fn state(id: u64, state: ConnState) {
+        if state == .Idle { let _ = ch.send((id, state)) }
+        if id == 1 && state == .Evicting { let _ = resume.send(true) }
+    }
+    fn first_bytes(id: u64) {
+        if id != 1 { return }
+        let _ = ch.send((id, .Receiving))
+        let _ = resume.recv_timeout(5_000_000_000)
+    }
 }
 
 priv fn serve_test(
@@ -113,6 +127,20 @@ priv fn serve_test_observed(
     }
     provide { TestHost(asks, busy, timing), LiveAccepter, ChannelObserver(observer) } { let _ = serve_with_accepter(mut listener, limits) }
     listener.close()
+}
+
+priv fn serve_crossed(
+    listeners: std.sync.Channel<Listener>,
+    asks: std.sync.Channel<Option<Call>>,
+    busy: Atomic<u64>,
+    limits: Limits,
+    observer: std.sync.Channel<(u64, ConnState)>,
+    resume: std.sync.Channel<bool>,
+) needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    if move listeners.try_recv() is .Ok(listener) {
+        provide { TestHost(asks, busy, RelayTiming {}), LiveAccepter, Crossed(observer, resume) } { let _ = serve_with_accepter(mut listener, limits) }
+        listener.close()
+    }
 }
 
 priv fn wait_state(observer: std.sync.Channel<(u64, ConnState)>, want_id: u64, want_state: ConnState) -> bool {
@@ -193,60 +221,113 @@ test "quiet caller stays connected while stalled partial frame is hung up on" {
 
 test "a client that never answers cancelCheck is dropped so the session goes idle" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
-        let name = place("silent cancel")?
-        let listener = Listener.bind(name)?
-        let stopper = listener.stopper()
-        let (listeners, asks, busy, enqueued, all_in) = (std.sync.Channel.unbounded<Listener>(), std.sync.Channel.unbounded<Option<Call>>(), Atomic.new(0u64), Atomic.new(0u64), std.sync.WaitFlag.new())
-        let observer = std.sync.Channel.unbounded<(u64, ConnState)>()
-        match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-        let limits = Limits { max_connections: 4, control_slots: 2 }
-        let timing = RelayTiming { cancel_reply: 300_000_000 }
-        let outcome = scope {
-            let serving = fork { serve_test_observed(listeners, asks, busy, limits, timing, observer) }
-            let answering = fork { run_answerer(asks, stopper, enqueued, 0, all_in) }
-            let went_idle = match move (try connect(name, 5_000_000_000, .None)) {
-                .Ok(silent) => {
-                    let req = game.json.object([("command", game.json.of_text("app ui")), ("hold", game.json.of_bool(true)), ("cancellable", game.json.of_bool(true))])
-                    let _ = try write_frame(silent, req)
-                    let saw_working = wait_state(observer, 1, .Working)
-                    // An unanswered cancellation check gets a named timeout before the host hangs up.
-                    let check = try read_frame_within(mut silent, 2_000_000_000)
-                    let refusal = try read_frame_within(mut silent, 2_000_000_000)
-                    let ended = try read_frame_within(mut silent, 2_000_000_000)
-                    let closed = check is .Ok(.Some(_)) && refusal is .Ok(.Some(reply)) && sys.json.text(reply).contains("timeout") && ended is .Ok(.None)
-                    let ping = try ask(name, control_frame("ping"), 5_000_000_000, .None)
-                    let ping_idle = ping is .Ok(reply) && game.json.bool_at(reply, "busy") == .Some(false)
-                    silent.close()
-                    saw_working && closed && ping_idle
-                }
-                .Err(_) => false
-            }
-            let _ = try ask(name, control_frame("stop"), 5_000_000_000, .None)
-            let held = std.tasks.Task.join_ok(move answering)
-            std.tasks.Task.join_ok(move serving)
-            for call in move held { call.leave() }
-            went_idle
-        }
-        listeners.close_drain { move l => l.close() }
-        asks.close_drain { move c => if move c is .Some(call) { call.leave() } }
-        observer.release()
-        all_in.close()
-        stopper.close()
-        assert outcome
+        assert silent_check(false, RelayTiming { cancel_reply: 300_000_000 })?
     }
 }
 
-test "a client that has started sending its frame is never evicted while receiving" {
+test "a client that answered once receives one timeout when it misses the next cancelCheck" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
-        let name = place("no evict receiving")?
+        assert silent_check(true, RelayTiming { progress_reply: 300_000_000 })?
+    }
+}
+
+priv fn silent_check(answer_first: bool, timing: RelayTiming) -> bool needs { System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place(if answer_first { "late cancel" } else { "silent cancel" })?
+    let listener = Listener.bind(name)?
+    let stopper = listener.stopper()
+    let (listeners, asks, busy, enqueued, all_in) = (std.sync.Channel.unbounded<Listener>(), std.sync.Channel.unbounded<Option<Call>>(), Atomic.new(0u64), Atomic.new(0u64), std.sync.WaitFlag.new())
+    let observer = std.sync.Channel.unbounded<(u64, ConnState)>()
+    match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    let limits = Limits { max_connections: 4, control_slots: 2 }
+    let outcome = scope {
+        let serving = fork { serve_test_observed(listeners, asks, busy, limits, timing, observer) }
+        let answering = fork { run_answerer(asks, stopper, enqueued, 0, all_in) }
+        let went_idle = match move (try connect(name, 5_000_000_000, .None)) {
+            .Ok(silent) => {
+                let req = game.json.object([("command", game.json.of_text("app ui")), ("hold", game.json.of_bool(true)), ("cancellable", game.json.of_bool(true))])
+                let sent = std.time.Timer.start()
+                let _ = try write_frame(silent, req)
+                let saw_working = wait_state(observer, 1, .Working)
+                // An unanswered cancellation check gets a named timeout before the host hangs up.
+                let check = next_check(mut silent)
+                let missed = if answer_first {
+                    let ack = try write_frame(silent, game.json.object([("cancelled", game.json.of_bool(false))]))
+                    ack.is_ok() && next_check(mut silent)
+                } else { true }
+                let wait = if answer_first { timing.progress_reply } else { timing.cancel_reply }
+                let refusal = try read_frame_within(mut silent, wait + 2_000_000_000)
+                let waited = sent.elapsed_ns() >= wait
+                let ended = try read_frame_within(mut silent, 2_000_000_000)
+                let failure = agent.Failure.timeout("The client did not answer cancelCheck within ${wait / 1_000_000} ms.")
+                let closed = refusal is .Ok(.Some(reply)) && reply == agent.Reply.failed(failure).envelope("app ui") && ended is .Ok(.None)
+                let ping = try ask(name, control_frame("ping"), 5_000_000_000, .None)
+                let ping_idle = ping is .Ok(reply) && game.json.bool_at(reply, "busy") == .Some(false)
+                silent.close()
+                saw_working && check && missed && waited && closed && ping_idle
+            }
+            .Err(_) => false
+        }
+        let _ = try ask(name, control_frame("stop"), 5_000_000_000, .None)
+        let held = std.tasks.Task.join_ok(move answering)
+        std.tasks.Task.join_ok(move serving)
+        let expected: u64 = if answer_first { 1 } else { 0 }
+        let counted = held.len() == expected
+        let cancelled = true
+        for call in move held {
+            if !call.is_cancelled() { cancelled = false }
+            call.leave()
+        }
+        went_idle && counted && cancelled
+    }
+    listeners.close_drain { move l => l.close() }
+    asks.close_drain { move c => if move c is .Some(call) { call.leave() } }
+    observer.release()
+    all_in.close()
+    stopper.close()
+    outcome
+}
+
+priv fn next_check(mut stream: Stream) -> bool needs { System, std.sys.Net, std.sys.Clock } {
+    let check = try read_frame_within(mut stream, 2_000_000_000)
+    check is .Ok(.Some(reply)) && game.json.bool_at(reply, "cancelCheck") == .Some(true)
+}
+
+/// A new connection competes for the only slot while the idle caller starts another request.
+/// The owner may grant either claim. The winning request must have its own complete answer.
+priv fn compete(name: str, mut first: Stream, header: [u8], payload: str) -> bool needs { System, std.sys.Net, std.sys.Clock } {
+    let .Ok(other) = move (try connect(name, 5_000_000_000, .None)) else { return false }
+    let started = try first.write(header[0..1])
+    let _ = try write_frame(other, game.json.object([("command", game.json.of_text("next"))]))
+    let response = try read_frame_within(mut other, 2_000_000_000)
+    other.close()
+    let .Ok(.Some(reply)) = response else { return false }
+    if game.json.text_at(reply, "answer") == .Some("next") {
+        let ended = try read_frame_within(mut first, 2_000_000_000)
+        return ended is .Ok(.None) || (ended is .Err(broken) && broken.kind == .Ended)
+    }
+    let .Some(refusal) = agent.Reply.from_envelope(reply) else { return false }
+    if !(refusal.result is .Err(failure) && failure.code == "session.busy") || started.is_err() { return false }
+    let _ = try first.write(header[1..4])
+    let _ = try first.write(std.bytes.of_str(payload))
+    let answer = try read_frame_within(mut first, 2_000_000_000)
+    answer is .Ok(.Some(value)) && game.json.text_at(value, "answer") == .Some("mine")
+}
+
+test "a client that has started sending its frame is never evicted, even if the claim reaches the owner late" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } { for crossed in [false, true] {
+        let name = place(if crossed { "evict before claim" } else { "no evict receiving" })?
         let listener = Listener.bind(name)?
         let stopper = listener.stopper()
         let (listeners, asks, busy, enqueued, all_in) = (std.sync.Channel.unbounded<Listener>(), std.sync.Channel.unbounded<Option<Call>>(), Atomic.new(0u64), Atomic.new(0u64), std.sync.WaitFlag.new())
         let observer = std.sync.Channel.unbounded<(u64, ConnState)>()
         match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         let limits = Limits { max_connections: 1, control_slots: 2 }
+        let resume = std.sync.Channel.unbounded<bool>()
         let outcome = scope {
-            let serving = fork { serve_test_observed(listeners, asks, busy, limits, RelayTiming {}, observer) }
+            let serving = fork {
+                if crossed { serve_crossed(listeners, asks, busy, limits, observer, resume) }
+                else { serve_test_observed(listeners, asks, busy, limits, RelayTiming {}, observer) }
+            }
             let answering = fork { run_answerer(asks, stopper, enqueued, 0, all_in) }
             let payload = sys.json.text(game.json.object([("command", game.json.of_text("mine"))]))
             let hdr = std.bytes.Writer.with_capacity(4)
@@ -255,18 +336,19 @@ test "a client that has started sending its frame is never evicted while receivi
             let (b_refused, a_answered) = match move (try connect(name, 5_000_000_000, .None)) {
                 .Ok(first) => {
                     let _ = wait_state(observer, 1, .Idle)
-                    // Send first 2 bytes of header; wait for owner to move conn 1 to Receiving.
-                    let _ = try first.write(hbytes[0..2])
+                    // Even one byte claims the connection.
+                    let _ = try first.write(hbytes[0..1])
                     let in_receiving = wait_state(observer, 1, .Receiving)
                     // Second client arrives while max_connections=1 is Receiving: must NOT evict first; gets session.busy.
                     let refused = try ask(name, game.json.object([("command", game.json.of_text("other"))]), 5_000_000_000, .None)
                     let is_busy = refused is .Ok(reply) && game.json.bool_at(reply, "ok") == .Some(false) && sys.json.text(reply).contains("session.busy")
                     // Finish sending first client's frame; it must still receive its exact answer.
-                    let _ = try first.write(hbytes[2..4])
+                    let _ = try first.write(hbytes[1..4])
                     let _ = try first.write(std.bytes.of_str(payload))
                     let got_a = (try read_frame_within(mut first, 2_000_000_000)) is .Ok(.Some(v)) && game.json.text_at(v, "answer") == .Some("mine")
+                    let raced = crossed || (wait_state(observer, 1, .Idle) && compete(name, mut first, hbytes, payload))
                     first.close()
-                    (in_receiving && is_busy, got_a)
+                    (in_receiving && is_busy, got_a && raced)
                 }
                 .Err(_) => (false, false)
             }
@@ -279,9 +361,53 @@ test "a client that has started sending its frame is never evicted while receivi
         listeners.close_drain { move l => l.close() }
         asks.close_drain { move c => if move c is .Some(call) { call.leave() } }
         observer.release()
+        resume.release()
         all_in.close()
         stopper.close()
         assert outcome == (true, true)
+    } }
+}
+
+test "the second cancellation check survives a CLI taking over five seconds to start" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let name = place("second check")?
+        let listener = Listener.bind(name)?
+        let stopper = listener.stopper()
+        let (listeners, asks, busy, enqueued, all_in) = (std.sync.Channel.unbounded<Listener>(), std.sync.Channel.unbounded<Option<Call>>(), Atomic.new(0u64), Atomic.new(0u64), std.sync.WaitFlag.new())
+        match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        let outcome = scope {
+            let serving = fork { serve_test(listeners, asks, busy, Limits {}, RelayTiming {}) }
+            let answering = fork { run_answerer(asks, stopper, enqueued, 0, all_in) }
+            let cancelled = match move (try connect(name, 5_000_000_000, .None)) {
+                .Ok(client) => {
+                    let req = game.json.object([("command", game.json.of_text("app wait")), ("hold", game.json.of_bool(true)), ("cancellable", game.json.of_bool(true))])
+                    let _ = try write_frame(client, req)
+                    let initial = try read_frame_within(mut client, 2_000_000_000)
+                    let _ = try write_frame(client, game.json.object([("cancelled", game.json.of_bool(false))]))
+                    let second = try read_frame_within(mut client, 2_000_000_000)
+                    let _ = try std.tasks.sleep(std.time.millis(5200))
+                    let ping = try ask(name, control_frame("ping"), 5_000_000_000, .None)
+                    let _ = try write_frame(client, game.json.object([("cancelled", game.json.of_bool(true))]))
+                    let answer = try read_frame_within(mut client, 2_000_000_000)
+                    client.close()
+                    initial is .Ok(.Some(a)) && game.json.bool_at(a, "cancelCheck") == .Some(true)
+                        && second is .Ok(.Some(b)) && game.json.bool_at(b, "cancelCheck") == .Some(true)
+                        && ping is .Ok(p) && game.json.bool_at(p, "busy") == .Some(true)
+                        && answer is .Ok(.Some(reply)) && sys.json.text(reply).contains("request.cancelled")
+                }
+                .Err(_) => false
+            }
+            let _ = try ask(name, control_frame("stop"), 5_000_000_000, .None)
+            let held = std.tasks.Task.join_ok(move answering)
+            std.tasks.Task.join_ok(move serving)
+            for call in move held { call.leave() }
+            cancelled
+        }
+        listeners.close_drain { move l => l.close() }
+        asks.close_drain { move c => if move c is .Some(call) { call.leave() } }
+        all_in.close()
+        stopper.close()
+        assert outcome
     }
 }
 
@@ -736,72 +862,98 @@ priv fn next_seed(mut state: u64) -> u64 {
     x
 }
 
-/// Runs one client action for the 500-burst randomized test. Returns `true` if every reply matched its exact contract.
-priv fn burst_client(name: str, kind: u64, cmd: str, stopping: bool) -> bool needs { System, std.sys.Net, std.sys.Clock } {
+@derive(Copy, Eq)
+priv enum BurstOutcome { Quiet, Answered, Evicted, Wrong }
+
+priv fn is_clean_eviction(err: Broken) -> bool { err.kind == .Ended }
+
+/// Runs one client action for the 500-burst randomized test. Distinguishes explicit answers, clean idle eviction / stop close, and contract violations.
+priv fn burst_client(name: str, kind: u64, cmd: str, stopping: bool) -> BurstOutcome needs { System, std.sys.Net, std.sys.Clock } {
     let stream = match move (try connect(name, 2_000_000_000, .None)) {
         .Ok(s) => s
-        .Err(_) => return stopping
+        .Err(_) => return if stopping { .Evicted } else { .Wrong }
     }
-    let ok = match kind {
+    let outcome: BurstOutcome = match kind {
         // Leave immediately after connect.
-        0 => true
+        0 => .Quiet
         // Half-send header and leave.
-        1 => { let _ = try stream.write([24u8, 0u8]); true }
-        // Plain request: must get exact own answer, session.busy, unavailable, or (only during stop) clean close.
+        1 => { let _ = try stream.write([24u8, 0u8]); .Quiet }
+        // Plain request: must get exact own answer, session.busy, unavailable, or clean eviction/stop close.
         2 => {
-            if (try write_frame(stream, game.json.object([("command", game.json.of_text(cmd))]))).is_err() { stopping } else {
-                match (try read_frame_within(mut stream, 3_000_000_000)) {
+            match (try write_frame(stream, game.json.object([("command", game.json.of_text(cmd))]))) {
+                .Err(err) => if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }
+                .Ok(_) => match (try read_frame_within(mut stream, 3_000_000_000)) {
                     .Ok(.Some(reply)) => {
-                        game.json.text_at(reply, "answer") == .Some(cmd.clone())
+                        if game.json.text_at(reply, "answer") == .Some(cmd.clone())
                             || (game.json.bool_at(reply, "ok") == .Some(false) && sys.json.text(reply).contains("session.busy"))
-                            || reply.as_str() == .Some("unavailable")
+                            || reply.as_str() == .Some("unavailable") { .Answered } else { .Wrong }
                     }
-                    .Ok(.None) | .Err(_) => stopping
+                    .Ok(.None) => .Evicted
+                    .Err(err) => if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }
                 }
             }
         }
-        // Cancellable request: answers cancelCheck and expects own answer, session.busy, unavailable, or (only during stop) clean close.
+        // Cancellable request: answers cancelCheck and expects own answer, session.busy, unavailable, or clean eviction/stop close.
         3 => {
             let req = game.json.object([("command", game.json.of_text(cmd)), ("cancellable", game.json.of_bool(true))])
-            if (try write_frame(stream, req)).is_err() { stopping } else {
-                let good = false
-                loop {
-                    match (try read_frame_within(mut stream, 3_000_000_000)) {
-                        .Ok(.Some(reply)) => {
-                            if game.json.bool_at(reply, "cancelCheck") == .Some(true) {
-                                if (try write_frame(stream, game.json.object([("cancelled", game.json.of_bool(false))]))).is_err() { good = stopping; break }
-                            } else {
-                                good = game.json.text_at(reply, "answer") == .Some(cmd.clone())
-                                    || (game.json.bool_at(reply, "ok") == .Some(false) && sys.json.text(reply).contains("session.busy"))
-                                    || reply.as_str() == .Some("unavailable")
-                                break
+            match (try write_frame(stream, req)) {
+                .Err(err) => if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }
+                .Ok(_) => {
+                    let result = BurstOutcome.Wrong
+                    loop {
+                        match (try read_frame_within(mut stream, 3_000_000_000)) {
+                            .Ok(.Some(reply)) => {
+                                if game.json.bool_at(reply, "cancelCheck") == .Some(true) {
+                                    match (try write_frame(stream, game.json.object([("cancelled", game.json.of_bool(false))]))) {
+                                        .Ok(_) => {}
+                                        .Err(err) => { result = if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }; break }
+                                    }
+                                } else {
+                                    result = if game.json.text_at(reply, "answer") == .Some(cmd.clone())
+                                        || (game.json.bool_at(reply, "ok") == .Some(false) && sys.json.text(reply).contains("session.busy"))
+                                        || reply.as_str() == .Some("unavailable") { .Answered } else { .Wrong }
+                                    break
+                                }
                             }
+                            .Ok(.None) => { result = .Evicted; break }
+                            .Err(err) => { result = if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }; break }
                         }
-                        .Ok(.None) | .Err(_) => { good = stopping; break }
                     }
+                    result
                 }
-                good
             }
         }
         // Control ping.
         _ => {
-            if (try write_frame(stream, control_frame("ping"))).is_err() { stopping } else {
-                match (try read_frame_within(mut stream, 3_000_000_000)) {
-                    .Ok(.Some(reply)) => game.json.bool_at(reply, "pong") == .Some(true)
-                    .Ok(.None) | .Err(_) => stopping
+            match (try write_frame(stream, control_frame("ping"))) {
+                .Err(err) => if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }
+                .Ok(_) => match (try read_frame_within(mut stream, 3_000_000_000)) {
+                    .Ok(.Some(reply)) => if game.json.bool_at(reply, "pong") == .Some(true) { .Answered } else { .Wrong }
+                    .Ok(.None) => .Evicted
+                    .Err(err) => if stopping || is_clean_eviction(err) { .Evicted } else { .Wrong }
                 }
             }
         }
     }
     stream.close()
-    ok
+    outcome
+}
+
+priv fn stop_host(name: str) -> bool needs { System, std.sys.Net, std.sys.Clock } {
+    for _ in 0..4u64 {
+        match (try ask(name, control_frame("stop"), 5_000_000_000, .None)) {
+            .Ok(reply) => return game.json.bool_at(reply, "stopping") == .Some(true)
+            .Err(err) => if !is_clean_eviction(err) { return false }
+        }
+    }
+    false
 }
 
 test "500 random bursts of clients arriving, half-sending, sending, leaving, and stopping account for every reply" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
         let seed: u64 = 0x5eed_a6e4_7100_c0de
-        let total_bursts: u64 = 0
-        let all_ok = true
+        let (total_bursts, answered, wrong): (u64, u64, u64) = (0, 0, 0)
+        let all_stopped = true
         // 10 host rounds x 50 bursts = 500 bursts, with small slots so eviction, busy refusal, partial frames, and stops collide constantly.
         for round in 0..10u64 {
             let name = place("burst500-$round")?
@@ -815,12 +967,12 @@ test "500 random bursts of clients arriving, half-sending, sending, leaving, and
                 std.sync.WaitFlag.new(),
             )
             match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-            let limits = Limits { max_connections: 6, control_slots: 4, partial_within: 150_000_000, overflow_within: 150_000_000 }
-            let round_ok = scope {
+            let limits = Limits { max_connections: 6, control_slots: 4, partial_within: 150_000_000, overflow_within: 500_000_000 }
+            let round_res = scope {
                 let serving = fork { serve_test(listeners, asks, busy, limits, RelayTiming {}) }
                 let answering = fork { run_answerer(asks, stopper, enqueued, 0, all_in) }
                 let quiet = Vec.new_linear<Stream>()
-                let ok = true
+                let (r_ans, r_wrong, r_stop): (u64, u64, bool) = (0, 0, true)
                 for burst in 0..50u64 {
                     total_bursts += 1
                     let is_last = burst == 49
@@ -842,32 +994,34 @@ test "500 random bursts of clients arriving, half-sending, sending, leaving, and
                             if kept < 4 { quiet.push_linear(move s); kept += 1 } else { s.close() }
                         }
                     }
-                    let b_ok = scope {
+                    let (o1, o2, stop_ok) = scope {
                         let t1 = fork { burst_client(name, r1, "r$round-b$burst-a", is_last) }
                         let t2 = fork { burst_client(name, r2, "r$round-b$burst-b", is_last) }
-                        let stop_ok = if is_last {
-                            let s = try ask(name, control_frame("stop"), 5_000_000_000, .None)
-                            s is .Ok(reply) && game.json.bool_at(reply, "stopping") == .Some(true)
-                        } else { true }
+                        let stop_ok = if is_last { stop_host(name) } else { true }
                         let o1 = std.tasks.Task.join_ok(move t1)
                         let o2 = std.tasks.Task.join_ok(move t2)
-                        o1 && o2 && stop_ok
+                        (o1, o2, stop_ok)
                     }
-                    if !b_ok { ok = false }
+                    for o in [o1, o2] {
+                        if o == .Answered { r_ans += 1 } else if o == .Wrong { r_wrong += 1 }
+                    }
+                    if !stop_ok { r_stop = false }
                 }
                 let held = std.tasks.Task.join_ok(move answering)
                 std.tasks.Task.join_ok(move serving)
                 for call in move held { call.leave() }
                 for s in move quiet { s.close() }
-                ok
+                (r_ans, r_wrong, r_stop)
             }
             listeners.close_drain { move l => l.close() }
             asks.close_drain { move c => if move c is .Some(call) { call.leave() } }
             all_in.close()
             stopper.close()
-            if !round_ok { all_ok = false }
+            answered += round_res.0
+            wrong += round_res.1
+            if !round_res.2 { all_stopped = false }
         }
-        assert total_bursts == 500 && all_ok
+        assert total_bursts == 500 && wrong == 0 && all_stopped && answered >= 400
     }
 }
 

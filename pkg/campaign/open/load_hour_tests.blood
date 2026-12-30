@@ -114,6 +114,91 @@ priv fn weather_at_save(own: Campaign) -> Vec<i64> needs { facts.kit.Content } {
     if answer.missing.is_some() { [] } else { answer.figures[facts.world.TEMPERATURE].units.clone() }
 }
 
+priv const STRIKE_COLUMNS: [facts.kit.Field; 2] = [facts.kit.NUCLEAR_STRIKES.field("hour"), facts.kit.NUCLEAR_STRIKES.field("province")]
+priv const RAID_COLUMNS: [facts.kit.Field; 5] = [
+    facts.kit.RAIDS.field("parent_slot"), facts.kit.RAIDS.field("phase"), facts.kit.RAIDS.field("outcome")
+    facts.kit.RAIDS.field("travelled"), facts.kit.RAIDS.field("preparation_hours")
+]
+
+priv fn put_raid(mut writer: record.write.Writer, table: u64, key: u64, raider: i64, preparation: i64) fails { record.write.NotWritten } {
+    put(mut writer, 0, table, key, [(RAID_COLUMNS[0], raider), (RAID_COLUMNS[1], 1), (RAID_COLUMNS[2], 0), (RAID_COLUMNS[3], 0), (RAID_COLUMNS[4], preparation)])?
+}
+
+priv fn first_raid(mut writer: record.write.Writer, key: u64, raider: i64) -> (u64, u64) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let run = writer.begin_run(0, record.file.RunStart { first: SAVED, ..record.file.RunStart.nowhere() })?
+    assert run == 0
+    let raids = declared(mut writer, run, facts.kit.RAIDS, RAID_COLUMNS)?
+    let holders = declared(mut writer, run, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+    let row = writer.runs[run].states[holders].born(facts.kit.holder(1, 5, 11))?
+    writer.runs[run].states[holders].set(row, facts.kit.HOLDING_READS[0].column, .Bytes(b"GER"))?
+    let strikes = declared(mut writer, run, facts.kit.NUCLEAR_STRIKES, STRIKE_COLUMNS)?
+    put(mut writer, run, strikes, 1, [(STRIKE_COLUMNS[0], SAVED.to_i64()), (STRIKE_COLUMNS[1], key.to_i64())])?
+    put_raid(mut writer, raids, key, raider, 12)?
+    writer.end_hour(run, SAVED)?
+    writer.commit()?
+    (raids, strikes)
+}
+
+priv fn struck_at(own: Campaign) -> Vec<(i32, u32)> {
+    let .Some(feed) = own.found[0].feed else { return [] }
+    [(row.date, feed.steps[row.first.to_u64()].text.a) for row in feed.rows]
+}
+
+priv fn raid_rows(own: Campaign) -> Vec<(i32, u64, u32)> {
+    let .Some(events) = own.found[0].raids else { return [] }
+    assert events.dark.is_empty()
+    [(one.hour, one.key_low, one.raider) for one in events.raids.rows() if !one.gone]
+}
+
+test "a replaced raid and strike and the next live events match fresh reads with an earlier reply still on its way" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let earlier = record.write.Writer.create(std.sys.Fs.open("before", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer earlier.close()
+        let _ = first_raid(mut earlier, 41, 2)?
+        std.sys.Fs.write("r", std.sys.Fs.read("before")?)?
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.want([.RaidLog, .Feed], [])
+        let missing = opened.missing()
+        let .Some(late) = move make(opened.recording, mut missing, record.write.Stop.new())? else { assert false; return }
+        opened.prepare([.RaidLog, .Feed])?
+        assert raid_rows(opened) == [(SAVED, 41, 2)]
+        let writer = record.write.Writer.create(std.sys.Fs.open("after", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let (raids, strikes) = first_raid(mut writer, 57, 3)?
+        for append in [false, true] {
+            if append {
+                put_raid(mut writer, raids, 83, 4, 6)?
+                put(mut writer, 0, strikes, 2, [(STRIKE_COLUMNS[0], SAVED.to_i64() + 1), (STRIKE_COLUMNS[1], 83)])?
+                writer.end_hour(0, SAVED + 1)?
+                writer.commit()?
+            }
+            std.sys.Fs.write("r", std.sys.Fs.read("after")?)?
+            let next = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+            assert next.recording.container.continues(opened.recording.container.revision(), true) == append
+            let old = opened.change_to(move next)
+            defer old.close()
+            assert !opened.take(late.clone())
+            opened.prepare([.RaidLog, .Feed])?
+            let fresh = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+            defer fresh.close()
+            fresh.prepare([.RaidLog, .Feed])?
+            let expected: Vec<(i32, u64, u32)> = [(SAVED, 57, 3)]
+            if append { expected.push((SAVED + 1, 83, 4)) }
+            assert raid_rows(fresh) == expected && raid_rows(opened) == expected
+            assert opened.found[0].raids == fresh.found[0].raids
+            let places: Vec<(i32, u32)> = [(SAVED, 57)]
+            if append { places.push((SAVED + 1, 83)) }
+            assert struck_at(fresh) == places && struck_at(opened) == places
+            assert opened.found[0].feed == fresh.found[0].feed
+            assert struck_at(old) == (if append { [(SAVED, 57)] } else { [(SAVED, 41)] })
+            assert raid_rows(old) == (if append { [(SAVED, 57, 3)] } else { [(SAVED, 41, 2)] })
+        }
+    }
+}
+
 test "weather at the same hour after file replacement agrees with a fresh reading" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
         let unpacker = record.file.Unpacker.open()
@@ -286,7 +371,7 @@ test "a full day of production returns on both chart and table after reloading a
             assert lines.frame.shift == 0
             let steps: Vec<(i32, str)> = []
             lines.each_step(facts.shared.part_line(5, facts.production.EVERY_TYPE)) { at, sum, why =>
-                steps.push((lines.frame.first + at.to_i32(), if sum.is_exact() { "${sum.last}" } else { lines.reasons[why.to_u64()].clone() }))
+                steps.push((lines.frame.first + at.to_i32(), if sum.has_value() { "${sum.last}" } else { lines.reasons[why.to_u64()].clone() }))
             }
             // While time goes on a total grows with every hour, in the run where the line begins as well as behind the load.
             let played = facts.all.Answers.nothing()

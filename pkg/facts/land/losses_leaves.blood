@@ -1,0 +1,83 @@
+/// The losses of equipment and of men cut by country (`facts.sweep.Leafy`). What a month's losses are split into goes along with the months that name it.
+namespace facts.land
+
+impl facts.sweep.Leafy for EquipmentLosses {
+    fn nothing() -> EquipmentLosses { EquipmentLosses { own: FoundSide.nothing(), enemy: FoundSide.nothing(), gone: [], parts: [], starts: [] } }
+    fn say(mut _found: EquipmentLosses, move _texts: Vec<Vec<u8>>, move _spans: facts.kit.SpanRows) {}
+    fn remember(mut named: EquipmentLosses, mut _open: facts.sweep.OpenSpans, part: EquipmentLosses) { named.parts.append_move(part.parts.clone()) }
+    fn share(part: EquipmentLosses, named: EquipmentLosses, _open: facts.sweep.OpenSpans, mut leaves: facts.sweep.Leaves<EquipmentLosses>) {
+        share_side(part.own, named, true, mut leaves)
+        share_side(part.enemy, named, false, mut leaves)
+        let at = leaves.of_all()
+        leaves.all[at].found.gone.append_move(part.gone.clone())
+        leaves.all[at].found.starts.append_copy(part.starts)
+    }
+    /// The hours of several countries follow each other, and an end that each of them told is one.
+    fn settle(mut found: EquipmentLosses) {
+        found.own.settle()
+        found.enemy.settle()
+        found.gone.sort_by_key { one => one.hour }
+        found.starts.sort_by_key { one => one.hour }
+    }
+}
+priv fn FoundSide.settle(mut side: FoundSide) {
+    side.stretches.sort_by_key { one => one.first }
+    side.marks.sort_by_key { one => one.hour }
+    side.months.sort_by_key { one => one.hour }
+    let ends = std.mem.take(mut side.ends)
+    ends.sort_by_key { one => (one.hour, one.month) }
+    for one in move ends {
+        let last = side.ends.len()
+        if last > 0 && side.ends[last - 1].hour == one.hour && side.ends[last - 1].month == one.month { side.ends[last - 1].held.append_copy(one.held) } else { side.ends.push(move one) }
+    }
+    for one in mut side.ends { one.held.sort() }
+}
+priv fn share_side(side: FoundSide, named: EquipmentLosses, is_own: bool, mut leaves: facts.sweep.Leaves<EquipmentLosses>) {
+    for one in side.marks {
+        let at = leaves.of(one.slot)
+        if is_own { leaves.all[at].found.own.marks.push(one) } else { leaves.all[at].found.enemy.marks.push(one) }
+    }
+    for one in side.months {
+        let at = leaves.of(one.slot)
+        let by_type = amounts_in(mut leaves, at, named, one.by_type)
+        let by_group = amounts_in(mut leaves, at, named, one.by_group)
+        let month = FoundMonth { by_type, by_group, ..one.clone() }
+        if is_own { leaves.all[at].found.own.months.push(month) } else { leaves.all[at].found.enemy.months.push(month) }
+    }
+    // Who asks learns also that the month ended where nobody of those that he asks about was held.
+    for one in side.ends {
+        let whole = leaves.of_all()
+        let empty = FoundEnd { hour: one.hour, month: one.month, held: [] }
+        if is_own { leaves.all[whole].found.own.ends.push(empty) } else { leaves.all[whole].found.enemy.ends.push(empty) }
+        for slot in one.held {
+            let at = leaves.of(slot)
+            let end = FoundEnd { hour: one.hour, month: one.month, held: [slot] }
+            if is_own { leaves.all[at].found.own.ends.push(end) } else { leaves.all[at].found.enemy.ends.push(end) }
+        }
+    }
+    if side.stretches.is_empty() { return }
+    let at = leaves.of_all()
+    if is_own { leaves.all[at].found.own.stretches.append_copy(side.stretches) } else { leaves.all[at].found.enemy.stretches.append_copy(side.stretches) }
+}
+priv fn amounts_in(mut leaves: facts.sweep.Leaves<EquipmentLosses>, at: u64, named: EquipmentLosses, amounts: Vec<Amount>) -> Vec<Amount> {
+    let own: Vec<Amount> = Vec.with_capacity(amounts.len())
+    for amount in amounts {
+        let part = if leaves.all[at].thing(amount.part) is .Some(place) { place } else {
+            let told = named.parts[amount.part.to_u64()].clone()
+            let place = leaves.all[at].put_thing(amount.part, told, leaves.all[at].found.parts.len())
+            if place.to_u64() == leaves.all[at].found.parts.len() { leaves.all[at].found.parts.push(told) }
+            place
+        }
+        own.push(Amount { part, ..amount })
+    }
+    own
+}
+
+/// The same log, of the men.
+pub struct MenCutter { own: facts.sweep.Cutter<EquipmentLosses> }
+pub fn MenCutter.new() -> MenCutter { MenCutter { own: facts.sweep.Cutter.new<EquipmentLosses>() } }
+impl facts.sweep.Cuts for MenCutter {
+    fn cut(mut cutter: MenCutter, bytes: [u8]) -> Vec<record.write.LeafRow> { if facts.sweep.part_in<MenLost>(bytes) is .Some(part) { cutter.own.cut_told(part.log) } else { facts.sweep.no_leaves() } }
+}
+pub fn MenLost.whole_leaves(found: MenLost) -> Vec<record.write.LeafRow> fails { record.Invalid } { facts.sweep.whole_leaves<EquipmentLosses>(found.log)? }
+pub fn MenLost.from_leaves(leaves: [Vec<u8>], first: i32, through: i32) -> Option<MenLost> { .Some(MenLost { log: facts.sweep.from_leaves<EquipmentLosses>(leaves, first, through)? }) }

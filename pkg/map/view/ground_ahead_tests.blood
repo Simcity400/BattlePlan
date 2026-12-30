@@ -1,0 +1,116 @@
+namespace map.view
+
+priv fn ground(west: f32, south: f32, east: f32, north: f32) -> map.layers.run.Ground { map.layers.run.Ground { west, south, east, north } }
+
+test "an hour is made for the ground that is seen, and for more where the camera goes" {
+    let way = GroundWay {}
+    assert way.coming() is .None
+    let seen: [f32; 4] = [1_000.0f32, 500.0f32, 1_600.0f32, 900.0f32]
+    way.follow(.Some(seen), .None)
+    let still = GroundComing { soon: ground_told(.Some(seen)), far: ground_told(.Some(seen)) }
+    assert way.coming() == .Some(still) && still.is_met_by(still.far)
+    // It goes east by 20 a picture: 160 within the next pictures, and 600 at most, for that is as much as it sees. To the west it needs no more than before.
+    way.follow(.Some([1_020.0f32, 500.0f32, 1_620.0f32, 900.0f32]), .None)
+    assert way.coming() == .Some(GroundComing { soon: ground(896.0f32, 384.0f32, 1_792.0f32, 1_024.0f32), far: ground(896.0f32, 384.0f32, 2_304.0f32, 1_024.0f32) })
+    // Up from the ground: each side goes outward, and the place where it comes to rest counts.
+    way.follow(.Some([1_010.0f32, 490.0f32, 1_630.0f32, 910.0f32]), .Some([900.0f32, 100.0f32, 5_000.0f32, 1_000.0f32]))
+    let .Some(coming) = way.coming() else { assert false; return }
+    assert coming.soon.west == 896.0f32 && coming.soon.east == 2_304.0f32 && coming.soon.south == 0.0f32 && coming.far.holds(coming.soon) && coming.far.holds(ground_told(way.seen))
+    // Somewhere else altogether: it goes nowhere from there.
+    way.follow(.Some([4_000.0f32, 500.0f32, 4_600.0f32, 900.0f32]), .None)
+    assert way.step == [0.0f32; 4]
+    // From high above to the ground: what was made for all of the map is no longer worth its work.
+    assert !GroundComing { soon: ground(0.0f32, 0.0f32, 256.0f32, 256.0f32), far: ground(0.0f32, 0.0f32, 256.0f32, 256.0f32) }.is_met_by(ground(0.0f32, 0.0f32, 5_632.0f32, 2_048.0f32))
+    way.follow(.None, .None)
+    assert way.coming() is .None
+}
+
+/// A camera goes over an hour that stands, `step` a picture, and somebody makes the hour for other ground within `late` pictures. Tells in how many pictures the layers were not made for what is seen, so that the picture itself
+/// had to build them, and how often the hour was made.
+priv fn pans(step: [f32; 2], grows: f32, late: u64, pictures: u64) -> (u64, u64) {
+    let parts = map.world.Parts.nothing()
+    let (options, slot, lane, way) = (options_of("default"), HourSlot.new(map.hour.History.nothing()), NextLane.new(), GroundWay {})
+    let counters = map.layers.run.LayerSlot.of(.Counters, map.layers.run.LayerOut.nothing(), 0)
+    slot.layers.waves[0].push(counters)
+    let seen: [f32; 4] = [2_000.0f32, 700.0f32, 2_500.0f32, 1_000.0f32]
+    let (away, short, asks): (Option<(u64, map.layers.run.Ground)>, u64, u64) = (.None, 0, 0)
+    for picture in 0..pictures {
+        way.follow(.Some(seen), .None)
+        let ask = HourAsk { options, camera: map.layers.run.Heights { height: 300.0f32, target: .None }, ground: ground_told(.Some(seen)), world: parts.bare(), is_aided: true, coming: way.coming() }
+        if away is .Some((due, wide)) && due <= picture {
+            away = .None
+            lane.is_near_away = false
+            if wide.holds(ask.ground) { slot.ground = .Some(wide) }
+        }
+        let own = slot.ground_for(ask)
+        if picture > 0 && slot.ground != .Some(own) { short += 1 }
+        slot.ground = .Some(own)
+        slot.layers.waves[0][0].holds.ground = .Some(own)
+        let wide = lane.ground_to_make(slot, ask)
+        let near = NearFor { at: map.hour.Moment { at: record.file.RunHour { run: 3, hour: 9 }, read_from: 0 }, line: 1, ground: wide, choices: 0, waiting: 0, world: 1, recording: 1 }
+        if lane.wants_near(slot, near, ask, 0) {
+            asks += 1
+            lane.is_near_away = true
+            lane.near_for = .Some(near)
+            lane.ground = .Some(wide)
+            away = .Some((picture + late, wide))
+        }
+        seen = [seen[0] + step[0] - grows, seen[1] + step[1] - grows, seen[2] + step[0] + grows, seen[3] + step[1] + grows]
+    }
+    (short, asks)
+}
+test "no picture of a pan or a zoom builds a layer because other ground comes into view" {
+    // A pan as quick as the keys', and slower ones, with an hour that takes one to four pictures.
+    for step in [[6.0f32, 0.0f32], [-6.0f32, 2.0f32], [20.0f32, -5.0f32], [1.0f32, 0.5f32]] { for late in [1u64, 2, 4] {
+        let (short, asks) = pans(step, 0.0f32, late, 200)
+        // The first picture that goes on says where to, so what comes into view with the very next ones may still be new.
+        assert short <= 1 && asks > 0 && asks < 40
+    } }
+    // Up from the ground.
+    let (short, asks) = pans([0.0f32, 0.0f32], 5.0f32, 2, 60)
+    assert short <= 1 && asks > 0
+    // It stands: nobody makes the hour again.
+    assert pans([0.0f32, 0.0f32], 0.0f32, 2, 60) == (0, 0)
+}
+
+priv fn heights(height: f32, target: Option<f32>) -> map.layers.run.Heights { map.layers.run.Heights { height, target } }
+test "a layer is left to whoever works beside the pictures only until the eye itself is there" {
+    let parts = map.world.Parts.nothing()
+    let (options, slot, lane) = (options_of("default"), HourSlot.new(map.hour.History.nothing()), NextLane.new())
+    let limits = map.layers.run.Limits { counters: 900.0f32, ..HEIGHTS }
+    let counters = map.layers.run.LayerSlot.of(.Counters, map.layers.run.LayerOut.nothing(), 0)
+    counters.waits = true
+    slot.layers.waves[map.layers.run.Layer.Counters.wave()].push(counters)
+    let ask = HourAsk { options, camera: heights(1_400.0f32, .Some(700.0f32)), ground: ground(0.0f32, 0.0f32, 1.0f32, 1.0f32), world: parts.bare(), is_aided: true, later: true }
+    // The wheel has turned: where the camera comes to there are counters.
+    assert lane.helps(slot, ask, limits)
+    // Somebody is at them, and the camera glides on. Once it is below their height the picture builds them.
+    slot.layers.count_missing()
+    assert !lane.helps(slot, ask, limits)
+    lane.is_near_away = true
+    assert lane.helps(slot, ask, limits)
+    assert !lane.helps(slot, HourAsk { camera: heights(899.0f32, .Some(700.0f32)), ..ask }, limits)
+    // It was put there, by a click on the small map: nobody waits for anybody. And nobody works for a film.
+    assert !lane.helps(slot, HourAsk { camera: heights(700.0f32, .None), ..ask }, limits) && !lane.helps(slot, HourAsk { is_aided: false, ..ask }, limits)
+    // Nor for ever.
+    for _ in 0..12u64 { slot.layers.count_missing() }
+    assert !lane.helps(slot, ask, limits)
+}
+
+test "what is seen from a height that the hand comes to is worked out before it is there, and at rest nothing is" {
+    let way = GroundWay {}
+    way.climb(2_900.0f32)
+    assert way.goes_to(.None) is .None && way.goes_to(.Some(300.0f32)) == .Some(300.0f32)
+    // A notch in each picture: in eight pictures it stands at two fifths of the height, below 1,500 where the counters begin.
+    for at in 1u64..4 { way.climb(2_900.0f32 * [1.0f32, 0.9, 0.81, 0.729][at]) }
+    assert way.goes_to(.None) is .Some(own) && own > 880.0f32 && own < 920.0f32
+    // The way that is known already counts where it goes further, and never one that leads back.
+    assert way.goes_to(.Some(100.0f32)) == .Some(100.0f32) && way.goes_to(.Some(2_000.0f32)) == way.goes_to(.None)
+    way.climb(2_900.0f32)
+    assert way.goes_to(.Some(2_950.0f32)) is .Some(own) && own > 2_950.0f32
+    way.climb(2_900.0f32)
+    assert way.goes_to(.None) is .None
+    // A camera that is put somewhere else goes nowhere from there.
+    way.climb(60.0f32)
+    assert way.goes_to(.None) is .None
+}

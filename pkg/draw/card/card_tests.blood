@@ -275,3 +275,20 @@ test "the ground of the design is the one the Rust app draws" {
         assert look.light_blur == 144.0 && look.saturation == 1.35 && look.pattern is .None && look.lit
     }
 }
+
+priv fn spirv_entries(words: [u8]) -> u64 {
+    if words.len() < 20 || words.len() % 4 != 0 || std.bytes.load_u32_le(words, 0) != 0x0723_0203 { return 0 }
+    let (at, count): (u64, u64) = (20, 0)
+    while at < words.len() {
+        let word = std.bytes.load_u32_le(words, at)
+        let size = (word >> 16).to_u64() * 4
+        if size == 0 || size > words.len() - at { return 0 }
+        if word & 0xffff == 15 { count += 1 }
+        at += size
+    }
+    count
+}
+
+test "precompiled card shaders are intact SPIR-V modules with their entry points" {
+    assert spirv_entries(MARKS_SPV) == 2 && spirv_entries(BACKDROP_SPV) == 6
+}

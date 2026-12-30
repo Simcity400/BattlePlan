@@ -24,13 +24,12 @@ pub const INDIRECT_DRAW_PASS_LABEL: str = "(wgpu internal) Indirect draw validat
 
 /// The groups are the metadata, the source, with a dynamic offset, and the validated arguments. The immediates are the
 /// first metadata of a dispatch and how many there are. Offsets in the shader are `u32`s, so no buffer may be larger.
-pub fn indirect_draw_validation(features: bgpu_types.Features, backend: bgpu_types.Backend) -> InternalPipeline {
+pub fn indirect_draw_validation(features: bgpu_types.Features) -> InternalPipeline {
     let first_instance = features.contains(bgpu_types.Features.INDIRECT_FIRST_INSTANCE)
     InternalPipeline {
         wgsl: VALIDATE_DRAW_WGSL,
         constants: [
             bnaga.PipelineConstant { key: "supports_indirect_first_instance", value: if first_instance { 1.0 } else { 0.0 } },
-            bnaga.PipelineConstant { key: "write_d3d12_special_constants", value: if backend is .Dx12 { 1.0 } else { 0.0 } },
         ],
         module_label: "(wgpu internal) Indirect draw validation shader module",
         groups: [

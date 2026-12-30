@@ -59,6 +59,7 @@ pub fn TokenNames.tokens_of(names: TokenNames, keys: [str]) -> Vec<Result<Option
 }
 
 /// The keys of some content, found by a token's spelling whatever its letters.
+@derive(content.kept.Keep)
 pub struct TokenKeys {
     priv folded: std.BTreeMap<str, Vec<str>>
     priv spelled: Vec<str>

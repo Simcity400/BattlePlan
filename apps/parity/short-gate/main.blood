@@ -1,0 +1,55 @@
+/// The rows of `LandCombatEdges` and `LandDivisionDamage` that name one of some divisions, hour after hour.
+namespace parity_short_gate
+
+/// usage: RECORDING BRANCH FIRST LAST DIVISION .., and 0 for all divisions.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let numbers: Vec<i64> = []
+    for i in 1..args.len() {
+        let number: Option<i64> = try std.num.parse_i64(args[i])
+        if number is .Some(found) { numbers.push(found) }
+    }
+    if args.len() < 5 || numbers.len() + 1 != args.len() {
+        let _ = try std.sys.Stdio.write_out("usage: RECORDING BRANCH FIRST LAST DIVISION ..\n")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        tell(args[0], numbers[0].to_u64(), numbers[1].to_i32(), numbers[2].to_i32(), [one.to_u64() for one in numbers[3..]]) catch { record.Invalid { why } => {
+            let _ = try std.sys.Stdio.write_out("refused: $why\n")
+            return 1
+        } }
+    }
+    0
+}
+priv fn tell(path: str, branch: u64, first: i32, last: i32, divisions: Vec<u64>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { record.Invalid } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail record.Invalid { why: refused.text() } }
+    defer recording.close()
+    let campaign = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail record.Invalid { why: refused.text() } }
+    let kept = record.hour.Kept.nothing()
+    let past = oracle.Past.of(recording, kept, campaign, mut unpacker)?
+    let failed: Option<str> = .None
+    past.visit(branch, first, last, [], [.LandCombatEdges, .LandDivisionDamage]) { frame =>
+        let lines = try lines_of(frame, divisions)
+        match lines {
+            .Ok(text) => { let _ = try std.sys.Stdio.write_out(text) }
+            .Err(refused) => failed = .Some(refused.why.clone())
+        }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail record.Invalid { why: why.clone() } }
+}
+priv fn lines_of(frame: record.derive.Frame, divisions: [u64]) -> str fails { record.Invalid } {
+    let edges: Vec<record.tables.domains.land.LandCombatEdgesRow> = frame.complete()?
+    let blows: Vec<record.tables.domains.land.LandDivisionDamageRow> = frame.complete()?
+    let text = ""
+    for row in edges {
+        let own = row.division ?? 0
+        if divisions.any({ one => one == own || one == 0 }) {
+            text.push("E ${frame.hour} hour ${row.hour} id ${row.id} battle ${row.combat} kind ${row.kind} side ${row.side} division $own pool ${row.pending_strength_raw ?? -1} losses ${row.casualties_before ?? -1} ${row.casualties_after ?? -1} withheld ${row.withheld}\n")
+        }
+    }
+    for row in blows { if divisions.any({ one => one == row.target || one == 0 }) { text.push("D ${frame.hour} hour ${row.hour} id ${row.id >> 16} battle ${row.combat} attacker ${row.attacker} target ${row.target} strength ${row.strength_raw}\n") } }
+    text
+}

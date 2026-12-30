@@ -14,6 +14,8 @@ struct MapEye {
     law: Vec<map.view.steering.CameraLaw> = []
     /// Whether the user has put it where it is. Until then nothing is kept.
     is_manual: bool = false
+    /// The campaign camera before fitting it to a small map.
+    opening: Option<map.base.Placement> = .None
     /// For which size of the picture it stands as it does. None before the first turn.
     fitted: Option<[u32; 2]> = .None
     /// Whether it still goes somewhere.
@@ -71,14 +73,19 @@ fn MapEye.place(eye: MapEye) -> Option<settings.map.Place> {
 }
 fn MapEye.moving(eye: MapEye) -> bool { eye.moves || eye.sets_out || eye.passage.is_going() }
 
-/// The window looks through this projection and has this size. Until the user has moved the map all of the world's height stays in the picture, and no more of the table around it: the Rust app keeps no
-/// place before that and opens the camera for each picture.
-fn MapEye.fit(mut eye: MapEye, projection: map.base.Projection, size: [u32; 2]) needs { sys.maths.C } {
+/// Only an untouched camera follows the size of the map.
+fn MapEye.fit(mut eye: MapEye, frame: MapNow) needs { sys.maths.C } {
     let .Some(now) = eye.camera() else { return }
+    let projection = projection_of(frame)
+    let size = if frame.at is .Film(step) { step.viewport ?? frame.size } else { frame.size }
     let is_same = now.defines.projection == projection
     if is_same && eye.fitted == .Some(size) || size[0] == 0 || size[1] == 0 { return }
     let camera = map.base.Camera { defines: map.base.MapDefines { projection, ..now.defines }, ..now }
-    if !eye.is_manual && eye.before_battle is .None && !camera.is_free() { camera = map.base.Camera.opening(camera.map, camera.defines, size, .Some(camera.center[0])) }
+    if !eye.is_manual && eye.before_battle is .None && !camera.is_free() {
+        let start = eye.opening ?? camera.placement()
+        eye.opening = .Some(start)
+        camera = opening_camera(start.on(camera.map, camera.defines), size)
+    }
     eye.map = [camera]
     eye.fitted = .Some(size)
 }

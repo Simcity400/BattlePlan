@@ -38,9 +38,28 @@ namespace gate
 pub bundle Timing = { pace.Harness, sys.process.Native, sys.process.Stamps, std.sys.Clock, Machine }
 /// What Windows says of the whole computer and of the age of this program. Elsewhere both say that they don't know, as in the Rust app.
 pub shareable extern service Machine {
-    /// Nanoseconds of all processors together: what they worked, and all there were. 0 when they aren't known.
-    priv fn times(mut out: [u64]) -> i32 = "gate_machine_ns"
-    priv fn age() -> u64 = "gate_process_age_ns"
+    @target(os = "windows") priv fn times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes"
+    @target(os = "windows") priv fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") priv fn times_of(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    @target(os = "windows") priv fn clock(mut now: u64) = "GetSystemTimePreciseAsFileTime"
+}
+/// Nanoseconds of all processors together: what they worked, and all there were. Both 0 when they aren't known. (Windows counts in steps of 100, and rest as the kernel's work.)
+fn machine_ns() -> (u64, u64) needs { Machine } {
+    if std.os.target() is .Windows {
+        let (idle, kernel, user): (u64, u64, u64) = (0, 0, 0)
+        if Machine.times(mut idle, mut kernel, mut user) != 0 { return ((kernel + user).saturating_sub(idle) * 100, (kernel + user) * 100) }
+    }
+    (0, 0)
+}
+/// How long this program has run, 0 when it isn't known.
+fn age_ns() -> u64 needs { Machine } {
+    if std.os.target() is .Windows {
+        let (created, ended, kernel, user, now): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        if Machine.times_of(Machine.this_process(), mut created, mut ended, mut kernel, mut user) == 0 { return 0 }
+        Machine.clock(mut now)
+        return now.saturating_sub(created) * 100
+    }
+    0
 }
 
 /// Why something can't be measured. For a script it ends the step, in the Rust app's words: "A measurement step needs an open recording; load one first."

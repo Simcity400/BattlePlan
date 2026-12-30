@@ -31,7 +31,7 @@ priv fn World.row_of_country<T: record.rows.Row>(world: World, mut notes: Notes,
 }
 
 /// The word a script calls the character.
-fn World.script_name(world: World, row: record.tables.domains.intelligence.CharacterRow) -> Option<[u8]> from { world } {
+fn World.script_name(world: World, row: CharacterRow) -> Option<[u8]> from { world } {
     world.look_at(.LexicalTokens)
     if row.name_token_id < 0 { return .None }
     let .Some(at) = world.rows.lexical_tokens.place(row.name_token_id.to_u32()) else { return .None }

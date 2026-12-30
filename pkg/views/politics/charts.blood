@@ -58,9 +58,10 @@ fn ask_stability(options: views.shared.Options, on: views.shared.Known, mut asks
     let _ = asks.lines(.Politics(.Stability), views.shared.chart_reach(options, on.room))
     let .Some(tag) = options.single_country() else { return }
     ask_government_marks(tag, on, mut asks)
-    let _ = asks.rows(.Politics(.IdeaNames))
-    let _ = asks.rows_of(.Politics(.Focus), facts.kit.Which.countries(views.shared.slots_ever(on.tenures, tag)))
-    let _ = asks.spans(.Politics(.Ideas))
+    let ever = views.shared.slots_ever(on.tenures, tag)
+    let _ = asks.rows_of(.Politics(.IdeaNames), facts.kit.Which.named_by(ever))
+    let _ = asks.rows_of(.Politics(.Focus), facts.kit.Which.countries(ever))
+    asks.questions.spans.push(facts.all.SpansQuestion { dataset: .Politics(.Ideas), which: if ever.is_empty() { facts.kit.Which.All } else { facts.kit.Which.countries(ever) } })
     ask_factions(mut asks)
 }
 fn stability(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {

@@ -19,8 +19,7 @@
 /// **What it rests on** (`native/crew.c`, and `apps/collector/native/crews.c` for the DLL):
 /// - They are our own threads (`sys.threads`), never `std.tasks`, whose pool can't be shut down. They sleep in the system while there is no
 ///   round, and end when the collector goes: the readers once no capture runs any more, the writers once the recording is finished.
-/// - A job that traps answers 0. The rest of its round is left, the asker hears `false` or `.None`, and the core has ended the recording by
-///   then, with the words of the trap. The gate opens as after any other capture that failed. Where the asker himself met a bad pointer or ran out of stack in a job, `run` closes the round and never comes back
+/// - A job that traps answers 0. The rest of its round is left, and the asker hears `false` from `run`, or traps in `map`. Of a reading the core has kept the words of the trap by then, and the hour is lost; a writer's job has ended the recording. The gate opens as after any other capture that failed. Where the asker himself met a bad pointer or ran out of stack in a job, `run` closes the round and never comes back
 ///   (`has_failed`; `apps/collector/doors.blood`, "guard.c").
 /// - The readers have the priority of whoever asks: always two steps above the game, for they only work while the gate is shut or an update waits,
 ///   so what they do the game waits for. One step isn't enough: on a full computer every thread that has just woken stands as high for a moment, and one that takes our processor in the middle of a job holds up the round, and the game with it. Nobody changes it from hour to hour: under Proton each change goes through another program, and with
@@ -80,6 +79,7 @@ pub shareable extern service Crews {
     @c_symbol("collector_pass_part") fn pass_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_reading_part") fn reading_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_telling_part") fn telling_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_building_inputs_part") fn building_inputs_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_templates_part") fn templates_part() -> std.ffi.CFn<fn(u64) -> u32>
 }
 
@@ -146,8 +146,10 @@ pub fn Crew.run(crew: Crew, door: std.ffi.CFn<fn(u64) -> u32>, jobs: [u64]) -> b
 /// What a job is given, and what came of it.
 priv struct Errand<I, O> { input: Option<I>, output: Option<O> }
 
-/// Does one job for each input, and answers what came of them in the same order. `.None` when one of them trapped, or when there is no memory:
-/// then the recording is over, and what the jobs held is lost with it. The door behind it calls `work` with the same two types.
+/// Does one job for each input, and answers what came of them in the same order. `.None` when there is no memory for the jobs. The door behind it calls `work` with the same two types.
+///
+/// **When one of them trapped, whoever asked traps as well,** and so does whoever asked him, up to the one who began: what the jobs held is lost, and a part that went on without it would tell an hour that lacks something,
+/// or give up one hour after the other without anybody hearing why. The core keeps the words of the first.
 pub fn Crew.map<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(crew: Crew, door: std.ffi.CFn<fn(u64) -> u32>, move inputs: Vec<I>) -> Option<Vec<O>> needs { Crews } {
     let jobs: Vec<u64> = Vec.with_capacity(inputs.len())
     let is_whole = true
@@ -157,7 +159,7 @@ pub fn Crew.map<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(
             .Err(_) => is_whole = false
         }
     }
-    is_whole = is_whole && crew.run(door, jobs)
+    if is_whole { assert crew.run(door, jobs) }
     let outputs: Vec<O> = Vec.with_capacity(jobs.len())
     for job in jobs {
         let done = std.hot.try_box_into_inner<Errand<I, O>>(job)

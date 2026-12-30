@@ -123,6 +123,7 @@ fn Designs.play(mut designs: Designs, at: collector.projection.At, events: [coll
     if designs.has_child_of(went) { fail engine.memory.Refused { why: LOST_PARENT } }
 
     let marks = designs.marks(touched, lives)?
+    designs.invalidate_from(marks, told)
     let found = designs.look_at(marks)?
     // What is read anew this hour takes no part in what happened to bonuses and organisations: it says itself how they came out.
     let idle: Set<u32> = Set.new()
@@ -137,6 +138,34 @@ fn Designs.play(mut designs: Designs, at: collector.projection.At, events: [coll
     for mark in marks { if mark.place == NOWHERE && places.contains(mark.address) { went.insert(mark.id) } }
     if designs.has_child_of(went) { fail engine.memory.Refused { why: LOST_PARENT } }
 }
+/// Drops the witness of any marked design whose external bonus, named bonus provider or organisation had an event in this hour.
+priv fn Designs.invalidate_from(mut designs: Designs, marks: [Mark], told: [collector.core.Event]) {
+    if told.is_empty() || marks.is_empty() { return }
+    let bonuses: Vec<u64> = []
+    let providers: Vec<u64> = []
+    let orgs: Vec<u64> = []
+    for event in told {
+        let kind = event.fields[0] & 0xff
+        let key = event.fields[1]
+        if kind == BONUS || kind == BONUS_GONE { bonuses.push(key) }
+        else if kind == PROVIDER || kind == PROVIDER_RESET { providers.push(key) }
+        else if kind == ORGANISATION { orgs.push(key) }
+    }
+    if bonuses.is_empty() && providers.is_empty() && orgs.is_empty() { return }
+    for mark in marks {
+        if mark.place == NOWHERE { continue }
+        let at = mark.place.to_u64()
+        let drop = false
+        if !bonuses.is_empty() && designs.all[at].direct.any({ addr => bonuses.contains(addr) }) { drop = true }
+        if !drop && !providers.is_empty() {
+            if designs.all[at].provider is .Some((_, prod)) && providers.contains(prod) { drop = true }
+            else if designs.all[at].provider.is_none() && !designs.all[at].definition.state.named_bonuses.is_empty() { drop = true }
+        }
+        if !drop && !orgs.is_empty() && designs.all[at].definition.state.design_team != 0 && orgs.contains(designs.all[at].definition.state.design_team) { drop = true }
+        if drop { designs.all[at].witness = Witness.none() }
+    }
+}
+
 priv fn Designs.has_child_of(designs: Designs, parents: Set<u64>) -> bool {
     if parents.is_empty() { return false }
     for i in 0..designs.all.len() { if designs.all[i].id != 0 && parents.contains(designs.all[i].definition.state.parent ?? 0) { return true } }
@@ -218,6 +247,7 @@ priv fn Designs.renew_bonus(mut designs: Designs, hour: i32, address: u64, idle:
     let number = designs.number(bonus)?
     let changed: Vec<u64> = []
     for place in busy(designs.uses.bonuses, address, idle) {
+        designs.all[place].witness = Witness.none()
         let is_other = false
         for i in 0..designs.all[place].direct.len() {
             if designs.all[place].direct[i] == address && designs.all[place].definition.state.bonus_sources[i] != number {
@@ -243,6 +273,7 @@ priv fn Designs.renew_named(mut designs: Designs, world: u64, hour: i32, product
     let numbers: Map<(u32, u32), u64> = Map.new()
     let changed: Vec<u64> = []
     for place in busy(users_of, production, idle) {
+        designs.all[place].witness = Witness.none()
         let owner: u32 = if designs.all[place].provider is .Some(provider) { provider.0 } else { 0 }
         let named: Vec<u64> = []
         for i in 0..designs.all[place].definition.state.named_bonuses.len() {
@@ -296,6 +327,7 @@ priv fn Designs.renew_makers(mut designs: Designs, handle: u64, idle: Set<u32>) 
         }
     }
     for place in busy(designs.uses.organisations, handle, idle) {
+        designs.all[place].witness = Witness.none()
         let was = designs.all[place].maker
         if was == maker { continue }
         designs.context.take_maker(was)
@@ -321,6 +353,10 @@ priv fn Designs.renew(mut designs: Designs, hour: i32, marks: [Mark], move found
                 // The number of a row that nobody gets to see.
                 designs.next += 1
                 let at = mark.place.to_u64()
+                if !designs.all[at].was_seen {
+                    designs.all[at].was_seen = true
+                    designs.hour.has_whole_rows = true
+                }
                 designs.all[at].witness = move witness
                 let (team, is_live) = (designs.all[at].definition.state.design_team, designs.all[at].definition.state.design_team_serialized)
                 designs.note_maker(team, is_live)
@@ -343,6 +379,7 @@ priv fn Designs.take_in(mut designs: Designs, hour: i32, mark: Mark, move now: K
     let at = designs.hour.renewed.len().to_u32()
     designs.step(hour, .Design(at))
     designs.hour.has_whole_rows = true
+    now.was_seen = true
     if mark.place == NOWHERE { designs.put_in(move now) } else { designs.all[mark.place.to_u64()] = move now }
     designs.hour.renewed.push(Renewed { address: mark.address, was: move was })
 }

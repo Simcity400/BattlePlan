@@ -13,6 +13,7 @@
 
 int32_t sys_thread_level(void) { return 0; }
 uint32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
+int32_t sys_process_give_way(int32_t yes) { (void)yes; return 0; }
 void sys_process_raise_drivers(int32_t level) { (void)level; }
 
 uint64_t sys_process_processors(void) {
@@ -71,6 +72,31 @@ int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
 uint64_t sys_available_memory(void) {
     char text[8192];
     return read_all("/proc/meminfo", text, sizeof text) ? sys_process_kb_field(text, "MemAvailable:") : 0;
+}
+static int32_t memory_short(const char *meminfo, FILE *zones, uint64_t page) {
+    if (!zones) return 0;
+    char *line = NULL;
+    size_t room = 0;
+    uint64_t low = 0;
+    while (getline(&line, &room, zones) >= 0) {
+        const char *field = line + strspn(line, " \t");
+        if (!strncmp(field, "low", 3) && (field[3] == ' ' || field[3] == '\t')) {
+            low += strtoull(field + 3, NULL, 10);
+        }
+    }
+    free(line);
+    int complete = feof(zones) && !ferror(zones);
+    fclose(zones);
+    return complete && low && strstr(meminfo, "MemAvailable:") && sys_process_kb_field(meminfo, "MemAvailable:") <= low * page;
+}
+int32_t sys_memory_short_in(const char *meminfo, const char *zones, uint64_t page) {
+    return memory_short(meminfo, fmemopen((void *)zones, strlen(zones), "r"), page);
+}
+int32_t sys_memory_is_short(void) {
+    char meminfo[8192];
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || !read_all("/proc/meminfo", meminfo, sizeof meminfo)) return 0;
+    return memory_short(meminfo, fopen("/proc/zoneinfo", "r"), (uint64_t)page);
 }
 int32_t sys_memory_fits(uint64_t bytes) {
     uint64_t there = sys_available_memory();

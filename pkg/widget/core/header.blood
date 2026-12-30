@@ -19,7 +19,7 @@ pub fn draw_header(mut out: draw.marks.Out, frame: Frame, layout: FrameLayout, l
     let panel = draw.marks.Rect.of(0.0, 0.0, layout.width, layout.height)
     let glass = panel_glass(frame, cx)
     if !frame.pane { out.glass_surface(draw.marks.Key.of(("frame", "glass")), panel, glass, .Backdrop) }
-    let name = if frame.hour_note is .Some((_, note)) { "${frame.title} · $note" } else { frame.title.clone() }
+    let name = frame.title.clone()
     let _ = out.say(draw.acts.Said { key: region_key(), role: .Region, bounds: panel, name })
     let has_header = if frame.exported is .Some(shown) { shown.title || shown.country } else { true }
     if f.show_header_rule && has_header { out.rect(draw.marks.Key.of(("frame", "header", "rule")), draw.marks.Rect.of(0.0, f.header_height - cx.hairline(), layout.width, f.header_height), draw.marks.RectStyle.filled(cx.ink(f.header_rule))) }

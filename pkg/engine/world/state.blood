@@ -17,6 +17,9 @@ pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Fiel
 pub const State.CONTESTED_OWNERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
 pub const State.SECONDARY_DISPLAY_NAME: engine.memory.Field<State, engine.memory.Text> = engine.memory.Field { offset: 0xe8 }
 pub const State.BUILDING_STATUS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
+/// The game visits the country and weight in each eight-byte entry, in this order, dividing by the state's own total.
+pub const State.CONTROLLER_GROUPS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x198 }
+pub const State.CONTROLLER_TOTAL: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x1b0 }
 pub const State.CONTROLLER_GROUP_COUNT: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x1a4 }
 pub const State.RESOURCE_MODIFIER_GATE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b4 }
 pub const State.RESOURCE_POOL: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b8 }
@@ -48,6 +51,20 @@ pub const State.COUNTRY_MODIFIERS: engine.memory.Field<State, engine.memory.Plac
 pub const State.COUNTRY_MODIFIER_STRIDE: u64 = 0xd0
 pub const State.CATEGORY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a35798 }
 priv const CATEGORY_OF_STATE_TOKEN: u64 = 0x8
+
+@derive(Eq)
+pub struct Control { pub total: i32, pub pairs: Vec<(u32, i32)> }
+pub fn State.control(pointer: u64) -> Option<Control> needs { engine.memory.Game } {
+    let state = engine.memory.Object<State> { address: pointer }
+    let groups = state.list(State.CONTROLLER_GROUPS, 8)?
+    let total = state.read(State.CONTROLLER_TOTAL)?
+    let pairs: Vec<(u32, i32)> = []
+    for at in 0..groups.count {
+        let entry = engine.memory.read<u64>(groups.element(at, 8)?)?
+        pairs.push((entry.to_u32(), (entry >> 32).to_i32()))
+    }
+    .Some(Control { total, pairs })
+}
 
 /// Where a text lies in the bytes that hold all of them.
 @derive(Copy, Eq)

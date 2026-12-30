@@ -67,8 +67,119 @@ impl record.derive.names.CountryRows for InWorld {
 priv fn place_in<T: record.rows.Row>(rows: [T], key: u64) -> Option<u64> { script.triggers.at_key(rows, uint.U128.from_u64(key)) }
 fn Texts.country_rows(texts: Texts) -> InWorld from { texts } { InWorld { world: texts.given.world } }
 
+/// One country's tag and naming operands, as recorded in `LOOK_FACTS`.
+pub struct KnownCountry { pub tag: str, pub operands: record.derive.names.NamingOperands }
+/// What stood in a slot from `since` on: a unique known country (`KnownCountry` index), or fallback to `World`.
+@derive(Copy, Eq)
+pub enum SlotKnown { Country(u32), Fallback }
+@derive(Copy, Eq)
+pub struct SlotChange { pub since: i32, pub known: SlotKnown }
+/// What held a tag from `since` on: a unique non-vacant slot (with no other slot holding that tag), or fallback to `World`.
+@derive(Copy, Eq)
+pub enum TagKnown { Slot(u32), Fallback }
+@derive(Copy, Eq)
+pub struct TagChange { pub since: i32, pub known: TagKnown }
+
+/// A state's recorded custom and owner names when non-empty.
+pub struct RenamedState { pub custom: Vec<u8>, pub owner: Vec<u8> }
+/// What stood in a state from `since` on: alive with empty custom/owner names, alive with recorded names, or fallback to `World`.
+@derive(Copy, Eq, Ord)
+pub enum StateKnown { Static, Named(u32), Fallback }
+@derive(Copy, Eq)
+pub struct StateChange { pub since: i32, pub known: StateKnown }
+
+/// Recorded country tags, naming operands and state names across a line, used to resolve brackets without reading hourly tables.
+pub struct CountryOracle {
+    pub known: Vec<(i32, i32)>
+    pub entries: Vec<KnownCountry>
+    pub by_slot: Map<u32, Vec<SlotChange>>
+    pub by_tag: Map<str, Vec<TagChange>>
+    pub state_known: Vec<(i32, i32)> = []
+    pub renamed_states: Vec<RenamedState> = []
+    pub by_state: Map<u32, Vec<StateChange>> = Map.new()
+    /// Recorded `(run, first, last)` stretches of the line this oracle was built from, sorted by `first`.
+    pub stretches: Vec<(u32, i32, i32)> = []
+}
+pub fn CountryOracle.empty() -> CountryOracle { CountryOracle { known: [], entries: [], by_slot: Map.new(), by_tag: Map.new() } }
+priv fn span_in(known: [(i32, i32)], hour: i32) -> Option<record.hour.Held> {
+    let at = known.partition_point({ span => span.1 < hour })
+    if at >= known.len() || known[at].0 > hour { return .None }
+    let (first, last) = known[at]
+    .Some(record.hour.Held { from: first, until: if last == std.i32.MAX { std.i32.MAX } else { last + 1 } })
+}
+priv fn run_span_in(stretches: [(u32, i32, i32)], run: Option<u32>, hour: i32) -> Option<record.hour.Held> {
+    let .Some(wanted) = run else { return .None }
+    if stretches.is_empty() { return .None }
+    let at = stretches.partition_point({ span => span.2 < hour })
+    if at >= stretches.len() || stretches[at].1 > hour || stretches[at].0 != wanted { return .None }
+    let (_, first, last) = stretches[at]
+    .Some(record.hour.Held { from: first, until: if last == std.i32.MAX { std.i32.MAX } else { last + 1 } })
+}
+fn CountryOracle.slot_at(oracle: CountryOracle, slot: u32, hour: i32, run: Option<u32>) -> Option<(view KnownCountry, record.hour.Held)> from { oracle } {
+    if slot == 0 { return .None }
+    let run_held = run_span_in(oracle.stretches.view_of(), run, hour)?
+    let known_held = span_in(oracle.known.view_of(), hour)?
+    let turns = oracle.by_slot.get_view(slot)?
+    let after = turns.view_of().partition_point({ turn => turn.since <= hour })
+    if after == 0 { return .None }
+    let at = after - 1
+    let .Country(entry) = turns[at].known else { return .None }
+    let turn_held = record.hour.Held { from: turns[at].since, until: if at + 1 < turns.len() { turns[at + 1].since } else { std.i32.MAX } }
+    .Some((oracle.entries[entry.to_u64()], known_held.and(run_held).and(turn_held)))
+}
+fn CountryOracle.tag_at(oracle: CountryOracle, tag: str, hour: i32, run: Option<u32>) -> Option<(u32, record.hour.Held)> {
+    let run_held = run_span_in(oracle.stretches.view_of(), run, hour)?
+    let known_held = span_in(oracle.known.view_of(), hour)?
+    let turns = oracle.by_tag.get_view(tag)?
+    let after = turns.view_of().partition_point({ turn => turn.since <= hour })
+    if after == 0 { return .None }
+    let at = after - 1
+    let .Slot(slot) = turns[at].known else { return .None }
+    let turn_held = record.hour.Held { from: turns[at].since, until: if at + 1 < turns.len() { turns[at + 1].since } else { std.i32.MAX } }
+    .Some((slot, known_held.and(run_held).and(turn_held)))
+}
+fn CountryOracle.state_at(oracle: CountryOracle, id: u32, hour: i32, run: Option<u32>) -> Option<(Option<view RenamedState>, record.hour.Held)> from { oracle } {
+    if id == 0 { return .None }
+    let run_held = run_span_in(oracle.stretches.view_of(), run, hour)?
+    let known_held = span_in(oracle.state_known.view_of(), hour)?
+    let turns = oracle.by_state.get_view(id)?
+    let after = turns.view_of().partition_point({ turn => turn.since <= hour })
+    if after == 0 { return .None }
+    let at = after - 1
+    let turn_held = record.hour.Held { from: turns[at].since, until: if at + 1 < turns.len() { turns[at + 1].since } else { std.i32.MAX } }
+    let held = known_held.and(run_held).and(turn_held)
+    match turns[at].known {
+        .Static => .Some((.None, held))
+        .Named(index) => .Some((.Some(oracle.renamed_states[index.to_u64()]), held))
+        .Fallback => .None
+    }
+}
+
 /// The country's name; `suffix` is "", "_DEF" or "_ADJ".
 fn Texts.name_with(texts: Texts, mut x: Expander, slot: u32, suffix: str) -> str fails { content.Refused } {
+    if slot != 0 && texts.oracle is .Some(oracle) {
+        if oracle.slot_at(slot, texts.given.world.rows.hour, texts.oracle_run) is .Some((known, held)) {
+            if known.operands.by_slot.get_view(slot) is .Some(.Ok(own)) && own.overlord is .None {
+                let key = "$suffix\n${own.tag}\n${own.cosmetic}\n${own.subtype_suffix}\n${own.group_suffix}"
+                if x.names_in != texts.localisation.language {
+                    x.names = Map.new()
+                    x.names_in = texts.localisation.language.clone()
+                }
+                if x.names.get_view(key) is .Some(cached) {
+                    x.oracle_held = x.oracle_held.and(held)
+                    return cached.to_owned()
+                }
+                if (try known.operands.name_with(texts.localisation, slot, suffix)) is .Ok(name) {
+                    x.names.insert(key, name.clone())
+                    x.oracle_held = x.oracle_held.and(held)
+                    return name
+                }
+            } else if (try known.operands.name_with(texts.localisation, slot, suffix)) is .Ok(name) {
+                x.oracle_held = x.oracle_held.and(held)
+                return name
+            }
+        }
+    }
     if slot != 0 && texts.is_complete(.Countries) && (try record.derive.names.Operands.of_slot(texts.country_rows(), slot)) is .Ok(own) && own.overlord is .None {
         // The name of a country without an overlord is made of these words alone, which stay for months, so it is made once.
         let key = "$suffix\n${own.tag}\n${own.cosmetic}\n${own.subtype_suffix}\n${own.group_suffix}"
@@ -87,7 +198,15 @@ priv fn Texts.made_name(texts: Texts, slot: u32, suffix: str) -> str fails { con
     record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).name_with(texts.localisation, slot, suffix) catch { why => fail from_rows(why) }
 }
 /// The ideology group that rules the country.
-fn Texts.ruling_group(texts: Texts, slot: u32) -> Option<str> fails { content.Refused } {
+fn Texts.ruling_group(texts: Texts, mut x: Expander, slot: u32) -> Option<str> fails { content.Refused } {
+    if slot != 0 && texts.oracle is .Some(oracle) {
+        if oracle.slot_at(slot, texts.given.world.rows.hour, texts.oracle_run) is .Some((known, held)) {
+            if (try known.operands.ruling_group(slot)) is .Ok(group) {
+                x.oracle_held = x.oracle_held.and(held)
+                return group
+            }
+        }
+    }
     record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).ruling_group(slot) catch { why => fail from_rows(why) }
 }
 
@@ -95,6 +214,12 @@ pub fn Texts.country_name(texts: Texts, mut x: Expander, slot: u32, definite: bo
 pub fn Texts.country_adjective(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } { texts.name_with(mut x, slot, "_ADJ")? }
 pub fn Texts.country_tag(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
     if slot == 0 { return record.derive.names.reserved_tag_of(texts.country_rows().reserved_naming()?) catch { why => fail from_rows(why) } }
+    if texts.oracle is .Some(oracle) {
+        if oracle.slot_at(slot, texts.given.world.rows.hour, texts.oracle_run) is .Some((known, held)) {
+            x.oracle_held = x.oracle_held.and(held)
+            return known.tag.clone()
+        }
+    }
     if texts.given.world.tag(mut x.notes, slot) is .Some(tag) { lossy(tag) } else { fail refused("Countries lacks tag for country $slot") }
 }
 /// The name with the country's flag before it.
@@ -119,7 +244,7 @@ fn Texts.country_text(texts: Texts, mut x: Expander, slot: u32, tag: str, word: 
         "flag" => return .Some("\u{12}$tag")
         "marked" => return .Some("\u{12}$tag ${capital(texts.name_with(mut x, slot, "_DEF")?)}")
         "group" | "group_noun" => {
-            let .Some(group) = texts.ruling_group(slot)? else { fail refused("$word: $tag has no ruling party") }
+            let .Some(group) = texts.ruling_group(mut x, slot)? else { fail refused("$word: $tag has no ruling party") }
             let text = texts.localised(if how == "group" { group } else { "${group}_noun" })?
             return .Some(content.texts.localisation.crt_case_text(text, false, false))
         }

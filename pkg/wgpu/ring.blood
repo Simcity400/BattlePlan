@@ -106,6 +106,18 @@ pub fn Part.put_words(mut part: Part, items: [u32]) -> Span needs { Gpu } {
     span
 }
 
+/// Sets aside `words` four-byte words of the part to be filled in pieces by `put_words_at`.
+pub fn Part.reserve_words(mut part: Part, words: u64) -> Span { part.advance(words * 4) }
+
+/// Copies `items` into `span` starting `word_offset` four-byte words behind its start.
+pub fn Part.put_words_at(part: Part, span: Span, word_offset: u64, items: [u32]) needs { Gpu } {
+    if items.is_empty() { return }
+    let bytes = items.len() * 4
+    let offset = word_offset * 4
+    assert span.buffer == part.buffer && offset <= span.len && bytes <= span.len - offset
+    let _ = Memory.copy_words(part.address + span.at + offset, items, std.ffi.CSize.from_u64(bytes))
+}
+
 pub fn Part.put_floats(mut part: Part, items: [f32]) -> Span needs { Gpu } {
     let span = part.advance(items.len() * 4)
     let _ = Memory.copy_floats(part.address + span.at, items, std.ffi.CSize.from_u64(span.len))

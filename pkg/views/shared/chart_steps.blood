@@ -127,7 +127,6 @@ priv fn standing_figures(lines: facts.kit.Lines, keys: [u64]) -> Option<Vec<Opti
 priv fn figure_in(reading: facts.kit.Reading) -> Option<i64> {
     match reading {
         .Value(units) => .Some(units)
-        .AtLeast { units, .. } => .Some(units)
         _ => .None
     }
 }
@@ -283,7 +282,7 @@ priv fn hours_of(lines: facts.kit.Lines, key: u64) -> Vec<(i32, facts.kit.Readin
     lines.each_step(key, { step, sum, why =>
         // In hours that are passed over there is no such line.
         if step > next && now != .Absent { changes.push((first + next.to_i32(), .Absent)); now = .Absent }
-        let own: facts.kit.Reading = if sum.is_exact() { .Value(sum.last) } else if sum.is_partial() { .AtLeast { units: sum.last, why } } else if sum.flags & value.series.MISSING != 0 { .Missing(why) } else { .Absent }
+        let own: facts.kit.Reading = if sum.has_value() { .Value(sum.last) } else if sum.flags & value.series.MISSING != 0 { .Missing(why) } else { .Absent }
         if own != now { changes.push((first + step.to_i32(), own)); now = own }
         next = step + 1
     })
@@ -382,8 +381,8 @@ fn origin_of(lines: facts.kit.Lines) -> i32 { std.num.max(facts.kit.step_start(f
 
 /// What the steps of several lines come to together, on its way.
 @derive(Copy)
-priv struct Stacking { is_covered: bool, is_missing: bool, count: u32, is_exact: bool, breaks: u8, first: f32, last: f32, min: f32, max: f32, low: i64, high: i64 }
-priv const NOT_STACKED: Stacking = Stacking { is_covered: false, is_missing: false, count: 0, is_exact: true, breaks: 0, first: 0.0f32, last: 0.0f32, min: 0.0f32, max: 0.0f32, low: 0, high: 0 }
+priv struct Stacking { is_covered: bool, is_missing: bool, count: u32, breaks: u8, first: f32, last: f32, min: f32, max: f32, low: i64, high: i64 }
+priv const NOT_STACKED: Stacking = Stacking { is_covered: false, is_missing: false, count: 0, breaks: 0, first: 0.0f32, last: 0.0f32, min: 0.0f32, max: 0.0f32, low: 0, high: 0 }
 /// The lines are added up in the order of their keys, as Rust does it: sums of floats depend on it.
 priv fn stack_steps(lines: facts.kit.Lines, segments: [Segment], first: i32, scale: value.number.Scale) -> GroupSteps {
     let own = GroupSteps { segments: segments.to_vec(), sums: [], units: [], has_units: false }
@@ -405,10 +404,10 @@ priv fn stack_steps(lines: facts.kit.Lines, segments: [Segment], first: i32, sca
         if !whole.is_covered {
             let is_crossed = segments.any({ segment => segment.first <= hours[step].1 && segment.last >= hours[step].0 })
             own.sums.push(if is_crossed { sum_unread() } else { sum_of_none() })
-        } else if whole.is_missing { own.sums.push(sum_unread()) } else if whole.count == 0 { own.sums.push(sum_of_none()) } else if whole.is_exact {
-            own.sums.push(value.series.Summary { first: whole.first, last: whole.last, min: whole.min, max: whole.max, flags: value.series.VALUE | whole.breaks | value.series.EXACT, ..value.series.Summary.EMPTY })
+        } else if whole.is_missing { own.sums.push(sum_unread()) } else if whole.count == 0 { own.sums.push(sum_of_none()) } else {
+            own.sums.push(value.series.Summary { first: whole.first, last: whole.last, min: whole.min, max: whole.max, flags: value.series.VALUE | whole.breaks })
             units = (whole.low, whole.high)
-        } else { own.sums.push(value.series.Summary { first: whole.first, last: whole.last, partial_min: whole.min, partial_max: whole.max, flags: value.series.VALUE | whole.breaks | value.series.PARTIAL, ..value.series.Summary.EMPTY }) }
+        }
         own.units.push(units)
     }
     own
@@ -419,7 +418,6 @@ priv fn stack(mut into: Stacking, sum: value.series.Summary, extent: (i64, i64))
         return
     }
     into.count += 1
-    into.is_exact = into.is_exact && sum.is_exact() && !sum.is_partial()
     into.breaks = into.breaks | (sum.flags & BROKEN)
     into.first += sum.first
     into.last += sum.last

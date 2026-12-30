@@ -3,15 +3,20 @@ namespace facts.sweep
 
 pub struct SpanBook {
     rows: facts.kit.SpanRows
-    /// By key, the place of the span that holds.
-    open: Map<u64, u64>
+    /// How many spans were given out already (`shed`).
+    gone: u64
+    /// By key, the span that holds.
+    open: Map<u64, OpenSpan>
     dark: Option<u32>
     hour: i32
     /// What was said in this hour.
     present: Vec<facts.kit.FoundSpan>
     absent: Vec<u64>
 }
-pub fn SpanBook.new() -> SpanBook { SpanBook { rows: facts.kit.SpanRows.nothing(), open: Map.new(), dark: .None, hour: std.i32.MIN, present: [], absent: [] } }
+/// `place`: among all spans of the run.
+@derive(Copy)
+priv struct OpenSpan { place: u64, lane: u64, id: i64 }
+pub fn SpanBook.new() -> SpanBook { SpanBook { rows: facts.kit.SpanRows.nothing(), gone: 0, open: Map.new(), dark: .None, hour: std.i32.MIN, present: [], absent: [] } }
 
 /// Goes to an hour that the sweep is called for. `dark`: why nothing can be told in it. True when nothing was known in the hour before:
 /// then everything that holds has to be said again.
@@ -23,7 +28,10 @@ pub fn SpanBook.go_to(mut book: SpanBook, hour: i32, dark: Option<str>) -> bool 
     if why != book.dark {
         close(mut book.rows.dark, hour)
         if why is .Some(number) {
-            for at in 0..book.rows.spans.len() { if book.rows.spans[at].last == facts.kit.STILL { book.rows.spans[at].last = hour.saturating_sub(1) } }
+            let holding: Vec<u64> = []
+            book.open.for_each { _, own => holding.push(own.place) }
+            holding.sort_u64()
+            for place in holding { book.close_span(place, hour.saturating_sub(1)) }
             book.open = Map.new()
             book.rows.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number })
         }
@@ -46,27 +54,28 @@ priv fn SpanBook.settle(mut book: SpanBook) {
     for at in 0..present.len() {
         if at + 1 < present.len() && present[at + 1].key == present[at].key { continue }
         let span = present[at]
-        if book.open.get_cloned(span.key) is .Some(place) {
-            let held = book.rows.spans[place]
+        if book.open.get_cloned(span.key) is .Some(held) {
             if !span.began && held.lane == span.lane && held.id == span.id { continue }
             book.end(span.key)
         }
-        book.open.insert(span.key, book.rows.spans.len())
+        book.open.insert(span.key, OpenSpan { place: book.gone + book.rows.spans.len(), lane: span.lane, id: span.id })
         book.rows.spans.push(span)
     }
 }
 priv fn holds_now(present: [facts.kit.FoundSpan], key: u64) -> bool { (try std.slice.binary_search_by(present, { span => span.key.cmp(key) })).is_ok() }
-priv fn SpanBook.end(mut book: SpanBook, key: u64) { if book.open.remove(key) is .Some(place) { book.rows.spans[place].last = book.hour.saturating_sub(1) } }
+priv fn SpanBook.end(mut book: SpanBook, key: u64) { if book.open.remove(key) is .Some(own) { book.close_span(own.place, book.hour.saturating_sub(1)) } }
+priv fn SpanBook.close_span(mut book: SpanBook, place: u64, last: i32) { if place >= book.gone { book.rows.spans[place - book.gone].last = last } else { book.rows.ended.push(facts.kit.SpanEnd { place, last }) } }
 
-/// The history of the run, which ended with hour `through`.
-pub fn SpanBook.finish(mut book: SpanBook, through: i32) -> facts.kit.SpanRows {
-    book.settle()
-    close(mut book.rows.dark, through.saturating_add(1))
+/// Gives out what was told so far: a part for `joined_history`. A span that holds goes along, and its end is told in a later part. Dark hours that go on stay, and so do the reasons, which each part has.
+pub fn SpanBook.shed(mut book: SpanBook) -> facts.kit.SpanRows {
     let rows = std.mem.replace(mut book.rows, facts.kit.SpanRows.nothing())
-    rows.spans = record.held.exactly(rows.spans)
+    book.gone += rows.spans.len()
+    book.rows.reasons = rows.reasons.clone()
+    book.rows.dark = open_dark(mut rows.dark)
     rows
 }
-
+/// The memory that a part of so much would give back.
+pub fn SpanBook.weight(book: SpanBook) -> u64 { book.rows.spans.len() * std.mem.size_of<facts.kit.FoundSpan>() + book.rows.ended.len() * std.mem.size_of<facts.kit.SpanEnd>() }
 /// The history of a run out of its parts, as `finish` tells it. Nothing when they don't belong together.
 pub fn joined_history(move parts: Vec<facts.kit.SpanRows>) -> Option<facts.kit.SpanRows> {
     let all = facts.kit.SpanRows.nothing()
@@ -81,6 +90,15 @@ pub fn joined_history(move parts: Vec<facts.kit.SpanRows>) -> Option<facts.kit.S
         all.reasons = reasons
     }
     .Some(all)
+}
+
+/// The history of the run, which ended with hour `through`.
+pub fn SpanBook.finish(mut book: SpanBook, through: i32) -> facts.kit.SpanRows {
+    book.settle()
+    close(mut book.rows.dark, through.saturating_add(1))
+    let rows = std.mem.replace(mut book.rows, facts.kit.SpanRows.nothing())
+    rows.spans = record.held.exactly(rows.spans)
+    rows
 }
 
 /// Whether a history out of a file makes sense.

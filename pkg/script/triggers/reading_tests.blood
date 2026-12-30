@@ -213,3 +213,20 @@ test "many threads ask a new world at the same time" {
         }
     }
 }
+
+test "Late.once builds a lazy list exactly once across concurrent threads" {
+    provide { std.tasks.PoolTasks } {
+        for _ in 0..10 {
+            let list = Late.room(4)
+            let calls = std.sync.Atomic.new(0u64)
+            let seen = std.tasks.par_map_dynamic([at for at in 0u64..16], 1) { _ =>
+                list.once { =>
+                    let _ = calls.fetch_add(1, .AcqRel)
+                    list.fill([10, 20, 30, 40], false)
+                }
+                list.at(2)
+            }
+            assert calls.load(.Acquire) == 1 && std.slice.all(seen, { value => value == 30 })
+        }
+    }
+}

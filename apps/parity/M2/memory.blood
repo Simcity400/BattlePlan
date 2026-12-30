@@ -9,8 +9,8 @@ pub bundle Weighing = { All, sys.heap.Native, std.sys.Stdio, std.sys.Clock }
 
 pub fn memory() -> u8 needs { Weighing, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < 9 {
-        std.sys.Stdio.eprintln("usage: memory GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. [TURNS]")
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: memory GAME USER CACHE OUT RECORDING HOUR X,Z,HEIGHT;.. [TURNS]")
         return 2
     }
     let out = Out { bytes: std.bytes.Bytes.new() }
@@ -118,12 +118,12 @@ priv fn weigh_rest(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card
         }
         mark("part ${step.name()}")
     }
-    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[6])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             mark("recording")
@@ -158,7 +158,7 @@ priv fn weigh_hour(bench: Bench, on: record.file.Recording, mut parts: map.world
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
     let options = map.layers.run.MapOptions { graphics: asked.graphics, overlay: map.layers.run.Overlay.shown(asked.graphics, .None), ..every_option() }
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
     while memory.next() is .Some(step) {
@@ -177,7 +177,7 @@ priv fn weigh_hour(bench: Bench, on: record.file.Recording, mut parts: map.world
     std.sys.Stdio.eprintln("the history counts ${memory.history.memory() / 1000} KB, the near columns ${memory.near.memory() / 1000} KB")
     let heaviest = memory.history.weights()
     for at in 0..std.num.min(heaviest.len(), 40) { std.sys.Stdio.eprintln("history ${heaviest[at]}") }
-    let places = [own_.clone() for own_ in bench.args[8].split(";")]
+    let places = [own_.clone() for own_ in bench.args[7].split(";")]
     let of = Weighed { bench, asked, on, line, options }
     let over = Over.open(of.still(memory, hour, 10.0f32).given(parts, passes), card)?
     let opened = try still_view(of.still(memory, hour, 10.0f32), parts, passes, places[0], card)
@@ -191,7 +191,7 @@ priv fn weigh_hour(bench: Bench, on: record.file.Recording, mut parts: map.world
     view_.slot.begin_with(start, memory.history)
     mark("view")
     tell_pieces(card, "view")
-    let turns = if bench.args.len() > 9 { (content.parser.scan_i32(std.bytes.of_str(bench.args[9])).stored() ?? 0).to_u64() } else { 0 }
+    let turns = if bench.args.len() > 8 { (content.parser.scan_i32(std.bytes.of_str(bench.args[8])).stored() ?? 0).to_u64() } else { 0 }
     let done: Result<(), Broken> = .Ok(())
     let striped = map.layers.run.MapOptions { mode: .Stock(.Resistance), ..options.clone() }
     for turn in 0..turns + 1 {

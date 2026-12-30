@@ -48,6 +48,8 @@ pub fn HourWorld.nothing() -> HourWorld { HourWorld { tables: record.derive.Carr
 
 /// Has the rows of these tables made with the next hour, for whoever knows that scripts will look at them.
 pub fn HourWorld.expect(mut own: HourWorld, tables: [record.tables.Table]) { for table in tables { if is_in_world(table) { own.asked[place_of(table)] = true } } }
+/// Those that its scripts have looked at, or that somebody expected.
+pub fn HourWorld.looked_at(own: HourWorld) -> Vec<record.tables.Table> { [TABLES[place] for place in 0..TABLES.len() if own.asked[place] || own.world.has_looked(place)] }
 /// One that has read nothing and knows as much of what scripts look at.
 pub fn HourWorld.anew(own: HourWorld) -> HourWorld { HourWorld { asked: own.asked.clone(), ..HourWorld.nothing() } }
 
@@ -56,18 +58,21 @@ pub fn World.lacks_rows(world: World) -> bool { std.slice.any(TABLES, { table =>
 priv fn is_put_off(state: TableState) -> bool { if state is .Unavailable { reason } { reason == PUT_OFF } else { false } }
 priv fn World.looked_in_vain(world: World, place: u64) -> bool { world.has_looked(place) && is_put_off(world.rows.standings[place]) }
 
+/// The tables that `bring` takes to the hour. Whoever reads those of a new one by himself puts them into `tables` first.
+pub fn HourWorld.wanted(own: HourWorld, reads: [record.derive.Wanted], reach: Reach) -> Vec<record.derive.Wanted> {
+    let wanted: Vec<record.derive.Wanted> = reads.to_vec()
+    if reach != .AllTables { return wanted }
+    for place in 0..TABLES.len() {
+        if !own.asked[place] { continue }
+        let whole = reads_of(TABLES[place])
+        if wanted.find_index({ held => held.table == whole.table }) is .Some(at) { wanted[at].mask = wanted[at].mask | whole.mask } else { wanted.push(whole) }
+    }
+    wanted
+}
 /// Takes it to an hour, of this run or another, with these tables for the window. Which of them scripts can ask is up to `reach`.
 pub fn HourWorld.bring(mut own: HourWorld, on: record.file.Recording, kept: record.hour.Kept, reads: [record.derive.Wanted], reach: Reach, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
     for place in 0..TABLES.len() { if own.world.looked_in_vain(place) { own.asked[place] = true } }
-    let wanted: Vec<record.derive.Wanted> = reads.to_vec()
-    if reach == .AllTables {
-        for place in 0..TABLES.len() {
-            if !own.asked[place] { continue }
-            let whole = reads_of(TABLES[place])
-            if wanted.find_index({ held => held.table == whole.table }) is .Some(at) { wanted[at].mask = wanted[at].mask | whole.mask } else { wanted.push(whole) }
-        }
-    }
-    own.tables.bring(on, kept, wanted, at)
+    own.tables.bring(on, kept, own.wanted(reads, reach), at)
     let before = std.mem.replace(mut own.world, World.of(Rows.empty(at.hour)))
     let rows = std.mem.replace(mut before.rows, Rows.default())
     rows.hour = at.hour

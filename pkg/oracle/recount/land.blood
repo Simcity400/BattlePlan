@@ -1,0 +1,268 @@
+/// Armies, their supply and what they lost.
+namespace oracle.recount
+
+/// Whose a division, a ship or a wing is, and who has it on his list.
+priv const SIDES: u64 = 2
+
+/// The country that owns a thing: who lent it, if somebody did, else who lists it.
+priv fn owner_of(lender: i64, lister: i64) -> u32 { if lender.to_u32().to_i32() > 0 { lender.to_u32() } else { lister.to_u32() } }
+
+/// Whose each division is, by its place in the table: the slot of the owner and of the host.
+priv struct Divisions { slots: Vec<[Option<u32>; 2]>, templates: record.derive.Column, points: record.derive.Column, orders: record.derive.Column }
+priv fn divisions_of(captured: oracle.Captured) -> Divisions from { captured } fails { record.Invalid } {
+    let countries = captured.countries()?
+    let hosts = captured.frame.column(.Divisions, "roster_owner")?
+    let lenders = captured.frame.column(.Divisions, "expeditionary_owner")?
+    let slots: Vec<[Option<u32>; 2]> = Vec.with_capacity(hosts.len())
+    for at in 0..hosts.len() { slots.push([slot_of(countries, owner_of(lenders.number(at), hosts.number(at))), slot_of(countries, hosts.number(at).to_u32())]) }
+    Divisions { slots, templates: captured.frame.column(.Divisions, "template")?, points: captured.frame.column(.Divisions, "hit_points")?, orders: captured.frame.column(.Divisions, "orders_group")? }
+}
+/// The hit points of a division. The two ends of the game's numbers stand for something that is no number.
+priv fn Divisions.strength(divisions: Divisions, at: u64) -> Option<i64> {
+    let points = divisions.points.number(at)
+    if points < 0 || points == std.i64.MAX { .None } else { .Some(points) }
+}
+/// The men of the division, over all countries that gave some.
+priv fn men_of(men: record.derive.LooseColumn, division: record.file.Key) -> Option<i64> fails { record.Invalid } {
+    let .Some(at) = men.find_wide(division) else { return .None }
+    let parts: Vec<record.tables.domains.land.DivisionManpowerContributor> = men.nested(at)?
+    let sum: i32 = 0
+    for part in parts { sum = sum.wrapping_add(part.amount) }
+    .Some(sum.to_i64())
+}
+/// The battalions of each template by their kind, or nothing for one that could not be read.
+priv struct Templates { places: Map<u64, u64>, battalions: Vec<Option<Vec<(u32, i64)>>> }
+priv fn templates_of(captured: oracle.Captured) -> Templates fails { record.Invalid } {
+    let units = captured.frame.loose_column(.DivisionTemplateIcons, "subunits")?
+    let unreadable = captured.frame.column(.DivisionTemplateIcons, "model_unreadable")?
+    let templates = Templates { places: Map.new(), battalions: [] }
+    for at in 0..units.len() {
+        let own: Vec<record.tables.base.TemplateSubunit> = units.nested(at)?
+        let named = [(unit.token, unit.count.to_i64()) for unit in own if unit.token != 0]
+        let _ = templates.places.put(units.keys()[at].low, at)
+        if unreadable.number(at) != 0 || named.any({ unit => unit.1 < 0 }) { templates.battalions.push(.None) } else { templates.battalions.push(.Some(named)) }
+    }
+    templates
+}
+priv fn Templates.of(templates: Templates, template: u64) -> Option<Vec<(u32, i64)>> { if templates.places.lookup(template) is .Some(at) { templates.battalions[at].clone() } else { .None } }
+
+fn check_army(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(captured)?
+    let men = captured.frame.loose_column(.DivisionLandInputs, "manpower")?
+    let templates = templates_of(captured)?
+    let book = Book.new(8)
+    for row in captured.countries()?.rows { let _ = book.row(one_key(row.canonical_slot.to_u64())) }
+    let strangers: [bool; 2] = [false, false]
+    for at in 0..divisions.slots.len() {
+        let battalions: Option<i64> = .None
+        if templates.of(divisions.templates.number(at).to_u64()) is .Some(units) {
+            let sum: i64 = 0
+            for (_, count) in units { sum += count }
+            battalions = .Some(sum)
+        }
+        let manpower = men_of(men, divisions.points.keys()[at])?
+        for side in 0..SIDES {
+            let .Some(slot) = divisions.slots[at][side] else {
+                strangers[side] = true
+                continue
+            }
+            let key = one_key(slot.to_u64())
+            book.add(key, side * 2, .Some(1))
+            book.add(key, side * 2 + 1, divisions.strength(at))
+            book.add(key, 4 + side, battalions)
+            book.add(key, 6 + side, manpower)
+        }
+    }
+    for side in 0..SIDES { if strangers[side] { for column in [side * 2, side * 2 + 1, 4 + side, 6 + side] { book.forget(column, .None) } } }
+    check(captured, .ArmyTotals, ["owner_divisions", "owner_strength_raw", "host_divisions", "host_strength_raw", "owner_battalions", "host_battalions", "owner_manpower", "host_manpower"], book, mut report)?
+}
+fn check_mix(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(captured)?
+    let templates = templates_of(captured)?
+    let book = Book.new(1)
+    for at in 0..divisions.slots.len() {
+        let .Some(units) = templates.of(divisions.templates.number(at).to_u64()) else {
+            report.not_recounted(.ArmyMix, "the battalions of a division's template are not known")
+            return
+        }
+        for side in 0..SIDES {
+            let .Some(slot) = divisions.slots[at][side] else {
+                report.not_recounted(.ArmyMix, "a division belongs to a country that nobody knows")
+                return
+            }
+            for (token, count) in units { if count != 0 { book.add(side_key(slot, side, token), 0, .Some(count)) } }
+        }
+    }
+    check(captured, .ArmyMix, ["battalions"], book, mut report)?
+}
+/// Each division counts for the army group it follows: the group itself, the one above it, or none.
+fn check_groups(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(captured)?
+    let men = captured.frame.loose_column(.DivisionLandInputs, "manpower")?
+    let is_army_group = captured.frame.column(.OrdersGroups, "is_army_group")?
+    let parents = captured.frame.column(.OrdersGroups, "parent")?
+    let book = Book.new(3)
+    let strangers: [bool; 2] = [false, false]
+    for at in 0..divisions.slots.len() {
+        let orders = divisions.orders.number(at).to_u64()
+        let group: u64 = 0
+        if is_army_group.find(orders) is .Some(own) {
+            if is_army_group.number(own) != 0 { group = orders } else {
+                let above = parents.number(own).to_u64()
+                if is_army_group.find(above) is .Some(parent) && is_army_group.number(parent) != 0 { group = above }
+            }
+        }
+        let manpower = men_of(men, divisions.points.keys()[at])?
+        for side in 0..SIDES {
+            let .Some(slot) = divisions.slots[at][side] else {
+                strangers[side] = true
+                continue
+            }
+            let key = record.file.Key { high: slot.to_u64() << 8 | side, low: group }
+            book.add(key, 0, .Some(1))
+            book.add(key, 1, divisions.strength(at))
+            book.add(key, 2, manpower)
+        }
+    }
+    if strangers[0] || strangers[1] {
+        report.not_recounted(.ArmyGroupTotals, "a division belongs to a country that nobody knows")
+        return
+    }
+    check(captured, .ArmyGroupTotals, ["divisions", "strength_raw", "manpower"], book, mut report)?
+}
+
+/// Whether a division has no supply, too little or enough, as its counter on the map shows it.
+fn check_supply(captured: oracle.Captured, given: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let defines = oracle.required("verified supply defines", given)?
+    let hours = oracle.told_by_content(try defines.int32("NMilitary", "SUPPLY_GRACE"))?
+    let low = oracle.told_by_content(try defines.fixed5("NMilitary", "LOW_SUPPLY"))?
+    let red = oracle.told_by_content(try defines.fixed5("NGraphics", "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD"))?
+    let divisions = divisions_of(captured)?
+    let moving = captured.frame.loose_column(.DivisionLandInputs, "naval_transfer")?
+    let rows: Vec<record.tables.domains.land.DivisionStatusRow> = captured.frame.complete()?
+    let book = Book.new(3)
+    for row in captured.countries()?.rows { let _ = book.row(one_key(row.canonical_slot.to_u64())) }
+    let has_stranger = false
+    for at in 0..divisions.slots.len() {
+        let id = divisions.points.keys()[at]
+        let .Some(slot) = divisions.slots[at][0] else {
+            has_stranger = true
+            continue
+        }
+        let kind: Option<u64> = .None
+        if moving.find_wide(id) is .Some(own) && moving.recorded(own)? is .Value(.Some(sea)) && oracle.found(rows.len(), { place => rows[place].division }, id.low) is .Some(place) {
+            kind = if sea != 0 { .Some(2) } else { supply_kind(rows[place], hours, low, red) }
+        }
+        // A country is not told anything when one of its divisions could be of two kinds.
+        for column in 0u64..3 { book.add(one_key(slot.to_u64()), column, if kind is .Some(own) { .Some(if own == column { 1 } else { 0 }) } else { .None }) }
+    }
+    if has_stranger { for column in 0u64..3 { book.forget(column, .None) } }
+    check(captured, .SupplyHealth, ["no_supply", "strained", "in_supply"], book, mut report)?
+}
+/// 0 without supply, 1 short of it, 2 with enough, or nothing when the recorded steps leave more than one of these open. Whether a division
+/// is short is told by what counts for it, its grace included; how short it looks on the map, by the supply that it gets.
+priv fn supply_kind(row: record.tables.domains.land.DivisionStatusRow, hours: i32, low: i64, red: i64) -> Option<u64> {
+    let .Some(got) = record.tables.domains.land.DivisionStatusRow.recorded_supply_ratio_bounds(row) else { return .None }
+    let .Some(left) = record.tables.domains.land.DivisionStatusRow.recorded_supply_grace_bounds(row, hours) else { return .None }
+    let .Value(maximum) = row.supply_grace_maximum else { return .None }
+    let counts = record.tables.domains.land.DivisionStatusRow.effective_supply_bounds(got, maximum, left, hours)
+    if counts[0] >= low { return .Some(2) }
+    if counts[1] >= low { return .None }
+    // It is short for certain.
+    if got[1] < red { return .Some(0) }
+    if got[0] >= red { .Some(1) } else { .None }
+}
+/// A country in a key that has 24 bits for its slot and 24 for its number.
+priv fn identity(countries: oracle.Countries, number: u32) -> Option<(u32, u32)> { if countries.by_number(number) is .Some(row) { .Some((row.canonical_slot, row.id)) } else { .None } }
+priv fn identity_bits(of: (u32, u32)) -> u64 { of.0.to_u64() << 24 | of.1.to_u64() }
+
+/// Every war that goes on, with the losses that the game counts for it. These counters are in the save.
+fn check_wars(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let wars: Vec<record.tables.domains.world.WarRelationRow> = captured.frame.complete()?
+    let book = Book.new(4)
+    for war in wars {
+        let first = identity(countries, war.first_country)
+        let second = identity(countries, war.second_country)
+        if first is .Some(a) && second is .Some(b) {
+            let is_turned = b < a
+            let (lower, upper) = if is_turned { (identity_bits(b), identity_bits(a)) } else { (identity_bits(a), identity_bits(b)) }
+            // 48 bits for each of the two and 32 for the hour.
+            let key = record.file.Key { high: lower << 16 | upper >> 32, low: upper << 32 | war.start_hour.to_u32().to_u64() }
+            let counts: [i64; 4] = if is_turned { [war.second_casualties, war.first_casualties, war.second_unknown_casualties, war.first_unknown_casualties] } else { [war.first_casualties, war.second_casualties, war.first_unknown_casualties, war.second_unknown_casualties] }
+            for column in 0u64..4 { book.add(key, column, .Some(counts[column])) }
+        } else {
+            report.not_recounted(.CasualtyLifetimes, "a war is with a country that nobody knows")
+            return
+        }
+    }
+    check(captured, .CasualtyLifetimes, ["taken_a", "taken_b", "unknown_a", "unknown_b"], book, mut report)?
+}
+/// A relation's counters replace the preceding reading. On retirement they
+/// freeze. Even an empty table of totals must be checked against earlier wars.
+fn check_casualties(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let history = Losses { active: Map.new(), totals: Book.new(4), unknown: Map.new() }
+    past.changes(captured, [record.derive.Reads { table: .CasualtyLifetimes, columns: "*" }]) { frame => try history.observe(frame) }?
+    for war in history.active.values_view() { credit(mut history.totals, war) }
+    for key in history.unknown.keys_view() { history.totals.add(one_key(key), 2, history.unknown.lookup(key) ?? .None) }
+    // A complete history has no partial rows. A gap refuses this recount above.
+    check(captured, .CasualtyTotals, ["dealt", "taken", "unknown", "partial"], history.totals, mut report)?
+}
+
+priv struct Losses {
+    active: Map<uint.U128, record.tables.derived.CasualtyLifetimeRow>
+    totals: Book
+    unknown: Map<u64, Option<i64>>
+}
+
+/// Unattributed deaths are a single counter repeated on each front. All
+/// continuing fronts must give the same increase. A new one can corroborate
+/// that increase but cannot establish a nonzero baseline.
+@derive(Copy)
+priv struct Unattributed { increase: Option<i64>, highest: i64, valid: bool }
+priv fn Unattributed.observe(mut count: Unattributed, now: i64, prior: Option<i64>) {
+    if prior is .Some(before) {
+        let change = (try now.checked_sub(before)).ok()
+        if change.is_none() || count.increase.is_some() && count.increase != change { count.valid = false }
+        count.increase = change
+    } else {
+        if now < 0 { count.valid = false }
+        count.highest = std.num.max(count.highest, now)
+    }
+}
+priv fn Unattributed.total(count: Unattributed, before: Option<i64>) -> Option<i64> {
+    let delta = count.increase ?? 0
+    if count.valid && count.highest <= delta && before is .Some(known) { (try known.checked_add(delta)).ok() } else { .None }
+}
+priv fn Losses.observe(mut history: Losses, frame: record.derive.Frame) fails { record.Invalid } {
+    let wars: Vec<record.tables.derived.CasualtyLifetimeRow> = frame.complete()?
+    let previous = std.mem.replace(mut history.active, Map.new())
+    let changes: Map<u64, Unattributed> = Map.new()
+    for war in wars {
+        let key = record.rows.Row.key(war)
+        let _ = history.active.put(key, war)
+        let old = previous.remove(key)
+        let a = war.slot_a.to_u64() << 32 | war.id_a.to_u64()
+        let b = war.slot_b.to_u64() << 32 | war.id_b.to_u64()
+        for country in [a, b] {
+            let own = country == a
+            let prior: Option<i64> = if old is .Some(held) { .Some(if own { held.unknown_a } else { held.unknown_b }) } else { .None }
+            let count = changes.lookup(country) ?? Unattributed { increase: .None, highest: 0, valid: true }
+            count.observe(if own { war.unknown_a } else { war.unknown_b }, prior)
+            let _ = changes.put(country, count)
+        }
+    }
+    for ended in previous.values_view() { credit(mut history.totals, ended) }
+    for (key, change) in changes.entries() {
+        let before = history.unknown.lookup(key) ?? .Some(0i64)
+        let _ = history.unknown.put(key, change.total(before))
+    }
+}
+priv fn credit(mut totals: Book, war: record.tables.derived.CasualtyLifetimeRow) {
+    let first = record.derive.pair_key(war.slot_a, war.id_a)
+    let second = record.derive.pair_key(war.slot_b, war.id_b)
+    totals.add(first, 0, .Some(war.taken_b))
+    totals.add(first, 1, .Some(war.taken_a))
+    totals.add(second, 0, .Some(war.taken_a))
+    totals.add(second, 1, .Some(war.taken_b))
+}

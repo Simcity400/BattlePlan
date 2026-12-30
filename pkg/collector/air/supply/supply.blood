@@ -22,13 +22,16 @@ struct Supply {
     priv is_same: bool
     /// Why there are no rows at all.
     priv failure: Option<str>
+    /// The rows of all countries, one's behind the other's, whether they stand, and the slots of the countries that have others since they were put together before: `.None` when nobody can say.
     priv told: Vec<engine.raids.MapAirSupplySummary>
+    priv is_laid: bool
+    priv moved: Option<Vec<u32>>
     pairs: Vec<(u64, u64)>
 }
-/// Who has a slot, or why nobody knows. The keys of its consumers and their places are those of the last list that differed.
-priv struct Country { read: Result<Option<engine.raids.SupplyMembers>, engine.memory.Refused>, country: u64, keys: Vec<u64>, places: Vec<u32> }
-/// `numbers_at`: where in its bytes the consumer's own begin, and right behind them `origins` words, one from each of its sources. `.None` when they can't be read.
-priv struct Consumer { numbers_at: Option<u64>, origins: u64, place: Result<Option<engine.raids.SupplyPlace>, engine.memory.Refused>, numbers: engine.raids.SupplyNumbers }
+/// Who has a slot, or why nobody knows. The keys of its consumers and their places are those of the last list that differed, and `rows` those that were put together last.
+priv struct Country { rows: Vec<engine.raids.MapAirSupplySummary>, read: Result<Option<engine.raids.SupplyMembers>, engine.memory.Refused>, country: u64, keys: Vec<u64>, places: Vec<u32> }
+/// `numbers_at`: where in its bytes the consumer's own begin, and right behind them `origins` words, one from each of its sources. `.None` when they can't be read. `is_laid`: `numbers` went into the rows.
+priv struct Consumer { is_laid: bool, numbers_at: Option<u64>, origins: u64, place: Result<Option<engine.raids.SupplyPlace>, engine.memory.Refused>, numbers: engine.raids.SupplyNumbers }
 
 /// What a piece is about stands in the top bits of its key. A consumer's has its address, of which 47 bits count and 8 divides it, and the slot of the country.
 priv const ROOTS: u64 = 1 << 60
@@ -37,7 +40,7 @@ priv const CONSUMER: u64 = 3 << 60
 priv const NOT_READ: str = "regional Air supply not read"
 
 fn Supply.new() -> Supply {
-    Supply { picture: collector.raw.Picture.new("AirGroundCrews"), roots: .None, countries: [], consumers: [], places: Map.new(), free: [], fresh: [], changed: [], is_same: false, failure: .Some(NOT_READ), told: [], pairs: [] }
+    Supply { picture: collector.raw.Picture.new("AirGroundCrews"), roots: .None, countries: [], consumers: [], places: Map.new(), free: [], fresh: [], changed: [], is_same: false, failure: .Some(NOT_READ), told: [], is_laid: false, moved: .None, pairs: [] }
 }
 fn Supply.each_picture(mut supply: Supply, visit: (mut collector.raw.Picture) -> ()) { visit(mut supply.picture) }
 
@@ -63,7 +66,9 @@ priv fn Supply.clear(mut supply: Supply) {
     supply.fresh.clear()
     supply.changed.clear()
     supply.pairs.clear()
+    supply.told.clear()
     supply.is_same = false
+    supply.is_laid = false
 }
 priv fn Supply.look(mut supply: Supply, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     // An hour that begins with nothing.
@@ -107,7 +112,7 @@ priv fn Supply.look_at_countries(mut supply: Supply, roots: engine.raids.SupplyR
     supply.fresh.clear()
     for slot in 1..roots.slots() {
         let at = slot.to_u64() - 1
-        if at == supply.countries.len() { supply.countries.push(Country { read: .Ok(.None), country: 0, keys: [], places: [] }) }
+        if at == supply.countries.len() { supply.countries.push(Country { rows: [], read: .Ok(.None), country: 0, keys: [], places: [] }) }
         if look_at_country(mut supply.picture, roots, slot, mut supply.countries[at]) != .Same {
             // One that can't be read any more makes other rows, whoever stood there.
             supply.is_same = false
@@ -148,7 +153,7 @@ priv fn Supply.has_places(mut supply: Supply, at: u64) -> bool fails { engine.me
     false
 }
 priv fn Supply.room_for(mut supply: Supply, key: u64) -> u32 {
-    let nobody = Consumer { numbers_at: .None, origins: 0, place: .Ok(.None), numbers: engine.raids.SupplyNumbers.of(Vec.zeroed_u8(engine.raids.MapAirSupply.CONSUMER_BYTES), []) }
+    let nobody = Consumer { is_laid: false, numbers_at: .None, origins: 0, place: .Ok(.None), numbers: engine.raids.SupplyNumbers.of(Vec.zeroed_u8(engine.raids.MapAirSupply.CONSUMER_BYTES), []) }
     let place = supply.consumers.len().to_u32()
     if (try supply.free.pop()) is .Ok(left) {
         place = left
@@ -236,32 +241,57 @@ priv fn Supply.pair(mut supply: Supply) {
 
 /// The rows of the hour by country and region, behind `lay_rows`. `.None` when nobody knows of any.
 fn Supply.rows(supply: Supply) -> Option<[engine.raids.MapAirSupplySummary]> from { supply } { if supply.failure.is_none() { .Some(supply.told.view_of()) } else { .None } }
-/// Brings the rows to the hour, once the gate is open. In every hour that was read, for the next one compares with these bytes.
+/// The slots of the countries whose rows are others than in the hour before, rising. `.None`: nobody can say.
+fn Supply.moved(supply: Supply) -> Option<[u32]> from { supply } { if supply.moved is .Some(slots) { .Some(slots.view_of()) } else { .None } }
+/// Brings the rows to the hour, once the gate is open: those of the countries of which a consumer needs or gets something else. In every hour that was read, for the next one compares with these bytes.
 fn Supply.lay_rows(mut supply: Supply) {
-    if supply.failure.is_some() || supply.changed.is_empty() && supply.is_same { return }
-    if (try supply.take_numbers()) is .Err(refused) {
+    supply.moved = .None
+    if supply.failure.is_some() { return }
+    let are_old: Vec<bool> = Vec.filled(supply.countries.len(), !supply.is_same)
+    if (try supply.take_numbers(mut are_old)) is .Err(refused) {
         supply.failure = .Some(refused.why.clone())
         return supply.forget()
     }
-    supply.told.clear()
     let .Some(roots) = supply.roots else { return }
-    for country in supply.countries {
-        let .Ok(.Some(members)) = country.read else { continue }
-        // A country of which something can't be read has no rows.
-        let sums = roots.sums(members)
-        if members.consumers.is_ok() && add_all(supply.consumers, country.places, mut sums) { sums.push(mut supply.told) }
+    let moved: Vec<u32> = []
+    for i in 0..supply.countries.len() {
+        if !are_old[i] { continue }
+        let rows: Vec<engine.raids.MapAirSupplySummary> = []
+        if supply.countries[i].read is .Ok(.Some(members)) {
+            // A country of which something can't be read has no rows.
+            let sums = roots.sums(members)
+            if members.consumers.is_ok() && add_all(supply.consumers, supply.countries[i].places, mut sums) { sums.push(mut rows) }
+        }
+        if rows == supply.countries[i].rows { continue }
+        supply.countries[i].rows = move rows
+        moved.push(i.to_u32() + 1)
     }
+    if !moved.is_empty() || !supply.is_laid {
+        supply.told.clear()
+        for country in supply.countries { supply.told.append_copy(country.rows) }
+    }
+    if supply.is_laid { supply.moved = .Some(move moved) }
+    supply.is_laid = true
     supply.is_same = true
 }
-priv fn Supply.take_numbers(mut supply: Supply) fails { engine.memory.Refused } {
+/// `are_old`, by the place of the country: its rows are to be put together again.
+priv fn Supply.take_numbers(mut supply: Supply, mut are_old: Vec<bool>) fails { engine.memory.Refused } {
     for key in std.mem.take(mut supply.changed) {
         let .Some(place) = supply.places.lookup(key) else { continue }
+        let country = of_key(key).1.to_u64() - 1
         let own: view Consumer = supply.consumers[place.to_u64()]
-        let .Some(at) = own.numbers_at else { continue }
+        let .Some(at) = own.numbers_at else {
+            are_old[country] = true
+            supply.consumers[place.to_u64()].is_laid = false
+            continue
+        }
         let bytes = supply.picture.bytes(key)?
         let behind = at + engine.raids.MapAirSupply.CONSUMER_BYTES
         let numbers = engine.raids.SupplyNumbers.of(bytes[at..behind], bytes[behind..behind + own.origins * 8])
+        if own.is_laid && own.numbers == numbers { continue }
+        are_old[country] = true
         supply.consumers[place.to_u64()].numbers = numbers
+        supply.consumers[place.to_u64()].is_laid = true
     }
 }
 /// False when one of its consumers can't be read.

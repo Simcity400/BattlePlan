@@ -10,10 +10,12 @@ pub struct StateTables {
     pub buildings: collector.projection.Told<record.tables.domains.economy.CountryBuildingResourceRow>
     pub cores: collector.projection.Told<record.tables.domains.politics.StateCoreRow>
 }
+/// Of an hour in which `States` isn't asked.
+pub fn StateTables.untold() -> StateTables { StateTables { inputs: .NotRead, resources: .NotRead, modifiers: .NotRead, buildings: .NotRead, cores: .NotRead } }
 /// What the resources and recruits of each state are worked out from, who has cores and claims there, and what the buildings of a country give instead of the usual.
 ///
 /// **What vouches.** For a state `collector.observe.changes.raids.RAID_STATES`, for a country's buildings `RESOURCE_COUNTRIES`. For the row in `inputs` of a state that sends its resources somewhere nobody does, because its supply and its infrastructure go up and
-/// down by themselves: these are a kept picture (`Sources`). When nobody vouches everything is read.
+/// down by themselves: these are a kept picture (`Sources`), and only a row that is another one is told. When nobody vouches everything is read.
 pub struct States {
     priv inputs: collector.sorties.Part
     priv resources: collector.sorties.Part
@@ -30,6 +32,8 @@ pub struct States {
     /// The look of the last frame that was staged, and that of the rows that were told last.
     priv stands: Option<u32>
     priv told: Option<u32>
+    /// Nothing at all was read in the last hour, so the next one selects the same owners if nothing happens in it either.
+    priv is_still: bool
     priv sources: Sources
     priv found: Found
     pub withheld: collector.memory.Withheld
@@ -50,13 +54,14 @@ pub fn States.new() -> States {
     States {
         inputs: collector.sorties.Part.new(), resources: collector.sorties.Part.new(), modifiers: collector.sorties.Part.new(), buildings: collector.sorties.Part.new(), cores: collector.sorties.Part.new()
         scheduled: collector.workers.owners.Selection.hooked(0, false), origins: collector.workers.owners.Selection.hooked(0, false), countries: collector.workers.owners.Selection.hooked(0, false)
-        prints: collector.workers.owners.Prints.new(), country_prints: collector.workers.owners.Prints.new(), stands: .None, told: .None, sources: Sources.new(), found: Found.nothing(), withheld: collector.memory.Withheld.nothing()
+        prints: collector.workers.owners.Prints.new(), country_prints: collector.workers.owners.Prints.new(), stands: .None, told: .None, is_still: false, sources: Sources.new(), found: Found.nothing(), withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { states.sources.each_picture(visit) }
 pub fn States.read(mut states: States, at: collector.projection.At) needs { collector.core.Reading } {
     let table: record.tables.Table = .StateResourceInputs
     states.found = Found.nothing()
+    states.is_still = false
     if !table.should_walk(at.hour, at.is_forced) { return states.sources.forget() }
     let withheld = std.mem.replace(mut states.withheld, collector.memory.Withheld.nothing())
     withheld.reading(table) { => states.sources.read(at.game) }
@@ -77,16 +82,34 @@ pub fn States.read(mut states: States, at: collector.projection.At) needs { coll
             if read is .Err(refused) { found.core_failure = .Some(refused.why.clone()) }
         }
     } else { found.core_failure = .Some(NO_STATES) }
+    states.is_still = !has_states && !has_countries && states.sources.is_same && found.failure.is_none() && found.core_failure.is_none()
     states.withheld = move withheld
     states.found = move found
     states.told = .Some(at.look)
+}
+/// What an hour can rest on (`collector.capture.sampling`, resting.blood): the picture, and both watches. Not in the hour behind one in which anything was read, for then other owners were selected.
+pub fn States.goes_by(states: States, mut ground: collector.capture.sampling.Ground) needs { collector.timing.Marking } {
+    // Resting.stands only asks after a consecutive hour. Even a quiet state
+    // needs its own sample alongside the daily modifier trees.
+    ground.fact(states.is_still && !record.tables.state_window_due(states.scheduled.hour.wrapping_add(1)))
+    ground.picture(states.sources.picture)
+    let since = states.stands ?? 0
+    ground.watch(collector.observe.changes.raids.RAID_STATES, since)
+    ground.watch(collector.observe.changes.raids.RESOURCE_COUNTRIES, since)
+}
+/// The hour rests. Those that send resources count as read in it, as in every hour (`selection`).
+pub fn States.goes_on(mut states: States, hour: i32) {
+    states.scheduled.goes_on(hour)
+    states.origins.goes_on(hour)
+    states.countries.goes_on(hour)
 }
 /// Everybody is read when nobody vouches, and otherwise those that are new or touched. `tell` comes to the same ones (`Selection`).
 priv fn States.choose(states: States, at: collector.projection.At, mut found: Found) -> Wanted needs { collector.core.Reading } {
     let touched: Vec<u64> = []
     if states.stands is .Some(look) { if collector.observe.changes.raids.RAID_STATES.touched(look, mut touched) { found.states = .Some(move touched) } }
     found.countries = states.touched_countries(at.game)
-    let wanted = Wanted { is_whole: at.is_forced || states.wants_states(), all_countries: at.is_forced || states.buildings.wants_all(), states: Set.new(), origins: Set.new(), countries: Set.new() }
+    let together = at.is_forced || record.tables.state_window_due(at.hour)
+    let wanted = Wanted { is_whole: together || states.wants_states(), all_countries: together || states.buildings.wants_all(), states: Set.new(), origins: Set.new(), countries: Set.new() }
     if found.states is .Some(numbers) && states.sources.census is .Ok(census) {
         for number in numbers { if number > std.u32.MAX.to_u64() { wanted.is_whole = true } else { let _ = wanted.states.insert(number.to_u32()) } }
         if states.sources.has_new_states { for state in census { if states.prints.print(state).is_none() { let _ = wanted.states.insert(state) } } }
@@ -111,7 +134,7 @@ priv fn States.touched_countries(states: States, game: u64) -> Option<Vec<u64>> 
 }
 /// Who of all owners was read: `touched` are those that the hooks have told of, when they vouch for the others. `owners` is `.None` when it isn't known which there are.
 priv fn select(hour: i32, is_whole: bool, mut prints: collector.workers.owners.Prints, owners: Option<Vec<u32>>, touched: Option<Vec<u64>>) -> collector.workers.owners.Selection {
-    let selection = collector.workers.owners.Selection.hooked(hour, is_whole)
+    let selection = collector.workers.owners.Selection.hooked(hour, is_whole || record.tables.state_window_due(hour))
     if owners is .Some(all) { for owner in all { selection.scan(mut prints, owner, .Some(prints.print(owner) ?? 0)) } }
     selection.finish(mut prints, owners.is_some())
     selection.mark_changed(collector.workers.owners.Changed.of(touched ?? [], touched.is_some()))
@@ -121,7 +144,7 @@ priv fn States.select_all(mut states: States, at: collector.projection.At, found
     let all: Option<Vec<u32>> = if states.sources.census is .Ok(census) { .Some(census.clone()) } else { .None }
     states.scheduled = select(at.hour, at.is_forced || states.wants_states(), mut states.prints, all, found.states.clone())
     // Also one that sends nothing any more.
-    states.origins = collector.workers.owners.Selection.extended(states.scheduled) { state => states.prints.print(state) == .Some(1) || (try states.sources.states.binary_search(state)).is_ok() }
+    states.origins = collector.workers.owners.Selection.extended(states.scheduled) { state => states.prints.print(state) == .Some(1) || states.sources.sends(state) }
     let countries: Option<Vec<u32>> = if states.sources.countries is .Ok(listed) { .Some([country.id for country in listed]) } else { .None }
     states.countries = select(at.hour, at.is_forced || states.buildings.wants_all(), mut states.country_prints, countries, found.countries.clone())
     // A country without buildings of its own kind has no row, and counts as read all the same.
@@ -143,11 +166,14 @@ fn resolve(countries: engine.country.CountryReader, touched: [u64], mut owners: 
 
 pub fn States.tell(mut states: States, at: collector.projection.At, stretch: collector.projection.Stretch) -> StateTables {
     let found = std.mem.replace(mut states.found, Found.nothing())
-    if !found.is_read { return StateTables { inputs: .NotRead, resources: .NotRead, modifiers: .NotRead, buildings: .NotRead, cores: .NotRead } }
+    if !found.is_read { return StateTables.untold() }
     states.select_all(at, found)
     let read: Set<u32> = Set.new()
     for row in found.buffers.inputs { let _ = read.insert(row.state) }
-    states.sources.push_rows({ state => read.contains(state) }, mut found.buffers.inputs)
+    let is_whole = states.origins.is_whole
+    states.sources.push_rows({ state => !read.contains(state) && (is_whole || states.sources.has_moved(state)) }, mut found.buffers.inputs)
+    let told: Set<u32> = Set.new()
+    for row in found.buffers.inputs { let _ = told.insert(row.state) }
     for row in found.buffers.inputs { states.prints.set(row.state, row.origin.to_u64()) }
     let cores = states.tell_cores(at, stretch, found)
     if found.failure is .Some(why) {
@@ -171,7 +197,9 @@ pub fn States.tell(mut states: States, at: collector.projection.At, stretch: col
     for one in found.buffers.overrides {
         buildings.push(record.tables.domains.economy.CountryBuildingResourceRow { country: one.country, ordinal: one.ordinal, entry: one.entry, building: one.building, count: one.count, resource: one.resource, amount: one.amount })
     }
-    let input_covers = states.inputs.covers<record.tables.domains.economy.StateResourceInputRow>(states.origins)
+    // Whoever has no row now although everything of him was read, or his place in the picture is gone, has none any more.
+    let others = [state for state in states.origins.read_owners() if told.contains(state) || states.scheduled.contains(state) || !states.sources.sends(state)]
+    let input_covers = states.inputs.covers_some<record.tables.domains.economy.StateResourceInputRow>(states.origins, others)
     let resource_covers = states.resources.covers<record.tables.domains.economy.StateResourceRow>(states.scheduled)
     let modifier_covers = states.modifiers.covers<record.tables.domains.politics.StateDynamicModifierRow>(states.scheduled)
     let building_covers = states.buildings.covers<record.tables.domains.economy.CountryBuildingResourceRow>(states.countries)
@@ -204,6 +232,7 @@ pub fn States.forget(mut states: States) {
     states.country_prints.forget()
     states.stands = .None
     states.told = .None
+    states.is_still = false
 }
 /// Whose rows of one of the five tables the last hour told, for `SliceReads`: `StateResourceInputs` has more states than the other three, and `CountryBuildingResources` has countries. It is right between `tell` and the next `read`.
 ///

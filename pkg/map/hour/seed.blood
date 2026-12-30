@@ -41,6 +41,7 @@ fn Seed.memory(seed: Seed) -> u64 {
 }
 
 fn Seed.place_of(seed: Seed, column: record.file.Column) -> Option<u64> { seed.columns.find_index({ held => held.column == column }) }
+fn Seed.place_again(seed: Seed, column: record.file.Column, before: Option<u64>) -> Option<u64> { if before is .Some(at) && at < seed.columns.len() && seed.columns[at].column == column { before } else { seed.place_of(column) } }
 
 /// Whether it answers for the column in all hours of this epoch. Cells row by row it leaves to the file, where a chapter does not have all rows.
 fn Seed.has_epoch(seed: Seed, run: u32, column: record.file.Column, epoch: record.file.EpochEntry) -> bool {
@@ -274,7 +275,12 @@ pub fn History.look_ahead_if(history: History, on: record.file.Recording, asked:
         }
         let chunk: Vec<record.held.Wanted> = [wanted[i].clone() for i in wave_from..wave_to]
         let next = wave_from
-        for eras in move record.held.eras_in(on, chunk, []) {
+        let batch = record.held.eras_in(on, chunk, [])
+        if batch.any({ eras => eras is .Err(.NoMemory) }) {
+            ahead.is_put_off = true
+            return ahead
+        }
+        for eras in move batch {
             let own = owners[next]
             next += 1
             match move eras {

@@ -195,7 +195,6 @@ fn percent_cell(points: value.Value<value.number.Fixed>) -> widget.table.Figure 
 fn fraction(points: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
     match points {
         .Known(x) => .Known(hundredth(x))
-        .Part { value: x, reason, bound } => .Part { value: hundredth(x), reason: reason.clone(), bound }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }

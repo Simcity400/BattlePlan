@@ -437,5 +437,10 @@ pub fn Content.technologies(own: Content) -> view content.military.technology.de
     let .Some(catalog) = lent(doctrines.technologies) else { fail refused("the technology catalogue was not read") }
     catalog
 }
+/// The organisations and their policies, or why they can't be had, in the words of their reader.
+pub fn Content.organisations(own: Content) -> Result<view content.military.industrial_organisations.Database, str> from { own } {
+    let .Some(part) = lent(own.industrial_organisations) else { return .Err(NOT_YET.clone()) }
+    if lent(part.value) is .Some(database) { .Ok(database) } else { .Err(part.why.clone() ?? NOT_YET) }
+}
 /// Fails if `.DynamicModifiers` was refused or is not read yet.
 pub fn Content.dynamic_modifiers(own: Content) -> view content.politics.dynamic_modifiers.Database from { own } fails { content.Refused } { held_part(.DynamicModifiers, own.dynamic_modifiers)? }

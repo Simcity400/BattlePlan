@@ -77,20 +77,49 @@ priv fn reconcile_discards(places: publish.session.Places, dropped: [str]) needs
     publish.session.reconcile_session(places)?
 }
 
+/// So long after somebody asked for the end hours are taken over before the recordings are committed and named, and for so long at least after the collector has let go. What still waits then is
+/// added behind them. Committing, naming and the session's record take the rest of the second.
+priv const TAKES_OVER: u64 = 400 * MILLISECOND
+priv const TAKES_OVER_AT_LEAST: u64 = 60 * MILLISECOND
+
 /// Signs that the end gets on, for whoever waits for it in another program. Written once a second.
-struct FinishProgress { session: str, records: u64, written: u64, told_work: bool, told_progress: bool }
-fn FinishProgress.begin(session: str) -> FinishProgress needs { publish.Outside } {
-    let progress = FinishProgress { session: session.clone(), records: 0, written: std.sys.Clock.now(), told_work: false, told_progress: false }
+/// `total`: how many hours the journals had for the end, including those already taken.
+struct FinishProgress { session: str, total: u64, records: u64, written: u64, told_work: bool, told_progress: bool }
+fn FinishProgress.begin(session: str, total: u64) -> FinishProgress needs { publish.Outside } {
+    let progress = FinishProgress { session: session.clone(), total, records: 0, written: std.sys.Clock.now(), told_work: false, told_progress: false }
     progress.publish()
     progress
 }
 /// Asked from within the saving, where only what may be used from every task is there.
-fn FinishProgress.advance(mut progress: FinishProgress) needs { publish.Outside } {
+fn FinishProgress.advance(mut progress: FinishProgress, pace: record.session.Pace) needs { publish.Outside } {
     progress.records += 1
     let now = std.sys.Clock.now()
     if now.saturating_sub(progress.written) < SECOND { return }
     progress.written = now
     progress.publish()
+    let left = hours_waiting(progress.total, pace)
+    if left > 0 { tell(.HoursLeft(left)) }
+}
+/// Nothing when nobody could count them. `awaits`: the journal wasn't begun, so all of them.
+priv fn FinishProgress.hours_left(progress: FinishProgress, pace: record.session.Pace, awaits: bool) -> Option<u64> { if awaits && progress.total != 0 { .Some(progress.total.saturating_sub(pace.hours_taken() ?? 0)) } else if progress.total == 0 || pace.hours_taken().is_none() { .None } else { .Some(hours_waiting(progress.total, pace)) } }
+fn hours_waiting(total: u64, pace: record.session.Pace) -> u64 {
+    let .Some(taken) = pace.hours_taken() else { return 0 }
+    total.saturating_sub(taken)
+}
+/// Each journal counts its own hour records. The game's clock can go backwards on a load.
+fn journal_hours(session: str) -> u64 needs { std.sys.Fs } {
+    let .Some(status) = read_status(path_in(session, "status.json")) else { return 0 }
+    let work = game.json.copy_at(status, "spool_work")
+    if work is .Null { return game.json.u64_at(status, "hours") ?? 0 }
+    let total: u64 = 0
+    for list in ["columnar", "columnar_finished"] {
+        for capture in list_at(work, list) {
+            let .Some(count) = game.json.u64_at(capture, "hours") else { return 0 }
+            if std.u64.MAX - total < count { return 0 }
+            total += count
+        }
+    }
+    total
 }
 priv fn FinishProgress.publish(mut progress: FinishProgress) needs { publish.Outside } {
     let work = path_in(progress.session, "finalization-work")
@@ -115,27 +144,40 @@ fn append_count(path: str, count: u64) needs { Files } fails { publish.Failed } 
     if written is .Err(refused) { fail failed(words_for(path, refused)) }
 }
 
-/// Has the recorder decide about every load that the journals still name and nobody has decided about. The recorder keeps what was
-/// decided, in the session's file, so only it can.
-priv fn settle_loads(mut live: publish.session.Live, places: publish.session.Places, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) needs { Helping } fails { publish.Failed } {
-    let asked: Vec<publish.session.Load> = []
-    loop {
-        let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
-        let next: Vec<LoadNews> = []
-        for load in live.undecided() {
-            if asked.any({ own => own.campaign == load.campaign && own.load == load.load }) || !next.is_empty() { continue }
-            asked.push(load.clone())
-            next.push(LoadNews { campaign: load.campaign.clone(), load: load.load, recorded: publish.session.recorded_before_load(places.session, load.campaign, load.load) })
-        }
-        if next.is_empty() { return }
-        tell(.Undecided(next))
-        let .Some(answer) = inbox.wait() else { fail failed("the recorder ended before it had decided about a load") }
-        match answer {
-            .Decided => ()
-            .Undecidable(why) => fail failed(why)
-            _ => fail failed("the recorder didn't decide about a load")
+/// Has the recorder decide about a load that a journal names and nobody has decided about. The recorder keeps what was decided, in the session's file, so only it can.
+priv fn ask_recorder(load: publish.session.Load, places: publish.session.Places, inbox: Inbox) needs { publish.Outside } fails { publish.Failed } {
+    tell(.Undecided([LoadNews { campaign: load.campaign.clone(), load: load.load, recorded: publish.session.recorded_before_load(places.session, load.campaign, load.load) }]))
+    let .Some(answer) = inbox.wait() else { fail failed("the recorder ended before it had decided about a load") }
+    match answer {
+        .Decided => ()
+        .Undecidable(why) => fail failed(why)
+        _ => fail failed("the recorder didn't decide about a load")
+    }
+}
+/// Which campaigns go into a recording at all has to be known before the rest: the journals of those without a load that was let in are read to the first one that is. That is over at once, however
+/// many hours wait, for none of them is written. All other loads are decided about when their hours are taken over.
+/// Answers the campaigns whose load could not be decided about now, on a disk that is full for a moment. Whoever takes their hours over asks once more, so they still count as the session's.
+priv fn settle_campaigns(mut live: publish.session.Live, places: publish.session.Places, lent: publish.live.Lent, inbox: Inbox) -> Vec<str> needs { Helping } fails { publish.Failed } {
+    let open: Vec<str> = []
+    for campaign in publish.session.journal_campaigns(places.session)? {
+        let asked: Vec<i64> = []
+        loop {
+            if publish.session.session_admissions(places.session)? is .Some(held) && held.holds(campaign) { break }
+            let .Some(load) = live.next_undecided(places, campaign, lent) else {
+                // Its journal is read once the hours of the session before are in.
+                if live.awaits(campaign) { open.push(campaign.clone()) }
+                break
+            }
+            if asked.contains(load.load) { break }
+            asked.push(load.load)
+            if (try ask_recorder(load, places, inbox)) is .Err(refused) {
+                say("Load ${load.load} of campaign $campaign could not be decided, and is asked about once more: ${refused.why}")
+                open.push(campaign.clone())
+                break
+            }
         }
     }
+    open
 }
 
 priv fn omission_news(omitted: [publish.session.Omission]) -> Vec<OmissionNews> {
@@ -166,8 +208,9 @@ priv fn phases_json(pace: record.session.Pace) -> std.json.Value {
 }
 
 /// What was decided about the campaigns of a session, in one place.
-priv struct Decisions { choices: Vec<Choice>, admitted: Option<Vec<str>>, current: Option<str>, saves_by_itself: bool, was_asked: bool, is_discarding: bool, blocked: Vec<str> }
-priv fn Decisions.publishes(decisions: Decisions, campaign: str) -> bool { if decisions.admitted is .Some(admitted) { admitted.contains(campaign) } else { true } }
+/// `open`: nobody could decide about them yet.
+priv struct Decisions { choices: Vec<Choice>, admitted: Option<Vec<str>>, open: Vec<str>, current: Option<str>, saves_by_itself: bool, was_asked: bool, is_discarding: bool, blocked: Vec<str> }
+priv fn Decisions.publishes(decisions: Decisions, campaign: str) -> bool { if decisions.admitted is .Some(admitted) { admitted.contains(campaign) || decisions.open.contains(campaign) } else { true } }
 priv fn Decisions.destination(decisions: Decisions, campaign: str) -> publish.session.Destination {
     if decisions.blocked.contains(campaign) { return .Neither }
     for own in decisions.choices { if own.campaign == campaign { return if own.discard { publish.session.Destination.Unsaved } else { .Recording } } }
@@ -194,6 +237,12 @@ priv fn settle_decision(root: str, places: publish.session.Places, choice: Choic
 fn finish_session(order: FinishOrder, root: str, places: publish.session.Places, mut live: publish.session.Live, facts: Result<str, str>, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) -> FinishedNews needs { Helping } fails { publish.Failed } {
     let terminal = order.terminal.clone()
     let asks = order.saves_by_itself.is_some()
+    // From here on what only the spool has stands in a journal, and whatever is decided about its campaign holds for it.
+    let brought = publish.session.Brought { told: [], owed: [] }
+    if terminal.recovery_allowed { match move (try live.bring_spools(places)) {
+        .Ok(own) => brought = move own
+        .Err(refused) => terminal.issues.push("hours that only the spool has were not looked for: ${refused.why}")
+    } }
     let recorded_here = publish.session.written_campaigns(places.session)?
     let choices: Vec<Choice> = []
     for choice in latest_choices(order.decisions) {
@@ -201,9 +250,15 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
             settle_decision(root, places, choice, naming, asks, mut terminal.issues)
             continue
         }
-        if choice.discard { live.forget_save(choice.campaign) }
+        if choice.discard {
+            live.forget_save(choice.campaign)
+            // With its journal, so that nothing of it is brought into the recording first. What can't go now is tried once more at the end.
+            if terminal.recovery_allowed && (try discard_unsaved(mut live, root, places, choice.campaign)) is .Ok(_) { continue }
+        }
         choices.push(choice.clone())
     }
+    // What still has to be discarded behind the end is brought into the recording whole, or the rest would come back.
+    let may_wait = !choices.any({ choice => choice.discard })
 
     let wish = discard_target(order.ending, order.read_at_stop)
     let is_discarding = wish.is_some()
@@ -235,14 +290,18 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         if !others_keep { return discarded_end(places, terminal, order.requested_detach, current) }
     }
 
+    let open: Vec<str> = []
     if order.admitted.is_some() && terminal.recovery_allowed {
-        if (try settle_loads(mut live, places, naming, lent, inbox)) is .Err(refused) { terminal.issues.push("a load could not be admitted, so it is not published: ${refused.why}") }
+        match (try settle_campaigns(mut live, places, lent, inbox)) {
+            .Ok(undecided) => open = undecided.clone()
+            .Err(refused) => terminal.issues.push("a load could not be admitted, so it is not published: ${refused.why}")
+        }
     }
     say(if order.process_exited { "Game process exited; recovering the flushed journal." } else { "Collector journal closed; finalizing the committed prefix." })
     // What was let in just now is in the session's file.
     let admitted: Option<Vec<str>> = .None
     if order.admitted.is_some() { admitted = if publish.session.session_admissions(places.session)? is .Some(held) { .Some(held.loads.keys_cloned()) } else { .Some([]) } }
-    let decisions = Decisions { choices, admitted, current: current.clone(), saves_by_itself: order.saves_by_itself ?? true, was_asked: order.ending.is_some(), is_discarding, blocked: [] }
+    let decisions = Decisions { choices, admitted, open, current: current.clone(), saves_by_itself: order.saves_by_itself ?? true, was_asked: order.ending.is_some(), is_discarding, blocked: [] }
     let spooled = publish.session.written_campaigns(places.session)?
     let set_aside: Vec<str> = []
     let listed: Vec<std.json.Value> = []
@@ -273,33 +332,43 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
             }
         }
     }
-    if (order.nothing_recorded_is_ok || order.is_refusal_read) && terminal.recovery_allowed && terminal.issues.is_empty() && terminal.witness.is_none() && spooled.is_empty() {
+    let has_only_spools = spooled.is_empty() && !publish.session.spools_apart(places.session)?.is_empty()
+    if (order.nothing_recorded_is_ok || order.is_refusal_read) && terminal.recovery_allowed && terminal.issues.is_empty() && terminal.witness.is_none() && spooled.is_empty() && !has_only_spools {
         if recordings.is_empty() { say("Nothing was recorded in this session.") }
         let completed = game.json.object([
-            ("replays", game.json.of_texts(recordings)), ("nothing_recorded", game.json.of_bool(recordings.is_empty())), ("cleanup_pending", game.json.of_bool(order.is_refusal_read))
+            ("replays", game.json.of_texts(recordings)), ("nothing_recorded", game.json.of_bool(recordings.is_empty())), (CLEANUP_IF_EMPTY, game.json.of_bool(order.is_refusal_read))
             ("discarded_campaign", of_optional_text(if is_discarding { current } else { Option<str>.None })), ("detach_requested", game.json.of_bool(order.requested_detach))
             ("drain_complete", of_optional_bool(terminal.drain_complete)), ("capture_failed", game.json.of_bool(false)), ("partial", game.json.of_bool(false)), ("issues", game.json.list([])), ("warnings", game.json.of_texts(terminal.warnings))
         ])
         return FinishedNews { completed, failed: .None, recordings, omitted: [], waiting: [], unrenamed: [], discarded: discarded.is_some(), is_plain: true, failure_report: .None, phases: .Null }
     }
 
-    let progress = FinishProgress.begin(places.session)
+    let progress = FinishProgress.begin(places.session, if dropped.is_empty() && decisions.blocked.is_empty() && !latest_choices(order.decisions).any({ choice => choice.discard }) { journal_hours(places.session) } else { 0u64 })
     if spooled.any({ campaign => decisions.destination(campaign) == .Recording }) { tell(.Saving) }
     let finalized = publish.session.Finalized.nothing()
-    if terminal.recovery_allowed {
+    if terminal.recovery_allowed && !has_only_spools {
         live.rhythm = publish.live.AT_THE_END
-        let own = std.mem.replace(mut live, publish.session.Live.new())
+        let began = std.sys.Clock.now()
         // Without its recorder nobody would write the session's record, so it is left for the next one to end.
-        let done = try publish.session.finalize_session(places, move own, naming, lent, { campaign => decisions.destination(campaign) }, { =>
-            progress.advance()
+        let done = try publish.session.finalize_soon(places, mut live, naming, lent, { campaign => decisions.destination(campaign) }, { =>
+            progress.advance(lent.pace)
             !inbox.is_over()
-        })
+        }, { => may_wait && (lent.pace.since_promoted() ?? 0) >= TAKES_OVER && std.sys.Clock.now().saturating_sub(began) >= TAKES_OVER_AT_LEAST }, { load => try ask_recorder(load, places, inbox) })
         match move done {
             .Ok(made) => finalized = move made
             .Err(refused) => terminal.issues.push("replay finalization failed: ${refused.why}")
         }
+        // Whatever is done with the others from here on finds their files closed.
+        live.keep(finalized.later)
     }
     if inbox.is_over() { fail failed("the recorder ended before its session was finished") }
+    for words in brought.told { finalized.concerns.push(words.clone()) }
+    let owed: Vec<str> = []
+    for (campaign, why) in brought.owed {
+        if decisions.destination(campaign) == .Neither { continue }
+        owed.push(campaign.clone())
+        finalized.errors.push("campaign $campaign: $why; spool retained")
+    }
     for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
     for words in finalized.concerns { terminal.warnings.push(words.clone()) }
     let saved: Vec<str> = finalized.recordings.clone()
@@ -311,6 +380,11 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     let (waiting, entries): (Vec<str>, Vec<std.json.Value>) = ([], [])
     for campaign in spooled {
         if !finalized.failed_campaigns.contains(campaign) && !set_aside.contains(campaign) { continue }
+        // Nobody can decide anything yet about one whose hours still come, so it isn't listed for that.
+        if finalized.later.contains(campaign) {
+            if set_aside.contains(campaign) { waiting.push(campaign.clone()) }
+            continue
+        }
         if waits(places.recordings, campaign) is .Some(entry) {
             waiting.push(campaign.clone())
             entries.push(entry.clone())
@@ -324,17 +398,131 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         say("${waiting.len()} campaign(s) wait to be saved in ${places.session}$how")
     }
     let left = publish.session.written_campaigns(places.session) ?? []
-    let unfinished = [campaign.clone() for campaign in spooled if terminal.recovery_allowed && left.contains(campaign) && decisions.publishes(campaign) && decisions.destination(campaign) != .Neither]
+    // One whose load could not be decided is owed as well: the next start decides about it.
+    let unfinished = [campaign.clone() for campaign in spooled if terminal.recovery_allowed && left.contains(campaign) && (decisions.publishes(campaign) || finalized.failed_campaigns.contains(campaign) || finalized.later.contains(campaign)) && decisions.destination(campaign) != .Neither]
+    for campaign in owed { if !unfinished.contains(campaign) { unfinished.push(campaign.clone()) } }
+    let saves: Vec<str> = [campaign.clone() for campaign in unfinished if decisions.destination(campaign) == .Recording]
+    // What came of the end by itself. Hours that were set apart are no failed end, and still not everything is saved.
+    let failed = partial_failure(terminal, places.session)
+    let kept = [publish.session.apart_words(places, campaign) for campaign in publish.session.campaigns_apart(places)? if decisions.destination(campaign) != .Neither]
+    for words in kept { terminal.issues.push(words.clone()) }
     let members = terminal_members(terminal)
     for member in [
         ("replays", game.json.of_texts(saved)), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move entries))
         ("discarded_campaign", of_optional_text(if is_discarding { current } else { Option<str>.None })), ("omitted", omissions_json(finalized.omitted)), ("detach_requested", game.json.of_bool(order.requested_detach))
-        (UNFINISHED, game.json.of_texts(unfinished))
+        (UNFINISHED, game.json.of_texts(unfinished)), (SAVES, game.json.of_texts(saves))
     ] { members.push((member.0.clone(), member.1.clone())) }
     FinishedNews {
-        completed: game.json.object(move members), failed: partial_failure(terminal, places.session), recordings: saved, omitted: omission_news(finalized.omitted), waiting
-        unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), phases: phases_json(lent.pace)
+        completed: game.json.object(move members), failed, recordings: saved, omitted: omission_news(finalized.omitted), waiting
+        unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), kept, phases: phases_json(lent.pace)
+        later: finalized.later.to_vec_cloned(), hours_later: progress.hours_left(lent.pace, finalized.later.to_vec_cloned().any({ campaign => live.awaits(campaign) }))
     }
+}
+
+/// Waits until the hours of earlier sessions that come before ours are in the recordings (`publish.session.sessions_before`). Where nobody is at that any more, because the helper that was has gone, it is done here. Answers what the user has to know of them.
+priv fn end_before(root: str, places: publish.session.Places, installation: Installation, plays_on: bool, naming: publish.session.Naming, later: [str], waiting: u64, inbox: Inbox) -> Vec<str> needs { Helping } fails { publish.Failed } {
+    let told: Vec<str> = []
+    let sessions: Vec<str> = []
+    for campaign in later { for name in publish.session.sessions_before(places.session, campaign) { if !sessions.contains(name) { sessions.push(name.clone()) } } }
+    sessions.sort()
+    let next_word: u64 = 0
+    for name in sessions {
+        let session = path_in(game.text.parent_path(places.session) ?? "", name)
+        loop {
+            if inbox.is_over() { fail failed("the recorder ended before the last hours were in the recording") }
+            let is_busy = is_being_added(session)
+            if !is_busy {
+                if !is_folder(session) || !is_unfinished(previous_end(session)?) { break }
+                match end_session_before(EndOrder { root: root.clone(), session: session.clone(), settings: naming.settings.clone(), installation: installation.clone(), process_exited: !plays_on, collector_loaded: .Some(false), restart: .None }, naming.exit)? {
+                    .Settled => break
+                    .Told(words) => {
+                        for own in words { told.push(own.clone()) }
+                        break
+                    }
+                    .Refused(why) => fail failed_at(session, why)
+                    .Busy => ()
+                }
+            }
+            // Whoever hears nothing for a minute takes us for one that stands still.
+            if std.sys.Clock.now() >= next_word {
+                next_word = std.sys.Clock.now() + SECOND
+                tell(.HoursLeft(waiting))
+            }
+            std.sys.Clock.sleep(std.time.nanos(LOOK_BEFORE))
+        }
+    }
+    told
+}
+priv const LOOK_BEFORE: u64 = 100 * MILLISECOND
+
+/// Adds the hours that still waited when the recordings were saved, and takes the session off what is owed. Whoever stops this loses nothing: the journal has them until their recording is on the
+/// disk, and the session's record says what is to be done with them (`end_abandoned_sessions`). A load that only these hours tell of is asked about as in the first step (`Adding.next`).
+fn add_later(first: FinishedNews, root: str, places: publish.session.Places, installation: Installation, plays_on: bool, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) -> FinishedNews needs { Helping } fails { publish.Failed } {
+    // The recorder writes the record that is changed here.
+    if !(inbox.wait() is .Some(.AddLater)) { fail failed("the recorder ended before the last hours were in the recording") }
+    // Nobody waits any more, and somebody may still play.
+    if plays_on { let _ = sys.process.give_way(true) }
+    defer { if plays_on { let _ = sys.process.give_way(false) } }
+    let saves = texts_at(first.completed, SAVES)
+    let told = end_before(root, places, installation, plays_on, naming, first.later, first.hours_later ?? 0, inbox)?
+    let total: u64 = if first.hours_later is .Some(left) { left + (lent.pace.hours_taken() ?? 0) } else { 0 }
+    let progress = FinishProgress.begin(places.session, total)
+    let finalized = publish.session.finalize_soon(places, mut live, naming, lent, { campaign => if !first.later.contains(campaign) { publish.session.Destination.Neither } else if saves.contains(campaign) { .Recording } else { .Unsaved } }, { =>
+        progress.advance(lent.pace)
+        !inbox.is_over()
+    }, { => false }, { load => try ask_recorder(load, places, inbox) })?
+    if inbox.is_over() { fail failed("the recorder ended before the last hours were in the recording") }
+    if finalized.later.len() != 0 { fail failed("hours of a session before still come first; spool retained") }
+    for campaign in finalized.saved_campaigns.to_vec_cloned() {
+        if (try unlist_waiting_sessions(root, places.recordings, campaign, .Some(places.session.clone()))) is .Err(refused) { std.sys.Stdio.eprintln("Campaign $campaign is saved, and still listed as waiting: ${refused.why}") }
+    }
+    for words in told { finalized.concerns.push(words.clone()) }
+    let issues = ["replay finalization failed: $error" for error in finalized.errors]
+    let kept = [publish.session.apart_words(places, campaign) for campaign in publish.session.campaigns_apart(places)? if first.later.contains(campaign)]
+    let noted = issues.clone()
+    for words in kept { noted.push(words.clone()) }
+    let waiting = settle_later(places, first.later, finalized, noted)?
+    FinishedNews {
+        completed: .Null, failed: if issues.is_empty() { .None } else { .Some("recording completion is partial: ${std.text.join(issues, "; ")}; session evidence retained at ${places.session}") }, recordings: finalized.recordings.clone(), omitted: omission_news(finalized.omitted), waiting
+        unrenamed: finalized.unrenamed.clone(), discarded: false, is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), kept, phases: .Null
+    }
+}
+/// Writes into the session's record what became of the campaigns that were `later`. Answers those whose hours wait to be saved.
+priv fn settle_later(places: publish.session.Places, later: Vec<str>, finalized: publish.session.Finalized, issues: [str]) -> Vec<str> needs { Helping } fails { publish.Failed } {
+    let (waiting, entries): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    for campaign in later {
+        if finalized.saved_campaigns.contains(campaign) || finalized.failed_campaigns.contains(campaign) { continue }
+        if waits(places.recordings, campaign) is .Some(entry) {
+            waiting.push(campaign.clone())
+            entries.push(entry.clone())
+        }
+    }
+    let lock = completion_lock(places.session)?
+    let done = try note_later(path_in(places.session, COMPLETED_FILE), later, move entries, finalized, issues)
+    lock.release()
+    done?
+    waiting
+}
+priv fn note_later(path: str, later: Vec<str>, move entries: Vec<std.json.Value>, finalized: publish.session.Finalized, issues: [str]) needs { Helping } fails { publish.Failed } {
+    let .Some(completed) = read_status(path) else { fail failed_at(path, "unreadable") }
+    // One may have got another name with its last hours.
+    let replays = [own.clone() for own in texts_at(completed, "replays") if is_there(own) && !finalized.recordings.contains(own)]
+    for own in finalized.recordings { replays.push(own.clone()) }
+    let waiting = [entry.clone() for entry in list_at(completed, "waiting") if !later.contains(game.json.text_at(entry, "campaign") ?? "")]
+    for entry in entries { waiting.push(entry.clone()) }
+    let all_issues = texts_at(completed, "issues")
+    for issue in issues { all_issues.push(issue.clone()) }
+    let warnings = texts_at(completed, "warnings")
+    for words in finalized.concerns { warnings.push(words.clone()) }
+    let omitted = list_at(completed, "omitted")
+    for own in finalized.omitted { omitted.push(own.json()) }
+    let owed = [campaign.clone() for campaign in later if finalized.failed_campaigns.contains(campaign)]
+    let kept = [campaign.clone() for campaign in texts_at(completed, SAVES) if owed.contains(campaign)]
+    for member in [
+        ("replays", game.json.of_texts(replays)), ("waiting", game.json.list(move waiting)), ("issues", game.json.of_texts(all_issues)), ("partial", game.json.of_bool(!all_issues.is_empty())), ("warnings", game.json.of_texts(warnings))
+        ("omitted", game.json.list(move omitted)), (UNFINISHED, game.json.of_texts(owed)), (SAVES, game.json.of_texts(kept))
+    ] { let _ = game.json.put(mut completed, member.0, member.1.clone()) }
+    publish.session.write_json(path, completed)?
 }
 
 /// The end of a session of which nothing is kept.

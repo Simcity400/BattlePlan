@@ -77,9 +77,11 @@ pub fn Atlas.stats(atlas: Atlas) -> AtlasStats {
 /// Draws the masks of these glyphs that the atlas does not hold, over the processors. The atlas itself stays as it is, so this
 /// can run before the glyphs are needed.
 pub fn Atlas.draw(atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph]) -> Drawn needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    if glyphs.is_empty() { return Drawn.none() }
+    let known = text.glyph_count()
     let missing: Vec<glyph.InkedGlyph> = []
     let seen: Set<glyph.InkedGlyph> = Set.new()
-    for one in glyphs { if !atlas.holds(one) && text.knows(one.id) && seen.insert(one) { missing.push(one) } }
+    for one in glyphs { if !atlas.holds(one) && one.id.number.to_u64() < known && seen.insert(one) { missing.push(one) } }
     let drawn = Drawn.none()
     let at: u64 = 0
     for mask in move text.masks(missing) {
@@ -92,10 +94,12 @@ priv fn Atlas.holds(atlas: Atlas, one: glyph.InkedGlyph) -> bool { if atlas.slot
 
 /// One more user for each glyph. Masks that are neither there nor in `drawn` are drawn now.
 pub fn Atlas.acquire(mut atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph], drawn: Drawn) needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    if glyphs.is_empty() { return }
     let left: Vec<glyph.InkedGlyph> = [one for one in glyphs if !drawn.masks.contains(one)]
     let more = atlas.draw(text, left)
+    let known = text.glyph_count()
     for one in glyphs {
-        if !text.knows(one.id) { continue }
+        if one.id.number.to_u64() >= known { continue }
         atlas.tick += 1
         let slot = atlas.slots.get_cloned(one) ?? Slot { cell: .None, users: 0, last: 0, placed: false }
         slot.users += 1

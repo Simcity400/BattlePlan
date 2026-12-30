@@ -37,6 +37,8 @@ priv struct CaptureStatus {
     writer_wait_max_ns: u64
     /// Readings that stood still for so long that the game went on without them. The hours until the next one are lost, by count and by name.
     readings_cut_short: u64
+    /// Readings that a trap of ours has broken off. Each cost its hour and all that the reader kept; `worker_panic` says why the first one did.
+    readings_broken: u64
 }
 /// What the hooks of a family cost since they stand (native.blood). `tools/bench.ps1` and `tools/bench_analyze.py` read it.
 @derive(std.Json)
@@ -62,7 +64,10 @@ priv struct Crews { readers: collector.workers.CrewReport, writers: collector.wo
 @derive(std.Json)
 priv struct HourlyHook { longest_hour: i64, first_step_ns: u64, spread: Vec<u32> }
 @derive(std.Json)
-priv struct HookTiming { families: sys.json.Sorted<str, FamilyCalls> }
+priv struct HookTiming { families: sys.json.Sorted<str, FamilyCalls>, hooks: sys.json.Sorted<str, HookCalls> }
+/// The timed calls of one hook. Of a family some 1 in 4,096 is timed, whichever hook it belongs to, so the numbers of a hook's timed calls stand to each other as those of all its calls. They are ours, and Rust has none.
+@derive(std.Json)
+priv struct HookCalls { timed: u64, mean_ns: u64 }
 
 /// The recorder takes `detached` and `pinned` for the end. Rust also has `detach_refused`, for a recording that couldn't
 /// be finished because somebody was still in the hooks. Ours is always finished first, so that is `pinned` here.
@@ -87,6 +92,9 @@ priv struct Status {
     capture: CaptureStatus
     hook_timing: HookTiming
     notes: NotesReport
+    /// The threads that work beside the game, and how they give way to it.
+    side: SideReport
+    heap: HeapReport
     hourly_hook: HourlyHook
     collector_thread_cpu: collector.workers.ThreadTimes
     /// The threads that help to read and to write.
@@ -153,7 +161,13 @@ priv fn hook_timing() -> HookTiming needs { Core } {
             longest_detour_ns: if is_known { .Some(times.longest) } else { .None }
         })
     }
-    HookTiming { families: sys.json.Sorted { map: move families } }
+    let hooks: std.BTreeMap<str, HookCalls> = std.BTreeMap.new()
+    for hook in 0u32..Core.hooks() {
+        let ns: u64 = 0
+        let timed = Core.hook_times(hook, mut ns)
+        if timed != 0 { hooks.insert(hook_name(hook), HookCalls { timed, mean_ns: ns / timed }) }
+    }
+    HookTiming { families: sys.json.Sorted { map: move families }, hooks: sys.json.Sorted { map: move hooks } }
 }
 
 fn in_ns(ticks: u64, frequency: u64) -> u64 { if frequency == 0 { 0 } else { ticks / frequency * 1_000_000_000 + ticks % frequency * 1_000_000_000 / frequency } }
@@ -176,6 +190,10 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
     Core.account(mut account)
     let gate = GateReport {}
     Core.gate_report(mut gate)
+    let side = SideReport {}
+    Core.side_report(mut side)
+    let heap = HeapReport {}
+    Core.heap_report(mut heap)
     let notes = NotesReport {}
     Core.notes_report(mut notes)
     let hours = HourReport {}
@@ -223,9 +241,12 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
             writer_wait_ns: in_ns(gate.waited, frequency)
             writer_wait_max_ns: in_ns(gate.longest_wait, frequency)
             readings_cut_short: gate.without
+            readings_broken: gate.broken
         }
         hook_timing: hook_timing()
         notes
+        side
+        heap
         hourly_hook: HourlyHook { longest_hour: hours.longest_hour, first_step_ns: hours.first_step_ns, spread: hours.spread.to_vec() }
         collector_thread_cpu: collector.workers.ThreadTimes.now()
         crews: Crews { readers: collector.workers.Crew.Readers.report(), writers: collector.workers.Crew.Writers.report() }

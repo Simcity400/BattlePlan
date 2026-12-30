@@ -103,7 +103,7 @@ priv fn push_figure(mut out: Vec<TotalWord>, figure: value.Value<value.number.Fi
     let text = if way is .Spoken { full.spoken.clone() } else { full.drawn.clone() }
     if way is .Compact && !full.look.is_missing() {
         if (try value.format.format_compact(x, format)) is .Ok(short) {
-            if short.compacted { text = if figure is .Part { bound: .AtLeast, .. } { "${short.text}${value.format.AT_LEAST}" } else { short.text.clone() } }
+            if short.compacted { text = short.text.clone() }
         }
     }
     out.push(TotalWord { text, is_figure: true })

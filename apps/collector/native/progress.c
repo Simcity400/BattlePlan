@@ -57,8 +57,13 @@ void core_panicked(const char *what, const char *text) {
 }
 const char *core_first_panic(void) { return atomic_load(&has_panicked) ? panicked : ""; }
 
+#if defined(_WIN32) && !defined(__clang__)
+_Static_assert(NO_HOUR == -1, "core_attempted_hour initial value");
+__asm__(".section .tls$,\"dw\"\n.balign 4\n.globl core_phase\ncore_phase:\n.long 0\n.balign 8\n.globl core_attempted_hour\ncore_attempted_hour:\n.quad -1\n.text\n");
+#else
 __declspec(thread) u32 core_phase;
 __declspec(thread) i64 core_attempted_hour = NO_HOUR;
+#endif
 enum { WITNESS_BYTES = 256, FLAGS = 10, HAS_HOUR = 8, PHASE = 11, CODE = 12, HOUR_AT = 84, CHECKSUM = 252, RESERVE = 1 };
 static uint8_t *prepared;
 static size_t prepared_bytes, prepared_room;

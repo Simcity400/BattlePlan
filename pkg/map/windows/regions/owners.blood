@@ -1,6 +1,4 @@
 /// Whose state it is, in the window of a state: cores and claims, those who fight over it, its owner and what he has to bear (Rust: `state_view/{stakeholders,owner}.rs`).
-///
-/// The app has the hover of a holder who has not all of the state, but nobody records how much each has: it is refused by name, and nothing of it is written here.
 namespace map.windows.regions
 
 priv const STAKE_FLAG: str = "stakeholder_country_flag"
@@ -61,7 +59,59 @@ fn Facts.show_stakeholders(facts: Facts, mut out: map.windows.land_combat.host.B
         fill_grid(mut out, sheet, "state_owners", STAKEHOLDER, rows)
         for path in sheet.named("state_owners") { out.values.change(path, { mut own => own.size = .Some(room) }) }
     } else { withhold_named(mut out, sheet, ["state_owners"], "state view owners: $why") }
-    withhold_named(mut out, sheet, ["controller_flag", "controller_flag_border"], "state view controller flag: the state's controller weights are not recorded")
+    let control = try facts.show_controller(mut out, mut speech.names)
+    if control is .Err(refusal) {
+        withhold_named(mut out, sheet, ["controller_flag", "controller_flag_border"], "state view controller flag: ${refusal.why}")
+    }
+}
+
+fn divided(weights: record.tables.domains.world.ControllerWeights, controller: u32, same: (u32) -> bool fails E) -> bool fails E {
+    if controller.to_i32() <= 0 || weights.entries.is_empty() || weights.total == 0 { return false }
+    for entry in weights.entries {
+        if entry.country == controller || (entry.country != 0 && same(entry.country)?) { return entry.weight != weights.total }
+    }
+    true
+}
+
+priv fn Facts.show_controller(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) fails { content.Refused } {
+    let weights = match facts.state.controller_weights {
+        .NotRecorded => fail map.cards.refused("the state's controller weights are not recorded")
+        .Value(.None) => fail map.cards.refused("the state's controller weights were refused when read")
+        .Value(.Some(own)) => own
+    }
+    let controller = facts.state.controller
+    let shown = divided(weights, controller) { raw => facts.slot(raw)? == facts.slot(controller)? }?
+    if !shown {
+        hide_named(mut out, facts.sheet, "controller_flag")
+        hide_named(mut out, facts.sheet, "controller_flag_border")
+        return
+    }
+    let flag = facts.desk.flags.key(controller)?
+    for path in facts.sheet.named("controller_flag") {
+        out.values.change(path, { mut widget =>
+            widget.hidden = false
+            widget.flag = .Some(flag.clone())
+        })
+    }
+    let text = try facts.controller_text(mut names, weights)
+    hover_named(mut out, facts.sheet, "controller_flag", about("state view controller flag hover", text))
+}
+
+priv fn Facts.controller_text(facts: Facts, mut names: map.cards.CountryWords, weights: record.tables.domains.world.ControllerWeights) -> str fails { content.Refused } {
+    let controller = facts.state.controller
+    let slot = facts.slot(controller)?
+    let tag = names.tag(facts.frame(), facts.desk.words.texts, slot, "country $slot has no naming operands")?
+    let country = names.name(facts.frame(), facts.desk.words.texts, slot)?
+    let title = facts.say("STATE_CONTROLLER", [("TAG", .Text(tag)), ("COUNTRY", .Text(country))])?
+    let text = map.base.with_newlines(facts.with_burden(mut names, controller, title)?, 2)
+    text = "$text${facts.say("OCCUPATION_BREAKDOWN", [])?}"
+    for entry in weights.entries {
+        let name = facts.marked(mut names, entry.country)?
+        let share = entry.weight.to_i64() * 100_000 / weights.total.to_i64()
+        let line = facts.say("OCCUPATION_BREAKDOWN_ENTRY", [("COUNTRY", .Text(name)), ("OCCUPATION", .Fixed5(share))])?
+        text = "$text$line"
+    }
+    map.base.with_newlines(text, 2)
 }
 /// Who has a core of the state or claims it, but its owner.
 priv fn Facts.claim_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
@@ -148,7 +198,7 @@ priv fn Facts.owner_text(facts: Facts, mut names: map.cards.CountryWords) -> str
     map.base.with_newlines(text, 2)
 }
 /// Whether the state is a core of a country, whichever of its numbers it goes by.
-priv fn Facts.holds_core(facts: Facts, cores: [u32], country: u32) -> bool fails { content.Refused } {
+fn Facts.holds_core(facts: Facts, cores: [u32], country: u32) -> bool fails { content.Refused } {
     for core in cores { if core == country || (core != 0 && country != 0 && facts.slot(core)? == facts.slot(country)?) { return true } }
     false
 }

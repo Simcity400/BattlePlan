@@ -12,6 +12,11 @@ priv const RaidInstance.VTABLE: engine.memory.Field<RaidInstance, u64> = engine.
 const RaidInstance.HANDLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x08 }
 const RaidInstance.REFERENCE_TYPE: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x08 }
 const RaidInstance.ID: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x0c }
+/// The raid view tests this byte and names the launch threshold.
+const RaidInstance.AUTO_LAUNCH: engine.memory.Field<RaidInstance, u8> = engine.memory.Field { offset: 0x30 }
+const RaidInstance.LAUNCH_THRESHOLD: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x34 }
+/// Selects one of the three risk switches from this integer.
+const RaidInstance.RISK: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x40 }
 const RaidInstance.PHASE: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x38 }
 const RaidInstance.OUTCOME: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x3c }
 const RaidInstance.PREPARATION_HOURS: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x44 }
@@ -51,6 +56,9 @@ pub struct RaidInstanceRow {
     pub id: u32
     pub parent_slot: u32
     pub ordinal: u32
+    pub risk: Option<i32>
+    pub auto_launch: Option<u32>
+    pub launch_threshold: Option<i32>
     pub phase: i32
     pub outcome: i32
     pub source: RaidSourceRow
@@ -77,6 +85,9 @@ fn RaidInstance.read_row(address: u64, parent_slot: u32, ordinal: u32, countries
     let table = raid.expect(RaidInstance.VTABLE, unreadable)?
     let reference_type = raid.expect(RaidInstance.REFERENCE_TYPE, unreadable)?
     let id = raid.expect(RaidInstance.ID, unreadable)?
+    let risk = raid.read(RaidInstance.RISK)
+    let auto_launch = raid.read(RaidInstance.AUTO_LAUNCH)
+    let launch_threshold = raid.read(RaidInstance.LAUNCH_THRESHOLD)
     let phase = raid.expect(RaidInstance.PHASE, unreadable)?
     let outcome = raid.expect(RaidInstance.OUTCOME, unreadable)?
     let preparation_hours = raid.expect(RaidInstance.PREPARATION_HOURS, unreadable)?
@@ -100,6 +111,9 @@ fn RaidInstance.read_row(address: u64, parent_slot: u32, ordinal: u32, countries
     let target = engine.world.RaidTarget.read_row(raid.address_of(RaidInstance.TARGET))?
     let source = RaidSource.read_row(raid.address_of(RaidInstance.SOURCE), countries)?
     (RaidInstanceRow {
+        risk: if risk is .Some(level) && level >= 0 && level <= 2 { risk } else { .None }
+        auto_launch: if auto_launch is .Some(flag) && flag <= 1 { .Some(flag.to_u32()) } else { .None }
+        launch_threshold: if launch_threshold is .Some(level) && level >= 0 && level <= 4 { launch_threshold } else { .None }
         reference_type, id, parent_slot, ordinal, phase, outcome, source, unit, air_wing, target, raid_type, detected
         show_for_start: 0, show_for_len: show_for.count.to_u64(), travelled, preparation_hours
         end_hour: if end is .Ok(hour) { .Some(hour) } else { .None }

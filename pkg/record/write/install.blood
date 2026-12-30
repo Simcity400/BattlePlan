@@ -29,12 +29,6 @@ pub fn Writer.note_begun(mut writer: Writer, begun: Begun) needs { Writing } fai
 
 pub fn Writer.forget_begun(mut writer: Writer) { writer.named.retain { held => held.name != BEGUN_NAME } }
 
-/// Gives a compaction up that no commit names yet. The file was `length` bytes long before it was noted.
-pub fn Writer.take_back_begun(mut writer: Writer, length: u64) needs { Writing } fails { NotWritten } {
-    writer.forget_begun()
-    if writer.len() > length { writer.file.cut(length)? }
-}
-
 /// How many hours the recording has.
 pub fn Writer.hours(writer: Writer) -> u64 {
     let runs = writer.finished.clone()
@@ -65,18 +59,18 @@ priv fn Writer.fits(writer: Writer, image: Image) -> bool needs { Writing } fail
 }
 
 /// Installs an image and commits. False when the recording has changed so much meanwhile that the image is of no use.
-pub fn Writer.install(mut writer: Writer, move image: Image) -> bool needs { Writing } fails { NotWritten } { writer.install_in_steps(move image, { => false })? }
-fn Writer.install_in_steps(mut writer: Writer, move image: Image, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+pub fn Writer.install(mut writer: Writer, move image: Image) -> bool needs { Writing } fails { NotWritten } { writer.install_in_steps(move image, { => false }, { => true })? }
+/// `go_on`: asked while the parts are written; when it says no, the file is as long as before and the image is of no use.
+fn Writer.install_in_steps(mut writer: Writer, move image: Image, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     writer.file.usable()?
     if !writer.fits(image)? { return false }
     let unpacker = record.file.Unpacker.open()
-    let done = try writer.put_in(image, mut unpacker, step)
+    let done = try writer.put_in(image, mut unpacker, step, go_on)
     unpacker.close()
     writer.or_shut(move done)?
-    true
 }
 
-priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: record.file.Unpacker, step: () -> bool) needs { Writing } fails { NotWritten } {
+priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: record.file.Unpacker, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     let begins = writer.len()
     let order = image.order()
     let placed = Placed { extents: Vec.filled(image.parts.len(), nowhere()), from: image.begun.from, dead: image.begun.length }
@@ -87,6 +81,11 @@ priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: recor
         let at = order.parts[i]
         placed.extents[at] = writer.put_part(std.mem.replace(mut image.parts[at].source, .Missing), placed)?
         let _ = step()
+        // No name in the writer is another one yet.
+        if !go_on() {
+            writer.file.cut(begins)?
+            return false
+        }
     }
     if order.finals == order.parts.len() { finals = writer.len() }
     if order.pieces == order.parts.len() { pieces = writer.len() }
@@ -120,7 +119,7 @@ priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: recor
     for at in 0..writer.runs.len() {
         let raw = encode_run_directory(writer.runs[at].directory)
         let _ = step()
-        writer.runs[at].saved = .Some(writer.put(.Live, raw)?)
+        writer.runs[at].saved = .Some(writer.put(.Passing, raw)?)
         writer.runs[at].last_page = .None
         let through = writer.runs[at].next() - 1
         writer.runs[at].page = DirectoryPage.at(through)
@@ -128,6 +127,7 @@ priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: recor
         open.push(writer.runs[at].reference())
     }
     writer.publish(open)?
+    true
 }
 
 /// Writes one part of an image, whose names of earlier parts become places in the file.
@@ -150,7 +150,7 @@ priv fn Writer.put_part(mut writer: Writer, move source: Source, placed: Placed)
         .Directory(directory) => {
             let held = directory.clone()
             move_directory(mut held, { extent => placed.find(extent) })
-            writer.put(.Live, encode_run_directory(held))?
+            writer.put(.Passing, encode_run_directory(held))?
         }
         .Link { previous, chunk } => writer.put(.Live, encode_link(if previous is .Some(extent) { .Some(placed.find(extent)) } else { .None }, chunk))?
         .Missing => fail .Misused { why: "a cycle holds a piece it never laid" }
@@ -201,7 +201,7 @@ priv fn Writer.splice_run(mut writer: Writer, laid: record.file.RunDirectory, pl
     let raw = writer.read(extent, mut unpacker)?
     let directory = record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) }
     writer.splice(mut directory, laid, placed, mut unpacker, step)?
-    writer.finished[at].directory = .Some(writer.put(.Live, encode_run_directory(directory))?)
+    writer.finished[at].directory = .Some(writer.put(.Passing, encode_run_directory(directory))?)
     writer.finished[at].page = .None
     writer.is_list_old = true
 }

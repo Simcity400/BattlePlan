@@ -5,6 +5,8 @@ namespace map.counters.land
 @derive(Copy)
 struct StackUnit {
     unit: map.base.Unit
+    /// Confirmed missing from the current hour while the counter layer still names it.
+    is_absent: bool = false
     /// Its place in the list of its province's units.
     ordinal: u32
     /// For a division its stack among `Counters.stacks`, and its place there. For others `at` is the place among the guns or the forces at sea.

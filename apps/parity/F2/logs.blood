@@ -62,7 +62,6 @@ fn log_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset,
 priv fn told_text(told: value.Value<value.Text>) -> str {
     match told {
         .Known(text) => text.text().to_owned()
-        .Part { value: text, reason, bound } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|${text.text()}|${reason.text()}"
         .Absent { gap, reason } => "${if gap == .NotApplicable { "notApplicable" } else { "notRecorded" }}|${reason.text()}"
     }
 }

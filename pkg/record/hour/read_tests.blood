@@ -225,13 +225,38 @@ test "a cell that an epoch opens with and the one before did not end with is a c
     after.put_number(1, 60)
     after.put_number(3, 8)
     after.clear(2, .Missing, 9)
-    let heard = Collector { after: 10, listed: .None, first_row: 0, ended: .None, steps: [], heap: [], refused: .None }
+    let heard = Collector.new(10, .None, 0, record.file.Plane.with_capacity(.Number, 0), true, 0)
     heard.opened(before, 10)
     assert heard.steps.is_empty()
     heard.ended = .Some(before)
     heard.opened(after, 20)
     assert [(step.hour, step.place, step.number) for step in heard.steps] == [(20i32, 1u32, 60i64), (20, 2, 9), (20, 3, 8)]
     assert heard.steps[1].state == .Missing
+}
+
+test "the pass that tells the changes behind an hour tells the cells at that hour as well, and what sets a cell to what it holds is no change" {
+    let opens = record.file.Plane.with_capacity(.Bytes, 3)
+    for text in ["one", "two", "three"] { opens.put_bytes(opens.len(), std.bytes.of_str(text))? }
+    for listed in [Option<Vec<u32>>.None, .Some([1u32, 2])] {
+        let heard = Collector.new(100, listed, 0, record.file.Plane.with_capacity(.Number, 0), true, 0)
+        heard.opened(opens, 40)
+        heard.bytes(1, 60, std.bytes.of_str("deux"))
+        heard.emptied(2, 70, .Missing, 4)
+        for (hour, text) in [(100i32, "zwei"), (130, "zwei"), (140, "dos"), (150, "zwei")] { heard.bytes(1, hour, std.bytes.of_str(text)) }
+        for (hour, reason) in [(120i32, 4i64), (125, 5)] { heard.emptied(2, hour, .Missing, reason) }
+        let first: u64 = if listed is .None { 1 } else { 0 }
+        assert heard.start.bytes(first).eq("zwei") && heard.start.state(first + 1) == .Missing && heard.start.number(first + 1) == 4 && heard.start.len() == first + 2
+        assert heard.start.since == 100 && heard.next == 120 && !heard.in_order
+        // What comes in later hours finds the last step of its row wherever that was moved to, and leaves the ones before it alone.
+        heard.settle()
+        heard.hours_go_on()
+        heard.bytes(1, 200, std.bytes.of_str("zwei"))
+        for (hour, text) in [(210i32, "uno"), (230, "due")] { heard.bytes(1, hour, std.bytes.of_str(text)) }
+        heard.emptied(2, 205, .Unrecorded, 0)
+        heard.settle()
+        assert [(step.hour, step.place.to_u64(), step.before) for step in heard.steps] == [(125i32, first + 1, 0u32), (140, first, 0), (150, first, 2), (205, first + 1, 1), (210, first, 3), (230, first, 5)]
+        assert heard.passes(0) == (listed is .Some(_)) && !heard.passes(2)
+    }
 }
 
 test "a fact pack is read whole or in part, and a row knows its birth" {

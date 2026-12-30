@@ -69,6 +69,20 @@ fn Narrow.read(narrow: Narrow, block: u64, mut out: Vec<i64>) {
         if shift >= 64 { shift -= 64; word += 1 }
     }
 }
+/// The first `until` numbers, block by block.
+pub fn Narrow.values(narrow: Narrow, until: u64) -> Vec<i64> {
+    assert until <= narrow.count
+    let out: Vec<i64> = Vec.with_capacity(until)
+    let buf: Vec<i64> = Vec.filled(TOGETHER, 0i64)
+    let block: u64 = 0
+    while block * TOGETHER < until {
+        narrow.read(block, mut buf)
+        let count = std.num.min(TOGETHER, until - block * TOGETHER)
+        for at in 0..count { out.push(buf[at]) }
+        block += 1
+    }
+    out
+}
 /// Whether one of them is this number. Blocks that can't have it are passed over by their lowest one and their bits.
 pub fn Narrow.has(narrow: Narrow, number: i64) -> bool {
     for block in 0..narrow.few.len() {
@@ -120,6 +134,65 @@ pub fn HeldList.at<T: Parted>(held: HeldList<T>, place: u64) -> T {
 }
 /// One part of a row alone.
 pub fn HeldList.part<T>(held: HeldList<T>, place: u64, part: u64) -> i64 { held.columns[part].at(place) }
+/// The first `until` values of one part, block by block.
+pub fn HeldList.values_of<T>(held: HeldList<T>, part: u64, until: u64) -> Vec<i64> { held.columns[part].values(until) }
+/// Keeps only the rows at `kept` indices, packing each column directly without decoding whole structs.
+pub fn HeldList.keep<T>(held: HeldList<T>, kept: [u64]) -> HeldList<T> {
+    let columns: Vec<Narrow> = Vec.with_capacity(held.columns.len())
+    for col in held.columns {
+        let all = col.values(col.count)
+        columns.push(Narrow.of(kept.len(), { at => all[kept[at]] }))
+    }
+    HeldList { columns, nothing: [] }
+}
+/// Rewrites one column in place, leaving all other columns untouched.
+pub fn HeldList.remap_part<T>(mut held: HeldList<T>, part: u64, map: (i64) -> i64) {
+    let all = held.columns[part].values(held.columns[part].count)
+    held.columns[part] = Narrow.of(all.len(), { at => map(all[at]) })
+}
+/// Whether something holds of a part of every row.
+pub fn HeldList.all_in<T>(held: HeldList<T>, part: u64, holds: (i64) -> bool) -> bool {
+    let (column, own): (view Narrow, Vec<i64>) = (held.columns[part], Vec.filled(TOGETHER, 0i64))
+    for block in 0..column.few.len() {
+        column.read(block, mut own)
+        for at in 0..std.num.min(TOGETHER, column.count - block * TOGETHER) { if !holds(own[at]) { return false } }
+    }
+    true
+}
+/// The rows as they lie in memory, for a file from which they are read as they are.
+pub fn HeldList.put_as_held<T>(held: HeldList<T>, mut out: std.bytes.Bytes) {
+    out.push_u64_le(held.columns[0].count)
+    for column in held.columns {
+        for few in column.few { out.push_u64_le(few.low.to_u64()); out.push_byte(few.bits.to_u8()) }
+        for word in column.words { out.push_u64_le(word) }
+    }
+}
+pub fn HeldList.take_as_held<T: Parted>(bytes: [u8], mut at: u64) -> HeldList<T> from {} fails { record.Invalid } {
+    if bytes.len() < at + 8 { fail record.Invalid { why: "a list ends before it begins" } }
+    let count = std.bytes.load_u64_le(bytes, at)
+    at += 8
+    // Of each `TOGETHER` there are nine bytes at least in every column.
+    let blocks = count / TOGETHER + (if count % TOGETHER == 0 { 0u64 } else { 1u64 })
+    if blocks > bytes.len() / 9 { fail record.Invalid { why: "a list has more rows than bytes" } }
+    let columns: Vec<Narrow> = Vec.with_capacity(T.parts())
+    for _ in 0..T.parts() {
+        if bytes.len() - at < blocks * 9 { fail record.Invalid { why: "a list ends among its rows" } }
+        let (few, from): (Vec<Few>, u64) = (Vec.with_capacity(blocks), 0)
+        for block in 0..blocks {
+            let bits = bytes[at + block * 9 + 8]
+            if bits > 64 { fail record.Invalid { why: "a number of a list has too many bits" } }
+            few.push(Few { low: std.bytes.load_u64_le(bytes, at + block * 9).to_i64(), from: from.to_u32(), bits: bits.to_u32() })
+            from += bits.to_u64()
+        }
+        at += blocks * 9
+        if (bytes.len() - at) / 8 < from { fail record.Invalid { why: "a list ends among its rows" } }
+        let words: Vec<u64> = Vec.with_capacity(from)
+        for word in 0..from { words.push(std.bytes.load_u64_le(bytes, at + word * 8)) }
+        at += from * 8
+        columns.push(Narrow { few, words, count })
+    }
+    HeldList { columns, nothing: [] }
+}
 /// How many rows at the beginning have less than `limit` in a part that stands in rising order.
 pub fn HeldList.below<T>(held: HeldList<T>, part: u64, limit: i64) -> u64 { held.columns[part].below(limit) }
 /// Whether a row has this number in a part.

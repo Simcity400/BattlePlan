@@ -1,0 +1,104 @@
+/// `parity_first_zoom GAME USER CACHE RECORDING before | behind`: reads the parts of the map that need no graphics card, on the map's own mount, and tells of each whether it was read or why not. It fails when one is missing without
+/// which no map is drawn.
+///
+/// `before`: as at a first opening, while nobody has held the installed files against the recording's. `behind`: as the map that begins anew because they are others. With a mod below USER that has changed since the recording, and
+/// an empty CACHE, the campaign's rules are then withheld, all of them. The parts that need a card are read by `parity_raw_map .. compared`.
+namespace parity_first_zoom
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+fn say(message: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$message\n")) }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() != 5 || args[4] != "before" && args[4] != "behind" {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING before | behind")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
+        match (try run(args)) {
+            .Ok(0) => 0
+            .Ok(lost) => {
+                std.sys.Stdio.eprintln("$lost needed parts are missing: no map is drawn")
+                1
+            }
+            .Err(broken) => {
+                std.sys.Stdio.eprintln("refused: ${broken.why}")
+                2
+            }
+        }
+    }
+}
+
+/// How many needed parts are missing.
+priv fn run(args: Vec<str>) -> u64 needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(args[3], .Today, mut unpacker)
+    unpacker.close()
+    let mount = match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${args[3]}" }
+        .Ok(on) => {
+            let read = try mounted(args, on)
+            on.close()
+            (move read)?
+        }
+    }
+    say("told in words before the comparison: ${mount.untold() ?? "all"}")
+    let viewer = settings.map.ViewerOptions.new()
+    let shown = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
+    let ask = map.world.LoadAsk {
+        user_dir: args[1].clone(), language: "english", game_version: "", program: "first-zoom", texture_quality: 0, cache: .Some("${args[2]}/map")
+        opening: map.world.Opening { options: map.input.options_of(viewer, shown, .Full, true, false), placement: .None, viewport: [1300, 760], interface: true }
+    }
+    let shaders = shade.Store.open(.Some("${args[2]}/shaders"))
+    defer shaders.close()
+    let basis = map.world.Basis.load(move mount, ask, shaders, content.layers.Stop.new()) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why: "changed: $why" }
+    }
+    defer basis.close()
+    say("rules withheld: ${basis.rules.withheld_count()}")
+    let lost: u64 = 0
+    let notes: Vec<str> = []
+    lost += told(.UnitRules, .Ok(map.reads.UnitRules.read(basis, mut notes)))
+    lost += told(.Fills, try map.modes.Modes.read(basis, mut notes))
+    lost += told(.Snow, try map.ground.Winter.read(basis))
+    lost += told(.Counters, try map.counters.base.Counters.read(basis, mut notes))
+    lost += told(.NavalCounters, try map.counters.naval.NavalCounters.read(basis, mut notes))
+    lost += told(.Raids, try map.raids.Raids.read(basis, mut notes))
+    for note in notes { if note.contains("withheld") { say("note: $note") } }
+    lost
+}
+priv fn told<T>(step: map.world.Step, move read: Result<T, content.Failure>) -> u64 needs { std.sys.Stdio } {
+    let needed = if step.is_needed() { "needed" } else { "not needed" }
+    match read {
+        .Ok(_) => {
+            say("${step.name()} ($needed): read")
+            0
+        }
+        .Err(failure) => {
+            say("${step.name()} ($needed): REFUSED, ${failure.why}")
+            if step.is_needed() { 1 } else { 0 }
+        }
+    }
+}
+
+/// The files that the recording was made with, as the app mounts them for its map (`app.turn.still`).
+priv fn mounted(args: Vec<str>, on: record.file.Recording) -> content.layers.Mount needs { All } fails { Broken } {
+    let unpacker = on.container.unpacker()
+    let read = try on.container.fact("session facts", mut unpacker)
+    unpacker.close()
+    let bytes: Vec<u8> = match move read { .Ok(.Some(fact)) => fact.bytes.clone(), .Ok(.None) => [], .Err(_) => [] }
+    if bytes.is_empty() { fail Broken { why: "the recording carries no files" } }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length) catch { content.Failure { why, .. } => fail Broken { why } }
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    let options = content.layers.ResolveOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), program: "first-zoom", compares_later: args[4] == "before", is_for_map: true }
+    content.layers.mount_recorded(identity, .Some(move pack), "", options) catch { content.Failure { why, .. } => fail Broken { why } }
+}

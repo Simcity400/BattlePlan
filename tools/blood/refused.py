@@ -10,16 +10,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools")]
 
+import blood
 from check_support import workspace
 
 TREE = workspace(ROOT)
 DEP = re.compile(r'Dep \{ name: "([^"]+)"(, source: \.Blood)?')
 CAPS = re.compile(r"^    caps: (\[.*\])", re.MULTILINE)
-PLACE = re.compile(r"pkg/wrong/case_(\d+)\.blood")
 
 
 def cases(package):
@@ -56,8 +57,13 @@ def dep(name, bloods=""):
 
 def missed(name, found):
     """The cases of one package that the compiler takes, or refuses for another reason."""
-    out = TREE / "build" / "refused" / name
-    shutil.rmtree(out / "pkg", ignore_errors=True)
+    top = TREE / "build" / "refused"
+    top.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=top, prefix=name + "-") as directory:
+        return check_cases(name, found, Path(directory))
+
+
+def check_cases(name, found, out):
     packages = needed(name, {})
     for package in packages:
         shutil.copytree(TREE / "pkg" / package, out / "pkg" / package, ignore=shutil.ignore_patterns("*_tests.blood", "vectors"))
@@ -69,14 +75,28 @@ def missed(name, found):
     (wrong / "package.blood").write_text(f'Package {{\n    name: "wrong"\n{ffi}    deps: [{", ".join(deps)}]\n}}\n', encoding="utf-8", newline="\n")
     if (TREE / "package.lock").is_file():
         shutil.copy(TREE / "package.lock", out)
-    for at, (_, text, _) in enumerate(found):
-        (wrong / f"case_{at}.blood").write_text(f"namespace wrong.case_{at}\n\n{text}\n", encoding="utf-8", newline="\n")
-    ran = subprocess.run([shutil.which("blood"), "--all-errors", "check"], cwd=out, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    said = (ran.stdout + ran.stderr).replace("\r", "")
-    reports = [(PLACE.search(report), report) for report in re.split(r"\n(?=\[\w+\] )", said) if "rejected" in report or "unsupported" in report]
-    lost = [f"{place}: not refused with \"{reason}\"" for at, (reason, _, place) in enumerate(found)
-            if not any(case and int(case[1]) == at and reason in report for case, report in reports)]
-    return lost + ([said[-4000:]] if lost else [])
+    command = [*blood.driver(blood.toolchain()), "check-derives", "pkg/wrong"]
+    lost = []
+    for reason, text, place in found:
+        (wrong / "case.blood").write_text(f"namespace wrong.example\n\n{text}\n", encoding="utf-8", newline="\n")
+        ran = subprocess.run(command, cwd=out, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        reports = [line.split("\t", 2) for line in ran.stdout.splitlines() if line.count("\t") >= 2]
+        if ran.returncode != 1 or not any(matches(reason, *report) for report in reports):
+            lost.append(f'{place}: not refused with "{reason}" (exit {ran.returncode})\n{ran.stdout}{ran.stderr}')
+    return lost
+
+
+def matches(reason, rule, location, message):
+    """A derive diagnoses its implementation site. Only one declaration is under test at a time."""
+    if rule == "derive":
+        return reason in message
+    if not location.startswith("blood/pkg/wrong/case.blood:"):
+        return False
+    if reason.startswith("unbound_name: "):
+        return rule == "name_not_found" and message == "no service is called " + reason.removeprefix("unbound_name: ")
+    if reason == "no impl of the required trait":
+        return rule == "no_impl"
+    return reason in message
 
 
 def main(arguments):

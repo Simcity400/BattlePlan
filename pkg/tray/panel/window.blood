@@ -207,10 +207,19 @@ pub fn PanelWindow.hear(mut panel: PanelWindow, id: window.Id, told: window.Told
         _ => ()
     }
 }
-/// Before the window is shown: lays the panel out, so that `size` knows how high it wants to be, and draws nothing. Then `gets_size` and one `turn`.
-pub fn PanelWindow.measure(mut panel: PanelWindow, mut model: Model, now: Now) needs { Painting } { panel.lay_out(mut model, now, false) }
-/// The window is about to have this size, because the desk was asked for it: the next turn draws for that. The desk may tell the size of a hidden window only once it is shown.
-pub fn PanelWindow.gets_size(mut panel: PanelWindow, size: window.Size) { panel.take_shape(size, panel.scale) }
+/// Windows may not report the new scale until the hidden window is visible. Measure
+/// at the destination width and scale, then use that page's height for the first picture.
+pub fn PanelWindow.measure(mut panel: PanelWindow, mut model: Model, now: Now, screen: Option<window.Screen>) needs { Painting } {
+    if screen is .Some(at) {
+        let size = panel.size(at)
+        panel.take_shape(size, at.scale)
+    }
+    panel.lay_out(mut model, now, false)
+    if screen is .Some(at) {
+        let size = panel.size(at)
+        panel.take_shape(size, at.scale)
+    }
+}
 fn PanelWindow.take_shape(mut panel: PanelWindow, size: window.Size, scale: f32) {
     if size == panel.size && scale == panel.scale { return }
     panel.size = size
@@ -698,13 +707,34 @@ test "after a click no tip comes until the pointer has moved and rests again" {
 }
 
 priv fn tab(back: bool) -> window.input.Event { .Key { key: .Tab, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift: back } } }
+priv fn example_panel() -> PanelWindow needs { Painting } {
+    let size = window.Size { width: WIDTH.to_u32(), height: 600 }
+    PanelWindow {
+        drawings: draw.icons.Drawings.new(), stages: Vec.new_linear<Stage>(), native: .None, size, scale: 1.0, letters: draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0), router: ui.route.Router.new()
+        tips: ui.popup.Tips.new(), popups: ui.popup.Popups.new(), page: Page { s: ui.controls.Sketch.new(draw.marks.Rect {}), left: 0.0, right: 0.0, y: 0.0 }, spoken: ui.spoken.Page.new(), looks: Looks.of(settings.choices.Settings.new(), true)
+    }
+}
+test "the first picture on another screen uses its scale even before Windows reports the move" {
+    provide { std.sys.Host, std.Unsafe, wgpu.Calls, wgpu.Memory, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let panel = example_panel()
+        let model = Model.new(tray.state.Snapshot {}, Can.AT_THE_ICON, false, .None)
+        let _ = model.act(.View(.Settings))
+        let now = Now { seconds: 1.0, clock: 0 }
+        let area = window.Area { x: 1920, y: 0, width: 1920, height: 1080 }
+        let right = true
+        for scale in [1.5f32, 1.0f32] {
+            let screen = window.Screen { area, free: area, scale, rate: 60.0 }
+            panel.measure(mut model, now, .Some(screen))
+            panel.lay_out(mut model, now, false)
+            right = right && panel.scale == scale && panel.size.width == pixels(WIDTH, scale) && panel.size == panel.size(screen)
+        }
+        panel.close()
+        assert right
+    }
+}
 test "the keyboard and a screen reader reach every recording in a long list, and it scrolls along" {
     provide { std.sys.Host, std.Unsafe, wgpu.Calls, wgpu.Memory, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
-        let size = window.Size { width: WIDTH.to_u32(), height: 600 }
-        let panel = PanelWindow {
-            drawings: draw.icons.Drawings.new(), stages: Vec.new_linear<Stage>(), native: .None, size, scale: 1.0, letters: draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0), router: ui.route.Router.new()
-            tips: ui.popup.Tips.new(), popups: ui.popup.Popups.new(), page: Page { s: ui.controls.Sketch.new(draw.marks.Rect {}), left: 0.0, right: 0.0, y: 0.0 }, spoken: ui.spoken.Page.new(), looks: Looks.of(settings.choices.Settings.new(), true)
-        }
+        let panel = example_panel()
         let model = Model.new(tray.state.Snapshot {}, Can.AT_THE_ICON, false, .None)
         model.recordings = .Some(tray.state.Recordings { saved: [tray.state.Saved { path: "/r/Germany $i.battleplan", first_hour: .Some(0), last_hour: .Some(240), bytes: 1 << 20 } for i in 0..40u64] })
         let _ = model.act(.View(.Recordings))
@@ -712,7 +742,11 @@ test "the keyboard and a screen reader reach every recording in a long list, and
         panel.lay_out(mut model, now, false)
         let spoken = panel.spoken()
         let said = 0u64
-        for node in spoken.nodes { if node.role is .Button && node.label.starts_with("Germany") { said += 1 } }
+        let details = 0u64
+        for node in spoken.nodes {
+            if node.role is .Button && node.label.starts_with("Germany") { said += 1 }
+            if node.role is .Label && node.value is .Some(words) && words.starts_with("Germany") && words.contains("MB") { details += 1 }
+        }
         panel.router.focus(panel.layers, .Some(saved_row(0)), mut [])
         // Each row and its button, down to the last one and up again.
         let is_seen = true
@@ -748,7 +782,7 @@ test "the keyboard and a screen reader reach every recording in a long list, and
         panel.obey(mut model, [], now, 0.0, mut turned)
         let has_opened = turned.effects.len() == before + 1
         panel.close()
-        assert said == 40 && is_seen && at_end > 1300.0 && is_back && is_there && is_first && has_opened
+        assert said == 40 && details == 40 && is_seen && at_end > 1300.0 && is_back && is_there && is_first && has_opened
     }
 }
 priv fn PanelWindow.shows_whole(panel: PanelWindow, key: draw.marks.Key) -> bool {
@@ -756,4 +790,39 @@ priv fn PanelWindow.shows_whole(panel: PanelWindow, key: draw.marks.Key) -> bool
     let .Some(own) = panel.page.place(key) else { return false }
     let bottom = panel.size.height.to_f32() / panel.scale
     own.rect.y0 >= seen.y0.max(0.0) - 0.01 && own.rect.y1 <= seen.y1.min(bottom) + 0.01
+}
+
+priv fn page_with(model: Model, type_size: f64, scale: f32, mut letters: draw.shapes.Letters) -> (Page, f32) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let chosen = settings.choices.Settings.new()
+    chosen.typography.size = (chosen.typography.size.to_f64() * type_size).round().to_u8()
+    let looks = Looks.of(chosen, true)
+    let drawings = draw.icons.Drawings.new()
+    let (flags, boxes, telling): (Vec<tray.state.FlagId>, Vec<KeptBox>, Vec<Option<str>>) = ([], [], [])
+    let _ = letters.next_frame(.Dark)
+    let look = ui.controls.Look { c: looks.chrome, frame: looks.frame, tokens: looks.tokens, drawings, scale, reduced: true }
+    let router = ui.route.Router.new()
+    let at = At { model, look, missing: looks.missing, router, flags, boxes, telling, scrolled: 0.0, offset: 0.0, now: Now { seconds: 1.0, clock: 0 }, width: looks.width(), height: 600.0, grown: looks.grown() }
+    draw_page(at, mut letters)
+}
+test "settings folder alignment, spinner height, large text height, and 150% rounding match Rust" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let letters = draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0)
+        // 1) Settings at 100%: folder name "recordings" starts at x=201.25 and checking spinner uses row_height (14.53125).
+        let checking = update.State { enabled: true, status: .Checking, channel: .Stable, build: .Development, current_version: "" }
+        let set_model = Model.new(tray.state.Snapshot {}, Can.AT_THE_ICON, false, .Some(.Ok(checking)))
+        set_model.settings = .Some(tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "C:\\games\\recordings" })
+        let _ = set_model.act(.View(.Settings))
+        let (set_page, _) = page_with(set_model, 1.0, 1.0, mut letters)
+        let folder_x0 = if set_page.place(draw.marks.Key.of("settings").child("folder name")) is .Some(own) { own.rect.x0 } else { 0.0f32 }
+        let spin_cy = if !set_page.spinners.is_empty() { set_page.spinners[0].rect.centre().y } else { 0.0f32 }
+        // 2) Large recording (120%): height is 201 px (not 200).
+        let rec_snap = tray.state.Snapshot { phase: .Recording, is_game_running: true, campaign: .Some("a"), name: .Some("SPR 1936"), hour: .Some(24), session_key: .Some(1), started_at: .Some(0), size_bytes: .Some(996 << 20) }
+        let rec_model = Model.new(rec_snap.clone(), Can.AT_THE_ICON, false, .None)
+        let (_, large_h) = page_with(rec_model.clone(), 1.2, 1.0, mut letters)
+        // 3) 150% scale recording: Stop button starts at 412.921875 physical px.
+        let (scale_page, _) = page_with(rec_model, 1.0, 1.5, mut letters)
+        let stop_px = if scale_page.place(draw.marks.Key.of("card").child("stop")) is .Some(own) { own.rect.x0 * 1.5 } else { 0.0f32 }
+        letters.close()
+        assert folder_x0 == 201.25f32 && (spin_cy - 432.265625f32).abs() < 0.001f32 && large_h == 201.0f32 && (stop_px - 412.921875f32).abs() < 0.001f32
+    }
 }

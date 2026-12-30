@@ -1,0 +1,57 @@
+/// Reconcile the lifetime totals at a load by the game's own battle log keys.
+/// Read the two snapshots only at the join. Ordinary hours use EquipmentLossTotals.
+namespace facts.production
+
+priv const LIVE_LOSS: facts.kit.Field = facts.kit.COMBAT_LOG_EQUIPMENT.field("amount_raw")
+priv const KEPT_LOSS: facts.kit.Field = facts.kit.COMBAT_LOG_DROPPED.field("amount")
+pub fn log_at_load_reads() -> Vec<facts.kit.Field> {
+    [LIVE_LOSS, KEPT_LOSS, facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.TAG_HOLDERS.rows()]
+}
+
+/// As in the recorder, of several aliases of a country the highest with this line counts.
+/// The other 88 bits identify the army, the kind (including recovery), month and design.
+priv fn log_at_load(tables: facts.kit.Tables) -> Map<record.file.Key, (u32, i64)> {
+    let lines: Map<record.file.Key, (u32, i64)> = Map.new()
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    for field in [KEPT_LOSS, LIVE_LOSS] {
+        let table: view facts.kit.TableAt = tables.at(if field == LIVE_LOSS { facts.kit.COMBAT_LOG_EQUIPMENT } else { facts.kit.COMBAT_LOG_DROPPED })
+        if !table.complete() { continue }
+        for row in table.rows() {
+            let raw = table.key(row)
+            let country = (raw.high >> 24).to_u32()
+            let .Some(slot) = facts.kit.slot_of(links, country) else { continue }
+            let .Some(amount) = table.number(field, row) else { continue }
+            let key = record.file.Key { high: (slot.to_u64() << 24) | (raw.high & 0xff_ffff), low: raw.low }
+            if lines.lookup(key) is .Some(prior) && prior.0 > country { continue }
+            lines.insert(key, (country, amount))
+        }
+    }
+    lines
+}
+
+/// Only the amount in the parent is shared. The next snapshot can already include more losses.
+/// Months and armies that disappeared before the load stay in the carried total.
+pub fn LostTotals.except_shared_log(mut totals: LostTotals, parent: facts.kit.Tables, opening: facts.kit.Tables, first: i32) {
+    let previous = log_at_load(parent)
+    let now = log_at_load(opening)
+    let shared: Map<(u32, u8, u64), game.number.Wide> = Map.new()
+    for key in now.keys_view() {
+        let .Some((_, amount)) = previous.lookup(key) else { continue }
+        let source = (key.low >> 48).to_u8()
+        let own = ((key.high >> 24).to_u32(), source, key.low.to_u32().to_u64() + 1)
+        let old = shared.lookup(own) ?? game.number.Wide.ZERO
+        shared.insert(own, old.wrapping_add(game.number.Wide.from_i64(amount)))
+    }
+    if shared.is_empty() { return }
+    if opening.hour > first {
+        totals.before_log = totals.lost.clone()
+        totals.log_from = opening.hour
+    }
+    let holders = facts.naval.SlotIds.at(opening.at(facts.kit.TAG_HOLDERS))
+    for one in mut totals.lost {
+        if one.source >= record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS || !holders.has(facts.naval.holder_of(one.slot, one.country)) { continue }
+        let .Some(amount) = shared.lookup((one.slot, one.source, one.design)) else { continue }
+        let kept = try game.number.Wide.from_i64(one.units).wrapping_sub(amount).to_i64()
+        if kept is .Ok(count) { one.units = count } else { one.lacks = true }
+    }
+}

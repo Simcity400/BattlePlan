@@ -1,0 +1,11 @@
+namespace parity_collector
+
+test "the Rust rows end before the new columns so that the next key still decodes" {
+    let old = record.rows.Column { name: "old", kind: .U8, step: .None, may_lack: false }
+    let added = record.rows.Column { name: "controller_weights", kind: .Opaque, step: .None, may_lack: true }
+    let columns = [old, added]
+    let rows = rust_rows(.States, columns, 2, [1, 21, 4, 23])?
+    assert rows[0].column(0) == [21u8] && rows[1].column(0) == [23u8]
+    assert rows[0].column(1).is_empty() && shown(.Opaque, rows[1].column(1)) == "not recorded"
+    assert (try rust_rows(.States, columns, 2, [1, 21, 4])) is .Err(_)
+}

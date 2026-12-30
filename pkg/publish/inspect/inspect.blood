@@ -6,6 +6,10 @@ priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() }
 /// Everything but the tables' rows: sessions, content, runs, branches, gaps, how each table was read, and the map's events. It goes
 /// through every hour, so lines are said as they come.
 pub fn recording(path: str, say: str -> ()) needs { publish.Outside } fails { publish.Failed } {
+    if record.journal.is_kept_segment(path) {
+        record.journal.inspect_kept(path, say) catch { why => fail failed("$path: ${why.text()}") }
+        return
+    }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }

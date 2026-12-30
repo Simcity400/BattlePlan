@@ -116,6 +116,10 @@ priv fn offer_among(offers: [SiteOffer], province: u32) -> Option<SiteOffer> {
 @derive(Copy, Eq)
 priv struct LaidSites { countries: u64, bases: u64, vision: u64, air: u64, installations: u64, picked: u64, world: u64, shows: [bool; 3], is_strategic: bool }
 
+/// What the icons in view were found from.
+@derive(Copy, Eq)
+priv struct SeenSites { offers: u64, camera: map.base.Camera, viewport: [u32; 2], ui_scale: f32, shared: u64 }
+
 @derive(Copy)
 priv struct DrawnSite { icon: GroundIcon, depth: f32, own: map.gui.sprites.Drawn<u32> }
 
@@ -124,6 +128,11 @@ pub struct SiteWindows {
     families: Vec<GroundWindows>
     kit: WingKit
     laid: Option<LaidSites>
+    offers_version: u64
+    seen_for: Option<SeenSites>
+    seen_version: u64
+    drawn_seen: u64
+    drawn_versions: [u64; 7]
     /// By kind of site its places by province, and the version of the world that they were taken from.
     places: Vec<Vec<SitePlace>>
     places_of: Option<u64>
@@ -139,7 +148,8 @@ pub struct SiteWindows {
 }
 pub fn SiteWindows.new() -> SiteWindows {
     SiteWindows {
-        families: [GroundWindows.new(icon) for icon in GROUND_ICONS], kit: WingKit.new(), laid: .None, places: [], places_of: .None, lacking: [], hidden: 0, drawn: [], walk: map.gui.files.Walk.new(), last: .None, extent: [0, 0], are_wings_running: false
+        families: [GroundWindows.new(icon) for icon in GROUND_ICONS], kit: WingKit.new(), laid: .None, offers_version: 0, seen_for: .None, seen_version: 0, drawn_seen: std.u64.MAX, drawn_versions: [std.u64.MAX; 7]
+        places: [], places_of: .None, lacking: [], hidden: 0, drawn: [], walk: map.gui.files.Walk.new(), last: .None, extent: [0, 0], are_wings_running: false
     }
 }
 /// Forgets all windows: for another recording, or another size of the interface.
@@ -157,6 +167,10 @@ pub fn SiteWindows.clear(mut windows: SiteWindows) {
     windows.kit = WingKit.new()
     windows.kit.layouts = layouts
     windows.laid = .None
+    windows.offers_version += 1
+    windows.seen_for = .None
+    windows.drawn_seen = std.u64.MAX
+    windows.drawn_versions = [std.u64.MAX; 7]
     windows.places.clear()
     windows.places_of = .None
     windows.lacking.clear()
@@ -175,9 +189,8 @@ pub fn SiteWindows.is_running(windows: SiteWindows) -> bool {
 pub fn SiteWindows.retries(windows: SiteWindows, mut out: Vec<map.gui.files.Retry>) { for own in windows.families { if move own.view_.retry() is .Some(retry) { out.push(retry) } } }
 
 pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
-    let tick = tick_of(mut windows.last, now.time)
+    let tick = map.gui.files.Tick.since(mut windows.last, now.time)
     windows.are_wings_running = false
-    windows.drawn.clear()
     if windows.extent != now.extent() {
         windows.extent = now.extent()
         for own in mut windows.families {
@@ -195,16 +208,30 @@ pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.lay
     if now.options.overlay.bases && made.installations is .Some(list) { list.tell(windows.laid is .Some(key) && key.shows[0], mut canvas.notes) }
     canvas.notes.counts.hidden_air_bases += windows.hidden
     let ask = NavyAsk.of(now, made, defines)
-    for at in 0..windows.families.len() {
-        windows.families[at].find_seen(now, ask.shared)
-        windows.families[at].show(now, made, ask, mut windows.kit, mut windows.walk, mut canvas)
-        for own in windows.families[at].view_.drawn {
-            let found = std.slice.partition_point(windows.families[at].owners, { owner => owner.id < own.owner })
-            windows.drawn.push(DrawnSite { icon: windows.families[at].icon, depth: windows.families[at].seen[found].1, own })
-        }
+    let seen_key = SeenSites { offers: windows.offers_version, camera: now.camera, viewport: now.viewport, ui_scale: now.ui_scale, shared: ask.shared }
+    if windows.seen_for != .Some(seen_key) {
+        for at in 0..windows.families.len() { windows.families[at].find_seen(now, ask.shared) }
+        windows.seen_for = .Some(seen_key)
+        windows.seen_version += 1
     }
-    // What lies further away is covered by what is nearer.
-    windows.drawn.sort_by { a, b => game.number.total_cmp_f32(b.depth, a.depth).then(a.icon.window().cmp(b.icon.window())).then(a.own.owner.cmp(b.own.owner)) }
+    let drawn_changed = windows.drawn_seen != windows.seen_version
+    for at in 0..windows.families.len() {
+        windows.families[at].show(now, made, ask, mut windows.kit, mut windows.walk, mut canvas)
+        if windows.families[at].view_.drawn_version != windows.drawn_versions[at] { drawn_changed = true }
+    }
+    if drawn_changed {
+        windows.drawn.clear()
+        for at in 0..windows.families.len() {
+            windows.drawn_versions[at] = windows.families[at].view_.drawn_version
+            for own in windows.families[at].view_.drawn {
+                let found = std.slice.partition_point(windows.families[at].owners, { owner => owner.id < own.owner })
+                windows.drawn.push(DrawnSite { icon: windows.families[at].icon, depth: windows.families[at].seen[found].1, own })
+            }
+        }
+        // What lies further away is covered by what is nearer.
+        windows.drawn.sort_by { a, b => game.number.total_cmp_f32(b.depth, a.depth).then(a.icon.window().cmp(b.icon.window())).then(a.own.owner.cmp(b.own.owner)) }
+        windows.drawn_seen = windows.seen_version
+    }
     for at in 0..windows.drawn.len() {
         let own = windows.drawn[at]
         windows.draw(own, now, made, defines, tick, mut batch, mut canvas)
@@ -381,6 +408,7 @@ priv fn SiteWindows.lay_out(mut windows: SiteWindows, now: Picture, made: map.la
     }
     if windows.laid == .Some(key) { return }
     windows.laid = .Some(key)
+    windows.offers_version += 1
     windows.lacking.clear()
     windows.hidden = 0
     for own in mut windows.families { own.offers.clear() }

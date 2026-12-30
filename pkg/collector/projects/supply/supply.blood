@@ -28,8 +28,8 @@ pub fn Supply.new() -> Supply {
     }
 }
 
-/// The hubs of every `parts`-th country from the one behind `part` on, or the trains of all, as far as they are `chosen`: numbers of countries, rising, or everybody.
-priv struct Errand { game: u64, is_trains: bool, part: u64, parts: u64, is_whole: bool, chosen: Vec<u32> }
+/// The hubs of every `parts`-th country from the one behind `part` on, or the trains of all, as far as they are `chosen`: numbers of countries, rising, or everybody. When `slots` is non-empty, only those country slots are visited.
+priv struct Errand { game: u64, is_trains: bool, part: u64, parts: u64, is_whole: bool, chosen: Vec<u32>, slots: Vec<u32> }
 priv fn Errand.wants(errand: Errand, country: u32) -> bool { errand.is_whole || (try errand.chosen.binary_search(country)).is_ok() }
 /// What an errand has brought: hubs with their ways, which lie in `paths`, or trains.
 priv struct Load { is_trains: bool, rows: Vec<engine.land.SupplyNodeRow>, paths: Vec<u32>, trains: engine.world.SupplyTrains, failure: Option<str>, withheld: collector.memory.Withheld }
@@ -40,24 +40,27 @@ priv fn Load.refused(is_trains: bool, why: str) -> Load {
     load
 }
 
-/// So many countries are read as one job. Fewer than two jobs are done at once.
-priv const TOGETHER: u64 = 8
+/// So many countries are read as one job. Fewer than two jobs are done on the calling thread, reusing `ProvinceMemo` and `Known`.
+priv const TOGETHER: u64 = 16
 pub fn Supply.read(mut supply: Supply, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     let table: record.tables.Table = .SupplyNodes
     supply.found = .None
     supply.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || supply.nodes.wants_all() || supply.trains.wants_all())
     if !table.should_walk(at.hour, at.is_forced) { return }
-    supply.scan(at.game)
+    let (is_complete, scanned) = supply.scan(at.game)
     if !supply.selection.reads_any() {
         supply.found = .Some([])
         return
     }
     let is_whole = supply.selection.is_whole
     let chosen = supply.selection.read_owners()
+    let slots: Vec<u32> = if !is_whole && is_complete {
+        [slot for (id, slot) in scanned if (try chosen.binary_search(id)).is_ok()]
+    } else { [] }
     let provinces = std.mem.replace(mut supply.provinces, engine.land.ProvinceMemo.new())
     let loads: Vec<Load> = if chosen.len() < 2 * TOGETHER {
-        let nodes = read_load(Errand { game: at.game, is_trains: false, part: 0, parts: 1, is_whole, chosen: chosen.clone() }, mut provinces)
-        let trains = read_load(Errand { game: at.game, is_trains: true, part: 0, parts: 1, is_whole, chosen: move chosen }, mut provinces)
+        let nodes = read_load(Errand { game: at.game, is_trains: false, part: 0, parts: 1, is_whole, chosen: chosen.clone(), slots: slots.clone() }, mut provinces)
+        let trains = read_load(Errand { game: at.game, is_trains: true, part: 0, parts: 1, is_whole, chosen: move chosen, slots: move slots }, mut provinces)
         [move nodes, move trains]
     } else { read_side_by_side(at.game, is_whole, chosen) }
     supply.provinces = move provinces
@@ -65,9 +68,10 @@ pub fn Supply.read(mut supply: Supply, at: collector.projection.At) needs { coll
     supply.note_trucks(at.hour, loads)
     supply.found = .Some(move loads)
 }
-/// Whose turn it is, and who is new.
-priv fn Supply.scan(mut supply: Supply, game: u64) needs { engine.memory.Game } {
+/// Whose turn it is, and who is new. Answers whether every slot was read and the `(country_id, slot)` pairs seen in rising slot order.
+priv fn Supply.scan(mut supply: Supply, game: u64) -> (bool, Vec<(u32, u32)>) needs { engine.memory.Game } {
     let is_complete = false
+    let scanned: Vec<(u32, u32)> = []
     if (try engine.country.CountryReader.new(game)) is .Ok(countries) {
         is_complete = true
         for slot in 1..countries.count() {
@@ -76,16 +80,20 @@ priv fn Supply.scan(mut supply: Supply, game: u64) needs { engine.memory.Game } 
                 is_complete = false
                 if (try countries.pointer_at(slot)).is_err() { break }
             }
-            if found is .Ok(.Some(country)) { supply.selection.scan(mut supply.prints, country.id, .Some(0)) }
+            if found is .Ok(.Some(country)) {
+                supply.selection.scan(mut supply.prints, country.id, .Some(0))
+                scanned.push((country.id, slot))
+            }
         }
     }
     supply.selection.finish(mut supply.prints, is_complete)
+    (is_complete, move scanned)
 }
 priv fn read_side_by_side(game: u64, is_whole: bool, chosen: [u32]) -> Vec<Load> needs { collector.workers.Crews } {
     let parts = (chosen.len() + TOGETHER - 1) / TOGETHER
     // The trains are one walk, the longest job, and so the first.
-    let errands: Vec<Errand> = [Errand { game, is_trains: true, part: 0, parts: 1, is_whole, chosen: chosen.to_vec() }]
-    for part in 0..parts { errands.push(Errand { game, is_trains: false, part, parts, is_whole, chosen: chosen.to_vec() }) }
+    let errands: Vec<Errand> = [Errand { game, is_trains: true, part: 0, parts: 1, is_whole, chosen: chosen.to_vec(), slots: [] }]
+    for part in 0..parts { errands.push(Errand { game, is_trains: false, part, parts, is_whole, chosen: chosen.to_vec(), slots: [] }) }
     let done = collector.workers.Crew.Readers.map<Errand, Load>(collector.workers.Crews.supply_part(), move errands)
     let .Some(loads) = move done else { return [Load.refused(true, "supply worker broke off"), Load.refused(false, "supply worker broke off")] }
     loads
@@ -121,11 +129,12 @@ priv fn read_load(errand: Errand, mut provinces: engine.land.ProvinceMemo) -> Lo
     load
 }
 priv fn read_trains(errand: Errand, mut trains: engine.world.SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if errand.is_whole { engine.world.CountrySupplySystem.walk_trains(errand.game, mut trains)? } else { engine.world.CountrySupplySystem.walk_trains_selected(errand.game, mut trains, { country => errand.wants(country) })? }
+    if errand.is_whole { engine.world.CountrySupplySystem.walk_trains(errand.game, mut trains)? } else if !errand.slots.is_empty() { engine.world.CountrySupplySystem.walk_trains_slots(errand.game, errand.slots, mut trains)? } else { engine.world.CountrySupplySystem.walk_trains_selected(errand.game, mut trains, { country => errand.wants(country) })? }
 }
 priv fn read_nodes(errand: Errand, mut rows: Vec<engine.land.SupplyNodeRow>, mut paths: Vec<u32>, mut provinces: engine.land.ProvinceMemo) -> engine.land.SupplyNodeReport needs { engine.memory.Game } {
     provinces.begin(errand.game)
     if errand.is_whole { return engine.land.SupplyNode.walk_part(errand.game, errand.part, errand.parts, mut rows, mut paths, mut provinces) }
+    if !errand.slots.is_empty() { return engine.land.SupplyNode.walk_slots(errand.game, errand.slots, mut rows, mut paths, mut provinces) }
     engine.land.SupplyNode.walk_part_where(errand.game, errand.part, errand.parts, { country => errand.wants(country) }, mut rows, mut paths, mut provinces)
 }
 

@@ -38,6 +38,8 @@ pub fn Country.display_name(country: Country) -> Option<str> {
 pub fn Country.label(country: Country) -> str { if country.display_name() is .Some(name) { "$name (${country.tag})" } else { country.tag.clone() } }
 /// `German Reich`; with the tag only while two countries have it.
 pub fn Country.title(country: Country) -> str { if country.tag.contains("#") { country.label() } else { country.display_name() ?? country.tag.clone() } }
+/// Lowercased display name (or tag) used to order the country picker.
+pub fn Country.sort_key(country: Country) -> str { game.text.lower(country.display_name() ?? country.tag.clone()) }
 
 /// The spans of a slot, from place `first` to before `end`.
 @derive(Copy)
@@ -47,7 +49,15 @@ priv struct SlotSpans { slot: u32, first: u64, end: u64 }
 ///
 /// `spans`: by slot, then hours. `slots`: where each slot's spans stand, by slot. `tags`: the slots that each tag ever held, in rising
 /// order. `is_landless`: by span, whether the country in it never owned a state.
-pub struct Countries { priv spans: Vec<campaign.content.LookSpan>, priv slots: Vec<SlotSpans>, priv tags: std.BTreeMap<str, Vec<u32>>, priv is_landless: Vec<bool> }
+pub struct Countries {
+    priv spans: Vec<campaign.content.LookSpan>
+    priv slots: Vec<SlotSpans>
+    priv tags: std.BTreeMap<str, Vec<u32>>
+    priv is_landless: Vec<bool>
+    priv last_hour: i32
+    priv boundaries: Vec<i32>
+    priv events: Vec<(i32, u32)>
+}
 /// `spans`: what `campaign.content.Countries.spans` gives. `landless`: by slot the hours in which it owned no state, both ends in them
 /// (`campaign.content.without_states`).
 ///
@@ -57,6 +67,8 @@ pub fn Countries.of(move spans: Vec<campaign.content.LookSpan>, landless: std.BT
     let slots: Vec<SlotSpans> = []
     let tags = std.BTreeMap.new<str, Vec<u32>>()
     let is_landless: Vec<bool> = Vec.with_capacity(spans.len())
+    let last_hour: i32 = std.i32.MIN
+    let events: Vec<(i32, u32)> = Vec.with_capacity(spans.len() * 2)
     let first: u64 = 0
     while first < spans.len() {
         let slot = spans[first].slot
@@ -72,13 +84,31 @@ pub fn Countries.of(move spans: Vec<campaign.content.LookSpan>, landless: std.BT
             start = after
         }
         for at in first..end {
+            let span_first = spans[at].first
+            let span_last = spans[at].last
+            last_hour = std.num.max(last_hour, span_last)
+            events.push((span_first, slot))
+            if span_last < std.i32.MAX { events.push((span_last + 1, slot)) }
             let held = tags.remove(spans[at].tag) ?? []
             if !held.contains(slot) { held.push(slot) }
             tags.insert(spans[at].tag.clone(), held)
         }
         first = end
     }
-    Countries { spans: move spans, slots: move slots, tags: move tags, is_landless: move is_landless }
+    events.sort_by({ a, b =>
+        let hours = a.0.cmp(b.0)
+        if hours is .Equal { a.1.cmp(b.1) } else { hours }
+    })
+    let kept: u64 = 0
+    for at in 0..events.len() {
+        if kept > 0 && events[kept - 1] == events[at] { continue }
+        if kept != at { events[kept] = events[at] }
+        kept += 1
+    }
+    events.truncate(kept)
+    let boundaries: Vec<i32> = []
+    for own in events { if boundaries.is_empty() || boundaries[boundaries.len() - 1] != own.0 { boundaries.push(own.0) } }
+    Countries { spans: move spans, slots: move slots, tags: move tags, is_landless: move is_landless, last_hour, boundaries: move boundaries, events: move events }
 }
 /// Whether each of these spans lies in a stretch without states.
 priv fn owned_nothing(spans: [campaign.content.LookSpan], hours: [(i32, i32)]) -> bool { spans.all({ span => hours.any({ own => own.0 <= span.first && own.1 >= span.last }) }) }
@@ -152,12 +182,7 @@ priv fn named(tag: str, slot: u32, look: facts.rules.Identity) -> Country {
     match look.name {
         .Known(text) => {
             let name = game.text.trim(text.text()).to_owned()
-            if !name.is_empty() { own.name = .Some(name) }
-        }
-        .Part { value, reason, .. } => {
-            let name = game.text.trim(value.text()).to_owned()
             if !name.is_empty() && name != letters_of(tag) { own.name = .Some(name) }
-            own.name_missing = .Some(reason.text().to_owned())
         }
         .Absent { reason, .. } => own.name_missing = .Some(reason.text().to_owned())
     }
@@ -166,6 +191,16 @@ priv fn named(tag: str, slot: u32, look: facts.rules.Identity) -> Country {
     own
 }
 
+/// One country at an hour, by its slot. Under 0.5 us.
+pub fn Countries.country_at(countries: Countries, slot: u32, hour: i32) -> Option<Country> {
+    let tag = countries.held_tag(slot, hour)?
+    countries.country(tag, slot, hour)
+}
+/// The same at the last hour that is told of, for every later one.
+pub fn Countries.country_until_told(countries: Countries, slot: u32, hour: i32) -> Option<Country> {
+    if hour <= countries.last_hour { return countries.country_at(slot, hour) }
+    countries.country_at(slot, countries.last_hour)
+}
 /// The list of the picker: everybody at an hour by name. `held`: how long it stays so. Making it sorts some 400 names, about 0.2 ms;
 /// keep it until the hour leaves `held`.
 pub struct Listed { pub countries: Vec<Country>, pub held: record.hour.Held }
@@ -174,30 +209,78 @@ pub fn Countries.listed(countries: Countries, hour: i32) -> Listed {
     for own in countries.slots {
         let .Some(tag) = countries.held_tag(own.slot, hour) else { continue }
         let .Some(country) = countries.country(tag, own.slot, hour) else { continue }
-        met.push((game.text.lower(country.display_name() ?? tag), country))
+        met.push((country.sort_key(), country))
     }
     met.sort_by({ a, b =>
         let names = std.Ord.cmp(a.0, b.0)
         if names is .Equal { std.Ord.cmp(a.1.tag, b.1.tag) } else { names }
     })
-    Listed { countries: [own.1.clone() for own in met], held: countries.held(hour) }
+    let out: Vec<Country> = Vec.with_capacity(met.len())
+    for own in move met { out.push(own.1) }
+    Listed { countries: move out, held: countries.held(hour) }
 }
 /// The same at the last hour that is told of, for every later one: a recording that goes on has hours that nobody has named yet.
 pub fn Countries.listed_until_told(countries: Countries, hour: i32) -> Listed {
-    let last: i32 = std.i32.MIN
-    for span in countries.spans { last = std.num.max(last, span.last) }
-    if hour <= last { return countries.listed(hour) }
-    let own = countries.listed(last)
+    if hour <= countries.last_hour { return countries.listed(hour) }
+    let own = countries.listed(countries.last_hour)
     own.held = record.hour.Held { from: own.held.from, until: std.i32.MAX }
     own
 }
-/// The hours around this one in which no country changes its holder, name, flag or colour. One pass over all spans, under 5 us.
+/// The hours around this one in which no country changes its holder, name, flag or colour.
 pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held {
-    let held = record.hour.Held.EVER
-    for span in countries.spans {
-        if span.last < hour { held.from = std.num.max(held.from, span.last.saturating_add(1)) } else if span.first > hour { held.until = std.num.min(held.until, span.first) } else { held = held.and(record.hour.Held { from: span.first, until: span.last.saturating_add(1) }) }
+    let at = countries.boundaries.view_of().partition_point({ bound => bound <= hour })
+    let from = if at > 0 { countries.boundaries[at - 1] } else { std.i32.MIN }
+    let until = if at < countries.boundaries.len() { countries.boundaries[at] } else { std.i32.MAX }
+    record.hour.Held { from, until }
+}
+/// The stretch of hours around `hour` for `listed_until_told`.
+pub fn Countries.held_until_told(countries: Countries, hour: i32) -> record.hour.Held {
+    if hour <= countries.last_hour { return countries.held(hour) }
+    let own = countries.held(countries.last_hour)
+    record.hour.Held { from: own.from, until: std.i32.MAX }
+}
+/// Slots whose country entry may differ between `from_hour` and `to_hour`, including mates that share a tag for `#slot` disambiguation.
+/// Returns `false` when more than `limit` slots are affected, signaling the caller to rebuild the full list.
+pub fn Countries.changed_slots(countries: Countries, from_hour: i32, to_hour: i32, limit: u64, mut out: Vec<u32>) -> bool {
+    out.clear()
+    if from_hour == to_hour { return true }
+    let (lo, hi) = if from_hour < to_hour { (from_hour, to_hour) } else { (to_hour, from_hour) }
+    let first = countries.events.view_of().partition_point({ own => own.0 <= lo })
+    let end = countries.events.view_of().partition_point({ own => own.0 <= hi })
+    if first == end { return true }
+    for at in first..end {
+        let slot = countries.events[at].1
+        if !out.contains(slot) {
+            out.push(slot)
+            if out.len() > limit { return false }
+        }
     }
-    held
+    let direct = out.len()
+    for idx in 0..direct {
+        let slot = out[idx]
+        let .Some(own) = countries.of_slot(slot) else { continue }
+        for at in own.first..own.end {
+            let span: view campaign.content.LookSpan = countries.spans[at]
+            let touches = (span.first <= from_hour && from_hour <= span.last) || (span.first <= to_hour && to_hour <= span.last)
+            if !touches { continue }
+            if countries.tags.get_view(span.tag) is .Some(mates) {
+                for mate in mates.view_of() {
+                    if !out.contains(mate) {
+                        out.push(mate)
+                        if out.len() > limit { return false }
+                    }
+                }
+            }
+        }
+    }
+    out.sort()
+    true
+}
+/// The same for `listed_until_told`, clamping both hours to the last told hour.
+pub fn Countries.changed_slots_until_told(countries: Countries, from_hour: i32, to_hour: i32, limit: u64, mut out: Vec<u32>) -> bool {
+    let eff_from = std.num.min(from_hour, countries.last_hour)
+    let eff_to = std.num.min(to_hour, countries.last_hour)
+    countries.changed_slots(eff_from, eff_to, limit, mut out)
 }
 
 /// Whom a page is about: the player, or the country that was picked, by its slot through its changes of tag.

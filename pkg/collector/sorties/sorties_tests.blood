@@ -14,10 +14,14 @@ test "a base that stands in the list has its handle alone, and one that is gone 
     assert rows.len() == 3 && rows[0].handle == 8 && rows[0].base_kind.is_none() && rows[0].host.is_none()
     assert rows[1].host == .Some(77) && rows[1].host_owner == .Some(3) && rows[2].host_owner.is_none() && rows[2].host_without_task_force
     assert references.tell(hour_of(6), since(5), .Rows(4), witnesses, .Some(bases[1..])) == .Same { on: 5 }
+    // As many bases as before, in another order: each is found all the same.
+    assert references.tell(hour_of(7), since(5), .Rows(4), witnesses, .Some(bases.view_of())) == .Same { on: 6 }
+    assert references.tell(hour_of(8), since(5), .Rows(4), witnesses, .Some([listed(8, 0), listed(12, 0)])) == .Same { on: 7 }
+    assert references.tell(hour_of(9), since(5), .Rows(4), witnesses, .Some(bases.view_of())) == .Same { on: 8 }
     // Without the list each row says everything.
-    let whole = rows_of(references.tell(hour_of(7), since(5), .Rows(4), witnesses, .None))
+    let whole = rows_of(references.tell(hour_of(10), since(5), .Rows(4), witnesses, .None))
     assert whole.len() == 1 && whole[0].state == .Some(4) && whole[0].province == .Some(5) && whole[0].host == .Some(0)
-    assert why_of(references.tell(hour_of(8), since(5), .Unavailable("the walk broke off"), witnesses, .None)) == "the walk broke off"
+    assert why_of(references.tell(hour_of(11), since(5), .Unavailable("the walk broke off"), witnesses, .None)) == "the walk broke off"
 }
 test "a base with another ship than the list says is told in full" {
     let ship: u64 = 0x9_0000_0032
@@ -249,58 +253,81 @@ test "sorties keep the readable weather and countries and mark the first missing
 
 test "what is kept of the sorties is what a walk through the game finds, hour by hour" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
-        let made = sky()
-        // Country 2 has something over the region.
-        let (node, thing) = (LISTS + 0x3000, LISTS + 0x3100)
-        made.object(thing, 0x100, exe.Rva { at: 0x28644f0 })
-        made.modifiers(thing + 0x50, LISTS + 0x3200, [(KEY, 300)])
-        let ends = LISTS + 0x240
-        for (at, value) in [(ends, node), (ends + 8, node), (node, ends), (node + 8, ends), (node + 0x10, AREA), (node + 0x18, thing), (country_at(2) + 0x4d8 + 0x10, 1u64)] { made.u64(at, value) }
-        let sorties = Sorties.new()
-        let bases: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: BASE, state: .Some(1), province: .Some(1), host: 0, kind: 0 }) }]
-        let seed: u64 = 9
-        let (quiet, walked): (u64, u64) = (0, 0)
-        for hour in 5i32..205 {
-            let flown: Vec<u32> = [2, 0, 1]
-            // For some hours one of them stays on the ground.
-            if hour / 10 % 4 == 3 { flown = [2, 1] }
-            for _ in 0i32..hour % 3 {
-                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
-                let (i, value) = ((seed >> 34) % 3, (seed >> 50).to_i64())
-                let mission = MISSION + i * 0x200
-                match (seed >> 44) % 8 {
-                    0 => made.i64(mission + 0x50, value)
-                    1 => made.header(mission + engine.parts.AirMission.REACHED_PROVINCES_DATA.offset, LISTS + 0x6000, (value % 4).to_u32())
-                    2 => made.u32(mission + engine.parts.AirMission.LAST_TARGET_PROVINCE.offset, value.to_u32())
-                    3 => made.i64(LISTS + 0x2000 + (1 + i % 2) * 0x100 + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, value)
-                    4 => made.modifiers(RECORDS + (1 + i % 2) * engine.world.WeatherManagerRegionWeather.STRIDE + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, LISTS + (1 + i % 2) * 16, [(KEY, value % 3)])
-                    5 => made.modifiers(country_at(1 + (i % 2).to_u32()) + 0x5b8, LISTS + 0x100 + (1 + i % 2) * 16, [(KEY, value % 3)])
-                    6 => made.modifiers(thing + 0x50, LISTS + 0x3200, [(KEY, value % 3)])
-                    _ => made.numbers(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS.offset, LISTS + 0x400, [(1 + value % 2).to_u32()])
-                }
-            }
-            let fresh = Sorties.new()
-            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
-                sorties.kept.picture.compare_by_reading()
-                sorties.read(hour_of(hour), wings(), flown, bases)
-                fresh.kept.picture.begins_alone()
-                fresh.read(hour_of(hour), wings(), flown, bases)
-            }
-            let (ours, theirs) = (sorties.found.lay(sorties.kept)?, fresh.found.lay(fresh.kept)?)
-            assert ours.base_countries == theirs.base_countries && ours.modifiers == theirs.modifiers && ours.special_bases == theirs.special_bases && !ours.modifiers.is_empty()
-            assert sorties.found.missions.len() == flown.len()
-            for i in 0..flown.len() {
-                let own: view Flown = sorties.kept.flown[sorties.found.missions[i].place.to_u64()]
-                let other: view Flown = fresh.kept.flown[fresh.found.missions[i].place.to_u64()]
-                assert own.note(.None) == other.note(.None) && own.reached == other.reached
-            }
-            let cost = sorties.kept.picture.cost()
-            if cost.walked == 0 { quiet += 1 }
-            if hour > 5 { walked += cost.walked }
-            let _ = sorties.tell(hour_of(hour), since(5))
-            // A frame is lost.
-            if hour != 120 { sorties.kept.picture.settled() }
-        }
-        assert quiet > 50 && walked < 250
+        for alternate in [false, true] { compare_sorties(alternate)? }
     }
+}
+
+priv fn compare_sorties(alternate: bool) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
+    let made = sky()
+    // Country 2 has something over the region.
+    let (node, thing) = (LISTS + 0x3000, LISTS + 0x3100)
+    made.object(thing, 0x100, exe.Rva { at: 0x28644f0 })
+    made.modifiers(thing + 0x50, LISTS + 0x3200, [(KEY, 300)])
+    let ends = LISTS + 0x240
+    for (at, value) in [(ends, node), (ends + 8, node), (node, ends), (node + 8, ends), (node + 0x10, AREA), (node + 0x18, thing), (country_at(2) + 0x4d8 + 0x10, 1u64)] { made.u64(at, value) }
+    made.header(PROGRAM + DETECTION.at, LISTS + 0x7000, 1)
+    made.u64(LISTS + 0x7000, 8)
+    let sorties = Sorties.new()
+    let bases: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: BASE, state: .Some(1), province: .Some(1), host: 0, kind: 0 }) }]
+    let seed: u64 = 9
+    let (quiet, walked): (u64, u64) = (0, 0)
+    // What a recording has that takes in what is told.
+    let base_countries: Map<uint.U128, record.tables.domains.air.AirSortieBaseCountryRow> = Map.new()
+    let modifiers: Map<uint.U128, record.tables.domains.air.AirSortieModifierRow> = Map.new()
+    let missions: Map<uint.U128, record.tables.domains.air.AirMissionInputRow> = Map.new()
+    let rested: u64 = 0
+    for hour in 5i32..205 {
+        let flown: Vec<u32> = [2, 0, 1]
+        // For some hours one of them stays on the ground.
+        if hour / 10 % 4 == 3 { flown = [2, 1] }
+        for _ in 0i32..hour % 3 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let (i, value) = ((seed >> 34) % 3, (seed >> 50).to_i64())
+            let mission = MISSION + i * 0x200
+            match (seed >> 44) % 8 {
+                0 => made.i64(mission + 0x50, value)
+                1 => made.header(mission + engine.parts.AirMission.REACHED_PROVINCES_DATA.offset, LISTS + 0x6000, (value % 4).to_u32())
+                2 => made.u32(mission + engine.parts.AirMission.LAST_TARGET_PROVINCE.offset, value.to_u32())
+                3 => made.i64(LISTS + 0x2000 + (1 + i % 2) * 0x100 + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, value)
+                4 => made.modifiers(RECORDS + (1 + i % 2) * engine.world.WeatherManagerRegionWeather.STRIDE + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, LISTS + (1 + i % 2) * 16, [(KEY, value % 3)])
+                5 => made.modifiers(country_at(1 + (i % 2).to_u32()) + 0x5b8, LISTS + 0x100 + (1 + i % 2) * 16, [(KEY, value % 3)])
+                6 => made.modifiers(thing + 0x50, LISTS + 0x3200, [(KEY, value % 3)])
+                _ => made.numbers(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS.offset, LISTS + 0x400, [(1 + value % 2).to_u32()])
+            }
+        }
+        // A script changes how far a country sees, and nothing that is kept is another.
+        made.i64(LISTS + 0x7008, (hour / 7).to_i64())
+        let fresh = Sorties.new()
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            if alternate && hour % 2 == 0 { sorties.kept.picture.begins_alone() }
+            else { sorties.kept.picture.compare_by_reading() }
+            sorties.read(hour_of(hour), wings(), flown, bases)
+            fresh.kept.picture.begins_alone()
+            fresh.read(hour_of(hour), wings(), flown, bases)
+        }
+        let (ours, theirs) = (sorties.found.lay(sorties.kept)?, fresh.found.lay(fresh.kept)?)
+        assert ours.base_countries == theirs.base_countries && ours.modifiers == theirs.modifiers && ours.special_bases == theirs.special_bases && !ours.modifiers.is_empty()
+        assert sorties.found.missions.len() == flown.len()
+        for i in 0..flown.len() {
+            let own: view Flown = sorties.kept.flown[sorties.found.missions[i].place.to_u64()]
+            let other: view Flown = fresh.kept.flown[fresh.found.missions[i].place.to_u64()]
+            assert own.note(.None) == other.note(.None) && own.reached == other.reached
+        }
+        let cost = sorties.kept.picture.cost()
+        if cost.walked == 0 { quiet += 1 }
+        if hour > 5 { walked += cost.walked }
+        if sorties.stood is .Some(before) { if sorties.kept.is_as_before() && sorties.found.asks_the_same(before) { rested += 1 } }
+        let wanted: Vec<record.tables.domains.air.AirMissionInputRow> = []
+        for mission in fresh.found.missions {
+            let flown: view Flown = fresh.kept.flown[mission.place.to_u64()]
+            wanted.push(flown.note(mission.night).row(mission.wing, flown.reached))
+        }
+        let told = sorties.tell(hour_of(hour), since(5))
+        assert take_in(told.base_countries, mut base_countries) && has_all(base_countries, theirs.base_countries)
+        assert take_in(told.modifiers, mut modifiers) && has_all(modifiers, theirs.modifiers)
+        assert take_in(told.missions, mut missions) && has_all(missions, wanted)
+        // A frame is lost.
+        if hour != 120 { sorties.kept.picture.settled() }
+    }
+    if !alternate { assert quiet > 50 && walked < 250 && rested > 40 }
 }

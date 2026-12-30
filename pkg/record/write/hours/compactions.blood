@@ -12,15 +12,15 @@ pub struct Compactions {
     groups: record.write.Grouping
     /// The recording's own file.
     pub path: str
-    /// The revision and the length of the file when the last one began, until a commit names it.
-    begun: Option<(u64, u64)>
     /// What became of the ones that ended, for the recorder's log.
     pub ended: Vec<record.write.CompactionEnd>
+    /// The next one is due as soon as anything came.
+    pub is_early: bool = false
 }
 
 /// `kept` is the length of a revision that the caller wants to be able to go back to, or 0. The last saved revision and the facts
 /// stay anyhow: the writer knows them from its commits.
-pub fn Compactions.of(path: str, hours: u64, budget: u64, kept: u64, groups: record.write.Grouping) -> Compactions { Compactions { hours, budget, kept, groups, path: path.clone(), begun: .None, ended: [] } }
+pub fn Compactions.of(path: str, hours: u64, budget: u64, kept: u64, groups: record.write.Grouping) -> Compactions { Compactions { hours, budget, kept, groups, path: path.clone(), ended: [] } }
 
 /// The place before which nothing may move or be written over now.
 priv fn Compactions.floor(compactions: Compactions, writer: HourWriter) -> u64 { std.num.max(compactions.kept, writer.floor()) }
@@ -30,24 +30,26 @@ pub fn Compactions.manner(compactions: Compactions) -> record.write.Manner { rec
 
 /// Comes after every commit. `laid` is the image of the compaction that the last call returned, if it was laid out: otherwise it is
 /// done here. Returns the next one when it is time for it.
-pub fn Compactions.after_commit(mut compactions: Compactions, mut writer: HourWriter, move laid: Option<record.write.Image>) -> Option<record.write.Begun> needs { record.write.Writing } fails { record.write.NotWritten } { compactions.after_commit_in_steps(mut writer, move laid, { => false })? }
-/// `step`: see `HourWriter.hour_in_steps`.
-pub fn Compactions.after_commit_in_steps(mut compactions: Compactions, mut writer: HourWriter, move laid: Option<record.write.Image>, step: () -> bool) -> Option<record.write.Begun> needs { record.write.Writing } fails { record.write.NotWritten } {
+pub fn Compactions.after_commit(mut compactions: Compactions, mut writer: HourWriter, move laid: Option<record.write.Image>) -> Option<record.write.Begun> needs { record.write.Writing } fails { record.write.NotWritten } { compactions.after_commit_in_steps(mut writer, move laid, { => false }, { => true })? }
+/// `step`: see `HourWriter.hour_in_steps`. `go_on`: says no once somebody waits for the writer; then what isn't put in yet is left to the next one.
+pub fn Compactions.after_commit_in_steps(mut compactions: Compactions, mut writer: HourWriter, move laid: Option<record.write.Image>, step: () -> bool, go_on: () -> bool) -> Option<record.write.Begun> needs { record.write.Writing } fails { record.write.NotWritten } {
     writer.file.usable()?
-    compactions.begun = .None
     if compactions.hours == 0 || !writer.file.is_at_rest() { return .None }
-    if writer.file.begun()? is .Some(begun) {
-        compactions.install(mut writer, begun, laid, step)?
+    if !go_on() {
+        writer.file.forget_begun()
         return .None
     }
-    if !writer.file.is_compaction_due(compactions.hours)? { return .None }
+    if writer.file.begun()? is .Some(begun) {
+        compactions.install(mut writer, begun, laid, step, go_on)?
+        return .None
+    }
+    if !writer.file.is_compaction_due(if compactions.is_early { 1 } else { compactions.hours })? { return .None }
     let .Some(begun) = writer.file.begin_compaction(compactions.floor(writer), false)? else { return .None }
-    compactions.begun = .Some((writer.file.revision(), writer.file.len()))
     writer.file.note_begun(begun)?
     .Some(begun)
 }
 
-priv fn Compactions.install(mut compactions: Compactions, mut writer: HourWriter, begun: record.write.Begun, move laid: Option<record.write.Image>, step: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn Compactions.install(mut compactions: Compactions, mut writer: HourWriter, begun: record.write.Begun, move laid: Option<record.write.Image>, step: () -> bool, go_on: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } {
     let (floor, before) = (compactions.floor(writer), writer.file.newest)
     if begun.from < floor {
         writer.file.forget_begun()
@@ -55,7 +57,7 @@ priv fn Compactions.install(mut compactions: Compactions, mut writer: HourWriter
     }
     let image: Result<record.write.Image, record.write.NotWritten> = if laid is .Some(image) { .Ok(image) } else { try writer.file.lay_out_here(compactions.path, begun, compactions.manner()) }
     match move image {
-        .Ok(made) => compactions.ended.push(writer.file.compact_in_steps(made, floor, step)?)
+        .Ok(made) => compactions.ended.push(writer.file.compact_in_steps(made, floor, step, go_on)?)
         .Err(why) => {
             // Reading failed. When writing did, nothing goes on.
             writer.file.usable()?
@@ -71,26 +73,5 @@ pub fn Compactions.take_up(mut compactions: Compactions, mut writer: HourWriter)
     writer.file.usable()?
     let before = writer.file.newest
     if writer.file.settle(compactions.floor(writer))? { compactions.ended.push(.Installed { length: writer.file.len(), is_settled: true }) }
-    writer.rebase(before)
-}
-
-/// Lays the end of the recording out for good, once its last run has ended.
-pub fn Compactions.end(mut compactions: Compactions, mut writer: HourWriter) needs { record.write.Writing } fails { record.write.NotWritten } {
-    writer.file.usable()?
-    // No commit names the note of the last one yet.
-    if compactions.begun is .Some((revision, length)) { if revision == writer.file.revision() { writer.file.take_back_begun(length)? } }
-    compactions.begun = .None
-    if compactions.hours == 0 || !writer.file.is_at_rest() { return }
-    let before = writer.file.newest
-    let laid = try writer.file.compact_end(compactions.path, compactions.groups, compactions.budget, compactions.floor(writer))
-    match laid {
-        .Ok(all) => for ended in all { compactions.ended.push(ended.clone()) }
-        .Err(why) => {
-            // Everything is committed. What is damaged can't be laid out anew, and stays as it is.
-            if !(why is .Held(held) && held.is_damage()) { fail why }
-            writer.file.usable()?
-            compactions.ended.push(.Failed { why: why.text() })
-        }
-    }
     writer.rebase(before)
 }

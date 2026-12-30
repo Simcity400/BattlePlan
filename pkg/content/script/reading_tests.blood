@@ -35,6 +35,18 @@ test "a definition at the end of a block takes the closing brace for the next ke
     let read = placed("block = { a = 1 @x = 5 } b = 2 } c = 3")
     assert shown(read.items) == "block(a=1 }=1 ==1) c=3"
 }
+test "a block that nobody reads ends at its own brace, whatever stands in it" {
+    let read = placed("@open = { 1 } passed = { a = { b } \"}\" = 2 # }\n c = [[ } d = 3 passed = { x = @open y } z } e = 4 passed = { f = { g")
+    // The variable holds an open brace, so the block that names it needs one more to close.
+    assert shown(read.items).ends_with("passed() d=3 passed() e=4 passed()")
+}
+test "words end where the game ends them" {
+    for byte in 0u32..256 {
+        let own = byte.to_u8()
+        let ends = byte == 0xff || byte == 32 || byte >= 9 && byte <= 13 || own is '!' | '"' | '#' | '(' | ')' | ',' | ';' | '<' | '=' | '>' | '{' | '}'
+        assert content.script.native.ends_word(own) == ends
+    }
+}
 test "the first definition of a variable counts" {
     let read = placed("@x = 5 @x = 6 a = @x")
     assert shown(read.items[read.items.len() - 1..]) == "a=5"
@@ -47,9 +59,9 @@ test "a byte order mark belongs to the first word unless it is skipped" {
     assert kept.items[0].key != skipped.items[0].key && shown(skipped.items) == "a=1"
 }
 test "tokens end a text and a block" {
-    let tokens = content.script.native.lex("a }", .KeepMark).tokens
+    let tokens = content.script.native.lex("a }", .KeepMark).tokens()
     assert !tokens[0].is_end() && !tokens[0].ends_block() && tokens[1].ends_block() && !tokens[1].is_end()
-    let last = content.script.native.lex("a", .KeepMark).tokens
+    let last = content.script.native.lex("a", .KeepMark).tokens()
     assert last[0].is_end() && last[0].ends_block()
 }
 

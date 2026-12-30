@@ -137,7 +137,7 @@ fn Content.leader_skill_cost(own: Content, skill: i32, category: i32) -> Option<
         if conditions.len() > 0 {
             .Err(refusal("Leader skill levels depend on an unrecorded modifier registry: ${std.text.join(["${one.modifier} at ${one.place}" for one in conditions], "; ")}"))
         } else if leaders.skills.next_required_experience(skill, category) is .Some(cost) { .Ok(cost) } else { .Err(refusal("Leader skill levels are unsupported: ${std.text.join(leaders.skills.warnings().to_vec(), "; ")}")) }
-    })?.if_same(try own.check_name(.Leaders, "$skill"))?
+    })?.anyway(.EachAsked)
 }
 
 /// The skills of a trait by name, with their places in the files' order.
@@ -172,17 +172,17 @@ fn Content.leader_trait_values(own: Content) -> Vec<facts.rules.LeaderTraitValue
         Result<Vec<facts.rules.LeaderTraitValues>, content.Refused>.Ok(all)
     })?.anyway(.EachAsked)
 }
-fn Content.leader_skill_values(own: Content) -> Vec<facts.rules.LeaderSkillValues> fails { content.Refused } {
+fn Content.leader_skill_values(own: Content) -> facts.rules.LeaderSkills fails { content.Refused } {
     own.check_whole(.Leaders)?
-    let all = own.with_leaders({ leaders => try skill_values(leaders.skills) })?.anyway(.EachAsked)
-    for own_level in all { own.check_name(.Leaders, "${own_level.level}")? }
-    all
+    own.with_leaders({ leaders => try skill_values(leaders.skills) })?.anyway(.EachAsked)
 }
-priv fn skill_values(skills: content.names.unit_leader.skills.Skills) -> Vec<facts.rules.LeaderSkillValues> fails { content.Refused } {
+priv fn skill_values(skills: content.names.unit_leader.skills.Skills) -> facts.rules.LeaderSkills fails { content.Refused } {
     let conditions = skills.component_conditions()
     if conditions.len() > 0 { fail refusal("Commander skill levels depend on the game's modifier registry: ${conditions[0].text()}") }
     let components = skills.components() catch { content.Refused { why } => fail refusal("Commander skill levels are unsupported: $why: ${std.text.join(skills.warnings().to_vec(), "; ")}") }
     let all: Vec<facts.rules.LeaderSkillValues> = []
     for (component, category, level, modifiers) in move components { all.push(facts.rules.LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) }) }
-    all
+    let refused = skills.missing_components()
+    if all.is_empty() && refused is .Some(why) { fail refusal(why.clone()) }
+    facts.rules.LeaderSkills { levels: all, refused }
 }

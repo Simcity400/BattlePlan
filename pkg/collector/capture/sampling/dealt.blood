@@ -10,6 +10,7 @@
 /// | Air | K11 | planes, viewers |
 /// | March | how divisions get on, and in which order they stand | by the census |
 /// | Land | the states, and K14 without what floats and fights | none |
+/// | Inputs | what states can build, only in the hour in which that is due | none |
 /// | Economy | K16, the orders, the words | orders, plans, transports |
 /// | Intel, Designs, People | K7, three parts of K10, K6 | subunits, templates |
 /// | Rest | the looks of the countries, the combat log, market and feed | none |
@@ -21,6 +22,8 @@ namespace collector.capture.sampling
 /// What every job of an hour looks at and none changes.
 struct Sight {
     when: When
+    /// Whoever isn't called.
+    rests: Rests
     /// Every army and army group, and how reading them went.
     roots: Vec<engine.army.OrdersGroupRoot>
     roots_went: engine.memory.Outcome
@@ -52,22 +55,23 @@ struct LandWork {
 struct RestWork { looks: collector.combat.countries.Countries, log: collector.combat.log.CombatLog, events: Events }
 struct RestLeft { launch: record.tables.domains.presentation.LaunchNavalBases, market: Vec<collector.observe.events.market.Tables>, feed: Vec<record.tables.domains.events.EventFeedHistoryRow> }
 
-/// A job on its way there and back. In a `Box`, for a case is copied whole each time that it is matched.
+/// A job on its way there and back: a list with its one work, for a case is copied whole each time that it is matched, and what lies in a list is worked on where it lies.
 enum Errand {
-    Panels(Box<collector.divisions.panels.Panels>)
-    Sea(Box<SeaWork>)
-    Projects(Box<ProjectsWork>)
-    Battles(Box<BattlesWork>)
-    Goods(Box<GoodsWork>)
-    Air(Box<AirWork>)
-    March(Box<MarchWork>)
-    Land(Box<LandWork>)
-    Economy(Box<EconomyWork>)
-    Intel(Box<collector.intel.Intel>)
-    Designs(Box<DesignsWork>)
-    Rest(Box<RestWork>)
-    Government(Box<GovernmentWork>)
-    People(Box<People>)
+    Panels(Vec<collector.divisions.panels.Panels>)
+    Sea(Vec<SeaWork>)
+    Projects(Vec<ProjectsWork>)
+    Battles(Vec<BattlesWork>)
+    Goods(Vec<GoodsWork>)
+    Air(Vec<AirWork>)
+    March(Vec<MarchWork>)
+    Land(Vec<LandWork>)
+    Inputs(Vec<collector.world.factories.BuildingInputs>)
+    Economy(Vec<EconomyWork>)
+    Intel(Vec<collector.intel.Intel>)
+    Designs(Vec<DesignsWork>)
+    Rest(Vec<RestWork>)
+    Government(Vec<GovernmentWork>)
+    People(Vec<People>)
 }
 /// What a job leaves for the telling, besides what its parts keep.
 enum Found {
@@ -76,7 +80,7 @@ enum Found {
     Transports(Result<Vec<engine.land.UnitRow>, engine.memory.Refused>)
     Rest(RestLeft)
 }
-/// `is_whole`: no helper of its own has trapped.
+/// `is_whole`: there was memory for the jobs of its own.
 struct Read { errand: Errand, found: Found, is_whole: bool, took: Took }
 struct Round { errands: Vec<Errand>, sight: Sight }
 
@@ -94,117 +98,136 @@ fn Took.reading<T>(mut took: Took, unit: Unit, read: (mut collector.timing.Table
 fn run(move errand: Errand, sight: Sight) -> Read needs { Behind } {
     match move errand {
         .Panels(given) => {
-            let (panels, took) = (given.take(), Took.new())
-            read_panels(mut panels, sight, mut took)
-            Read { errand: .Panels(Box.new(move panels)), found: .Nothing, is_whole: true, took: move took }
+            let (panels, took) = (move given, Took.new())
+            read_panels(mut panels[0], sight, mut took)
+            Read { errand: .Panels(move panels), found: .Nothing, is_whole: true, took: move took }
         }
         .Sea(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let is_whole = work.read(sight, mut took)
-            Read { errand: .Sea(Box.new(move work)), found: .Nothing, is_whole, took: move took }
+            let (work, took) = (move given, Took.new())
+            let is_whole = work[0].read(sight, mut took)
+            Read { errand: .Sea(move work), found: .Nothing, is_whole, took: move took }
         }
         .Projects(given) => {
-            let (work, took) = (given.take(), Took.new())
-            work.read(sight, mut took)
-            Read { errand: .Projects(Box.new(move work)), found: .Nothing, is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            work[0].read(sight, mut took)
+            Read { errand: .Projects(move work), found: .Nothing, is_whole: true, took: move took }
         }
         .Battles(given) => {
-            let (work, took) = (given.take(), Took.new())
-            work.read(sight, mut took)
-            Read { errand: .Battles(Box.new(move work)), found: .Nothing, is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            work[0].read(sight, mut took)
+            Read { errand: .Battles(move work), found: .Nothing, is_whole: true, took: move took }
         }
         .Goods(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let told = work.read(sight, mut took)
-            Read { errand: .Goods(Box.new(move work)), found: .NewDivisions(move told), is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            let told = work[0].read(sight, mut took)
+            Read { errand: .Goods(move work), found: .NewDivisions(move told), is_whole: true, took: move took }
         }
         .Air(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let is_whole = work.read(sight, mut took)
-            Read { errand: .Air(Box.new(move work)), found: .Nothing, is_whole, took: move took }
+            let (work, took) = (move given, Took.new())
+            let is_whole = work[0].read(sight, mut took)
+            Read { errand: .Air(move work), found: .Nothing, is_whole, took: move took }
         }
         .March(given) => {
-            let (work, took) = (given.take(), Took.new())
-            work.read(sight, mut took)
-            Read { errand: .March(Box.new(move work)), found: .Nothing, is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            work[0].read(sight, mut took)
+            Read { errand: .March(move work), found: .Nothing, is_whole: true, took: move took }
         }
         .Land(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let is_whole = work.read(sight, mut took)
-            Read { errand: .Land(Box.new(move work)), found: .Nothing, is_whole, took: move took }
+            let (work, took) = (move given, Took.new())
+            let is_whole = work[0].read(sight, mut took)
+            Read { errand: .Land(move work), found: .Nothing, is_whole, took: move took }
+        }
+        .Inputs(given) => {
+            let (inputs, took) = (move given, Took.new())
+            read_inputs(mut inputs[0], sight, mut took)
+            Read { errand: .Inputs(move inputs), found: .Nothing, is_whole: true, took: move took }
         }
         .Economy(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let transports = work.read(sight, mut took)
-            Read { errand: .Economy(Box.new(move work)), found: .Transports(move transports), is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            let transports = work[0].read(sight, mut took)
+            Read { errand: .Economy(move work), found: .Transports(move transports), is_whole: true, took: move took }
         }
         .Intel(given) => {
-            let (intel, took) = (given.take(), Took.new())
-            let is_whole = read_intel(mut intel, sight, mut took)
-            Read { errand: .Intel(Box.new(move intel)), found: .Nothing, is_whole, took: move took }
+            let (intel, took) = (move given, Took.new())
+            let is_whole = read_intel(mut intel[0], sight, mut took)
+            Read { errand: .Intel(move intel), found: .Nothing, is_whole, took: move took }
         }
         .Designs(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let is_whole = work.read(sight, mut took)
-            Read { errand: .Designs(Box.new(move work)), found: .Nothing, is_whole, took: move took }
+            let (work, took) = (move given, Took.new())
+            let is_whole = work[0].read(sight, mut took)
+            Read { errand: .Designs(move work), found: .Nothing, is_whole, took: move took }
         }
         .Rest(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let left = work.read(sight, mut took)
-            Read { errand: .Rest(Box.new(move work)), found: .Rest(move left), is_whole: true, took: move took }
+            let (work, took) = (move given, Took.new())
+            let left = work[0].read(sight, mut took)
+            Read { errand: .Rest(move work), found: .Rest(move left), is_whole: true, took: move took }
         }
         .Government(given) => {
-            let (work, took) = (given.take(), Took.new())
-            let is_whole = work.read(sight, mut took)
-            Read { errand: .Government(Box.new(move work)), found: .Nothing, is_whole, took: move took }
+            let (work, took) = (move given, Took.new())
+            let is_whole = work[0].read(sight, mut took)
+            Read { errand: .Government(move work), found: .Nothing, is_whole, took: move took }
         }
         .People(given) => {
-            let (people, took) = (given.take(), Took.new())
-            read_people(mut people, sight, mut took)
-            Read { errand: .People(Box.new(move people)), found: .Nothing, is_whole: true, took: move took }
+            let (people, took) = (move given, Took.new())
+            read_people(mut people[0], sight, mut took)
+            Read { errand: .People(move people), found: .Nothing, is_whole: true, took: move took }
         }
     }
 }
 
+/// Whether it is the longest job in this hour of the day, because one of its tables is due that isn't read at every hour. A job that takes long and begins late is what the game waits for in the end.
+priv fn Errand.goes_first(errand: Errand, hour: i32) -> bool {
+    let tables: [record.tables.Table] = match errand {
+        .Inputs(_) => [.StateBuildingInputs]
+        .Goods(_) => [.ProductionLines, .VariantDefinitions]
+        .Land(_) => [.LogisticsEquipment]
+        .Economy(_) => [.CountryFuel]
+        _ => []
+    }
+    tables.any({ table => table.is_refresh(hour) })
+}
+
 /// The jobs that are back.
 priv struct Back {
-    panels: Option<Box<collector.divisions.panels.Panels>> = .None
-    sea: Option<Box<SeaWork>> = .None
-    projects: Option<Box<ProjectsWork>> = .None
-    battles: Option<Box<BattlesWork>> = .None
-    goods: Option<Box<GoodsWork>> = .None
-    air: Option<Box<AirWork>> = .None
-    march: Option<Box<MarchWork>> = .None
-    land: Option<Box<LandWork>> = .None
-    economy: Option<Box<EconomyWork>> = .None
-    intel: Option<Box<collector.intel.Intel>> = .None
-    designs: Option<Box<DesignsWork>> = .None
-    rest: Option<Box<RestWork>> = .None
-    government: Option<Box<GovernmentWork>> = .None
-    people: Option<Box<People>> = .None
+    panels: Vec<collector.divisions.panels.Panels> = []
+    sea: Vec<SeaWork> = []
+    projects: Vec<ProjectsWork> = []
+    battles: Vec<BattlesWork> = []
+    goods: Vec<GoodsWork> = []
+    air: Vec<AirWork> = []
+    march: Vec<MarchWork> = []
+    land: Vec<LandWork> = []
+    inputs: Vec<collector.world.factories.BuildingInputs> = []
+    economy: Vec<EconomyWork> = []
+    intel: Vec<collector.intel.Intel> = []
+    designs: Vec<DesignsWork> = []
+    rest: Vec<RestWork> = []
+    government: Vec<GovernmentWork> = []
+    people: Vec<People> = []
 }
 priv fn Back.take(mut back: Back, move errand: Errand) {
     match move errand {
-        .Panels(work) => back.panels = .Some(work)
-        .Sea(work) => back.sea = .Some(work)
-        .Projects(work) => back.projects = .Some(work)
-        .Battles(work) => back.battles = .Some(work)
-        .Goods(work) => back.goods = .Some(work)
-        .Air(work) => back.air = .Some(work)
-        .March(work) => back.march = .Some(work)
-        .Land(work) => back.land = .Some(work)
-        .Economy(work) => back.economy = .Some(work)
-        .Intel(work) => back.intel = .Some(work)
-        .Designs(work) => back.designs = .Some(work)
-        .Rest(work) => back.rest = .Some(work)
-        .Government(work) => back.government = .Some(work)
-        .People(work) => back.people = .Some(work)
+        .Panels(work) => back.panels = move work
+        .Sea(work) => back.sea = move work
+        .Projects(work) => back.projects = move work
+        .Battles(work) => back.battles = move work
+        .Goods(work) => back.goods = move work
+        .Air(work) => back.air = move work
+        .March(work) => back.march = move work
+        .Land(work) => back.land = move work
+        .Inputs(work) => back.inputs = move work
+        .Economy(work) => back.economy = move work
+        .Intel(work) => back.intel = move work
+        .Designs(work) => back.designs = move work
+        .Rest(work) => back.rest = move work
+        .Government(work) => back.government = move work
+        .People(work) => back.people = move work
     }
 }
 /// Every job that was sent comes back, or there is no `Read` at all.
-priv fn given_back<T>(move one: Option<Box<T>>) -> T {
-    let .Some(work) = move one else { assert false }
-    work.take()
+priv fn given_back<T>(move one: Vec<T>) -> T {
+    let .Some(work) = one.try_pop() else { assert false }
+    work
 }
 
 /// What the round has left for the telling. Each is there behind a round that is whole.
@@ -234,32 +257,37 @@ priv fn Left.take(mut left: Left, move found: Found) {
     }
 }
 
-/// Deals the units out and puts each back into its place. `.None`: a helper has trapped.
+/// Deals the units out and puts each back into its place. `.None`: there was no memory for the jobs.
 fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alone: bool) -> Option<Left> needs { Behind } {
     let left = Left { events: sight.events.clone() }
     let clock = std.time.Timer.start()
-    // The longest job first, as far as the war of the recorded days tells: that is the best order once several threads take them.
-    let errands: Vec<Errand> = Vec.with_capacity(14)
-    errands.push(.Panels(Box.new(move parts.army.panels)))
-    errands.push(.Sea(Box.new(SeaWork { forces: move parts.world.forces, places: move parts.world.places, ships: move parts.designs.ships, naval: move parts.naval })))
-    errands.push(.Projects(Box.new(ProjectsWork { projects: move parts.projects, sorties: move parts.sorties })))
-    errands.push(.Battles(Box.new(BattlesWork { combats: move parts.world.combats, progress: move parts.combat.progress, battles: move parts.army.battles, battles_looked: parts.army.battles_looked })))
-    errands.push(.Goods(Box.new(GoodsWork {
+    // The longest job first, as far as the war of the recorded days tells: that is the best order once several threads take them. `goes_first` has the hours in which it is another one.
+    let errands: Vec<Errand> = Vec.with_capacity(15)
+    errands.push(.Panels([move parts.army.panels]))
+    errands.push(.Sea([SeaWork { forces: move parts.world.forces, places: move parts.world.places, ships: move parts.designs.ships, naval: move parts.naval }]))
+    errands.push(.Projects([ProjectsWork { projects: move parts.projects, sorties: move parts.sorties }]))
+    errands.push(.Battles([BattlesWork { combats: move parts.world.combats, progress: move parts.combat.progress, battles: move parts.army.battles, battles_looked: parts.army.battles_looked }]))
+    errands.push(.Goods([GoodsWork {
         divisions: move parts.army.divisions, equipment: move parts.production.equipment, icons: move parts.world.icons, new_divisions: move parts.army.new_divisions, designs: move parts.production.designs
         industry: move parts.production.industry, organisations: move parts.production.organisations, modifiers: move parts.production.modifiers
-    })))
-    errands.push(.Air(Box.new(AirWork { air: move parts.air })))
-    errands.push(.March(Box.new(MarchWork { provinces: move parts.army.provinces, speeds: move parts.army.speeds, models: move parts.army.models })))
-    errands.push(.Land(Box.new(LandWork {
+    }]))
+    errands.push(.Air([AirWork { air: move parts.air }]))
+    errands.push(.March([MarchWork { provinces: move parts.army.provinces, speeds: move parts.army.speeds, models: move parts.army.models }]))
+    errands.push(.Land([LandWork {
         states: move parts.world.states, weather: move parts.world.weather, wars: move parts.world.wars, players: move parts.world.players, visibility: move parts.world.visibility, factories: move parts.world.factories
         theatres: move parts.world.theatres, definitions: move parts.world.definitions, ledgers: move parts.world.ledgers, doctrines: move parts.world.doctrines
-    })))
-    errands.push(.Economy(Box.new(EconomyWork { economy: move parts.economy, orders: move parts.production.orders, words: move parts.words })))
-    errands.push(.Intel(Box.new(move parts.intel)))
-    errands.push(.Designs(Box.new(DesignsWork { groups: move parts.designs.groups, subunits: move parts.designs.subunits, templates: move parts.designs.templates })))
-    errands.push(.Rest(Box.new(RestWork { looks: move parts.combat.countries, log: move parts.combat.log, events: move parts.events })))
-    errands.push(.Government(Box.new(GovernmentWork { government: move parts.government, countries: move parts.countries, provinces: move parts.provinces, factions: move parts.factions })))
-    errands.push(.People(Box.new(move parts.people)))
+    }]))
+    errands.push(.Economy([EconomyWork { economy: move parts.economy, orders: move parts.production.orders, words: move parts.words }]))
+    errands.push(.Intel([move parts.intel]))
+    errands.push(.Designs([DesignsWork { groups: move parts.designs.groups, subunits: move parts.designs.subunits, templates: move parts.designs.templates }]))
+    errands.push(.Rest([RestWork { looks: move parts.combat.countries, log: move parts.combat.log, events: move parts.events }]))
+    errands.push(.Government([GovernmentWork { government: move parts.government, countries: move parts.countries, provinces: move parts.provinces, factions: move parts.factions }]))
+    errands.push(.People([move parts.people]))
+    if parts.world.building_inputs.is_due(sight.when.of(.Factories)) { errands.push(.Inputs([std.mem.replace(mut parts.world.building_inputs, collector.world.factories.BuildingInputs.new())])) }
+    for i in 1..errands.len() {
+        if !errands[i].goes_first(sight.when.at.hour) { continue }
+        for back in 0..i { errands.swap(i - back, i - back - 1) }
+    }
 
     let back = Back {}
     let is_whole = true
@@ -313,6 +341,7 @@ fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alon
     parts.world.definitions = move land.definitions
     parts.world.ledgers = move land.ledgers
     parts.world.doctrines = move land.doctrines
+    if back.inputs.try_pop() is .Some(inputs) { parts.world.building_inputs = move inputs }
     let economy = given_back(move back.economy)
     parts.economy = move economy.economy
     parts.production.orders = move economy.orders
@@ -341,10 +370,10 @@ priv const SIGHT: collector.slots.Fixed<Sight> = collector.slots.Fixed.at(.Readi
 
 /// One round of the readers' crew. Without a crew this thread does all of it.
 ///
-/// Traps when a job has trapped, for the recording is over then and its parts are gone; the core keeps the words of the first trap. The same when there is no memory for some small blocks: the parts went with them.
+/// Traps when a job has trapped, for its parts are gone and with them the reader; the core keeps the words of the first trap. The same when there is no memory for some small blocks: the parts went with them.
 fn do_with_crew(move round: Round) -> Vec<Read> needs { collector.slots.Native, collector.workers.Crews } {
     let Round { errands, sight } = move round
-    // One is there only behind a trap, in a recording that has ended.
+    // One is there only behind a trap, which has cost that hour.
     SIGHT.close()
     assert SIGHT.open(move sight)
     let done = collector.workers.Crew.Readers.map<Errand, Read>(collector.workers.Crews.reading_part(), move errands)

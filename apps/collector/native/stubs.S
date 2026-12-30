@@ -67,6 +67,23 @@ BEGIN core_fell
     jmp .Lback
     .seh_endproc
 
+#ifndef __clang__
+BEGIN core_through
+    sub rsp, 0x38
+    .seh_stackalloc 0x38
+    .seh_endprologue
+    .seh_handler core_through_unwind, @unwind
+    mov [rsp + 0x20], rcx
+    mov rax, [rcx + 16]
+    mov rcx, [rcx + 24]
+    call rax
+    mov rcx, [rsp + 0x20]
+    mov dword ptr [rcx + 32], 1
+    add rsp, 0x38
+    ret
+    .seh_endproc
+#endif
+
 .macro PASSING name, number
 BEGIN core_pass_\name
     push rbp
@@ -128,7 +145,8 @@ core_pass_\name:
     mov eax, dword ptr [rip + _tls_index]
     mov r11, qword ptr gs:[0x58]
     mov r11, [r11 + 8 * rax]
-    mov [r11 + core_target@SECREL32], r10
+    .byte 0x4d, 0x89, 0x93
+    .secrel32 core_target
     jmp enter_\name
 .endm
 
@@ -139,7 +157,8 @@ core_pass_\name:
     mov eax, dword ptr [rip + _tls_index]
     mov r11, qword ptr gs:[0x58]
     mov r11, [r11 + 8 * rax]
-    lea r11, [r11 + core_seen@SECREL32]
+    .byte 0x4d, 0x8d, 0x9b
+    .secrel32 core_seen
     .set slot, 0
     .irp register, r15, r14, r13, r12
     mov [r11 + slot], \register

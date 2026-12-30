@@ -167,6 +167,8 @@ struct Mines {
     /// What was read of the parts that the hooks named, one behind the other, and which these are. In every hour that is a part of each navy, some thousand regions, of which hardly any has a mine: the rows are looked at once the gate is open.
     priv amounts: Vec<(u32, i64)>
     priv parts: Vec<MinePart>
+    /// The countries of whose mines any row was made since all were read. The regions of all others have none, so nobody looks for one there.
+    priv laid: Set<u32>
     priv world: u64
     priv looked: u32
     /// The hour of that look: of every hour behind it a part has decayed.
@@ -174,7 +176,7 @@ struct Mines {
     /// Why there is no table in this hour.
     why: Option<str>
 }
-fn Mines.new() -> Mines { Mines { book: collector.naval.repairs.Book.new(), roster: [], sources: [], amounts: [], parts: [], world: 0, looked: 0, hour: 0, why: .None } }
+fn Mines.new() -> Mines { Mines { book: collector.naval.repairs.Book.new(), roster: [], sources: [], amounts: [], parts: [], laid: Set.new(), world: 0, looked: 0, hour: 0, why: .None } }
 fn Mines.forget(mut mines: Mines) {
     mines.book.forget()
     mines.amounts.clear()
@@ -215,6 +217,7 @@ priv fn Mines.read_all(mut mines: Mines) needs { engine.memory.Game } fails { en
     let rows: Vec<record.tables.domains.naval.NavalRegionalMineRow> = []
     mines.sources.clear()
     let found: Vec<(u32, i64)> = []
+    let laid: Set<u32> = Set.new()
     for (country, navy) in mines.roster {
         let source = engine.naval.NavalMineInputs.header(navy)?
         mines.sources.push(source)
@@ -222,8 +225,10 @@ priv fn Mines.read_all(mut mines: Mines) needs { engine.memory.Game } fails { en
         found.clear()
         for part in 0..engine.naval.NavalMineInputs.DECAY_SLICES { engine.naval.NavalMineInputs.capture_slice(source, part, mut found)? }
         for (area, amount) in found { rows.push(mine_row(country, area, amount)) }
+        if !found.is_empty() { let _ = laid.insert(country) }
     }
     mines.book.put_all(rows)
+    mines.laid = move laid
 }
 /// Reads what has decayed of every navy, and what the hooks named: a navy by its address, or a part of its mines by a number inside the navy.
 priv fn Mines.read_changed(mut mines: Mines, decayed: [u64], touched: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -270,6 +275,7 @@ priv fn Mines.read_part(mut mines: Mines, place: u64, part: u64) needs { engine.
 priv fn Mines.take_parts(mut mines: Mines) {
     let next: u64 = 0
     for part in mines.parts {
+        if next < part.until { let _ = mines.laid.insert(part.country) } else if !mines.laid.contains(part.country) { continue }
         for area in part.first..part.end {
             if next < part.until && mines.amounts[next].0 == area {
                 mines.book.put(mine_row(part.country, area, mines.amounts[next].1))

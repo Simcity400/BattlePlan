@@ -1,6 +1,27 @@
 namespace facts.naval
 
 priv fn hit(convoy: u8, last_hit: u8) -> record.tables.domains.land.NavalCombatHit { record.tables.domains.land.NavalCombatHit { target_slot: 4, target_name: std.bytes.of_str("HMS Hood"), convoy, damage: 1_200, denominator: 100, last_hit } }
+/// One with something in every list and text.
+priv fn a_commander() -> record.tables.domains.land.NavalCommanderInputs {
+    let commander: record.tables.domains.land.NavalCommanderInputs = record.rows.Value.zero()
+    commander.name = std.bytes.of_str("Tovey")
+    commander.description = std.bytes.of_str("An admiral")
+    commander.country = 11
+    commander.modifiers = [record.tables.domains.land.LandCombatCommanderPortraitModifier { source: 1, id: 2, value: -5_000, metadata_flags: 0, category_mask: 1 << 31, feature_selector: 7 }]
+    commander.tooltips = [record.tables.domains.land.LandCombatCommanderPortraitTooltip { source: 0, bucket: 3, key: 9, text: std.bytes.of_str("Bold") }]
+    let own = record.tables.domains.land.LandCombatCommanderTrait { token_id: -4, definition_ordinal: 70, kind: 2, relevant: 1, token: std.bytes.of_str("superior_tactician") }
+    commander.traits = [own.clone(), record.tables.domains.land.LandCombatCommanderTrait { relevant: 9, token: [], ..own.clone() }]
+    commander.learning_traits = [record.tables.domains.land.LandCombatCommanderLearningTrait { token_id: 5, definition_ordinal: 6, required_experience: 700, experience: 1 << 40, token: std.bytes.of_str("ironside") }]
+    commander.presentation.character = (3u64 << 32) | 8
+    commander.presentation.character_state = 2
+    commander.presentation.character_gender = 1
+    commander.presentation.character_fallback_leader = 77
+    commander.presentation.character_role_source = 1
+    commander.presentation.fallback_text = [std.bytes.of_str("a"), [], std.bytes.of_str("GFX_portrait")]
+    commander.presentation.portraits = [record.tables.domains.land.CombatCommanderPortraitEntry { role: 1, size: 0, is_set: 1, kind: 3, text: std.bytes.of_str("GFX_small") }, record.tables.domains.land.CombatCommanderPortraitEntry { role: 0, size: 2, is_set: 200, kind: 0, text: [] }]
+    commander.presentation.role_traits = [own]
+    commander
+}
 /// One side with something in every list that a glance passes by.
 priv fn full_side(units: Vec<u64>, hits: Vec<record.tables.domains.land.NavalCombatHit>) -> record.tables.domains.land.NavalCombatSideDetails {
     let side: record.tables.domains.land.NavalCombatSideDetails = record.rows.Value.zero()
@@ -13,12 +34,7 @@ priv fn full_side(units: Vec<u64>, hits: Vec<record.tables.domains.land.NavalCom
     plane.kills = [record.tables.domains.land.NavalCombatAirWingKill { wing: 5, index: 1, category: 1u64 << 40, count: 2 }]
     plane.date = 60_000_123
     plane.flags = [1, 0]
-    let commander: record.tables.domains.land.NavalCommanderInputs = record.rows.Value.zero()
-    commander.name = std.bytes.of_str("Tovey")
-    commander.description = std.bytes.of_str("An admiral")
-    commander.country = 11
-    commander.modifiers = [record.tables.domains.land.LandCombatCommanderPortraitModifier { source: 1, id: 2, value: -5_000, metadata_flags: 0, category_mask: 1 << 31, feature_selector: 7 }]
-    commander.tooltips = [record.tables.domains.land.LandCombatCommanderPortraitTooltip { source: 0, bucket: 3, key: 9, text: std.bytes.of_str("Bold") }]
+    let commander = a_commander()
     side.damage_history[2][3] = 77
     side.damage_by_type = [record.tables.domains.land.NavalDamageSource { token: 8, damage: 9_999 }]
     side.planes = [plane.clone(), plane]
@@ -42,4 +58,113 @@ test "a glance at the sides of a battle finds the task forces and the hits that 
         let cut: Result<[SideGlance; 2], record.Invalid> = try record.rows.Value.take(bytes.view_of()[..end], mut place)
         assert cut is .Err(_)
     }
+}
+/// A side of a stored result with something in every list, and its ships.
+priv fn full_result(move ships: Vec<record.tables.domains.land.NavalResultShip>) -> record.tables.domains.land.NavalResultSideDetails {
+    let side: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
+    let plane: record.tables.domains.land.NavalResultPlane = record.rows.Value.zero()
+    plane.variant = 1u64 << 33
+    plane.variant_summary_inputs = [-5, 6]
+    plane.lost_planes = 12
+    plane.name = std.bytes.of_str("Swordfish")
+    plane.naval_hits = [hit(1, 0), hit(7, 2)]
+    plane.air_hits = [[], [record.tables.domains.land.NavalCombatAirHit { variant: 9, count: 1, country: 12 }]]
+    side.leader = 4
+    side.hq_influences = [(1u64 << 32) | 3, (1u64 << 32) | 5]
+    side.ships = ships
+    side.planes = [plane, record.rows.Value.zero()]
+    side.hq_modifiers = [record.tables.domains.land.NavalShipModifierSource {
+        r#scope: 1, index: 0, selector: 900, reference: 1u64 << 40, weights: [0, -3], movement: 4, dynamic_keys: [0, 8]
+        terms: [record.tables.domains.land.NavalShipModifierTerm { key: 3, raw: -9, metadata_flags: 0, feature_selector: 1 }]
+    }]
+    side.hq_commander_context = .Some(a_commander())
+    side
+}
+priv fn a_ship(is_convoy: u8, sunk_by: str, variant: u64) -> record.tables.domains.land.NavalResultShip {
+    let ship: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    ship.member = 5
+    ship.formation_type = -1
+    ship.variant = variant
+    ship.build_cost_ic = 400_000
+    ship.is_convoy = is_convoy
+    ship.name = std.bytes.of_str("Bismarck")
+    ship.sunk_by = std.bytes.of_str(sunk_by)
+    ship.convoy_index = 3
+    ship.naval_hits = [hit(0, 1)]
+    ship.air_hits = [[record.tables.domains.land.NavalCombatAirHit { variant: 1, count: 2, country: 3 }], []]
+    ship
+}
+test "a stored result keeps each lost design and passes over convoys and surviving warships" {
+    let sides: [record.tables.domains.land.NavalResultSideDetails; 2] = [
+        full_result([a_ship(0, "HMS Rodney", 9_000), a_ship(0, "", 500), a_ship(1, "U-47", 70), a_ship(1, "", 70), a_ship(0, "HMS Hood", 1_000)]), full_result([a_ship(0, "U-47", 0), a_ship(0, "U-48", 1), a_ship(0, "U-49", 1)])
+    ]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    let bytes = out.into_vec()
+    let at: u64 = 0
+    let told: [ResultSideGlance; 2] = record.rows.Value.take(bytes, mut at)?
+    assert at == bytes.len()
+    assert told[0].ships == ShipTally { count: 5, ships: 3, convoys: 2, convoys_sunk: 1, variants: [9_000, 1_000] }
+    assert told[1].ships == ShipTally { count: 3, ships: 3, convoys: 0, convoys_sunk: 0, variants: [0, 1, 1] }
+    for end in 0..bytes.len() {
+        let (place, whole): (u64, u64) = (0, 0)
+        let cut: Result<[ResultSideGlance; 2], record.Invalid> = try record.rows.Value.take(bytes.view_of()[..end], mut place)
+        let other: Result<[record.tables.domains.land.NavalResultSideDetails; 2], record.Invalid> = try record.rows.Value.take(bytes.view_of()[..end], mut whole)
+        assert cut is .Err(_) && other is .Err(_)
+    }
+}
+
+/// The bytes of a cell.
+priv fn cell_of(sides: [record.tables.domains.land.NavalResultSideDetails; 2]) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    out.into_vec()
+}
+priv fn with_experience(sides: [record.tables.domains.land.NavalResultSideDetails; 2], one: i64, other: i64) -> [record.tables.domains.land.NavalResultSideDetails; 2] {
+    let own = sides.clone()
+    for (side, value) in [(0u64, one), (1, other)] {
+        if own[side].hq_commander_context is .Some(before) {
+            let commander = before.clone()
+            commander.experience = value
+            own[side].hq_commander_context = .Some(commander)
+        }
+    }
+    own
+}
+test "a result whose commanders only learned stands as it was read, and every other change is read" {
+    let first: [record.tables.domains.land.NavalResultSideDetails; 2] = [full_result([a_ship(0, "HMS Rodney", 9_000), a_ship(1, "U-47", 70)]), full_result([a_ship(0, "U-47", 0)])]
+    let start = with_experience(first, 5_000, 70_000)
+    let before = cell_of(start)?
+    let at: u64 = 0
+    let read: [ResultSideGlance; 2] = record.rows.Value.take(before, mut at)?
+    let learns = read[0].learns.clone()
+    learns.append_copy(read[1].learns)
+    // Of each commander his experience and the trait that he learns.
+    assert learns.len() == 4
+    assert stands_as_read(before, before, learns)
+    for (one, other) in [(5_001i64, 70_000i64), (5_000, 70_123), (8_000, 90_000), (-5_000, 70_000)] { assert stands_as_read(before, cell_of(with_experience(first, one, other))?, learns) }
+    // More bytes, fewer, and none at all.
+    for (one, other) in [(5_000_000i64, 70_000i64), (3, 70_000), (0, 70_000), (5_000, 0)] { assert !stands_as_read(before, cell_of(with_experience(first, one, other))?, learns) }
+    // A trait of which nothing is learned yet stands there too.
+    let fresh = start.clone()
+    if fresh[0].hq_commander_context is .Some(own) { let commander = own.clone(); commander.learning_traits[0].experience = 0; fresh[0].hq_commander_context = .Some(commander) }
+    let (its_bytes, place) = (cell_of(fresh)?, 0u64)
+    let its: [ResultSideGlance; 2] = record.rows.Value.take(its_bytes, mut place)?
+    let own = its[0].learns.clone()
+    own.append_copy(its[1].learns)
+    assert stands_as_read(its_bytes, cell_of(with_experience(fresh, 5_001, 70_123))?, own)
+    let (ship, leader, sunk) = (start.clone(), start.clone(), start.clone())
+    ship[0].ships[0].variant = 9_001
+    leader[1].leader = 5
+    sunk[1].ships.push(a_ship(1, "Hood", 5))
+    for other in [ship, leader, sunk] { assert !stands_as_read(before, cell_of(other)?, learns) }
+}
+
+test "the cost of lost designs includes every ship and stays unknown for missing or overflowing totals" {
+    let fields = [VARIANT_COST]
+    let costs = table_of(fields, facts.kit.VARIANT_STATS, .Complete, [made_row(3, [(VARIANT_COST, cell(700_000))]), made_row(4, [(VARIANT_COST, cell(std.i64.MAX))])])
+    let tables = made_world(20, fields, [costs])
+    assert lost_variants(tables, [3, 3]) == .Some(1_400_000)
+    assert lost_variants(tables, [3, 0]) is .None && lost_variants(tables, [3, 7]) is .None
+    assert lost_variants(tables, [4, 3]) is .None
 }

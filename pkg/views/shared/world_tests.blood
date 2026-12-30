@@ -85,14 +85,13 @@ test "point 117: World.slots finds a tag even when two countries share that slot
     assert world.tag(7) is .None && world.slots("GER") == [7u32] && world.slots("ITA") == [7u32]
 }
 
-test "point 117: drops_zero_row filters exact zero non-followed rows and keeps followed or partial zeros" {
+test "point 117: drops_zero_row keeps followed countries and missing readings" {
     let at = record.file.RunHour { run: 0, hour: 10 }
     let answer = facts.kit.Answer.new(at, [0])
     answer.keys.push(facts.kit.RowKey { high: 1, low: 0 }); answer.push(0, .Known(0))
     answer.keys.push(facts.kit.RowKey { high: 2, low: 0 }); answer.push(0, .Known(0))
     answer.keys.push(facts.kit.RowKey { high: 3, low: 0 }); answer.push(0, .Known(5))
-    let said = answer.say(.Partial, value.Reason.of("in part"))
-    answer.keys.push(facts.kit.RowKey { high: 4, low: 0 }); answer.push_said(0, 0, said)
+    answer.keys.push(facts.kit.RowKey { high: 4, low: 0 }); answer.push(0, facts.kit.Figure.missing("unread"))
     assert drops_zero_row(.Some(0), [2u32], answer, 1, 0)
     assert !drops_zero_row(.Some(0), [2u32], answer, 2, 1)
     assert !drops_zero_row(.Some(0), [2u32], answer, 3, 2)

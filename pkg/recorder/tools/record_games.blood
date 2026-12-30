@@ -2,14 +2,15 @@
 namespace recorder.tools
 
 /// What the recordings of this run came to.
-priv struct Noted { session: str = "", recordings: Vec<str> = [], coverage: Option<recorder.session.Coverage> = .None }
+priv struct Noted { session: str = "", recordings: Vec<str> = [], kept: Vec<str> = [], coverage: Option<recorder.session.Coverage> = .None }
 priv fn Noted.look_at_the_end(mut noted: Noted) needs { std.sys.Fs } { if recorder.session.Coverage.at_the_end(noted.session) is .Some(own) { noted.coverage = .Some(own) } }
 
 /// Nobody is asked: every load is recorded, and every campaign is saved at the end.
-priv layer Owner.Nobody(noted: view Mutex<Noted>): recorder.session.Owner needs { std.sys.Fs } {
+priv layer Owner.Nobody(noted: view Mutex<Noted>): recorder.session.Owner needs { std.sys.Fs, std.sys.Stdio } {
     fn admit(_campaign: str, _recorded: bool) -> Option<publish.session.Refusal> { .None }
     fn saves_by_itself() -> bool { true }
     fn wants_names() -> bool { false }
+    fn recovered(concerns: [str]) { for warning in concerns { std.sys.Stdio.eprintln(warning) } }
     fn connecting() {}
     fn recording(now: recorder.session.Progress) {
         noted.with { mut own =>
@@ -18,7 +19,7 @@ priv layer Owner.Nobody(noted: view Mutex<Noted>): recorder.session.Owner needs 
         }
     }
     fn set_aside(_waiting: Option<Vec<recorder.session.Waiting>>, _done: [recorder.session.SetAside]) {}
-    fn saving() { noted.with { mut own => own.look_at_the_end() } }
+    fn saving(left: Option<u64>) { if left is .Some(hours) { say("Saving: $hours hours are left.") } else { noted.with { mut own => own.look_at_the_end() } } }
 }
 
 /// Ctrl+C asks for the end once: then everything is saved and the program ends.
@@ -67,6 +68,7 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
         told.push(("missedHours", game.json.of_u64(coverage.missed_hours)))
     }
     recorded?
+    if !own.kept.is_empty() { fail failed("recording completion is partial: ${std.text.join(own.kept, "; ")}") }
 }
 /// On Linux the game is started here, because nobody else's could be recorded. It plays on when the recording ends.
 priv fn launch_native(options: Options, output: str, user: str, quitting: Quitting) needs { recorder.session.Helping } fails { publish.Failed } {
@@ -192,17 +194,53 @@ priv fn record_one(own: publish.games.GameProcess, options: Options, output: str
                 }
             }
             if ended.leaving is .Some(leaving) && (try leaving.finish()) is .Err(refused) { std.sys.Stdio.eprintln("Collector warning: ${refused.why}") }
-            if ended.result is .Ok(captured) { quitting.noted.with { mut own => own.recordings.append_cloned(captured.recordings) } }
-            add_findings(ended, folders)
+            let recordings: Vec<str> = if ended.result is .Ok(captured) { captured.recordings.clone() } else { [] }
+            let kept: Vec<str> = if ended.result is .Ok(captured) { captured.kept.clone() } else { [] }
+            provide { Owner.Nobody(quitting.noted) } { follow_adding(quitting.control, output, folders, mut recordings, mut kept) }
+            quitting.noted.with { mut own =>
+                own.recordings.append_cloned(recordings)
+                own.kept.append_cloned(kept)
+            }
+            add_findings(ended, recordings, folders)
             weigh(ended, output, quitting.control)
         }
     }
 }
+/// Waits until the hours that still waited when the recordings were saved are in them. `recordings` are named as they are called then.
+priv fn follow_adding(control: recorder.session.Control, output: str, folders: sys.process.Folders, mut recordings: Vec<str>, mut kept: Vec<str>) needs { recorder.session.Helping, recorder.session.Owner } {
+    for adding in move control.take_adding() {
+        let told: Option<u64> = .None
+        loop {
+            match adding.next() {
+                .Left(hours) => if hours != told {
+                    told = hours
+                    if hours is .Some(left) { say("Saved. $left hours are still being added.") }
+                }
+                .All { recordings: all, omitted, concerns, kept: apart, .. } => {
+                    recordings.retain { own => recorder.session.is_there(own) && !all.contains(own) }
+                    recordings.append_cloned(all)
+                    let left_out: u64 = 0
+                    for own in omitted { left_out += own.hours }
+                    for words in concerns { std.sys.Stdio.eprintln(words) }
+                    kept.append_cloned(apart)
+                    if apart.is_empty() { say(if left_out == 0 { "Every hour is in its recording." } else { "Every hour is in its recording but $left_out of loads that weren't let in." }) }
+                    break
+                }
+                .Failed(why) => {
+                    std.sys.Stdio.eprintln("The last hours are not in the recording yet: $why")
+                    break
+                }
+            }
+        }
+        adding.end()
+        for error in recorder.session.end_abandoned_sessions(output, folders, control).errors { std.sys.Stdio.eprintln("The session could not be ended: $error") }
+    }
+}
 /// Once all is saved and told, and nobody plays any more.
-priv fn add_findings(ended: recorder.session.Ended, folders: sys.process.Folders) needs { recorder.session.Helping } {
+priv fn add_findings(ended: recorder.session.Ended, recordings: [str], folders: sys.process.Folders) needs { recorder.session.Helping } {
     let .Ok(captured) = ended.result else { return }
-    if !captured.process_exited || captured.recordings.is_empty() { return }
-    match move (try recorder.session.Treating.start(captured.recordings, .Findings, folders)) {
+    if !captured.process_exited || recordings.is_empty() { return }
+    match move (try recorder.session.Treating.start(recordings, .Findings, folders)) {
         .Ok(treating) => {
             while treating.next() is .Some(done) { if done.line() is .Some(line) { std.sys.Stdio.eprintln(line) } }
             treating.end()
@@ -210,7 +248,7 @@ priv fn add_findings(ended: recorder.session.Ended, folders: sys.process.Folders
         .Err(refused) => std.sys.Stdio.eprintln("The recordings are saved, and opening them works their findings out: ${refused.why}")
     }
 }
-priv fn after_failure(failure: recorder.session.Failed) -> OneGame { if failure.tries_again() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) } }
+priv fn after_failure(failure: recorder.session.Failed) -> OneGame { if failure.begins_anew() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) } }
 /// What follows from an end.
 priv fn weigh(ended: recorder.session.Ended, output: str, control: recorder.session.Control) -> OneGame needs { recorder.session.Helping } {
     match ended.result {

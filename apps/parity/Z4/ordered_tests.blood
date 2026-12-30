@@ -116,3 +116,77 @@ test "what isn't a list of commands is refused" {
     let read = ordered_of("25,31:9:NFactions::CCreateFactionTheater:2,31:2:COrderAssignCommand:1", 25)?
     assert read is .Ok(ordered) && ordered.countries.lookup(31) == .Some([OrderCount { kind: "NFactions::CCreateFactionTheater", count: 2 }, OrderCount { kind: "COrderAssignCommand", count: 1 }])
 }
+
+test "T096: swapping move for assignment in the same domain fails unsupported rows" {
+    let div = record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, orders_group: ARMIES[0], ..blank(0, DIVISION)? }
+    let reassigned = record.tables.domains.land.DivisionRow { orders_group: ARMIES[1], ..div.clone() }
+    let move_old: record.tables.domains.land.DivisionMovementRow = blank(0, DIVISION)?
+    let move_new = record.tables.domains.land.DivisionMovementRow { path: [42], path_total: 1, ..move_old.clone() }
+    let strat_new = record.tables.domains.land.DivisionMovementRow { strategic_redeployment: 1, ..move_old.clone() }
+    let move_ctx = behind("25,31:1:CMoveCommand:1", false)?
+    let assign_ctx = behind("25,31:2:COrderAssignCommand:1", false)?
+    // CMoveCommand cannot excuse orders_group or strategic_redeployment; it only opens path/path_total.
+    assert judged_apart(.Divisions, div.clone(), reassigned.clone(), move_ctx)? == (1, 0, 0)
+    assert judged_apart(.DivisionMovement, move_old.clone(), strat_new, move_ctx)? == (1, 0, 0)
+    assert judged_apart(.DivisionMovement, move_old.clone(), move_new.clone(), move_ctx)? == (0, 2, 0)
+    // COrderAssignCommand cannot excuse DivisionMovement.path/path_total; it only opens orders_group.
+    assert judged_apart(.DivisionMovement, move_old, move_new, assign_ctx)? == (2, 0, 0)
+    assert judged_apart(.Divisions, div, reassigned, assign_ctx)? == (0, 1, 0)
+    // Same-domain air rename cannot excuse AirWings.mission_mask.
+    let wing_old = record.tables.domains.air.AirWingRow { owner: 3, ..blank(0, WING)? }
+    let wing_new = record.tables.domains.air.AirWingRow { mission_mask: 2048, ..wing_old.clone() }
+    assert judged_apart(.AirWings, wing_old, wing_new, behind("25,3:4:CRenameAirWingCommand:1", false)?)? == (1, 0, 0)
+}
+
+test "T096: unknown owner, expeditionary diplomacy, lost player input, batch endpoints and research" {
+    // 1. Unknown owner (country 0) opens only matching column/command and still rejects unrelated cells.
+    let div = record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, orders_group: ARMIES[0], ..blank(0, DIVISION)? }
+    let reassigned = record.tables.domains.land.DivisionRow { orders_group: ARMIES[1], ..div.clone() }
+    let damaged = record.tables.domains.land.DivisionRow { hit_points: 5, ..div.clone() }
+    let unknown_assign = behind("25,0:2:COrderAssignCommand:1", false)?
+    assert judged_apart(.Divisions, div.clone(), reassigned.clone(), unknown_assign)? == (0, 1, 0)
+    assert judged_apart(.Divisions, div.clone(), damaged.clone(), unknown_assign)? == (1, 0, 0)
+    assert judged_apart(.Divisions, div.clone(), reassigned.clone(), behind("25,0:1:CMoveCommand:1", false)?)? == (1, 0, 0)
+
+    // 2. Expeditionary diplomacy (category 7) opens army assignment for that country, rejects unrelated country/column.
+    let exp = behind("25,31:7:CRequestExpeditionariesCommand:1", false)?
+    assert judged_apart(.Divisions, div.clone(), reassigned.clone(), exp)? == (0, 1, 0)
+    assert judged_apart(.Divisions, div.clone(), damaged.clone(), exp)? == (1, 0, 0)
+    let other_div = record.tables.domains.land.DivisionRow { roster_owner: 32, logical_owner: 32, orders_group: ARMIES[0], ..blank(0, DIVISION + 9)? }
+    let other_reassigned = record.tables.domains.land.DivisionRow { orders_group: ARMIES[1], ..other_div.clone() }
+    assert judged_apart(.Divisions, other_div, other_reassigned, exp)? == (1, 0, 0)
+
+    // 3. Lost player input ("lost") leaves normal changes OPEN, but never downgrades immutable clock or broken slice stamps.
+    let lost = behind("lost", false)?
+    assert judged_apart(.Divisions, div.clone(), reassigned.clone(), lost)? == (0, 1, 0)
+    let c0: record.tables.domains.world.ClockRow = blank(0, 0)?
+    let c1 = record.tables.domains.world.ClockRow { seed: 99, ..c0.clone() }
+    assert judged_apart(.Clock, c0, c1, lost)? == (1, 0, 0)
+    let train_old: record.tables.domains.land.TrainInventoryRow = blank(0, 7)?
+    let train_new = record.tables.domains.land.TrainInventoryRow { node_count: 9, ..train_old.clone() }
+    // Missing slice stamp must fail even when commands were lost or ending is today.
+    assert judged_apart(.TrainInventory, train_old.clone(), train_new.clone(), lost)? == (1, 0, 0)
+    let future_stamp = behind("lost", false)?
+    let _ = future_stamp.slices.insert(slice_key(.TrainInventory, 7), 26)
+    assert judged_apart(.TrainInventory, train_old, train_new, future_stamp)? == (1, 0, 0)
+
+    // 4. Batch endpoints: command lists for hour - 1 or hour + 1 do not match hour 25; empty list at 25 rejects unsupported edits.
+    assert ordered_of("24,31:2:COrderAssignCommand:1", 25)? is .Err(_)
+    assert ordered_of("26,31:2:COrderAssignCommand:1", 25)? is .Err(_)
+    assert judged_apart(.Divisions, div, reassigned, behind("25", false)?)? == (1, 0, 0)
+
+    // 5. Research: CSetResearchCommand of same country opens classifier/progress, rejects researched/level, wrong country, wrong command.
+    let tech_old: record.tables.domains.politics.ResearchTechnologyRow = blank(0, 6u64 << 32 | 56)?
+    let tech_cls = record.tables.domains.politics.ResearchTechnologyRow { classifier: 5, ..tech_old }
+    let tech_done = record.tables.domains.politics.ResearchTechnologyRow { researched: 1, ..tech_old }
+    let res_ctx = early_turn(25)
+    res_ctx.ordered = ordered_of("25,6:3:CSetResearchCommand:1", 25)?
+    assert judged_apart(.ResearchTechnologies, tech_old, tech_cls, res_ctx)? == (0, 1, 0)
+    assert judged_apart(.ResearchTechnologies, tech_old, tech_done, res_ctx)? == (1, 0, 0)
+    let wrong_country = early_turn(25)
+    wrong_country.ordered = ordered_of("25,7:3:CSetResearchCommand:1", 25)?
+    assert judged_apart(.ResearchTechnologies, tech_old, tech_cls, wrong_country)? == (1, 0, 0)
+    let wrong_cmd = early_turn(25)
+    wrong_cmd.ordered = ordered_of("25,6:2:COrderAssignCommand:1", 25)?
+    assert judged_apart(.ResearchTechnologies, tech_old, tech_cls, wrong_cmd)? == (1, 0, 0)
+}

@@ -29,6 +29,11 @@ pub fn Parts.world(parts: Parts, basis: Basis) -> World from { parts, basis } { 
 /// A still map without a basis, for tests of what reads none of it.
 pub fn Parts.bare(parts: Parts) -> World from { parts } { World { held: .None, parts } }
 
+/// Whether anything may be told of the game's files in words. The map draws them before they are compared with the recording's (`content.layers.ResolveOptions.is_for_map`), but a number of today would pass for the campaign's.
+pub fn World.vouched(world: World) fails { map.hour.Withheld } { if world.held is .Some(basis) && basis.mount.untold() is .Some(why) { fail map.hour.Withheld { why } } }
+/// Whether that comparison is done, or nothing has to be compared. What it says is another matter: files that turn out to be others are over too.
+pub fn World.is_compared(world: World) -> bool { if world.held is .Some(basis) { basis.mount.is_compared() } else { true } }
+pub fn World.has_basis(world: World) -> bool { world.held is .Some(_) }
 pub fn World.basis(world: World) -> view Basis from { world } {
     let .Some(basis) = world.held else { assert false; return world.basis() }
     basis

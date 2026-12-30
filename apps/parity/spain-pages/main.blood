@@ -45,7 +45,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
         if args.len() > 1 && args[0] == "cost" { provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { costs(args[1], args[2..])? }; return 0 }
         if args.len() < 5 { fail failed(USAGE) }
         let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
-        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { timed(args[0], places, args[4], args[5..])? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fill.Processor } { timed(args[0], places, args[4], args[5..])? }
     }
     if done is .Err(Failed { message }) {
         std.sys.Stdio.eprintln(message)
@@ -100,7 +100,7 @@ priv const HALF_A_YEAR: i32 = 4_380
 /// From here on a widget is named, in microseconds.
 priv const SLOW: u64 = 20_000
 
-priv fn timed(path: str, places: content.layers.ResolveOptions, said_hour: str, asked: [str]) needs { Reads } fails { Failed } {
+priv fn timed(path: str, places: content.layers.ResolveOptions, said_hour: str, asked: [str]) needs { Reads, Letters } fails { Failed } {
     let clock = std.time.Timer.start()
     let cpu = cpu_ms()
     let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
@@ -156,8 +156,9 @@ priv fn timed(path: str, places: content.layers.ResolveOptions, said_hour: str, 
         return played(asked[0] == "plays", mut own, mut known, countries, beside.recording, given, hour, speeds, seconds, asked[3..])?
     }
     if asked.len() > 3 && (asked[0] == "walks" || asked[0] == "walks-old") { return walked(mut own, mut known, countries, beside.recording, given, hour, asked[0] == "walks-old", std.num.parse_u64(asked[1]) catch { _ => fail failed("no seeds") }, std.num.parse_u64(asked[2]) catch { _ => fail failed("no steps") }, asked[3..])? }
-    if !asked.is_empty() && (asked[0] == "fall" || asked[0].starts_with("tour")) {
-        return falling(mut own, mut known, countries, beside.recording, records, places, given, hour, asked[0] != "fall", asked[0] == "tour-all", asked[0] == "tour-anew", asked[1..])?
+    if !asked.is_empty() && (asked[0] == "fall" || asked[0] == "beside" || asked[0] == "inturn" || asked[0].starts_with("tour")) {
+        let how: How = if asked[0] == "beside" { .Beside } else if asked[0] == "inturn" { .InTurn } else { .Asks }
+        return falling(mut own, mut known, countries, beside.recording, records, places, given, hour, asked[0].starts_with("tour"), asked[0] == "tour-all", asked[0] == "tour-anew", how, asked[0] == "tour-read", asked[1..])?
     }
     if !asked.is_empty() && asked[0] == "lines" { return drawn_twice(mut own, mut known, countries, telling, beside.recording, given, asked[1..])? }
     let names: Vec<str> = if asked.is_empty() { [own_page.id.text.clone() for own_page in catalogue.pages] } else { asked.to_vec() }
@@ -208,7 +209,7 @@ priv fn drawn_twice(mut own: campaign.open.Campaign, mut known: campaign.content
 priv fn asked_through(dataset: facts.all.Dataset, from: i32, to: i32) -> facts.all.Questions { facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 64, zoom: .Some((from, to)) } }] } }
 priv fn said_at(lines: facts.kit.Lines, key: u64, hour: i32) -> str {
     let .Some(line) = lines.open.find_index({ own => own.key == key }) else { return "nothing" }
-    match lines.reading(line, hour) { .Absent => "nothing", .Value(units) => "$units", .Missing(why) => "missing ${lines.reasons[why.to_u64()]}", .AtLeast { units, why } => "$units at least ${lines.reasons[why.to_u64()]}" }
+    match lines.reading(line, hour) { .Absent => "nothing", .Value(units) => "$units", .Missing(why) => "missing ${lines.reasons[why.to_u64()]}" }
 }
 
 /// Everything that is missing for these datasets, made as the app's maker does. The milliseconds.

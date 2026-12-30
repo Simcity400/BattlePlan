@@ -36,7 +36,7 @@ def server(program, folder, game, user, profile, show_hidden=False):
     for name in ("library", "agent", "cache"):
         (folder / name).mkdir()
     settings = json.loads(profile.read_text(encoding="utf-8"))
-    settings["document"]["folders"]["game"] = game
+    settings["document"].setdefault("folders", {})["game"] = game
     settings["document"]["show_hidden"] = show_hidden
     folders = {"version": 1, "recordings": windows(folder / "library"), "user": user}
     for name, value in [("settings", settings), ("folders", folders)]:

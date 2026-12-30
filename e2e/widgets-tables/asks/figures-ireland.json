@@ -6,7 +6,7 @@
   {
    "check": [
     "views = [\"active-research/default\",\"campaign-clock/default\",\"clock-changes/default\",\"division-service-record/default\",\"faction-goals/default\",\"faction-upgrades/default\",\"political-power-spending/default\",\"template-comparison/default\",\"air-force-size/mix\",\"air-force-size/race\",\"air-superiority/region\",\"casualties-between/matrix\",\"casualties/butterfly\",\"casualties/race\",\"faction-pooled-strength/resources\",\"faction-strength/race\",\"fuel/day\",\"general-career/dossier\",\"general-career/timeline\",\"navy-size/mix\",\"navy-size/race\",\"occupation-trend/race\",\"stability/factors\"]",
-    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') and (part.name or part.value)]",
+    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if (part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') and (part.name or part.value)) or part.role == 'Status']",
     "populated = lambda item: item.body == 'picture' and not item.hidden and not item.excluded and any(value for role, label, value, hour in figures(item))"
    ]
   },

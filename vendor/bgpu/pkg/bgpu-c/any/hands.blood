@@ -34,7 +34,29 @@ pub shareable extern service Native {
     priv fn said(mut out: CText) = "bgpu_c_said"
     priv fn begins(call: std.ffi.CStr) = "bgpu_c_begins"
     priv fn is_through() = "bgpu_c_is_through"
+    priv fn count_mistake() = "bgpu_c_count_mistake"
+    priv fn on_lost() = "bgpu_c_on_lost"
+    priv fn height(on: i32) = "bgpu_c_height"
+    priv fn stands_high() = "bgpu_c_stands_high"
     priv fn broken() -> u32 = "bgpu_c_broken"
+    // Makers that answer 0 where they fail. Each runs behind a wall of its own, inside the call that C makes.
+    priv fn try_create_buffer(device: u64, ask: CBufferDescriptor) -> u64 = "bgpu_c_device_create_buffer"
+    priv fn try_create_texture(device: u64, ask: CTextureDescriptor) -> u64 = "bgpu_c_device_create_texture"
+    priv fn try_create_view(texture: u64, ask: CTextureViewDescriptor) -> u64 = "bgpu_c_texture_create_view"
+    priv fn try_create_sampler(device: u64, ask: CSamplerDescriptor) -> u64 = "bgpu_c_device_create_sampler"
+    priv fn try_create_group_layout(device: u64, ask: CBindGroupLayoutDescriptor) -> u64 = "bgpu_c_device_create_bind_group_layout"
+    priv fn try_create_layout(device: u64, ask: CPipelineLayoutDescriptor) -> u64 = "bgpu_c_device_create_pipeline_layout"
+    priv fn try_create_group(device: u64, ask: CBindGroupDescriptor) -> u64 = "bgpu_c_device_create_bind_group"
+    priv fn try_create_shader(device: u64, ask: CNamed) -> u64 = "bgpu_c_device_create_shader_module"
+    priv fn try_create_own_shader(device: u64, ask: COwnSpirv) -> u64 = "bgpu_c_device_create_shader_module_spir_v"
+    priv fn try_create_render_pipeline(device: u64, ask: CRenderPipelineDescriptor) -> u64 = "bgpu_c_device_create_render_pipeline"
+    priv fn try_create_compute_pipeline(device: u64, ask: CComputePipelineDescriptor) -> u64 = "bgpu_c_device_create_compute_pipeline"
+    priv fn try_create_cache(device: u64, ask: CPipelineCacheDescriptor) -> u64 = "bgpu_c_device_create_pipeline_cache"
+    priv fn try_create_queries(device: u64, ask: CQuerySetDescriptor) -> u64 = "bgpu_c_device_create_query_set"
+    priv fn try_create_encoder(device: u64, ask: CNamed) -> u64 = "bgpu_c_device_create_command_encoder"
+    priv fn try_finish(encoder: u64, ask: CNamed) -> u64 = "bgpu_c_command_encoder_finish"
+    priv fn try_begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 = "bgpu_c_command_encoder_begin_render_pass"
+    priv fn try_begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 = "bgpu_c_command_encoder_begin_compute_pass"
     priv fn broken_in(mut out: CText) = "bgpu_c_broken_in"
 }
 
@@ -55,10 +77,22 @@ pub bundle Driver = { bgpu_hal.Gpu, Kept }
 /// What the functions behind the exports need.
 pub bundle Library = { bgpu_hal.Gpu, std.Log, Native, std.Unsafe }
 
-/// Runs the body of an export. A mistake in it leaves the note behind, and the next call finds that.
+/// Runs the body of an export. A mistake in it leaves the note behind, and the next call of the thread finds that. What works on a card
+/// that is lost already says so with `Native.on_lost`: a mistake there is no new one. Nor is one of a call that began before another
+/// was counted: what it can have broken is lost already, and a card that was opened since is a sound one.
 fn during<R: ?Discard>(call: std.ffi.CStr, body: || -> R from { body }) -> R needs { Native } {
     Native.begins(call)
     defer Native.is_through()
+    body()
+}
+
+/// The same for a call that takes the lock of the device. While a window is kept awake its thread stands there as high as the one that hands
+/// the window's pictures over, which needs that lock too: on a full computer a thread at the usual level is stopped with the lock in its
+/// hand for tens of milliseconds. Windows only.
+fn during_high<R: ?Discard>(call: std.ffi.CStr, body: || -> R from { body }) -> R needs { Native } {
+    Native.begins(call)
+    defer Native.is_through()
+    Native.stands_high()
     body()
 }
 
@@ -77,8 +111,8 @@ fn boxed<T: std.Portable + std.Storable + ?Discard>(key: std.hot.BoxKey<Hand<T>>
     }
 }
 
-/// The value is out of its box only for the few steps that somebody else does with it, so others wait. Where one never comes back
-/// the library has failed inside.
+/// The value is out of its box only for the few steps that somebody else does with it, so others wait. A box whose thread fails in those
+/// steps is never given back, so nothing of bgpu runs in them: see [[recording]].
 priv fn claimed<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxKey<Hand<T>>) -> Option<(std.hot.BoxLease<Hand<T>>, Hand<T>)> needs { Native } {
     let started = Native.broken()
     loop (tries: u32 = 0) {
@@ -152,6 +186,14 @@ fn Kind.number(kind: Kind) -> u32 {
         .Encoder => 16
         .Pass => 17
     }
+}
+
+/// What a maker answers: its handle, or one that names nothing where the library failed or the card is lost. C takes 0 for a mistake of
+/// its own and ends the program.
+fn made(kind: Kind, device: u64, handle: u64) -> u64 needs { Native } {
+    if handle != 0 { return handle }
+    Native.count_mistake()
+    placed(kind, device, bgpu_core.RawId {})
 }
 
 /// The handle of something that `device`, a handle itself, has made.

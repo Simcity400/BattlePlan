@@ -1,0 +1,25 @@
+/// What was researched, cut by country (`facts.sweep.Leafy`): the spans of its slots and of their readings, one a day for each slot. Which technologies there were belongs to no country.
+namespace facts.research
+
+impl facts.sweep.Leafy for ResearchFound {
+    fn nothing() -> ResearchFound { ResearchFound.nothing() }
+    fn say(mut found: ResearchFound, move texts: Vec<Vec<u8>>, move spans: facts.kit.SpanRows) {
+        found.texts = texts
+        found.spans = facts.kit.HeldRows.loose(spans)
+    }
+    /// The last part alone tells of technologies, with all of their words.
+    fn remember(mut named: ResearchFound, mut open: facts.sweep.OpenSpans, part: ResearchFound) {
+        named.texts = part.texts.clone()
+        open.take(part.spans.rows())
+    }
+    fn share(part: ResearchFound, named: ResearchFound, open: facts.sweep.OpenSpans, mut leaves: facts.sweep.Leaves<ResearchFound>) {
+        facts.sweep.share_spans(part.spans.rows(), open, mut leaves, { span => spot_holder(span.key) })
+        if part.technologies.is_empty() { return }
+        let at = leaves.of_all()
+        for one in part.technologies {
+            let token = leaves.all[at].text(named.texts, one.token)
+            leaves.all[at].found.technologies.push(FoundTechnology { token, ..one })
+        }
+    }
+    fn settle(mut found: ResearchFound) { found.put_in_order() }
+}

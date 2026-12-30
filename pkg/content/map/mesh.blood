@@ -197,8 +197,11 @@ pub struct PoseBinding {
     priv joints: Vec<BoundJoint>
     /// The joint for each number, `.None` where the model has none.
     priv slots: Vec<Option<u64>>
+    /// For each joint of the movement the one before it that has the same name.
+    priv before: Vec<Option<u64>>
 }
-priv struct BoundJoint { parent: Option<u64>, locals: Vec<u64>, bind: Option<Transform> }
+/// `local`: the last of the movement's joints with its name.
+priv struct BoundJoint { parent: Option<u64>, local: Option<u64>, bind: Option<Transform> }
 
 pub fn PoseBinding.new(mesh: Mesh, animation: content.map.mesh.animation.Animation) -> PoseBinding { PoseBinding.by_name(mesh, animation) }
 priv fn PoseBinding.by_name(mesh: Mesh, animation: content.map.mesh.animation.Animation) -> PoseBinding {
@@ -208,6 +211,11 @@ priv fn PoseBinding.by_name(mesh: Mesh, animation: content.map.mesh.animation.An
     for at in 0..mesh.skeleton.len() {
         let index = mesh.skeleton[at].index.to_u64()
         if slots[index] is .None { slots[index] = .Some(at) }
+    }
+    let (last, before): (Map<str, u64>, Vec<Option<u64>>) = (Map.new(), Vec.with_capacity(animation.joints.len()))
+    for at in 0..animation.joints.len() {
+        before.push(last.get_cloned(animation.joints[at].name))
+        last.insert(animation.joints[at].name.clone(), at)
     }
     let joints: Vec<BoundJoint> = Vec.with_capacity(mesh.skeleton.len())
     for joint in mesh.skeleton {
@@ -220,11 +228,9 @@ priv fn PoseBinding.by_name(mesh: Mesh, animation: content.map.mesh.animation.An
                 bind = .Some(world)
             }
         }
-        let locals: Vec<u64> = []
-        for at in 0..animation.joints.len() { if animation.joints[at].name == joint.name { locals.push(at) } }
-        joints.push(BoundJoint { parent, locals, bind })
+        joints.push(BoundJoint { parent, local: last.get_cloned(joint.name), bind })
     }
-    PoseBinding { joints, slots }
+    PoseBinding { joints, slots, before }
 }
 /// The place of every joint for the poses `locals` of a movement's joints. `memo` is only kept to be used again.
 pub fn PoseBinding.sample_into(binding: PoseBinding, locals: [content.map.mesh.animation.JointPose], mut out: Vec<Transform>, mut memo: Vec<Option<Option<Transform>>>) {
@@ -239,17 +245,17 @@ pub fn PoseBinding.sample_into(binding: PoseBinding, locals: [content.map.mesh.a
 }
 priv fn PoseBinding.world(binding: PoseBinding, locals: [content.map.mesh.animation.JointPose], at: u64, mut memo: Vec<Option<Option<Transform>>>, depth: u64) -> Option<Transform> {
     if memo[at] is .Some(held) { return held }
-    if depth > binding.joints.len() { return .None }
+    // A file names a joint's parent in a byte, so a way up that is longer goes round in a circle.
+    if depth > 256 { return .None }
     let local = binding.joints[at].bind
     // Of several joints with one name the last counts.
-    let turn = binding.joints[at].locals.len()
-    while turn > 0 {
-        turn -= 1
-        let own = binding.joints[at].locals[turn]
+    let turn = binding.joints[at].local
+    while turn is .Some(own) {
         if own < locals.len() {
             local = .Some(locals[own].transform())
             break
         }
+        turn = binding.before[own]
     }
     let out = local
     if local is .Some(pose) && binding.joints[at].parent is .Some(parent) {

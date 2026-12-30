@@ -8,9 +8,9 @@ struct Device {
     main_vao: u32
     /// Buffers that are or may be mapped.
     maps: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<MapState>>>
-    group_layouts: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>>
-    pipeline_layouts: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<LayoutOptions>>>
-    shaders: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<ShaderModule>>>
+    group_layouts: std.sync.Shared<std.sync.Mutex<SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>>
+    pipeline_layouts: std.sync.Shared<std.sync.Mutex<SharedTable<LayoutOptions>>>
+    shaders: std.sync.Shared<std.sync.Mutex<SharedTable<ShaderModule>>>
     next_shader_id: std.sync.Shared<std.sync.Mutex<u32>>
     programs: std.sync.Shared<std.sync.Mutex<ProgramCache>>
     fences: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<FenceState>>>
@@ -60,9 +60,9 @@ fn Adapter.open(a: Adapter, features: bgpu_types.Features) -> bgpu_hal.OpenDevic
     let device = Device {
         common: c.to_owned(), main_vao,
         maps: std.sync.Shared.new_mutex(bgpu_hal.Slab.new<MapState>()),
-        group_layouts: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
-        pipeline_layouts: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<LayoutOptions>()),
-        shaders: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<ShaderModule>()),
+        group_layouts: std.sync.Shared.new_mutex(SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
+        pipeline_layouts: std.sync.Shared.new_mutex(SharedTable.new<LayoutOptions>()),
+        shaders: std.sync.Shared.new_mutex(SharedTable.new<ShaderModule>()),
         next_shader_id: std.sync.Shared.new_mutex(0u32),
         programs: std.sync.Shared.new_mutex(ProgramCache.new()),
         fences: move fences, recorded: move recorded, counts: std.sync.Shared.new_mutex(bgpu_hal.MemoryCount {}),
@@ -82,9 +82,9 @@ fn Device.close(move d: Device) needs { bgpu_hal.Gpu } {
     std.sync.Shared.release_mutex(move maps)
     std.sync.Shared.release_mutex(move next_shader_id)
     std.sync.Shared.release_mutex(move counts)
-    std.sync.Shared.release_mutex_with(move group_layouts, |move t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { bgpu_hal.dx12.SharedTable.close(move t) })
-    std.sync.Shared.release_mutex_with(move pipeline_layouts, |move t: bgpu_hal.dx12.SharedTable<LayoutOptions>| { bgpu_hal.dx12.SharedTable.close(move t) })
-    std.sync.Shared.release_mutex_with(move shaders, |move t: bgpu_hal.dx12.SharedTable<ShaderModule>| { bgpu_hal.dx12.SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move group_layouts, |move t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move pipeline_layouts, |move t: SharedTable<LayoutOptions>| { SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move shaders, |move t: SharedTable<ShaderModule>| { SharedTable.close(move t) })
     std.sync.Shared.release_mutex(move fences)
     std.sync.Shared.release_mutex(move recorded)
 }

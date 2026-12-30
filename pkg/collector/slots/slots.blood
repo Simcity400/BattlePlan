@@ -54,6 +54,9 @@ priv fn number_of(local: Local) -> u32 {
     assert at < 128
     at
 }
+/// By which C knows it.
+@inline
+pub fn Local.number(local: Local) -> u32 { number_of(local) }
 @inline
 pub fn Local.load(local: Local) -> u64 needs { Native } { Native.local_load(number_of(local)) }
 @inline

@@ -146,3 +146,29 @@ test "the rows that are there come by their keys, however few of them there are 
         assert table.is_in_order == is_sorted
     }
 }
+
+test "rows that come later are found by key and told in the order of their keys" {
+    let table = made_table([FACTORIES], .Complete, [(key(0, 4), [.Number(4)]), (key(0, 6), [.Number(6)])])
+    assert table.is_in_order && table.rows() == [0u32, 1]
+    for later in [[7u64, 8], [2, 9], [5, 1]] {
+        let first = table.keys.len()
+        table.add_keys([key(0, later[0]), key(0, later[1])])
+        for at in 0..2u64 { table.alive.put_number(first + at, 0) }
+    }
+    let told: Vec<u64> = [table.key(row).low for row in table.rows()]
+    assert told == [1u64, 2, 4, 5, 6, 7, 8, 9] && !table.is_in_order
+    assert table.find(0, 5) == .Some(6) && table.find(0, 1) == .Some(7) && table.find(0, 3) is .None
+}
+
+test "rows are put in the order of their keys as numbers where these fit, and a key that stands twice keeps its rows as they came" {
+    let random = std.rand.seeded(20)
+    for (high, low, fits) in [(0u64, 1u64 << 40, true), (300, 90, true), (1 << 20, 1 << 30, true), (1 << 40, 1 << 40, false), (std.u64.MAX, 5, false)] {
+        let keys: Vec<record.file.Key> = [key(7 + (if high == 0 { 0 } else { random.next() % high }), 90 + random.next() % low) for _ in 0..900]
+        let slow: Vec<u32> = [row.to_u32() for row in 0..keys.len()]
+        slow.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+        assert packed_order(keys) is .Some(_) == fits
+        if packed_order(keys) is .Some(quick) { assert quick == slow }
+        assert order_of(keys) == (slow, false)
+    }
+    assert order_of([]) == ([], true) && order_of([key(1, 1), key(1, 1), key(2, 0)]) == ([0, 1, 2], true) && order_of([key(3, 0), key(1, std.u64.MAX)]) == ([1, 0], false)
+}

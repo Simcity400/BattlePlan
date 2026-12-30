@@ -76,6 +76,7 @@ pub struct Spending {
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundStray { pub hour: i32, pub payer: u32, pub currency: u8 }
 
+fn Spending.nothing() -> Spending { Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], looks: [], texts: [] } }
 impl facts.sweep.Lasting for Spending {
     fn name() -> str { "power-spending" }
     fn version() -> u32 { 2 }
@@ -107,8 +108,7 @@ impl facts.sweep.Lasting for Spending {
         }
         let count = all.items.len()
         if all.charges.any({ one => one.item.to_u64() >= count }) || all.focuses.any({ one => one.item != REFUND && one.item.to_u64() >= count }) { return .None }
-        in_order(mut all)
-        all.join_days()
+        all.settle()
         .Some(all)
     }
     fn memory(found: Spending) -> u64 {
@@ -116,9 +116,13 @@ impl facts.sweep.Lasting for Spending {
             + facts.sweep.list_bytes(found.focuses) + facts.sweep.list_bytes(found.running) + facts.sweep.list_bytes(found.strays) + facts.sweep.list_bytes(found.looks) + facts.sweep.texts_bytes(found.texts)
     }
 }
+/// Whether a row begins the day after another one that began at `first` and lasted `days`.
 priv fn is_day_after(first: i32, days: u32, next: i32) -> bool { first.to_i64() + days.to_i64() * DAY_HOURS.to_i64() == next.to_i64() }
-priv fn FoundCharge.is_alike(held: FoundCharge, one: FoundCharge) -> bool { held.amount == one.amount && held.flags == one.flags && held.lag == one.lag }
-priv fn FoundGain.is_alike(held: FoundGain, one: FoundGain) -> bool { held.gained == one.gained && held.capped == one.capped && held.exact == one.exact }
+/// Puts what several parts told into the order of a whole.
+fn Spending.settle(mut found: Spending) {
+    in_order(mut found)
+    found.join_days()
+}
 /// Puts together what a part ended with and the next one went on with. The lists are in their order.
 priv fn Spending.join_days(mut found: Spending) {
     let charges = std.mem.take(mut found.charges)
@@ -137,7 +141,8 @@ priv fn Spending.join_days(mut found: Spending) {
         if last > 0 && found.running[last - 1].payer == one.payer && one.first <= found.running[last - 1].last + DAY_HOURS { found.running[last - 1].last = std.num.max(found.running[last - 1].last, one.last) } else { found.running.push(one) }
     }
 }
-priv fn Spending.nothing() -> Spending { Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], looks: [], texts: [] } }
+priv fn FoundCharge.is_alike(held: FoundCharge, one: FoundCharge) -> bool { held.amount == one.amount && held.flags == one.flags && held.lag == one.lag }
+priv fn FoundGain.is_alike(held: FoundGain, one: FoundGain) -> bool { held.gained == one.gained && held.capped == one.capped && held.exact == one.exact }
 priv fn last_day(first: i32, days: u32) -> i64 { first.to_i64() + (days.to_i64() - 1) * 24 }
 priv fn is_text(place: u32, texts: u64) -> bool { place.to_u64() < texts }
 priv fn are_texts(places: [Option<u32>], texts: u64) -> bool { places.all({ place => if place is .Some(at) { is_text(at, texts) } else { true } }) }
@@ -221,13 +226,21 @@ priv const LEADER_OBJECT: u8 = 1
 @derive(Copy, Eq)
 priv struct Watched { now: Option<bool>, today: Option<bool>, yesterday: Option<bool> }
 
+@derive(Copy, Eq)
+priv struct Unplaced { payer: u32, currency: u8, state: u8, token: u32, place: u32 }
 pub struct SpendingSweep {
     found: Spending
     texts: FeedTexts
     /// By payer, currency and number among its items.
     items: Map<(u32, u32), u32>
-    /// By place of an item: its last charge, one more than its place in `charges`, or 0.
+    /// By place of an item: its last charge, one more than its place in `charges`, or 0, and whether it is a focus.
     charged_last: Vec<u32>
+    is_focus: Vec<bool>
+    /// What is charged without an item.
+    unplaced: Vec<Unplaced>
+    /// How many items and looks were given out already (`shed`). The looks are looked for again, so the sweep keeps them.
+    gone_items: u32
+    given_looks: u64
     gained_last: Map<(u32, u32), u32>
     /// By payer and currency: how it stands, and whether it was charged since then while it did not stand whole.
     stands: Map<(u32, u32), (u8, u32)>
@@ -249,20 +262,25 @@ pub struct SpendingSweep {
 }
 pub fn SpendingSweep.new() -> SpendingSweep {
     SpendingSweep {
-        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], looks: [], texts: [] }, texts: FeedTexts.new()
-        items: Map.new(), charged_last: [], gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
+        found: Spending.nothing(), texts: FeedTexts.new()
+        items: Map.new(), charged_last: [], is_focus: [], unplaced: [], gone_items: 0, given_looks: 0, gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
         refunds: Map.new(), standing: [], ids: Map.new(), holding: facts.kit.Holding.nothing(), is_ready: false, is_blind: false, wake: std.i32.MAX
     }
 }
 priv fn SpendingSweep.asks_for(sweep: SpendingSweep, slot: u32) -> bool { if sweep.asked is .Some(own) { own.has_slot(slot) } else { true } }
 pub fn SpendingSweep.found(mut sweep: SpendingSweep) -> Spending {
-    let empty = SpendingSweep.new().found
-    let found = std.mem.replace(mut sweep.found, empty)
+    let found = std.mem.replace(mut sweep.found, Spending.nothing())
     found.texts = std.mem.replace(mut sweep.texts.list, [])
+    if sweep.has_shed() {
+        // The last of several parts, which `joined` puts in order.
+        found.looks = found.looks.slice(sweep.given_looks, found.looks.len())
+        return found
+    }
     in_order(mut found)
     found
 }
 
+priv fn SpendingSweep.has_shed(sweep: SpendingSweep) -> bool { sweep.gone_items > 0 || sweep.given_looks > 0 || sweep.texts.gone > 0 }
 /// Puts the lists in their order. Items of one country keep the order in which they were charged first.
 priv fn in_order(mut found: Spending) {
     let order: Vec<u32> = [at.to_u32() for at in 0..found.items.len()]
@@ -318,12 +336,31 @@ impl facts.sweep.Sweep for SpendingSweep {
     fn wake(sweep: SpendingSweep) -> i32 { sweep.wake }
     fn remembers(sweep: SpendingSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
     fn goes_back(_sweep: SpendingSweep) -> bool { false }
-    fn looks_for(_sweep: SpendingSweep) -> Option<facts.sweep.Having> { .Some(facts.sweep.Having { field: CHANGE_CAUSE, numbers: [FOCUS_REFUND] }) }
+    fn looks_for(sweep: SpendingSweep) -> Option<facts.sweep.Having> { .Some(facts.sweep.Having { field: CHANGE_CAUSE, numbers: [FOCUS_REFUND], among: if sweep.asked is .Some(own) { own.rows_high(facts.kit.COUNTRY_POWER_CHANGES, 0) } else { [] } }) }
     fn end(mut sweep: SpendingSweep, through: i32) {
         let count = sweep.found.dark.len()
         if count > 0 && sweep.found.dark[count - 1].last == std.i32.MAX { sweep.found.dark[count - 1].last = through }
         // The day that is running when the run ends: the next one goes on with it.
         if sweep.updated is .Some(day) { sweep.note_running(day, { state => state.today == .Some(true) }) }
+    }
+    /// What goes on, such as the same charge every day, begins anew behind it, and `joined` puts the two together.
+    fn shed(mut sweep: SpendingSweep) -> Option<Vec<u8>> {
+        let found: view Spending = sweep.found
+        let weight = found.items.len() * std.mem.size_of<FoundItem>() + found.charges.len() * std.mem.size_of<FoundCharge>() + found.gains.len() * std.mem.size_of<FoundGain>() + found.covers.len() * std.mem.size_of<FoundCover>()
+            + found.focuses.len() * std.mem.size_of<FoundFocus>() + found.running.len() * std.mem.size_of<FoundRunning>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, Spending.nothing())
+        sweep.gone_items += part.items.len().to_u32()
+        for last in mut sweep.charged_last { last = 0 }
+        sweep.gained_last = Map.new()
+        sweep.running_last = Map.new()
+        let dark = part.dark.len()
+        if dark > 0 && part.dark[dark - 1].last == std.i32.MAX { if part.dark.try_pop() is .Some(open) { sweep.found.dark.push(open) } }
+        sweep.found.looks = part.looks.clone()
+        part.looks = part.looks.slice(sweep.given_looks, part.looks.len())
+        sweep.given_looks = sweep.found.looks.len()
+        part.texts = sweep.texts.shed()
+        facts.sweep.part_of(part)
     }
 }
 
@@ -518,7 +555,7 @@ priv fn SpendingSweep.take_payments(mut sweep: SpendingSweep, past: facts.sweep.
         let charge = table.number(PAID, row)
         let item = sweep.item_of(past.tables, payer, currency, ordinal.to_u32())
         let flags = flags_of(charge, (table.number(PAID_UNKNOWN, row) ?? 0) > 0, (table.number(PAID_UNCOVERED, row) ?? 0) > 0)
-        if sweep.found.items[item.to_u64()].state == 0 && sweep.found.items[item.to_u64()].cause == FOCUS_CAUSE {
+        if sweep.is_focus[item.to_u64()] {
             sweep.found.focuses.push(FoundFocus { payer, hour, sequence: table.number(PAID_SEQUENCE, row) ?? 0, item, focus: 0, amount: charge ?? 0, flags: flags | (currency.to_u8() << 7) })
         } else { sweep.charge(FoundCharge { item, first: hour, days: 1, amount: charge ?? 0, flags, lag: 0 }) }
     }
@@ -557,7 +594,7 @@ priv fn SpendingSweep.charge(mut sweep: SpendingSweep, charge: FoundCharge) {
     sweep.charged_last[charge.item.to_u64()] = sweep.found.charges.len().to_u32()
 }
 
-priv fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_GAINS)
     if !table.complete() { return }
     let moves = past.moves(facts.kit.POWER_SPEND_GAINS)
@@ -662,18 +699,23 @@ priv fn SpendingSweep.item_of(mut sweep: SpendingSweep, tables: facts.kit.Tables
         ..nothing
     }
     let named = sweep.describe(tables, own, has_key)
-    let place = sweep.found.items.len().to_u32()
-    sweep.found.items.push(named)
-    sweep.charged_last.push(0)
+    let place = sweep.add_item(named)
     sweep.items.insert((payer, ordinal), place)
     place
 }
 /// The place of what is charged without an item, one for each reason.
 priv fn SpendingSweep.unplaced(mut sweep: SpendingSweep, move item: FoundItem) -> u32 {
-    if sweep.found.items.find_index({ held => held.payer == item.payer && held.currency == item.currency && held.state == item.state && held.token == item.token && held.state != 0 }) is .Some(at) { return at.to_u32() }
-    sweep.found.items.push(item)
+    let own = Unplaced { payer: item.payer, currency: item.currency, state: item.state, token: item.token, place: 0 }
+    if sweep.unplaced.find_index({ held => Unplaced { place: 0, ..held } == own }) is .Some(at) { return sweep.unplaced[at].place }
+    let place = sweep.add_item(item)
+    sweep.unplaced.push(Unplaced { place, ..own })
+    place
+}
+priv fn SpendingSweep.add_item(mut sweep: SpendingSweep, move item: FoundItem) -> u32 {
+    sweep.is_focus.push(item.state == 0 && item.cause == FOCUS_CAUSE)
     sweep.charged_last.push(0)
-    sweep.found.items.len().to_u32() - 1
+    sweep.found.items.push(item)
+    sweep.gone_items + sweep.found.items.len().to_u32() - 1
 }
 priv fn leader_of(tables: facts.kit.Tables, object: Option<u64>) -> Option<u32> {
     let leaders: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)

@@ -96,5 +96,5 @@ test "preparation, phases and outcomes are read as the game does" {
     let start = game.time.HOUR_EPOCH + 240
     assert current_phase(start, start, 10, 2) == .Some(0) && current_phase(start + 120, start, 10, 2) == .Some(1) && current_phase(start + 240, start, 10, 2) is .None && current_phase(start, start, 0, 2) is .None
     assert told_outcome(.Some(1), .None, .Ok("Done")) == "1;-;=Done" && told_outcome(.None, .Some(7), .Err("why")) == "-;7;!why"
-    assert told(.Some(outcome_text("1;1;=A \n b"))) == "A b \u{b7} Bonus \u{b7} Detected" && told(.Some(outcome_text("0;7;=A"))) == "~A" && told(.Some(outcome_text("-;-;!why"))) == "why"
+    assert told(.Some(outcome_text("1;1;=A \n b"))) == "A b \u{b7} Bonus \u{b7} Detected" && told(.Some(outcome_text("0;7;=A"))) == "A" && told(.Some(outcome_text("-;-;!why"))) == "why"
 }

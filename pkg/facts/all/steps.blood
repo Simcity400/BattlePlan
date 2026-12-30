@@ -1,0 +1,626 @@
+/// Charts over many years out of whole steps that lie in the recording. For every series whose lines follow from the recorded hours alone (`facts.sweep.Drawing.is_plain`, and all that stand in
+/// columns) a run that ended has two logs, one with steps of 16 hours and one with steps of 256. They are what drawing those hours gives (`facts.kit.Points`), so a chart is the same with and without them, and hours that
+/// they lack are drawn. Longer steps are made of these; a chart with shorter ones shows less than two years.
+///
+/// A log is cut by hours and by country, `record.write.LEAF_ROWS` rows to a stretch of hours as in the leaves of findings: the first tells what is known of the hours and has the lines of nobody, each other has those of a
+/// country. A country without lines has an empty row; where the first is empty nobody could tell the hours. The rows of a stretch of short steps lie side by side, for a chart of them shows some months. Those of long steps lie
+/// by country, so that one country's years are a page or two of the disk. A row that would say what another says for its own country names that one instead: allies have the same fronts in the air.
+///
+/// A line of history goes from run to run within a step. So a log begins with the hour that the line begins the run with, and the one with short steps has a stretch more, which tells the last hours of the run before it, from
+/// where a long step begins to the hour that the line leaves it with. Else each load of a campaign cost a chart the drawing of its hours.
+///
+/// Nobody makes them while a campaign is played: they cost as much then as afterwards, and a run that ended is never gone on with.
+namespace facts.all
+
+/// Goes up whenever a plain series would tell something else, or its steps another way (`tools/blood/same_findings.py` says when). Steps of another version are passed over.
+pub const STEPS_VERSION: u32 = 2
+/// Steps of 2^`shift` hours in stretches of 2^`across` hours.
+@derive(Copy)
+struct StepLevel { shift: u32, across: u32, is_by_country: bool }
+const LEVELS: [StepLevel; 2] = [StepLevel { shift: 4, across: 12, is_by_country: false }, StepLevel { shift: 8, across: 14, is_by_country: true }]
+/// From so many bytes on a block of a log is full. What countries hold is much alike, so a smaller one takes far more of the file.
+const STEPS_BLOCK: u64 = 65_536
+/// Runs of fewer hours have none: they are drawn in one piece (`JOB_SHIFT`), which takes about as long as looking up their steps.
+const LEAST_HOURS: i64 = 4_096
+/// The first hour from this one on with which a step begins.
+fn StepLevel.next(level: StepLevel, hour: i64) -> i64 { let size = 1i64 << level.shift.to_i64(); (hour + size - 1) & ~(size - 1) }
+/// The hour behind the last whole step that is over by hour `until`.
+fn StepLevel.whole(level: StepLevel, until: i64) -> i64 { until >> level.shift.to_i64() << level.shift.to_i64() }
+/// The stretch of a run that an hour lies in, from 0.
+fn StepLevel.stretch(level: StepLevel, run: record.file.RunDirectory, hour: i64) -> u64 { ((hour >> level.across.to_i64()) - (run.first.to_i64() >> level.across.to_i64())).to_u64() }
+fn StepLevel.stretches(level: StepLevel, run: record.file.RunDirectory) -> u64 { level.stretch(run, run.through.to_i64()) + 1 }
+/// The hours of a stretch of a run, the last one not included.
+fn StepLevel.hours(level: StepLevel, run: record.file.RunDirectory, stretch: u64) -> (i64, i64) {
+    let from = ((run.first.to_i64() >> level.across.to_i64()) + stretch.to_i64()) << level.across.to_i64()
+    (std.num.max(from, run.first.to_i64()), std.num.min(from + (1i64 << level.across.to_i64()), level.whole(run.through.to_i64() + 1)))
+}
+/// How many stretches of rows a log has: that with short steps one behind those of its run.
+fn StepLevel.stretches_held(level: StepLevel, run: record.file.RunDirectory) -> u64 { level.stretches(run) + (if level.is_by_country { 0 } else { 1 }) }
+/// The number of a row in its log. `row`: `record.write.leaf_row` of a country, or 0.
+fn StepLevel.number(level: StepLevel, stretches: u64, stretch: u64, row: u64) -> u64 { if level.is_by_country { row * stretches + stretch } else { stretch * record.write.LEAF_ROWS + row } }
+
+/// A series that a recording holds in steps, and which of its lines a chart draws, by the lower half of their keys. None: all.
+struct SeriesTaken { series: LinesQuestion, parts: Vec<u32> }
+/// The series whose steps together are the lines that a question asks for, or nothing when nobody stores some of them. `over`: how its lines are made. What several charts show, such as an army beside
+/// each of the ways to split it, lies in the recording once.
+fn LinesQuestion.stored(question: LinesQuestion, over: Way) -> Vec<SeriesTaken> {
+    let is_plain = match over { .Columns => true, .Drawn(drawing) => facts.sweep.Drawing.is_plain(drawing), _ => false }
+    if !is_plain || !question.lists.is_empty() || question.asks_lights() { return [] }
+    let whole = LinesQuestion { dataset: question.dataset, reach: facts.kit.Reach { across: 0 } }
+    match question.dataset {
+        .Army { count, parts } => {
+            if question.parts.is_empty() { return [] }
+            let all: Vec<SeriesTaken> = []
+            let left = question.parts.len()
+            for measures in ARMY_SERIES {
+                let own: Vec<u32> = [part for part in question.parts if facts.shared.asks_part(measures, part)]
+                if own.is_empty() { continue }
+                left -= own.len()
+                all.push(SeriesTaken { series: LinesQuestion { dataset: .Army { count, parts: .Without }, parts: measures.clone(), ..whole.clone() }, parts: own })
+            }
+            if facts.shared.asks_part(question.parts, facts.shared.PARTS_ALONE) { left -= 1 }
+            if left > 0 { return [] }
+            if parts != .Without { all.push(SeriesTaken { series: LinesQuestion { parts: [facts.shared.PARTS_ALONE], ..whole }, parts: [] }) }
+            all
+        }
+        .AirForceParts { .. } => if question.parts.is_empty() { [SeriesTaken { series: whole, parts: [] }] } else if question.parts == [0u32] { [SeriesTaken { series: LinesQuestion { parts: [0], ..whole }, parts: [] }] } else { [] }
+        _ => [SeriesTaken { series: whole, parts: question.parts.clone() }]
+    }
+}
+/// The measures of an army that need no word of the game's files.
+priv const ARMY_SERIES: [Vec<u32>; 2] = [[1, 2, 3], [5]]
+/// Every series that a recording holds in steps, and how it is drawn. It follows from the datasets that there are.
+fn every_series() -> Vec<(LinesQuestion, Way)> {
+    let all: Vec<(LinesQuestion, Way)> = []
+    provide { facts.kit.NoContent } {
+        for dataset in every_dataset() {
+            for parts in [Vec<u32>.new(), [0], ARMY_SERIES[0].clone(), ARMY_SERIES[1].clone(), [facts.shared.PARTS_ALONE]] {
+                let question = LinesQuestion { dataset, reach: facts.kit.Reach { across: 0 }, parts: parts.clone() }
+                let over = Way.of(question.over_time())
+                let own = question.stored(over)
+                if own.len() == 1 && own[0].series == question { all.push((question, move over)) }
+            }
+        }
+    }
+    all
+}
+/// How the log of a series is called.
+fn LinesQuestion.log_name(question: LinesQuestion, level: StepLevel) -> str {
+    let more: Vec<str> = if question.parts.is_empty() { [] } else { ["drawn=${std.text.join(["$part" for part in question.parts], ",")}"] }
+    "${record.write.STEPS}${1u64 << level.shift.to_u64()}.${asked_as(question.dataset, more, .None)}"
+}
+
+/// Where a recording holds the lines of a chart: by `LEVELS` the numbers of the forms of the logs, one for each of the series, or none when one of them is lacking. `parts`: by series, as in `SeriesTaken`. `rows`: which rows
+/// of a stretch the chart shows, in rising order, or none for all.
+struct StepLogs { forms: [Vec<u16>; 2], parts: Vec<Vec<u32>>, rows: Option<Vec<u64>> }
+/// Nothing when the recording has none.
+fn step_logs(on: record.file.Recording, question: LinesQuestion, over: Way) -> Option<StepLogs> {
+    let taken = question.stored(over)
+    if taken.is_empty() { return .None }
+    let logs = StepLogs { forms: [[], []], parts: [own.parts.clone() for own in taken], rows: question.step_rows() }
+    let forms = on.container.root.forms.view_of()
+    for level in 0..2u64 {
+        for own in taken {
+            let name = own.series.log_name(LEVELS[level])
+            if forms.find_index({ form => form.derived && form.version == STEPS_VERSION && form.name == name }) is .Some(at) { logs.forms[level].push(at.to_u16()) }
+        }
+        if logs.forms[level].len() != taken.len() { logs.forms[level] = [] }
+    }
+    if logs.forms[0].is_empty() && logs.forms[1].is_empty() { .None } else { .Some(logs) }
+}
+/// The rows of a stretch that have its lines. Of a dataset whose lines are not those of countries all lie in the first.
+priv fn LinesQuestion.step_rows(question: LinesQuestion) -> Option<Vec<u64>> {
+    if !question.dataset.draws_countries() { return .Some([0]) }
+    let .Of(slots) = question.which else { return .None }
+    let rows: Vec<u64> = [0]
+    for slot in slots { rows.push(row_of(slot)) }
+    rows.sort_u64()
+    rows.dedup()
+    .Some(rows)
+}
+/// The row of a country. What stands for all of them (`facts.kit.Points.look_only_at`) lies in the first, which everybody reads.
+priv fn row_of(slot: u32) -> u64 { if slot == std.u32.MAX { 0 } else { record.write.leaf_row(slot) } }
+
+/// Hours of a run that a chart with steps of 2^`shift` hours needs, `until` not included. `rows`: as in `StepLogs`.
+/// `begins`: whether the line begins the run with `first`. `then`: the run that it goes on with at `until`.
+struct StepWish { logs: [Vec<u16>; 2], rows: Option<Vec<u64>>, shift: u32, run: u32, first: i64, until: i64, begins: bool = false, then: Option<u32> = .None }
+/// Rows of the log of a run, from number `from` up to `to`. `level`: which of `LEVELS` the log has.
+@derive(Copy, Eq, Ord)
+priv struct RowsOf { level: u8, form: u16, run: u32, from: u64, to: u64 }
+/// Hours of a run that steps of a level are to tell. A row has more of them than a load's edge needs, and a chart of all countries has many rows.
+@derive(Copy)
+priv struct HoursOf { level: u8, run: u32, from: i64, until: i64 }
+/// What the charts want of the logs.
+priv struct Wanted { rows: Vec<RowsOf> = [], hours: Vec<HoursOf> = [] }
+priv fn Wanted.shows(wanted: Wanted, level: u8, run: u32, from: i64, until: i64) -> bool { wanted.hours.any({ own => own.level == level && own.run == run && from < own.until && until > own.from }) }
+/// Whether all hours that others want of a run are wanted here too.
+priv fn Wanted.covers(wanted: Wanted, others: Wanted, level: u8, run: u32) -> bool {
+    others.hours.all({ own => own.level != level || own.run != run || wanted.hours.any({ held => held.level == level && held.run == run && held.from <= own.from && own.until <= held.until }) })
+}
+/// What was read of steps for some charts. `cells`: which hours and rows the blocks tell, by log, run, hour and row; `is_rest`: those of a run's last hours stand in the log of the next one. `lost`: the rows that could not be read, and the hours that each tells of. `rests`: by log
+/// and run, which run it is whose last hours its log tells.
+struct StepShelf { cells: Vec<BlockAt>, blocks: Vec<facts.kit.StepBlock>, lost: Vec<RowLost>, rests: Vec<(u16, u32, u32)> }
+@derive(Copy, Eq, Ord)
+priv struct BlockAt { form: u16, run: u32, is_rest: bool, from: i64, row: u64 }
+@derive(Copy)
+priv struct RowLost { form: u16, run: u32, is_rest: bool, from: i64, until: i64, row: u64 }
+
+/// Reads what the recording holds of the steps that are wished for, all of it side by side. Hours whose long steps are damaged or lacking are told by short ones, and what is not there of these either is not there afterwards.
+fn read_steps(on: record.file.Recording, wishes: [StepWish]) -> StepShelf needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let shelf = StepShelf { cells: [], blocks: [], lost: [], rests: [] }
+    let wanted = Wanted {}
+    for wish in wishes { wish.note_rows(on, .None, mut wanted) }
+    let read = shelf.read(on, wanted)?
+    // Nearly always every long row is there, and nothing is left to ask for.
+    let more = Wanted {}
+    for wish in wishes { wish.note_rows(on, .Some(shelf), mut more) }
+    // Of a row that was read only the blocks of the hours are there that were wanted then.
+    let again = std.mem.take(mut more.rows)
+    more.rows = [own for own in again if !wanted.covers(more, own.level, own.run) || !read.any({ held => held.form == own.form && held.run == own.run && held.from <= own.from && own.to <= held.to })]
+    if !more.rows.is_empty() { let _ = shelf.read(on, more)? }
+    shelf
+}
+/// Rows that lie in one block of a log.
+priv struct BlockWanted { level: u8, form: u16, run: u32, block: u64, rows: Vec<(u64, u64)> }
+priv struct CellRead { at: BlockAt, block: facts.kit.StepBlock }
+/// A row of a country that has the lines of row number `of`, which is row `row` of the same hours.
+@derive(Copy)
+priv struct CellAs { level: u8, at: BlockAt, until: i64, upper: u32, of: u64, row: u64 }
+/// The same blocks for another country out of those of one reading, which stand in their order: all that lie in the hours of the row, wherever its first one begins. Nothing where the row that is named was not read.
+priv fn cells_like(cells: [CellRead], own: CellAs) -> Vec<CellRead> {
+    let made: Vec<CellRead> = []
+    let next = cells.partition_point({ cell => cell.at < BlockAt { row: 0, ..own.at } })
+    while next < cells.len() {
+        let named = BlockAt { row: own.row, ..cells[next].at }
+        if (named.form, named.run, named.is_rest) != (own.at.form, own.at.run, own.at.is_rest) || named.from >= own.until { break }
+        let at = cells.partition_point({ cell => cell.at < named })
+        if at < cells.len() && cells[at].at == named { made.push(CellRead { at: BlockAt { from: named.from, ..own.at }, block: cells[at].block.of_country(own.upper) }) }
+        next = cells.partition_point({ cell => cell.at < BlockAt { from: named.from + 1, row: 0, ..named } })
+    }
+    made
+}
+/// The log and the block in it that has the row which is named.
+priv fn block_of(on: record.file.Recording, own: CellAs) -> (u16, u32, u64) {
+    let block = if step_table(on, own.at.run, own.at.form, own.level.to_u64()) is .Some(table) { table.log_blocks.view_of().partition_point({ block => block.first_row <= own.of }) } else { 0 }
+    (own.at.form, own.at.run, block)
+}
+/// Puts these rows beside those that are there, and says which they were: rising, and none twice.
+priv fn StepShelf.read(mut shelf: StepShelf, on: record.file.Recording, wanted: Wanted) -> Vec<RowsOf> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let all = wanted.rows.clone()
+    all.sort()
+    let rows: Vec<RowsOf> = []
+    for own in all {
+        let last = rows.len()
+        if last > 0 && rows[last - 1].form == own.form && rows[last - 1].run == own.run && own.from <= rows[last - 1].to { rows[last - 1].to = std.num.max(rows[last - 1].to, own.to) } else { rows.push(own) }
+    }
+    let blocks: Vec<BlockWanted> = []
+    for own in rows {
+        let .Some(table) = step_table(on, own.run, own.form, own.level.to_u64()) else { continue }
+        let at = table.log_blocks.view_of().partition_point({ block => block.first_row <= own.from }) - 1
+        while at < table.log_blocks.len() && table.log_blocks[at].first_row < own.to {
+            let last = blocks.len()
+            if last > 0 && blocks[last - 1].form == own.form && blocks[last - 1].run == own.run && blocks[last - 1].block == at { blocks[last - 1].rows.push((own.from, own.to)) } else { blocks.push(BlockWanted { level: own.level, form: own.form, run: own.run, block: at, rows: [(own.from, own.to)] }) }
+            at += 1
+        }
+    }
+    let read = std.tasks.par_map_dynamic(blocks, 1) { own => rows_read(on, own, wanted) }
+    let (cells, like): (Vec<CellRead>, Vec<CellAs>) = ([], [])
+    for one in move read {
+        match move one {
+            .Ok(told) => {
+                let RowsRead { cells: held, others, lost, rests } = told
+                shelf.rests.append_copy(rests)
+                cells.append_move(held)
+                like.append_move(others)
+                shelf.lost.append_move(lost)
+            }
+            .Err(why) => fail why
+        }
+    }
+    // Whoever shows all countries has read the rows that others name, and in one reading the same hours of both.
+    cells.sort_by_key { own => own.at }
+    let (apart, found): (Vec<CellAs>, Vec<CellRead>) = ([], [])
+    for own in like { let held = cells_like(cells, own); if held.is_empty() { apart.push(own) } else { found.append_move(held) } }
+    cells.append_move(found)
+    apart.sort_by_key { own => (own.at.form, own.at.run, own.of) }
+    let groups: Vec<Vec<CellAs>> = []
+    for own in apart {
+        let last = groups.len()
+        if last > 0 && block_of(on, groups[last - 1][0]) == block_of(on, own) { groups[last - 1].push(own) } else { groups.push([own]) }
+    }
+    let named = std.tasks.par_map_dynamic(groups, 1) { own => like_read(on, own, wanted) }
+    for one in move named {
+        match move one {
+            .Ok(told) => {
+                let RowsRead { cells: held, lost, .. } = told
+                cells.append_move(held)
+                shelf.lost.append_move(lost)
+            }
+            .Err(why) => fail why
+        }
+    }
+    for at in 0..shelf.cells.len() { cells.push(CellRead { at: shelf.cells[at], block: shelf.blocks[at].clone() }) }
+    cells.sort_by_key { own => own.at }
+    shelf.cells = []
+    shelf.blocks = []
+    for own in move cells {
+        let CellRead { at, block } = own
+        // What an earlier reading has too is there once: a chart takes in every block that it finds.
+        if !shelf.cells.is_empty() && shelf.cells[shelf.cells.len() - 1] == at { continue }
+        shelf.cells.push(at)
+        shelf.blocks.push(move block)
+    }
+    rows
+}
+/// `others`: rows that name one of another block. `lost`: those that could not be read.
+priv struct RowsRead { cells: Vec<CellRead>, others: Vec<CellAs>, lost: Vec<RowLost>, rests: Vec<(u16, u32, u32)> }
+/// What a row says: the upper half of its keys, or in the first row of a run's last hours the number of that run; the number of the row that has the same, and else the place where its own blocks begin.
+priv fn row_told(bytes: [u8]) -> (u32, Option<u64>, u64) fails { record.file.Refused } {
+    let c = record.file.Cursor.over(bytes)
+    let (upper, of) = (c.count32()?, c.varint()?)
+    (upper, if of == 0 { .None } else { .Some(of - 1) }, bytes.len() - c.remaining())
+}
+/// The blocks of a row, if they are steps of its hours.
+priv fn sound_blocks(bytes: [u8], upper: u32, level: StepLevel, begins: i64, until: i64) -> Option<Vec<facts.kit.StepBlock>> {
+    let blocks = (try facts.kit.step_blocks(bytes, upper)).ok()?
+    if blocks.all({ block => block.step_shift() == level.shift && block.from >= begins && block.until <= until }) { .Some(blocks) } else { .None }
+}
+/// The rows of a block that are wanted. Fails when the recording was written anew.
+priv fn rows_read(on: record.file.Recording, wanted: BlockWanted, of: Wanted) -> Result<RowsRead, record.file.Refused> needs { record.file.Reading } {
+    let made = RowsRead { cells: [], others: [], lost: [], rests: [] }
+    let (.Some(run), .Some(table)) = (on.run(wanted.run), step_table(on, wanted.run, wanted.form, wanted.level.to_u64())) else { return .Ok(made) }
+    let place = table.log_blocks[wanted.block]
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let level = LEVELS[wanted.level.to_u64()]
+    let stretches = level.stretches(run.directory)
+    let read = try on.container.log_rows(table, place, mut unpacker)
+    let (from, to) = (place.first_row, place.first_row + place.rows.to_u64())
+    let is_right = match read { .Ok(rows) => rows.first_row == from && rows.born.len() == to - from && rows.columns.len() == 1 && rows.columns[0].kind == .Bytes, .Err(why) => { if why is .Superseded { .. } { return .Err(why.clone()) }; false } }
+    for (first, end) in wanted.rows {
+        let (low, high) = (std.num.max(first, from), std.num.min(end, to))
+        for number in low..high {
+            let (row, stretch) = if level.is_by_country { (number / stretches, number % stretches) } else { (number % record.write.LEAF_ROWS, number / record.write.LEAF_ROWS) }
+            let is_rest = !level.is_by_country && stretch == stretches
+            let first = run.directory.first.to_i64()
+            let (begins, until) = if is_rest { (first - (1i64 << LEVELS[1].shift.to_i64()), first + 1) } else { level.hours(run.directory, stretch) }
+            if !is_rest && !of.shows(wanted.level, wanted.run, begins, until) { continue }
+            let at = BlockAt { form: wanted.form, run: wanted.run, is_rest, from: begins, row }
+            let told: Option<Vec<facts.kit.StepBlock>> = .None
+            if is_right && read is .Ok(rows) {
+                if rows.columns[0].state(number - from) == .Absent { continue }
+                if rows.columns[0].state(number - from) == .Value && (try row_told(rows.columns[0].bytes(number - from))) is .Ok((upper_told, of, own)) {
+                    let upper = if row == 0 { 0 } else { upper_told }
+                    if is_rest && row == 0 { made.rests.push((wanted.form, wanted.run, upper_told)) }
+                    match of {
+                        .None => told = sound_blocks(rows.columns[0].bytes(number - from)[own..], upper, level, begins, until)
+                        // Mostly it lies in the same block. It is one of another country, of the same hours.
+                        .Some(other) => {
+                            let (named, hours) = if level.is_by_country { (other / stretches, other % stretches) } else { (other % record.write.LEAF_ROWS, other / record.write.LEAF_ROWS) }
+                            if named == 0 || hours != stretch { made.lost.push(RowLost { form: wanted.form, run: wanted.run, is_rest, from: begins, until, row }); continue }
+                            if other < from || other >= to {
+                                made.others.push(CellAs { level: wanted.level, at, until, upper, of: other, row: named })
+                                continue
+                            }
+                            if rows.columns[0].state(other - from) == .Value && (try row_told(rows.columns[0].bytes(other - from))) is .Ok((_, .None, same)) { told = sound_blocks(rows.columns[0].bytes(other - from)[same..], upper, level, begins, until) }
+                        }
+                    }
+                }
+            }
+            let .Some(blocks) = move told else { made.lost.push(RowLost { form: wanted.form, run: wanted.run, is_rest, from: begins, until, row }); continue }
+            for block in move blocks { if is_rest || of.shows(wanted.level, wanted.run, block.from, block.until) { made.cells.push(CellRead { at: BlockAt { from: if is_rest { begins } else { block.from }, ..at }, block: move block }) } }
+        }
+    }
+    .Ok(made)
+}
+/// Rows that others name, all in one block. They have blocks of their own.
+priv fn like_read(on: record.file.Recording, all: [CellAs], of: Wanted) -> Result<RowsRead, record.file.Refused> needs { record.file.Reading } {
+    let made = RowsRead { cells: [], others: [], lost: [], rests: [] }
+    let (_, _, block) = block_of(on, all[0])
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let read: Option<record.file.LogRows> = .None
+    if block > 0 && step_table(on, all[0].at.run, all[0].at.form, all[0].level.to_u64()) is .Some(table) {
+        match move (try on.container.log_rows(table, table.log_blocks[block - 1], mut unpacker)) {
+            .Ok(rows) => read = .Some(rows)
+            .Err(why) => if why is .Superseded { .. } { return .Err(why) }
+        }
+    }
+    for own in all {
+        let blocks: Option<Vec<facts.kit.StepBlock>> = .None
+        if read is .Some(rows) {
+            let place = own.of - std.num.min(rows.first_row, own.of)
+            if place < rows.born.len() && rows.columns.len() == 1 && rows.columns[0].kind == .Bytes && rows.columns[0].state(place) == .Value {
+                if (try row_told(rows.columns[0].bytes(place))) is .Ok((_, .None, begins)) { blocks = sound_blocks(rows.columns[0].bytes(place)[begins..], own.upper, LEVELS[own.level.to_u64()], own.at.from, own.until) }
+            }
+        }
+        let .Some(told) = move blocks else { made.lost.push(RowLost { form: own.at.form, run: own.at.run, is_rest: own.at.is_rest, from: own.at.from, until: own.until, row: own.at.row }); continue }
+        for one in move told { if own.at.is_rest || of.shows(own.level, own.at.run, one.from, one.until) { made.cells.push(CellRead { at: BlockAt { from: if own.at.is_rest { own.at.from } else { one.from }, ..own.at }, block: move one }) } }
+    }
+    .Ok(made)
+}
+/// The log of a run that ended, if it is as long as it has to be.
+priv fn step_table(on: record.file.Recording, run: u32, form: u16, level: u64) -> Option<view record.file.TableDirectory> {
+    let .Some(own) = on.run(run) else { return .None }
+    let .Some(table) = own.directory.table(.Form(form)) else { return .None }
+    if !own.directory.finished || table.shape != .Log || !table.amendments.is_empty() || table.log_blocks.is_empty() { return .None }
+    let last: view record.file.LogBlock = table.log_blocks[table.log_blocks.len() - 1]
+    if table.log_blocks[0].first_row == 0 && last.first_row + last.rows.to_u64() == LEVELS[level].stretches_held(own.directory) * record.write.LEAF_ROWS { .Some(table) } else { .None }
+}
+/// Notes the rows that a wish needs: long steps as far as they go, short ones for the rest. `held`: what was read already; long steps that it lacks are not noted.
+priv fn StepWish.note_rows(wish: StepWish, on: record.file.Recording, held: Option<view StepShelf>, mut wanted: Wanted) {
+    let .Some(run) = on.run(wish.run) else { return }
+    let first = run.directory.first.to_i64()
+    let left: Vec<(i64, i64)> = [(wish.first, wish.until)]
+    for at in [1u64, 0] {
+        let level = LEVELS[at]
+        if wish.shift < level.shift || wish.logs[at].is_empty() || wish.logs[at].any({ form => step_table(on, wish.run, form, at) is .None }) { continue }
+        let stretches = level.stretches(run.directory)
+        if at == 0 { wish.note_rest(on, held, mut left, mut wanted) }
+        let still: Vec<(i64, i64)> = []
+        for (from, until) in left {
+            let hour = from
+            while hour < until {
+                let stretch = level.stretch(run.directory, hour)
+                let over = level.hours(run.directory, stretch).1
+                let ends = std.num.min(until, ((first >> level.across.to_i64()) + stretch.to_i64() + 1) << level.across.to_i64())
+                // The whole steps of this stretch that lie in the wish.
+                let (low, high) = (if hour == wish.first && wish.begins { hour } else { level.next(hour) }, std.num.min(over, level.whole(until)))
+                let is_there = if at == 1 && held is .Some(shelf) { shelf.has(wish, at, low) } else { true }
+                if low >= high || !is_there { put_hours(mut still, hour, ends); hour = ends; continue }
+                wanted.hours.push(HoursOf { level: at.to_u8(), run: wish.run, from: low, until: high })
+                for form in wish.logs[at] { note_stretch(at, stretches, stretch, form, wish, mut wanted) }
+                put_hours(mut still, hour, low)
+                put_hours(mut still, high, ends)
+                hour = ends
+            }
+        }
+        left = still
+    }
+}
+/// The last hours of the run, which the log of the next one tells. `left`: what is left to be noted.
+priv fn StepWish.note_rest(wish: StepWish, on: record.file.Recording, held: Option<view StepShelf>, mut left: Vec<(i64, i64)>, mut wanted: Wanted) {
+    let from = LEVELS[1].whole(wish.until)
+    let .Some(number) = wish.then else { return }
+    let .Some(next) = on.run(number) else { return }
+    if from == wish.until || wish.logs[0].any({ form => step_table(on, number, form, 0) is .None }) { return }
+    if held is .Some(shelf) && !wish.logs[0].all({ form => shelf.rest_at(wish, form, std.num.max(from, wish.first)) is .Some(_) }) { return }
+    for form in wish.logs[0] { note_stretch(0, LEVELS[0].stretches(next.directory), LEVELS[0].stretches(next.directory), form, StepWish { run: number, ..wish.clone() }, mut wanted) }
+    let still: Vec<(i64, i64)> = []
+    for (begins, until) in left { put_hours(mut still, begins, std.num.min(until, from)) }
+    left = still
+}
+priv fn put_hours(mut hours: Vec<(i64, i64)>, from: i64, until: i64) {
+    let last = hours.len()
+    if from >= until { return }
+    if last > 0 && hours[last - 1].1 == from { hours[last - 1].1 = until } else { hours.push((from, until)) }
+}
+priv fn note_stretch(at: u64, stretches: u64, stretch: u64, form: u16, wish: StepWish, mut wanted: Wanted) {
+    let level = LEVELS[at]
+    let (from, to): (u64, u64) = if level.is_by_country { (0, stretches * record.write.LEAF_ROWS) } else { (stretch * record.write.LEAF_ROWS, (stretch + 1) * record.write.LEAF_ROWS) }
+    match wish.rows {
+        .Some(rows) => for row in rows { let number = level.number(stretches, stretch, row); wanted.rows.push(RowsOf { level: at.to_u8(), form, run: wish.run, from: number, to: number + 1 }) }
+        // By country the stretches of all lie side by side, and a chart of long steps shows most of them.
+        .None => wanted.rows.push(RowsOf { level: at.to_u8(), form, run: wish.run, from, to })
+    }
+}
+/// The blocks with the longest steps no longer than those of a chart that goes on from an hour, those of all its series and countries, and how far they go. None: that hour begins no whole step that is there.
+fn StepShelf.next(shelf: StepShelf, wish: StepWish, hour: i64) -> (Vec<facts.kit.StepPlace>, i64) {
+    for level in [1u64, REST, 0] {
+        if wish.shift < LEVELS[level % 2].shift { continue }
+        let (places, until) = shelf.places(wish, level, hour)
+        if places.is_empty() { continue }
+        // Short steps go no further than to where long ones begin.
+        if level == 0 && wish.shift >= LEVELS[1].shift {
+            let turn = LEVELS[1].next(hour + 1)
+            if turn < until && !shelf.places(wish, 1, turn).0.is_empty() { until = turn }
+        }
+        return (places, until)
+    }
+    ([], hour)
+}
+/// In the place of a level: the last hours of the run, in the log of the next one, which has short steps.
+priv const REST: u64 = 2
+priv fn StepShelf.places(shelf: StepShelf, wish: StepWish, level: u64, hour: i64) -> (Vec<facts.kit.StepPlace>, i64) {
+    let (places, until): (Vec<facts.kit.StepPlace>, i64) = ([], wish.until)
+    for series in 0..wish.logs[level % 2].len() {
+        let form = wish.logs[level % 2][series]
+        let .Some((from, end)) = (if level == REST { shelf.rest_at(wish, form, hour) } else { shelf.cells_at(wish, form, hour) }) else { return ([], hour) }
+        until = std.num.min(until, shelf.blocks[from].whole_until(hour, wish.until))
+        for at in from..end { if wish.shows(shelf.cells[at].row) { places.push(facts.kit.StepPlace { block: at, series }) } }
+    }
+    if until > hour { (places, until) } else { ([], hour) }
+}
+priv fn StepWish.shows(wish: StepWish, row: u64) -> bool { if wish.rows is .Some(rows) { rows.contains(row) } else { true } }
+priv fn StepShelf.has(shelf: StepShelf, wish: StepWish, level: u64, hour: i64) -> bool { wish.logs[level].all({ form => shelf.cells_at(wish, form, hour) is .Some(_) }) }
+/// The same of the last hours of the run up to where the line leaves it, in the log of the run that the line goes on with.
+priv fn StepShelf.rest_at(shelf: StepShelf, wish: StepWish, form: u16, hour: i64) -> Option<(u64, u64)> {
+    let next = wish.then?
+    if !shelf.rests.any({ own => own == (form, next, wish.run) }) { return .None }
+    let from = shelf.cells.view_of().partition_point({ own => (own.form, own.run, own.is_rest) < (form, next, true) })
+    let end = shelf.cells.view_of().partition_point({ own => (own.form, own.run, own.is_rest) <= (form, next, true) })
+    if from == end || shelf.cells[from].row != 0 || hour < shelf.blocks[from].from || shelf.blocks[from].until != wish.until { return .None }
+    if shelf.lost.any({ own => own.form == form && own.run == next && own.is_rest && wish.shows(own.row) }) { return .None }
+    .Some((from, end))
+}
+/// The blocks of a log that tell of an hour of a run, of every row that was read. None when a row that the wish needs could not be read, or when the first is lacking, which says what is known of the hours: then nobody could
+/// tell them.
+priv fn StepShelf.cells_at(shelf: StepShelf, wish: StepWish, form: u16, hour: i64) -> Option<(u64, u64)> {
+    let end = shelf.cells.view_of().partition_point({ own => (own.form, own.run, own.is_rest, own.from) <= (form, wish.run, false, hour) })
+    if end == 0 { return .None }
+    let here = shelf.cells[end - 1]
+    if here.form != form || here.run != wish.run || here.is_rest { return .None }
+    let from = shelf.cells.view_of().partition_point({ own => (own.form, own.run, own.is_rest, own.from) < (form, wish.run, false, here.from) })
+    if shelf.cells[from].row != 0 || hour >= shelf.blocks[from].until { return .None }
+    if shelf.lost.any({ own => own.form == form && own.run == wish.run && !own.is_rest && own.from <= hour && hour < own.until && wish.shows(own.row) }) { return .None }
+    .Some((from, end))
+}
+
+/// The logs that a run which ended lacks, for `record.write.Writer.add_found`. Runs of a few months have none (`LEAST_HOURS`). `left_out`: what the recording says that it has no room for.
+pub fn step_tables(on: record.file.Recording, run: record.file.Run, left_out: [record.write.LeftOut], stop: record.write.Stop) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let tables: Vec<record.write.FoundTable> = []
+    let own: view record.file.RunDirectory = run.directory
+    if !own.finished || own.through.to_i64() - own.first.to_i64() + 1 < LEAST_HOURS { return tables }
+    let series = every_series()
+    // By series, which of its logs are lacking.
+    let lacking: Vec<(u64, [bool; 2])> = []
+    for at in 0..series.len() {
+        let lacks = [false, false]
+        for level in 0..2u64 {
+            let name = series[at].0.log_name(LEVELS[level])
+            lacks[level] = !has_log(on, own, name, level) && !left_out.any({ note => note.run == own.run && note.version == STEPS_VERSION && note.name == name })
+        }
+        if lacks[0] || lacks[1] { lacking.push((at, lacks)) }
+    }
+    if lacking.is_empty() { return tables }
+    let begun = begun_by(on, own)?
+    let pieces = LEVELS[1].stretches(own)
+    let jobs: Vec<(u64, u64)> = []
+    for piece in 0..=pieces { for place in 0..lacking.len() { jobs.push((place, piece)) } }
+    let made = std.tasks.par_map_dynamic(jobs, 1) { job =>
+        if stop.is_asked() { return Result<StepsMade, record.file.Refused>.Ok(StepsMade { is_unread: true, cells: [[], []] }) }
+        let one: view (LinesQuestion, Way) = series[lacking[job.0].0]
+        if job.1 == pieces { try rest_of(on, own, begun, one.0, one.1) } else { try steps_of(on, own, begun, one.0, one.1, job.1) }
+    }
+    stop.check()?
+    let cells: Vec<Vec<[Vec<facts.kit.StepCell>; 2]>> = [[] for _ in lacking]
+    let is_unread: Vec<bool> = [false for _ in lacking]
+    let next: u64 = 0
+    for one in move made {
+        let place = jobs[next].0
+        next += 1
+        match move one {
+            .Ok(told) => {
+                let StepsMade { is_unread: lost, cells: held } = told
+                if lost { is_unread[place] = true }
+                cells[place].push(move held)
+            }
+            .Err(why) => fail .Held(why)
+        }
+    }
+    let place: u64 = 0
+    for held in move cells {
+        let (at, lacks) = lacking[place]
+        place += 1
+        // Hours that the drive would not give out are asked for by the next pass.
+        if is_unread[place - 1] { continue }
+        for level in 0..2u64 { if lacks[level] { tables.push(steps_table(own, series[at].0.log_name(LEVELS[level]), level, held)?) } }
+    }
+    tables
+}
+/// Whether a run has a log of this version, as long as it has to be.
+priv fn has_log(on: record.file.Recording, run: record.file.RunDirectory, name: str, level: u64) -> bool {
+    let .Some(at) = on.container.root.forms.find_index({ form => form.derived && form.version == STEPS_VERSION && form.name == name }) else { return false }
+    step_table(on, run.run, at.to_u16(), level) is .Some(_)
+}
+/// The cells of a stretch of long steps, by `LEVELS`. `is_unread`: the hours could not be read this time.
+priv struct StepsMade { is_unread: bool, cells: [Vec<facts.kit.StepCell>; 2] }
+/// How the line of history that ends with a run comes to it: the first of its hours, and which hours of the run before are told in its log.
+@derive(Copy)
+priv struct Begun { first: i64, before: Option<(u32, i64, i64)> }
+priv fn begun_by(on: record.file.Recording, run: record.file.RunDirectory) -> Begun needs { record.file.Reading } fails { record.write.NotWritten } {
+    let begun = Begun { first: run.first.to_i64(), before: .None }
+    let unpacker = on.container.unpacker()
+    let told = try record.hour.Histories.of(on, mut unpacker)
+    unpacker.close()
+    let histories = match move told { .Ok(own) => own, .Err(why) => fail .Held(why) }
+    let line = try histories.line(run.run.to_u64(), [])
+    let .Ok(own) = move line else { return begun }
+    let count = own.stretches.len()
+    if count == 0 || own.stretches[count - 1].run != run.run { return begun }
+    begun.first = own.stretches[count - 1].first.to_i64()
+    if count == 1 || own.stretches[count - 2].last.to_i64() + 1 != begun.first { return begun }
+    let from = std.num.max(LEVELS[1].whole(begun.first), own.stretches[count - 2].first.to_i64())
+    if from < begun.first { begun.before = .Some((own.stretches[count - 2].run, from, begun.first)) }
+    begun
+}
+/// The last hours of the run before, as cells of the stretch behind those of this run. The first one says which run it is.
+priv fn rest_of(on: record.file.Recording, run: record.file.RunDirectory, begun: Begun, question: LinesQuestion, over: Way) -> StepsMade needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let made = StepsMade { is_unread: false, cells: [[], []] }
+    let .Some((number, from, until)) = begun.before else { return made }
+    let .Some(before) = on.run(number) else { return made }
+    match move drawn_steps(on, before.directory, question, over, from, until)? {
+        .Told(own) => for cell in move question.cells(own, 0) {
+            made.cells[0].push(facts.kit.StepCell { stretch: (run.first.to_i64() >> LEVELS[0].across.to_i64()) + LEVELS[0].stretches(run).to_i64(), upper: if cell.row == 0 { number } else { cell.upper }, ..cell })
+        }
+        .Unread => made.is_unread = true
+        .Damaged => {}
+    }
+    made
+}
+/// Draws a stretch of long steps, in short ones, and makes the long ones of them. Where something in it is damaged each stretch of short steps is drawn alone, so that the others are told.
+priv fn steps_of(on: record.file.Recording, run: record.file.RunDirectory, begun: Begun, question: LinesQuestion, over: Way, piece: u64) -> StepsMade needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let made = StepsMade { is_unread: false, cells: [[], []] }
+    let (began, until) = LEVELS[1].hours(run, piece)
+    let from = std.num.max(began, begun.first)
+    // Hours behind the last long step are told in short ones.
+    let end = std.num.min((((began >> LEVELS[1].across.to_i64()) + 1) << LEVELS[1].across.to_i64()), LEVELS[0].whole(run.through.to_i64() + 1))
+    if from >= end { return made }
+    match move drawn_steps(on, run, question, over, from, end)? {
+        .Told(own) => {
+            made.cells[0] = question.cells(own, 0)
+            if own.coarser(LEVELS[1].shift, until) is .Some(long) { made.cells[1] = question.cells(long, 1) }
+        }
+        .Unread => made.is_unread = true
+        .Damaged => {
+            for stretch in LEVELS[0].stretch(run, from)..=LEVELS[0].stretch(run, end - 1) {
+                let (begins, last) = LEVELS[0].hours(run, stretch)
+                let first = std.num.max(begins, from)
+                if first >= last { continue }
+                match move drawn_steps(on, run, question, over, first, last)? {
+                    .Told(own) => made.cells[0].append_move(question.cells(own, 0))
+                    .Unread => made.is_unread = true
+                    .Damaged => {}
+                }
+            }
+        }
+    }
+    made
+}
+priv fn LinesQuestion.cells(question: LinesQuestion, own: facts.kit.WholeSteps, level: u64) -> Vec<facts.kit.StepCell> {
+    let is_by_country = question.dataset.draws_countries()
+    own.cells(LEVELS[level].across, { slot => if is_by_country { row_of(slot) } else { 0 } })
+}
+/// Hours of a run in short steps, `until` not included. The last step may break off there.
+priv fn drawn_steps(on: record.file.Recording, run: record.file.RunDirectory, question: LinesQuestion, over: Way, from: i64, until: i64) -> facts.kit.StepsDrawn needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (first, last) = (from.to_i32(), (until - 1).to_i32())
+    let points = facts.kit.Points.new(first, last, .Some(LEVELS[0].shift))
+    points.keeps_rest = true
+    let kept = record.hour.Kept.nothing()
+    match over {
+        .Columns => if question.columns() is .Some(lines) { facts.kit.draw_columns(on, kept, [facts.kit.Hours { first, last, by: .Run(run.run) }], lines, mut points)? }
+        .Drawn(drawing) => {
+            let own = drawing.clone()
+            facts.sweep.draw_run(on, kept, run.run, first, last, Found.nothing(run.run), Entry { brought: .Nothing, lost: false }, mut own, mut points)?
+        }
+        _ => ()
+    }
+    (move points).into_whole_steps()
+}
+/// Where a recording has no room for everything the steps go before any finding (`record.write.Writer.add_found`): without them a chart draws its hours, without a finding a page waits for a sweep.
+priv fn steps_table(run: record.file.RunDirectory, name: str, at: u64, pieces: [[Vec<facts.kit.StepCell>; 2]]) -> record.write.FoundTable fails { record.write.NotWritten } {
+    let level = LEVELS[at]
+    let stretches = level.stretches(run)
+    let count = level.stretches_held(run) * record.write.LEAF_ROWS
+    let (rows, first): (Vec<Option<(u64, u64)>>, i64) = ([.None for _ in 0..count], run.first.to_i64() >> level.across.to_i64())
+    for piece in 0..pieces.len() { for own in 0..pieces[piece][at].len() { let cell: view facts.kit.StepCell = pieces[piece][at][own]; rows[level.number(stretches, (cell.stretch - first).to_u64(), cell.row)] = .Some((piece, own)) } }
+    let cells = record.file.Plane.with_capacity(.Bytes, count)
+    // By stretch and what they say, the first row that says it.
+    let told: Map<(i64, u64, u64), u64> = Map.new()
+    for row in 0..count {
+        let .Some((piece, own)) = rows[row] else { cells.clear(row, .Absent, 0); continue }
+        let cell: view facts.kit.StepCell = pieces[piece][at][own]
+        let out = std.bytes.Bytes.new()
+        record.codec.push_varint_u64(mut out, cell.upper.to_u64())
+        let digest = std.hash.blake3(cell.bytes)
+        let key = (cell.stretch, std.bytes.load_u64_le(digest, 0), std.bytes.load_u64_le(digest, 8))
+        let same: Option<u64> = if cell.row == 0 { .None } else { told.get_cloned(key) }
+        record.codec.push_varint_u64(mut out, if same is .Some(other) { other + 1 } else { 0 })
+        if same is .None {
+            if cell.row != 0 { told.insert(key, row) }
+            out.push_bytes(cell.bytes)
+        }
+        cells.put_bytes(row, out.view_of()) catch { why => fail .Held(why) }
+    }
+    record.write.FoundTable { run: run.run, name: name.clone(), version: STEPS_VERSION, keys: [record.file.Key { high: 0, low: 0 } for _ in 0..count], columns: [move cells], born: .Some(Vec.filled(count, run.through)), worth: 0, block: STEPS_BLOCK }
+}

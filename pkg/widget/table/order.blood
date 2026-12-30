@@ -32,7 +32,7 @@ pub fn sort_key(cell: Cell) -> SortKey {
     }
 }
 /// The place of the row is not certain, because this is not fully recorded.
-priv fn is_doubtful<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } | .Part { bound: .AtLeast, .. } }
+priv fn is_doubtful<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } }
 pub fn SortKey.is_unread(key: SortKey) -> bool {
     match key {
         .None => false
@@ -454,7 +454,7 @@ pub fn Model.scales(model: Model, columns: [u64], shown: Option<Vec<bool>>) -> V
             let cell = model.rows[row].cells[columns[i]]
             if cell is .Figure(own) { if own.view().bar is .Some(_) { complete[i] = false; continue } }
             let .Some(amount) = cell.figure() else { continue }
-            if amount is .Part { .. } | .Absent { gap: .NotRecorded | .Pending, .. } { complete[i] = false }
+            if amount is .Absent { gap: .NotRecorded | .Pending, .. } { complete[i] = false }
             let .Some(x) = amount.figure() else { continue }
             let is_signed = model.columns[columns[i]].kind is .TwoWay | .Shaded
             if !is_signed && x.is_negative() { continue }

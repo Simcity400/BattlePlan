@@ -105,9 +105,8 @@ priv fn step_tile_at(lines: facts.kit.Lines, look: LanesLook, key: u64, hour: i3
     let .Some(open) = open_at(lines, key) else { return .None }
     let stretch: Option<Stretch> = match lines.reading(open, hour) {
         .Absent => .None
-        .Value(units) => .Some(Stretch { units: .Some(units), why: .None, is_bound: false, mixed: .None })
-        .AtLeast { units, .. } => .Some(Stretch { units: .Some(units), why: .None, is_bound: true, mixed: .None })
-        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(lines.reasons, why)), is_bound: false, mixed: .None })
+        .Value(units) => .Some(Stretch { units: .Some(units), why: .None })
+        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(lines.reasons, why)) })
     }
     if stretch is .Some(own) { tile_of(look, own) } else { .None }
 }
@@ -245,25 +244,19 @@ priv fn note_stretch(from: i32, own: Stretch, mut held: Vec<(i32, Stretch)>, mut
 priv fn stretch_of(reading: facts.kit.Reading, reasons: [str]) -> Option<Stretch> {
     match reading {
         .Absent => .None
-        .Value(units) => .Some(Stretch { units: .Some(units), why: .None, is_bound: false, mixed: .None })
-        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(reasons, why)), is_bound: false, mixed: .None })
-        .AtLeast { units, why } => .Some(Stretch { units: .Some(units), why: .Some(reason_at(reasons, why)), is_bound: true, mixed: .None })
+        .Value(units) => .Some(Stretch { units: .Some(units), why: .None })
+        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(reasons, why)) })
     }
 }
-/// What a whole step comes to: its last figure, with a word where some of its hours were not recorded.
+/// The last recorded value of the step, or a missing reading if none was observed.
 priv fn stretch_of_step(sum: facts.kit.Sum, why: u32, reasons: [str]) -> Option<Stretch> {
-    let is_missing = sum.flags & value.series.MISSING != 0
-    if !is_missing { return if sum.has_value() { .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .None }) } else { .None } }
+    if sum.has_value() { return .Some(Stretch { units: .Some(sum.last), why: .None }) }
+    if sum.flags & value.series.MISSING == 0 { return .None }
     let said: str = if sum.has_varied() { VARIES.clone() } else { reason_at(reasons, why) }
-    if !sum.has_value() { return .Some(Stretch { units: .None, why: .Some(said), is_bound: false, mixed: .None }) }
-    let (before, after) = (sum.flags & value.series.BREAK_BEFORE != 0, sum.flags & value.series.BREAK_AFTER != 0)
-    let at = if before && after { "at its start and at its end" } else if before { "at its start" } else if after { "at its end" } else { "between its recorded hours" }
-    let mixed = "Recorded for only part of these hours, and not recorded $at: $said The value shown is the last one recorded in them; a finer zoom shows each hour."
-    .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .Some(mixed) })
+    .Some(Stretch { units: .None, why: .Some(said) })
 }
-/// `mixed`: the words for a step that was recorded only in part.
 @derive(Eq)
-pub struct Stretch { pub units: Option<i64>, pub why: Option<str>, pub is_bound: bool, pub mixed: Option<str> }
+pub struct Stretch { pub units: Option<i64>, pub why: Option<str> }
 /// The tile of a stretch, or nothing where there is no line.
 pub fn tile_of(look: LanesLook, stretch: Stretch) -> Option<widget.lanes.Tile> { tile_in(look.tiles, look.scale, stretch) }
 /// It is asked for each step of each lane, so the codes are lent: a match on `look.tiles` itself would copy them all.
@@ -273,21 +266,16 @@ priv fn tile_in(tiles: Tiles, scale: value.number.Scale, stretch: Stretch) -> Op
         .Level(_) => {
             let made: Option<value.number.Fixed> = (try scale.fixed(units)).ok()
             let .Some(x) = made else { return .Some(.Level(value.not_recorded(value.Reason.of(TILE_TOO_LARGE)))) }
-            if stretch.mixed is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .Partial })) }
-            if stretch.is_bound && stretch.why is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .AtLeast })) }
             .Some(.Level(.Known(x)))
         }
         .Codes(codes) => {
-            if stretch.is_bound && stretch.why is .Some(_) { return .Some(.Level(value.not_recorded(value.Reason.of(BOUND_CODE)))) }
             let at = codes.find_index({ code => code.units == units }) ?? codes.len()
             if at == codes.len() { return .Some(.Level(value.not_recorded(value.Reason.of(NO_SUCH_CODE)))) }
-            if stretch.mixed is .Some(why) { return .Some(.Level(value.not_recorded(value.Reason.of("${codes[at].category.label} at its last recorded hour. $why")))) }
             .Some(.Category(codes[at].category.key.clone()))
         }
     }
 }
 priv const TILE_TOO_LARGE: str = "This figure is too large to show at this scale."
-priv const BOUND_CODE: str = "The recording holds only a lower bound here, and a lower bound names no code."
 priv const NO_SUCH_CODE: str = "This recording holds a value these lanes do not name."
 /// The scores of the two sides of an area at the same hours (`facts.shared.side_line`), put together into runs. One side alone says of the
 /// other that it was not recorded.
@@ -335,8 +323,6 @@ priv fn score_in(stretch: Stretch) -> value.Value<value.number.Fixed> {
     let .Some(units) = stretch.units else { return value.not_recorded(value.Reason.of(stretch.why.clone() ?? "")) }
     let made: Option<value.number.Fixed> = (try value.number.Fixed.from_i64(units, 5)).ok()
     let .Some(x) = made else { return value.not_recorded(value.Reason.of(TILE_TOO_LARGE)) }
-    if stretch.mixed is .Some(why) { return .Part { value: x, reason: value.Reason.of(why), bound: .Partial } }
-    if stretch.is_bound && stretch.why is .Some(why) { return .Part { value: x, reason: value.Reason.of(why), bound: .AtLeast } }
     .Known(x)
 }
 
@@ -418,7 +404,7 @@ pub fn timeline_from(on: Ground, options: Options, move spec: widget.timeline.Ti
 /// Bars by month, stacked by part, out of a table with a row for each country, month and part (`..-months` datasets). Its columns are the
 /// figures `slot`, `month` and `amount` and the texts `part` and `name`.
 ///
-/// `nothing`: what is said without any month, `unread` when that is so because one is not known ("Not Recorded" where it says nothing),
+/// `nothing`: what is said without any month, `unread` when that is so because one is not known (blank by default),
 /// `absent` when nobody has the chosen tag. `fixed`: the parts in this order; else the largest first. `names`: the labels of the columns of a
 /// dataset whose keys the parts have.
 pub struct MonthsLook { pub measure: str, pub unit: str, pub format: value.format.Format, pub nothing: str, pub absent: str, pub unread: Option<str> = .None, pub fixed: Option<Vec<str>> = .None, pub names: Option<facts.all.Dataset> = .None }
@@ -443,7 +429,7 @@ pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64],
         if found.parts.is_empty() && found.unread is .None && count > 0 && (found.months[count - 1].to_i64() - found.months[0].to_i64() + 1).to_u64() == count {
             if spec.months is .Some(months) { spec.months = .Some(widget.chart.Months { quiet: .Some((found.months[0], found.months[count - 1])), ..months }) }
         }
-        spec.empty = .Some(value.body.Empty { label: if found.parts.is_empty() && found.unread is .Some(_) { look.unread.clone() ?? value.missing.NOT_RECORDED.clone() } else { look.nothing.clone() } })
+        spec.empty = .Some(value.body.Empty { label: if found.parts.is_empty() && found.unread is .Some(_) { look.unread.clone() ?? value.missing.BLANK.clone() } else { look.nothing.clone() } })
         history.u32(own)
         for part in found.parts {
             history.text(part.key)
@@ -467,7 +453,6 @@ pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first
     let out = MonthParts { parts: [], months: [], unread: .None }
     // By month: why it is not known, and what is known of a month without parts.
     let unread: std.BTreeMap<i32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
-    let partial: std.BTreeMap<i32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
     for ask in tables {
         let columns = work.columns(ask)
         let (slot_at, month_at, amount_at, part_at) = (columns.figure("slot"), columns.figure("month"), columns.figure("amount"), columns.text("part"))
@@ -482,7 +467,7 @@ pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first
             out.months.push(month)
             let key: Option<str> = if names.texts[part_at][place] is .Some(own) { if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None } } else { .None }
             let .Some(own_key) = key else {
-                if amount.is_absent() { if !unread.contains(month) { unread.insert(month, amount) } } else if amount is .Part { .. } && !partial.contains(month) { partial.insert(month, amount) }
+                if amount.is_absent() { if !unread.contains(month) { unread.insert(month, amount) } }
                 continue
             }
             let at = out.parts.find_index({ part => part.key == own_key }) ?? out.parts.len()
@@ -499,13 +484,11 @@ pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first
     out.parts = ordered_parts(look, out.parts)
     for part in mut out.parts {
         for month in out.months {
+            // The whole-month row says how to fill an absent part. A measured part stands on its own.
             if part.months.contains(month) { continue }
-            part.months.insert(month, if partial.get_view(month) is .Some(own) { own.to_owned() } else { .Known(value.number.Fixed.ZERO) })
+            part.months.insert(month, if unread.get_view(month) is .Some(why) { why.to_owned() } else { .Known(value.number.Fixed.ZERO) })
         }
-        unread.for_each({ month, why => part.months.insert(month, why.clone()) })
     }
-    // The last month of each kind, those that are not known at all before those known in part.
-    partial.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
     unread.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
     out
 }

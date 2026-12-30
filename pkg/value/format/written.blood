@@ -15,23 +15,12 @@ priv fn figure(look: Look, move drawn: str, move unabbreviated: str, move exact:
 /// `about`: the data that a missing value is reported under besides what is being drawn.
 @derive(Eq, Default)
 pub struct Options { pub about: str = "", pub compact: bool = false }
-priv fn report(reason: value.Reason, options: Options) needs { value.missing.Met } {
-    let why = "${reason.text()}"
-    value.missing.met_here(why, .None, .None)
-    value.missing.Met.met(options.about, why, .None, .None)
-}
-priv fn absent(gap: value.Gap, reason: value.Reason, options: Options) -> Formatted needs { value.missing.Met } {
+priv fn absent(gap: value.Gap) -> Formatted {
     match gap {
-        .NotRecorded => {
-            report(reason, options)
-            blank(.NotRecorded)
-        }
+        .NotRecorded => blank(.NotRecorded)
         .NotApplicable => blank(.NotApplicable)
         .Pending => missing(.Pending, value.missing.BUSY, "Loading")
     }
-}
-priv fn at_least(text: Formatted) -> Formatted {
-    Formatted { look: text.look, drawn: "${text.drawn}$AT_LEAST", unabbreviated: "${text.unabbreviated}$AT_LEAST", exact: "${text.exact}$AT_LEAST", spoken: "${text.spoken} or more" }
 }
 
 pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
@@ -41,12 +30,7 @@ pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, o
             let shown = format_shown(x, format)?
             figure(.Zero, shown.clone(), shown.clone(), shown)
         }
-        .Part { value: x, reason, bound } => {
-            let text = written(x, format, options.compact)?
-            report(reason, options)
-            if bound is .AtLeast && !(format is .Date) { at_least(text) } else { text }
-        }
-        .Absent { gap, reason } => absent(gap, reason, options)
+        .Absent { gap, .. } => absent(gap)
     }
 }
 priv fn written(x: value.number.Fixed, format: Format, compact: bool) -> Formatted fails { Error } {
@@ -71,12 +55,7 @@ priv fn is_drawn_whole(x: value.number.Fixed, format: Format) -> bool {
 pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {
         .Known(x) => if x.is_zero() { figure(.Zero, "0%", "0%", "0%") } else { written_share(x)? }
-        .Part { value: x, reason, .. } => {
-            let text = written_share(x)?
-            report(reason, options)
-            text
-        }
-        .Absent { gap, reason } => absent(gap, reason, options)
+        .Absent { gap, .. } => absent(gap)
     }
 }
 /// A quotient that never ends is spoken as it is drawn.
@@ -89,11 +68,7 @@ priv fn written_share(x: value.number.Ratio) -> Formatted fails { Error } {
 pub fn format_text(recorded: value.Value<value.Text>, options: Options) -> Formatted needs { value.missing.Met } {
     match recorded {
         .Known(x) => plain("${x.text()}")
-        .Part { value: x, reason, .. } => {
-            report(reason, options)
-            plain("${x.text()}")
-        }
-        .Absent { gap, reason } => absent(gap, reason, options)
+        .Absent { gap, .. } => absent(gap)
     }
 }
 priv fn plain(text: str) -> Formatted { missing(.Figure, text, text) }
@@ -133,7 +108,7 @@ pub fn share_of(part: value.Value<value.number.Fixed>, whole: value.Value<value.
 /// Whether the share is drawn as a plain whole number of percent.
 pub fn prints_whole(share: value.Value<value.number.Ratio>) -> bool {
     let .Some(x) = share.figure() else { return false }
-    if share is .Part { bound: .AtLeast, .. } || !(try written_share(x)).is_ok() { return false }
+    if !(try written_share(x)).is_ok() { return false }
     prints_whole_share(x.numerator(), x.denominator())
 }
 /// The length of a share in a bar, from 0 to 1.

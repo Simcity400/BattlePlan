@@ -39,9 +39,9 @@ struct Refs {
     sync: std.sync.Shared<std.sync.Mutex<Sync>>
 }
 
-/// What submissions wait for and signal, and the Direct3D 12 that surfaces present through, once one does. `is_unflushed` says
+/// What submissions wait for and signal. `is_unflushed` says
 /// that the GPU does not see something the CPU wrote, so nothing can be submitted any more.
-struct Sync { pools: bgpu_hal.Slab<FencePool>, surfaces: bgpu_hal.Slab<SurfaceSync>, interop: Option<bgpu_hal.dxgi.Interop> = .None, is_unflushed: bool = false }
+struct Sync { pools: bgpu_hal.Slab<FencePool>, surfaces: bgpu_hal.Slab<SurfaceSync>, is_unflushed: bool = false }
 
 fn Refs.new() -> Refs {
     let render_passes: Map<RenderPassKey, bgpu_vk.RenderPass> = Map.new()
@@ -56,7 +56,7 @@ fn Refs.share(r: Refs) -> Refs { Refs { render_passes: r.render_passes.share(), 
 /// Gives back a part, and the device if it was the last.
 fn Refs.release(move r: Refs, c: Context) needs { bgpu_hal.Gpu } {
     let Refs { render_passes, sync } = move r
-    std.sync.Shared.release_mutex_with(move sync, |move s: Sync| { if s.interop is .Some(i) { i.release() } })
+    std.sync.Shared.release_mutex(move sync)
     std.sync.Shared.release_mutex_with(move render_passes, |move passes: Map<RenderPassKey, bgpu_vk.RenderPass>| {
         let keys = passes.keys_view()
         for i in 0..keys.len() { if passes.lookup(keys[i]) is .Some(pass) { c.raw.destroy_render_pass(pass) } }

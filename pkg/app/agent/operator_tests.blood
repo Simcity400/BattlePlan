@@ -353,6 +353,31 @@ test "a page has settled once it is seen whole, and not while it still fades in"
     assert Mutex.into_inner(move left) == 0 && is_whole
 }
 
+/// An app whose export dialog has no preview, because it failed. Counts the turns.
+priv layer Unshown(turns: view Mutex<u32>): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        turns.with { mut count => count += 1 }
+        let seen = bare(800, 600)
+        seen.behind = .Analytics
+        seen.awaited = [Awaited { title: "Export Preview", reason: .Some("No figures at this hour"), is_final: true }]
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a preview that has failed ends the wait at once and is still named" {
+    let left: Mutex<u32> = Mutex.new<u32>(0)
+    let is_named = false
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } { provide { Unshown(left) } {
+        let settled = try settled_in_time()
+        is_named = settled is .Ok(own) && own.is_settled && !own.is_pictured && own.waiting.len() == 1 && own.waiting[0].reason == .Some("No figures at this hour")
+    } }
+    assert Mutex.into_inner(move left) < 6 && is_named
+}
+
 priv fn film_alone(words: [str]) -> str needs { Outside, Films } {
     let asked = try agent.request.parse(words, "C:/")
     let .Ok(.Run(request)) = asked else { return "not read" }
@@ -429,5 +454,67 @@ test "a file is kept out of the folder that only the app of the session has for 
         }
         // Without it the recording is looked at next, which is none.
         assert codes == ["recording.unreadable", "made", "path.protected", "path.protected"]
+    }
+}
+
+/// Counts the turns that take time and those of them that draw.
+priv layer Counting(drawn: view Mutex<(u32, u32)>, draws_only_asked: bool): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out", draws_only_asked } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        if !turn.is_only_look { drawn.with { mut count => count = (count.0 + 1, count.1 + if turn.draws { 1 } else { 0 }) } }
+        bare(800, 600)
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a session that draws only what is asked for takes the same turns and draws none" {
+    for (only_asked, drawn) in [(false, 30u32), (true, 0u32)] {
+        let count: Mutex<(u32, u32)> = Mutex.new<(u32, u32)>((0, 0))
+        provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+            let memory = Memory.nothing()
+            provide { Counting(count, only_asked) } { assert answered(["app", "wait", "--seconds", "1"], mut memory).contains("\"met\":true") }
+        }
+        assert Mutex.into_inner(move count) == (30, drawn)
+    }
+}
+
+/// A page with no widget, or one whose widgets aren't there yet. It counts the turns that take time.
+priv layer Blank(turns: view Mutex<u32>, is_bare: bool): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        if turn.seconds > 0.0 { turns.with { mut count => count += 1 } }
+        let seen = bare(800, 600)
+        seen.behind = .Analytics
+        seen.is_blank = true
+        seen.is_bare = is_bare
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a command on a page without a widget ends at once, and one whose widgets are still to come waits" {
+    for (is_bare, waits) in [(true, false), (false, true)] {
+        let turns: Mutex<u32> = Mutex.new<u32>(0)
+        provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+            let memory = Memory.nothing()
+            provide { Blank(turns, is_bare) } { assert answered(["app", "key", "Escape", "--timeout", "0.05"], mut memory).contains("\"pictured\":false,\"settled\":true") }
+        }
+        assert (Mutex.into_inner(move turns) > 0) == waits
+    }
+}
+
+test "check_header rejects bad files and accepts a valid recording header without unpacking runs" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("good.battleplan", bytes)?
+        std.sys.Fs.write("other.txt", bytes)?
+        let ok = try check_header("good.battleplan")
+        let wrong = try check_header("other.txt")
+        let gone = try check_header("missing.battleplan")
+        assert ok is .Ok(_) && wrong is .Err(_) && gone is .Err(_)
     }
 }

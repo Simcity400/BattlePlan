@@ -3,16 +3,17 @@ namespace publish.live
 priv fn asked(load: Option<i64>, is_hour: bool, is_last: bool) -> Asked { Asked { branch: 1, load, qpc: .Some(5), is_hour, is_last } }
 
 test "a branch is kept by the load that it follows" {
-    let running: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: false }
-    let over: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: true }
+    let running: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: false, asks: true }
+    let over: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: true, asks: false }
+    let ending: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: true, asks: true }
     assert Admits.answer(.Everything, asked(.None, false, true)) == .Write
     let answers: Vec<(Option<i64>, Admit, Admit)> = [(.Some(0), .Write, .Write), (.Some(7), .Write, .Write), (.Some(9), .Skip, .Skip), (.Some(8), .Wait, .Skip)]
     for (load, now, later) in answers {
-        assert running.answer(asked(load, true, false)) == now && over.answer(asked(load, false, false)) == later
+        assert running.answer(asked(load, true, false)) == now && over.answer(asked(load, false, false)) == later && ending.answer(asked(load, true, false)) == now
     }
     // Without a mark only the end decides.
     assert running.answer(asked(.None, true, false)) == .Wait && running.answer(asked(.None, false, true)) == .Skip
-    assert over.answer(asked(.None, true, false)) == .Skip && over.answer(asked(.None, false, false)) == .Wait
+    assert ending.answer(asked(.None, true, false)) == .Skip && over.answer(asked(.None, true, false)) == .Skip && over.answer(asked(.None, false, false)) == .Wait
 }
 
 test "what was heard is added up until it is saved" {
@@ -123,13 +124,90 @@ test "the last save stays where a player opened it while the hours behind it are
         let (pace, installed, heard) = (record.session.Pace.new(), publish.made.an_installation(), Heard.nothing())
         defer pace.close()
         let saved = write_waiting_rest(path, journal, Lent { pace, beside: .None, installed }, mut heard)?
-        // Compactions came, also the one at the end, and none of them touched the save.
+        // Compactions came, and none of them touched the save.
         assert heard.compactions.any({ one => one is .Installed { .. } }) && heard.commits[heard.commits.len() - 1].is_finished
         assert record.session.holds_revision(path, saved)? && record.session.Newest.of(path)?.saved == .Some(saved)
         assert publish.made.count_right_saved_hours(path)? == 72 && publish.made.count_right_hours(path)? == 600
         // So the hours that wait can still be taken away.
         discard_tail(path, record.session.Newest.of(path)?.revision, saved, .Some("session"))?
         assert publish.made.count_right_hours(path)? == 72
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Cut { BeforeMove, DuringMove, AfterMove }
+
+/// Only moving an installed image writes below the end of this new recording.
+/// Stop after a real partial write, or just before the move or after the final cut.
+priv layer CutMove(path: str, cut: Cut): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if cut != .AfterMove && sys.opened.is_at(fd, path) && at < std.sys.Fs.size(fd)? {
+            if cut == .DuringMove {
+                assert bytes.len() > 1
+                let _ = std.sys.Fs.write_at(fd, at, bytes[..bytes.len() / 2])?
+            }
+            fail std.sys.io(.TimedOut, "moving the recording")
+        }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn truncate(fd: std.os.Fd, length: u64) fails { std.sys.IoError } {
+        let moved = cut == .AfterMove && sys.opened.is_at(fd, path) && length < std.sys.Fs.size(fd)?
+        std.sys.Fs.truncate(fd, length)?
+        if moved { fail std.sys.io(.TimedOut, "moving the recording") }
+    }
+    ..
+}
+
+test "a cut while moving a live recording keeps the save and every waiting hour through another stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let campaign = publish.made.CAMPAIGN
+        let first = publish.made.FIRST
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 600, load: 0, players: 1 }])?
+        for cut in [Cut.BeforeMove, Cut.DuringMove, Cut.AfterMove] {
+            let folder = std.r#test.TempDir.with_prefix("move-waiting")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path()
+            let (path, journal) = (std.path.join(root, "a.battleplan"), std.path.join(root, "journal"))
+            publish.made.write_journal(journal, 0, std.bytes.of_str(campaign), [segment.clone()], true)?
+            let pace = record.session.Pace.new()
+            defer pace.close()
+            let lent = Lent { pace, beside: .None, installed: publish.made.an_installation() }
+            let heard = Heard.nothing()
+            assert write_some(path, journal, lent, Orders.everything(), 3, mut heard)? == .Paused
+            assert publish.made.count_right_saved_hours(path)? == 72
+            let orders = orders_of(.Everything, false)
+            let broken = provide { CutMove(path.clone(), cut) } { try write_some(path, journal, lent, orders, 600, mut heard) }
+            assert broken is .Err(.Recording(.File(error))) && error.path == "moving the recording"
+            let committed = publish.made.count_right_hours(path)?
+            assert committed > 72 && committed < 600 && committed == heard.written.count
+            assert publish.made.count_right_saved_hours(path)? == 72
+            assert publish.session.unsaved(root, campaign)? is .Some(before) && before.hours == committed - 72
+
+            let more = Heard.nothing()
+            assert write_some(path, journal, lent, orders, 1, mut more)? == .Paused
+            assert publish.made.count_right_hours(path)? == committed + 24
+            assert write_some(path, journal, lent, orders, 600, mut more)? == .Finished
+            assert publish.made.count_right_saved_hours(path)? == 72 && publish.made.count_right_hours(path)? == 600
+            let waiting = publish.session.unsaved(root, campaign)?
+            assert waiting is .Some(rest) && rest.hours == 528 && rest.first_hour == .Some(first + 72) && rest.last_hour == .Some(first + 599)
+
+            // A competing copy blocks publication. Neither file may be advanced on refusal.
+            let exit = record.settings.Exit.new()
+            defer exit.close()
+            let naming = publish.session.Naming { texts: .None, settings: std.path.join(root, "settings.json"), exit }
+            let other = std.path.join(root, "other.battleplan")
+            let bytes = std.sys.Fs.read(path)?
+            std.sys.Fs.write(other, bytes)?
+            let refused = try publish.session.save_waiting(root, campaign, naming)
+            assert refused is .Err(reason) && reason.why.contains(campaign)
+            assert std.sys.Fs.read(other)? == bytes && std.sys.Fs.read(path)? == bytes
+            std.sys.Fs.remove(other)?
+            assert publish.session.unsaved(root, campaign)? == waiting
+            let saved = publish.session.save_waiting(root, campaign, naming)?
+            assert saved is .Some(own) && publish.made.count_right_saved_hours(own.path)? == 600
+            assert publish.session.unsaved(root, campaign)?.is_none()
+            std.sys.Fs.remove(std.path.join(root, "recording-names.lock"))?
+        }
     }
 }
 
@@ -147,12 +225,12 @@ test "hours of a load that nobody wants are left out, and those of an open quest
         let (pace, installed, heard) = (record.session.Pace.new(), publish.made.an_installation(), Heard.nothing())
         defer pace.close()
         let lent = Lent { pace, beside: .None, installed }
-        let waits = write_some(path, journal, lent, orders_of(.Loads { admitted: [5], refused: [6], is_over: false }, false), 100, mut heard)?
+        let waits = write_some(path, journal, lent, orders_of(.Loads { admitted: [5], refused: [6], is_over: false, asks: true }, false), 100, mut heard)?
         assert waits is .Undecided(open) && open.branch == 3 && open.load == .Some(7)
         assert heard.loads == [LoadSeen { load: 5, qpc: 1_000_000 }, LoadSeen { load: 6, qpc: 2_000_010 }, LoadSeen { load: 7, qpc: 3_000_020 }] && heard.left_out == [(.Some(6i64), 12u64)]
         // The next program reads on from the last commit, which was before the hours that are left out.
         let later = Heard.nothing()
-        let ended = write_some(path, journal, lent, orders_of(.Loads { admitted: [5, 7], refused: [6], is_over: false }, false), 100, mut later)?
+        let ended = write_some(path, journal, lent, orders_of(.Loads { admitted: [5, 7], refused: [6], is_over: false, asks: true }, false), 100, mut later)?
         assert ended == .Finished && publish.made.count_right_hours(path)? == 38 && later.left_out == heard.left_out
         // Nobody saved any of it, until somebody does.
         assert record.session.Newest.of(path)?.saved.is_none()
@@ -180,8 +258,17 @@ test "additions keep what was saved, and a tail goes only when it is the session
         let noted = revise(path, lost)?
         let after = record.session.Newest.of(path)?
         assert after.saved == .Some(named.revision) && after.revision == noted.revision
-        assert (try discard_tail(path, whole.revision, named.revision, .None)) is .Err(why) && why.text() == "the recording changed; nothing discarded"
-        assert (try discard_tail(path, noted.revision, named.revision, .Some("fixture"))) is .Err(why) && why.text() == "the continuation does not belong to this session; nothing discarded"
+        let intact = std.sys.Fs.read(path)?
+        for own in [false, true] {
+            let refused = if own { try discard_tail(path, noted.revision, named.revision, .Some("fixture")) } else { try discard_tail(path, whole.revision, named.revision, .None) }
+            let message = if own { "the continuation does not belong to this session; nothing discarded" } else { "the recording changed; nothing discarded" }
+            assert refused is .Err(.Wrong { why }) && why == message
+            assert !sys.opened.has_writer(path)
+            assert std.sys.Fs.read(path)? == intact
+            let reopened = record.session.Newest.of(path)?
+            assert reopened.revision == noted.revision && reopened.saved == .Some(named.revision)
+            assert publish.made.count_right_hours(path)? == 30
+        }
         discard_tail(path, noted.revision, named.revision, .None)?
         assert record.session.Newest.of(path)?.revision == named.revision && publish.made.count_right_hours(path)? == 30
         // Facts of other content are not taken.
@@ -256,45 +343,87 @@ priv fn end_cut_off(path: str, folder: str, lent: Lent) needs { publish.Outside 
     writer.finish_stopped(mut journal, Orders.everything(), mut heard, lent, "it went away")?
 }
 
-priv const CUT_CASES: [(u32, u64, Option<u64>, u64, i32, Option<u32>); 7] = [
-    (1, 721, .Some(8), 1, 719, .Some(1)), (1, 721, .Some(0), 1, 719, .Some(1)), (1, 721, .None, 1, 719, .None), (1, 722, .Some(0), 1, 719, .Some(2)), (1, 722, .None, 1, 719, .Some(2))
-    // The second run had begun, and none of its hours is there.
-    (3, 1, .None, 1, 729, .None), (3, 3, .None, 2, 101, .None),
-]
+/// For each journal ending, recover directly and after a restart. In both cases check the last
+/// recorded hour and whether the recorder named a damaged segment.
+priv fn check_cut(cut: u32, records: u64, left: Option<u64>, branch: u64, hour: i32, damaged: Option<u32>)
+    needs { publish.Outside, std.sys.Env }
+    fails { record.Invalid, record.frame.Refused, std.sys.IoError, publish.Failed, Failed, record.file.Refused } {
+    let segment = publish.made.a_segment(1, [
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
+        publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
+    ])?
+    let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+    defer pace.close()
+    let lent = Lent { pace, beside: .None, installed }
+    let base = std.r#test.TempDir.with_prefix("cut-base")?
+    defer std.r#test.TempDir.close_quiet(move base)
+    let whole = std.path.join(base.path(), "journal")
+    publish.made.write_journal(whole, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+    // What the journal could still tell again, segment by segment.
+    let kept = record.journal.Journal.open(whole, 0, true)
+    let hours = try kept.first_hours()
+    kept.close()
+    assert hours is .Ok(told) && told == [(1u64, publish.made.FIRST), (1, publish.made.FIRST + 720), (2, publish.made.FIRST + 100)]
+    for restart in [false, true] {
+        let folder = std.r#test.TempDir.with_prefix("cut")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        copy_journal(whole, journal)?
+        cut_journal(journal, cut, records, left)?
+        if restart { read_along(path, journal, lent)? }
+        end_cut_off(path, journal, lent)?
+        let told = told_of_end(path)?
+        assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
+        let segments: Vec<u32> = [note.segment for note in told.notes]
+        let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
+        assert segments == wanted
+    }
+}
 
-test "a journal that a power cut ends says from which hour on something may be missing" {
+test "a power cut leaves just the next segment header" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let segment = publish.made.a_segment(1, [
-            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
-            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
-        ])?
-        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
-        defer pace.close()
-        let lent = Lent { pace, beside: .None, installed }
-        let base = std.r#test.TempDir.with_prefix("cut-base")?
-        defer std.r#test.TempDir.close_quiet(move base)
-        let whole = std.path.join(base.path(), "journal")
-        publish.made.write_journal(whole, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
-        // The segment, how many records of it are left, what is left of the next one, and what is told: the branch and hour of the stop,
-        // and the segment of the damage. The records are a run's beginning, its hours, and that another segment follows.
-        for (cut, records, left, branch, hour, damaged) in CUT_CASES {
-            let folder = std.r#test.TempDir.with_prefix("cut")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
-            copy_journal(whole, journal)?
-            cut_journal(journal, cut, records, left)?
-            end_cut_off(path, journal, lent)?
-            let told = told_of_end(path)?
-            assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
-            let segments: Vec<u32> = [note.segment for note in told.notes]
-            let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
-            assert segments == wanted
-        }
+        check_cut(1, 721, .Some(8), 1, 719, .Some(1))?
+    }
+}
+
+test "a power cut leaves an empty segment without a link to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 721, .Some(0), 1, 719, .Some(1))?
+    }
+}
+
+test "a power cut leaves the last hour without a link or another segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 721, .None, 1, 719, .None)?
+    }
+}
+
+test "a power cut leaves a link to an empty segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 722, .Some(0), 1, 719, .Some(2))?
+    }
+}
+
+test "a power cut leaves a link to a missing segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 722, .None, 1, 719, .Some(2))?
+    }
+}
+
+test "a power cut leaves only the beginning of the second run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(3, 1, .None, 1, 729, .None)?
+    }
+}
+
+test "a power cut leaves two hours of the second run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(3, 3, .None, 2, 101, .None)?
     }
 }
 
 test "a cut before a new session's first hour never puts its stop in the previous session" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let before = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 30, load: 0, players: 1 }])?
         let after = publish.made.a_segment(2, [publish.made.Stretch { branch: 2, first: publish.made.FIRST + 10, count: 5, load: 0, players: 1 }])?
         let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
@@ -317,8 +446,8 @@ test "a cut before a new session's first hour never puts its stop in the previou
     }
 }
 
-test "after a restart a power cut still tells of the run before" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+test "a power cut after reading the second run still tells of the run before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let segment = publish.made.a_segment(1, [
             publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
             publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
@@ -328,24 +457,8 @@ test "after a restart a power cut still tells of the run before" {
         let lent = Lent { pace, beside: .None, installed }
         let base = std.r#test.TempDir.with_prefix("cut-base")?
         defer std.r#test.TempDir.close_quiet(move base)
-        let whole_ended = std.path.join(base.path(), "ended")
         let whole_open = std.path.join(base.path(), "open")
-        publish.made.write_journal(whole_ended, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
         publish.made.write_journal(whole_open, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], false)?
-        for (cut, records, left, branch, hour, damaged) in CUT_CASES {
-            let folder = std.r#test.TempDir.with_prefix("cut-re")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
-            copy_journal(whole_ended, journal)?
-            cut_journal(journal, cut, records, left)?
-            read_along(path, journal, lent)?
-            end_cut_off(path, journal, lent)?
-            let told = told_of_end(path)?
-            assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
-            let segments: Vec<u32> = [note.segment for note in told.notes]
-            let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
-            assert segments == wanted
-        }
         // A recorder had read all before the cut (run 0 ended, nothing of branch 2 committed yet), and the cut leaves only the new
         // run's beginning, an empty segment 3, or no segment 3.
         for kind in 0..3u8 {
@@ -367,7 +480,7 @@ test "after a restart a power cut still tells of the run before" {
 }
 
 test "a journal shorter than what the recording already took from it leaves a damage note" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 100, load: 0, players: 1 }])?
         let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
         defer pace.close()
@@ -582,7 +695,7 @@ test "a join is written as the recording has it, or not yet, when a read of the 
 }
 
 /// Maps `virtual` (whose parent folder does not exist yet on the real filesystem, so `sys.places.sync_name` refuses it) to `real`.
-/// Hides `real` from `stat_follow_os` so `sys.opened.place_of` resolves to `virtual` rather than `real`.
+/// Hide every other name of the file, including the extended path Windows returns for the open handle.
 priv layer UnflushedFolder(virtual: str, real: str): std.sys.Fs needs { std.sys.Fs } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         std.sys.Fs.open(if path == virtual { real } else { path }, how)?
@@ -591,15 +704,19 @@ priv layer UnflushedFolder(virtual: str, real: str): std.sys.Fs needs { std.sys.
         std.sys.Fs.stat(if path == virtual { real } else { path })?
     }
     fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
-        if path == std.path.OsPath.from_str(real) { fail std.sys.IoError { kind: .NotFound, path: real.clone() } }
-        let target = if path == std.path.OsPath.from_str(virtual) { std.path.OsPath.from_str(real) } else { path }
-        std.sys.Fs.stat_follow_os(target)?
+        let backing = std.path.OsPath.from_str(real)
+        if path == std.path.OsPath.from_str(virtual) { return std.sys.Fs.stat_follow_os(backing)? }
+        let named = std.sys.Fs.stat_follow_os(path)?
+        if named.file_id().is_some() && (try std.sys.Fs.stat_follow_os(backing)) is .Ok(file) && file.file_id() == named.file_id() {
+            fail std.sys.IoError { kind: .NotFound, path: real.clone() }
+        }
+        named
     }
     ..
 }
 
 test "a refused sync_name keeps the journal until the recording's name is confirmed on disk" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 750, load: 0, players: 1 }])?
         let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
         defer pace.close()
@@ -670,4 +787,287 @@ test "a refused sync_name keeps the journal until the recording's name is confir
         }
         assert record.journal.segments(journal_dir3)?.is_empty()
     }
+}
+
+/// One timed out read at an extent of an earlier run, while finding a parent.
+priv layer PausedParent(offset: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == offset { fail std.sys.io(.TimedOut, "parent") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+/// Both branches cover the save. The second has either too many units or no counter at all.
+priv fn overlapping(units: Option<i32>) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let earlier = publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 6, load: 0, players: 1 }
+    publish.made.a_segment(1, [earlier, publish.made.Stretch { branch: 2, load: 77, units, ..earlier },
+        publish.made.Stretch { branch: 3, first: publish.made.FIRST + 4, count: 2, load: 88, players: 1 }])?
+}
+
+priv fn parent_read(path: str, i: u64, counter: bool) -> u64 needs { publish.Outside } fails { Failed, record.file.Refused } {
+    let on = record.file.Container.open(path, .Today)?
+    defer on.close()
+    if on.runs.len() != 2 { fail wrong("expected two candidate runs") }
+    let .Some(directory) = on.runs[i].directory else { fail wrong("a parent directory or clock is missing") }
+    if !counter { return directory.offset }
+    let unpacker = on.unpacker()
+    defer unpacker.close()
+    let run = on.run_directory(on.runs[i], mut unpacker)?
+    let .Some(clock) = run.table(.Recorded(0)) else { fail wrong("a parent directory or clock is missing") }
+    let .Some(column) = clock.column(.Value(6)) else { fail wrong("a parent directory or clock is missing") }
+    let .Some(place) = on.epoch_at(column, run.first, publish.made.FIRST + 3, mut unpacker)? else { fail wrong("a parent directory or clock is missing") }
+    place.parts[0].section.extent.offset
+}
+
+/// Pause after the run start and before its first hour, while the two directories are still in place.
+priv fn refuse_parent(path: str, folder: str, lent: Lent, turn: u64) needs { publish.Outside } fails { Failed, record.file.Refused } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    writer.start_journal(mut journal)?
+    let heard = Heard.nothing()
+    loop {
+        let progress = writer.advance(mut journal, Orders.everything(), mut heard, lent, { _ => true })?
+        if progress != .Paused { fail wrong("the journal ended before branch 3") }
+        if writer.run is .Some(run) && run.branch == 3 { break }
+    }
+    let offset = parent_read(path, turn / 2, turn % 2 == 1)?
+    let done = provide { PausedParent(offset) } { try writer.advance(mut journal, Orders.everything(), mut heard, lent, { _ => false }) }
+    if !(done is .Err(why) && !why.is_wrong()) { fail wrong("parent read $turn did not defer the join") }
+}
+
+priv fn check_parent(path: str, missing: bool) needs { publish.Outside } fails { Failed, record.file.Refused, record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker)?
+    defer on.close()
+    if on.runs.len() != 3 { fail wrong("expected three recorded runs") }
+    let start = on.runs[2].directory.start
+    let .Some(parent) = start.join else { fail wrong("a parent is missing") }
+    let hour = publish.made.FIRST + 4
+    if !(parent.hour == hour && start.carried != missing) { fail wrong("incorrect join hour or carried totals") }
+    if missing {
+        if !(parent.run == 1 && parent.evidence == 4 && start.candidates.len() == 2) { fail wrong("missing counter should leave the parent open") }
+        for i in 0..2u64 {
+            let candidate = start.candidates[i]
+            if !(candidate.run == i.to_u32() && candidate.hour == hour && candidate.evidence == 4) { fail wrong("wrong candidate at $i") }
+        }
+        return
+    }
+    if !(parent.run == 0 && parent.evidence == 0 && start.candidates.is_empty()) { fail wrong("the counters should select the first branch") }
+}
+
+test "a timeout reading either parent defers the join, while a missing counter leaves the choice open" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        let segment = overlapping(.Some(100))?
+        for turn in 0..6u64 {
+            let folder = std.r#test.TempDir.with_prefix("parent")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+            let bytes = if turn == 0 { overlapping(.None)? } else { segment.clone() }
+            publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [bytes], true)?
+            let heard = Heard.nothing()
+            if turn >= 2 {
+                refuse_parent(path, journal, lent, turn - 2)?
+                assert publish.made.count_right_hours(path)? == 12
+            }
+            let _ = write_some(path, journal, lent, Orders.everything(), 100, mut heard)?
+            assert publish.made.count_right_hours(path)? == 14
+            check_parent(path, turn == 0)?
+        }
+    }
+}
+
+/// Exchange the name between locating the recording and reading its final proof. The new file
+/// is an intact copy, the one written by the recorder may have lost a key block.
+priv layer ExchangeAtProof(aside: str, hurt: bool): std.sys.Fs needs { std.sys.Fs, sys.opened.Native, codec.zstd.Library } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .Read && path.ends_with("a.battleplan") && std.sys.Fs.exists(path)? && !std.sys.Fs.exists(aside)? && !sys.opened.has_writer(path) {
+            let whole = std.sys.Fs.read(path)?
+            std.sys.Fs.rename(path, aside)?
+            std.sys.Fs.write(path, whole)?
+            if hurt {
+                // The journals of the two runs before it are gone by then, so only what the last one lacks counts.
+                let at = publish.session.keys_of(aside, 2) catch { _ => fail std.sys.io(.NotFound, aside) }
+                let file = std.sys.Fs.open(aside, .ReadWrite)?
+                defer std.sys.Fs.close_quiet(move file)
+                let _ = std.sys.Fs.write_at(file, at, [whole[at] ^ 1])?
+            }
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "the recording that lost its name supplies the proof before a stopped journal is retired" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        for hurt in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("exchange")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = sys.files.canonical(folder.path())?
+            let (path, aside, journal) = (std.path.join(root, "a.battleplan"), std.path.join(root, "aside"), std.path.join(root, "journal"))
+            publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [overlapping(.Some(100))?], false)?
+            let last = record.journal.segments(journal)?
+            let source = std.path.join(journal, last[last.len() - 1].text())
+            let exact = std.sys.Fs.read(source)?
+            let done = provide { ExchangeAtProof(aside.clone(), hurt) } { try end_cut_off(path, journal, lent) }
+            if done is .Err(why) { std.sys.Stdio.eprintln(why.text()) }
+            assert done is .Ok(_)
+            assert std.sys.Fs.exists(aside)?
+            assert publish.made.count_right_hours(path)? == 14
+            let kept = "${source}.kept"
+            if hurt {
+                assert std.sys.Fs.exists(kept)?
+                assert std.sys.Fs.read(kept)? == exact
+            } else {
+                assert !std.sys.Fs.exists(kept)?
+                assert publish.made.count_right_hours(aside)? == 14
+            }
+            assert record.journal.segments(journal)?.is_empty()
+            let writer = LiveWriter.open(Opening { path: aside.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: true, rhythm: DAILY }, lent)?
+            defer writer.close()
+            let again = record.journal.Journal.open(journal, 0, false)
+            defer again.close()
+            let heard = Heard.nothing()
+            writer.start_journal(mut again)?
+            assert writer.is_finished()
+            writer.let_go_of(mut again, Orders.everything(), mut heard)?
+            assert heard.commits.is_empty() && std.sys.Fs.exists(kept)? == hurt
+            if hurt { assert std.sys.Fs.read(kept)? == exact }
+        }
+    }
+}
+
+test "the folder flush protects wide keys on both the first save and the next one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("wide")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = sys.files.canonical(folder.path())?
+        while root.len() < 270 { root = sys.files.join(root, "campaigns") }
+        std.sys.Fs.make_dir_all(root)?
+        let real = sys.files.join(root, "real.battleplan")
+        let virtual = sys.files.join(sys.files.join(root, "not-yet-on-disk"), "a.battleplan")
+        let journal = sys.files.join(root, "journal")
+        let stretch = publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 80, load: 0, players: 1, last_province: 65_537 }
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [publish.made.a_segment(1, [stretch])?], true)?
+        let paths = [sys.files.join(journal, one.text()) for one in record.journal.segments(journal)?]
+        let whole = [std.sys.Fs.read(path)? for path in paths]
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        let heard = Heard.nothing()
+        // Come to rest on a new target. Finish on the existing one while its folder still refuses a flush.
+        for commits in [1u64, 100] {
+            let reached = provide { UnflushedFolder(virtual.clone(), real.clone()) } { write_some(virtual, journal, lent, Orders.everything(), commits, mut heard)? }
+            assert reached == if commits == 1 { Progress.Paused } else { .Finished }
+            for at in 0..paths.len() { assert std.sys.Fs.read(paths[at])? == whole[at] }
+        }
+        let finished = record.session.Newest.of(real)?.revision
+        for _ in 0..2u64 {
+            let writer = LiveWriter.open(Opening { path: real.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: true, rhythm: DAILY }, lent)?
+            defer writer.close()
+            let again = record.journal.Journal.open(journal, 0, false)
+            defer again.close()
+            writer.start_journal(mut again)?
+            let fresh = Heard.nothing()
+            writer.let_go_of(mut again, Orders.everything(), mut fresh)?
+            assert fresh.commits.is_empty() && record.journal.segments(journal)?.is_empty()
+            assert publish.made.count_with_keys(real, 65_537)? == 80
+            assert record.session.Newest.of(real)?.revision == finished
+        }
+    }
+}
+
+/// Counts how often somebody waits for the disk.
+priv layer CountingSyncs(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        Shared.with_mutex(count) { mut count => count += 1 }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+/// Writes all hours while somebody plays, and then the end while somebody waits. How often that one waits for the disk, and for how many compactions.
+priv fn syncs_of_the_end(path: str, folder: str, hours: u64, lent: Lent, count: Shared<Mutex<u64>>) -> (u64, u64) needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    writer.start_journal(mut journal)?
+    let (orders, heard) = (Orders.everything(), Heard.nothing())
+    orders.rhythm = DAILY
+    while heard.written.count < hours { if writer.advance(mut journal, orders, mut heard, lent, { _ => true })? != .Paused { fail wrong("the journal ended early") } }
+    let before = Shared.with_mutex(count) { count => count }
+    lent.pace.promote()
+    let compacted = heard.compactions.len()
+    writer.work_ahead(orders, mut heard, lent)?
+    let ahead = Shared.with_mutex(count) { count => count }
+    // Two for what came since the last commit, while the collector lets go.
+    if ahead - before > 2 { fail wrong("${ahead - before} syncs before the end") }
+    orders.is_over = true
+    orders.rhythm = AT_THE_END
+    if writer.advance(mut journal, orders, mut heard, lent, { _ => false })? != .Finished { fail wrong("the end did not come") }
+    (Shared.with_mutex(count) { count => count } - ahead, heard.compactions.len() - compacted)
+}
+
+test "whoever ends a recording waits for one commit, however many hours lie loose" {
+    let count: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    defer Shared.release_mutex(move count)
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for hours in [30u64, 100, 300] {
+            let folder = std.r#test.TempDir.with_prefix("ends")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+            let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: hours.to_i32(), load: 0, players: 1 }])?
+            publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+            let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+            defer pace.close()
+            let waits = provide { CountingSyncs(count) } { try syncs_of_the_end(path, journal, hours, Lent { pace, beside: .None, installed }, count) }
+            // What the revision names, and then its footer.
+            assert (match waits { .Ok(told) => "$told", .Err(why) => why.text() }) == "(2, 0)"
+            assert publish.made.count_right_hours(path)? == hours
+        }
+    }
+}
+
+test "whoever needs the game's definitions waits until they are read, and goes on when nobody can read them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("foreseen")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        for number in 0..2u64 {
+            let (path, journal) = (std.path.join(folder.path(), "$number.battleplan"), std.path.join(folder.path(), "journal $number"))
+            publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
+            let (foreseen, heard, root) = (Foreseen.new(), Heard.nothing(), "${folder.path()}")
+            let is_read = std.sync.Atomic<bool>.new(false)
+            let (waited, reached) = scope {
+                let reads = fork { reads_late(foreseen, root, installed, is_read) }
+                // Two that wait, one behind the other.
+                foreseen.wait()
+                let waited = is_read.load(.Acquire)
+                foreseen.wait()
+                let reached = try write_some(path, journal, Lent { pace, beside: .None, installed, foreseen: .Some(foreseen) }, Orders.everything(), 100, mut heard)
+                reads.join_ok()
+                (waited, reached)
+            }
+            assert waited && reached? == .Finished
+            assert publish.made.count_right_hours(path)? == 3
+        }
+    }
+}
+/// There are no facts in the folder, so nothing can be read.
+priv fn reads_late(foreseen: Foreseen, folder: str, installed: content.layers.ResolveOptions, is_read: std.sync.Atomic<bool>) needs { publish.Outside } {
+    let _ = try std.tasks.sleep(std.time.millis(50))
+    is_read.store(true, .Release)
+    let identity = record.identity.Identity { game_version: "1", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32], verification: .Unchecked }
+    foreseen.read(folder, identity, installed, false)
 }

@@ -1,0 +1,64 @@
+/// Which place of the app a picture shows, and what somebody did that brought the user there: for whoever measures (`tools/blood/journey.py`). A picture behind a click can still be of the page that was left, however
+/// whole it is, and one behind a second click can still answer the first. Counted only while the marks are on.
+///
+///     visits.hears(.Click)                                    // each thing that somebody does, before it is carried out
+///     visits.stands_at("page Economy")                        // behind it, in each turn, and once more where the picture is begun
+namespace app.turn
+
+/// Who. `Itself`: the app went there without anybody's deed in the same turn.
+@derive(Copy, Eq)
+enum DoneBy { Itself, Click, Key, Reader, Window, Command }
+fn DoneBy.name(by: DoneBy) -> str { match by { .Itself => "itself", .Click => "click", .Key => "key", .Reader => "reader", .Window => "window", .Command => "command" } }
+
+/// The how manieth thing it was that somebody did, 0 for none, and when it was heard, by the clock of the marks.
+@derive(Copy, Eq)
+struct Deed { by: DoneBy = .Itself, number: u64 = 0, at: u64 = 0 }
+
+/// `number`: how often the place has become another one; a page that comes back behind the map counts anew. `brought`: what did that. `last`: what was done since the place was looked at last.
+struct Visits { place: str = "", number: u64 = 0, brought: Deed = Deed {}, last: Deed = Deed {}, deeds: u64 = 0 }
+
+fn Visits.hears(mut visits: Visits, by: DoneBy) {
+    visits.deeds += 1
+    visits.last = Deed { by, number: visits.deeds, at: std.perf.now_ns() }
+}
+/// What comes into a turn, in the order in which it is carried out. A pointer that only moves does nothing.
+fn Visits.hears_all(mut visits: Visits, events: [settings.app.AppEvent], input: [window.input.Event], reader: [window.access.Request], popped: [window.input.Event], popped_reader: [window.access.Request]) {
+    for _ in events { visits.hears(.Window) }
+    for event in input { if done_by(event) is .Some(by) { visits.hears(by) } }
+    for _ in reader { visits.hears(.Reader) }
+    for event in popped { if done_by(event) is .Some(by) { visits.hears(by) } }
+    for _ in popped_reader { visits.hears(.Reader) }
+}
+priv fn done_by(event: window.input.Event) -> Option<DoneBy> {
+    match event {
+        .Button { .. } | .Wheel { .. } => .Some(.Click)
+        .Finger { touch, .. } => if touch is .Moved { .None } else { .Some(.Click) }
+        .Key { .. } | .Text(_) | .Composed(_) | .Cut | .Copy | .Paste(_) => .Some(.Key)
+        _ => .None
+    }
+}
+/// Where the user is by now. A deed that has changed nothing is forgotten: whatever changes later wasn't its doing, as far as anybody can tell.
+fn Visits.stands_at(mut visits: Visits, place: str) {
+    let last = std.mem.replace(mut visits.last, Deed {})
+    if visits.number != 0 && visits.place == place { return }
+    visits.place = place.clone()
+    visits.number += 1
+    visits.brought = last
+}
+/// `shows visit 5 by click 12 heard 520656831433800 page Economy`: the name of a page may hold anything, so it ends the line.
+fn Visits.told(visits: Visits) -> str { "shows visit ${visits.number} by ${visits.brought.by.name()} ${visits.brought.number} heard ${visits.brought.at} ${visits.place}" }
+
+fn App.note_place(mut a: App) {
+    if !a.clock.is_measured { return }
+    let place = a.place_told()
+    a.clock.visits.stands_at(place)
+}
+priv fn App.place_told(a: App) -> str {
+    if a.state.location() is .Settings(_) { return "settings" }
+    if a.state.location() is .Simulator { return "simulator" }
+    if a.state.campaigns().shown() is .None { return "start" }
+    if a.state.location() is .Map { return "map" }
+    "page ${a.state.pages().label(a.state.pages().document().shown_page())}"
+}
+/// A line beside that of each turn that made a picture, with the same beginning, so that whoever reads them can tell which picture it is of.
+fn App.tell_visit(a: App, marks: sys.marks.Marks, from: sys.marks.From, shown: Shown) needs { sys.process.Native } { if shown.drew is .Sent { marks.end(from, { => a.clock.visits.told() }) } }

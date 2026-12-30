@@ -23,7 +23,7 @@ fn GovernmentWork.tell(mut work: GovernmentWork, hour: Common, mut took: Took) -
     let countries = took.telling(.Sampling) { mut times => work.countries.tell(hour.at, hour.stretch, mut times) }
     let provinces = took.telling(.Sampling) { mut times => work.provinces.tell(hour.at, hour.stretch, mut times) }
     let factions = took.telling(.Sampling) { mut times => work.factions.tell(hour.at, hour.stretch, mut times) }
-    let words = took.telling(.Workers) { mut _times => work.words.tell(hour.stretch.at(.LexicalTokens, hour.at.hour)) }
+    let words = took.telling(.Workers) { mut times => times.timed(.LexicalTokens, { mut _t => work.words.tell(hour.stretch.at(.LexicalTokens, hour.at.hour)) }) }
     let politics = took.telling(.Government) { mut times => work.government.politics.tell(hour.stretch, mut times) }
     let ledgers: Option<GovernmentLedgers> = if hour.is_full {
         .Some(took.telling(.Government) { mut times => tell_government_ledgers(mut work.government, work.countries, work.words, hour, mut times) })

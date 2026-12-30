@@ -21,7 +21,7 @@ test "a track shows its mastery, what it takes in all, and its next reward" {
         // A reward stands at the sum of all up to it.
         assert [facts.intelligence.said(answer, DOCTRINE_MASTERY, row) for row in 2u64..4] == ["10", "30"] && facts.intelligence.said(answer, DOCTRINE_REWARD, 3) == "1" && facts.intelligence.said(answer, DOCTRINE_TRACK, 0) == ""
         let names = doctrine_names(answer, [1, 2, 0])
-        assert [facts.intelligence.told(names.texts[text][0]) for text in DOCTRINE_FOLDER_KEY..=DOCTRINE_COMPLETED] == ["land_doctrine", "The land_doctrine", "The mobile_warfare", "The blitz", "The track_2", "The second_reward", "~The blitz"]
+        assert [facts.intelligence.told(names.texts[text][0]) for text in DOCTRINE_FOLDER_KEY..=DOCTRINE_COMPLETED] == ["land_doctrine", "The land_doctrine", "The mobile_warfare", "The blitz", "The track_2", "The second_reward", "The blitz"]
         assert [facts.intelligence.told(names.texts[text][1]) for text in DOCTRINE_FOLDER_KEY..=DOCTRINE_COMPLETED] == ["land_doctrine", "", "", "The first_reward", "", "", ""]
         assert facts.intelligence.told(names.texts[DOCTRINE_GRAND_NAME][2]) == "" && names.arts[0][2] is .Some(art) && art.handle == "sprite/1/0/GFX_naval_doctrine"
         assert doctrine(tables, desk, facts.intelligence.at(50), facts.kit.Which.countries([3])).keys.is_empty()

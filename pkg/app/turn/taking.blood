@@ -24,16 +24,27 @@ pub fn App.take_in(mut a: App, inbox: Inbox, still: MapStill) -> Turn needs { Dr
 }
 /// Whether time plays or the user pulls the playhead.
 fn App.is_hour_moving(a: App) -> bool { a.state.playback() is .Scrubbing(_) || (a.state.sample() is .Some(sample) && sample.playing) }
+/// Whether the user is actively moving the playhead during a scrub, before a pause commits or the hand releases.
+fn App.is_scrub_moving(a: App) -> bool { a.state.playback() is .Scrubbing(scrub) && scrub.still is .Moving { .. } }
 
 /// One piece to its owner.
 priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     match move made {
-        .Campaign(piece) => a.take_piece(move piece, mut queue)
+        .Campaign(piece) => {
+            a.take_piece(move piece, mut queue)
+        }
         .Card(opened) => a.take_card(move opened)
-        .CardSoon(hand) => a.own.maps.take_early(move hand)
+        .CardSoon { card, format } => a.own.maps.take_early(move card, format)
         .Events(events) => for event in move events { a.take_event(event, mut queue) }
         .Library(answer) => a.take_listing(move answer, mut queue)
-        .Saved { document, token, result, shared, file } => a.is_saved(document, token, result, shared, file, mut queue)
+        .Saved { document, token, result, shared, file } => {
+            // A document that lies on the disk answers nobody, unless a notice comes or goes with it.
+            let (events, before) = (queue.len(), save_notices(a.state))
+            a.is_saved(document, token, result, shared, file, mut queue)
+            if queue.len() != events || save_notices(a.state) != before { a.clock.is_due = true }
+            a.clock.is_withheld = true
+            return
+        }
         .Filed { destination, event, warning } => a.is_filed(destination, event, warning, mut queue)
         .FolderAnswered { folder, reach } => a.folder_answered(folder, reach, mut queue)
         // It comes every other second and nearly always says the same: no reason for a picture.
@@ -91,10 +102,35 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
         .Controls(done) => a.take_controls(move done)
         .Simulated(news) => a.take_news(move news, mut queue)
         .BattleWindow(done) => a.take_stage_work(move done)
-        .Played(done) => a.has_played(move done, mut queue)
+        // What comes behind the map is no reason for a picture, unless a turn has wanted the campaign while it was away (`Held.is_awaited`).
+        .Played(done) => {
+            let is_awaited = !a.own.awaiting.is_empty() || a.own.held.any({ held => held.role == done.role && held.is_awaited })
+            let is_reason = is_awaited || a.is_page_shown()
+            a.has_played(move done, mut queue)
+            if !is_reason { return }
+        }
+        .PlayedInPart(part) => {
+            a.has_played_in_part(move part)
+            if !a.is_page_shown() { return }
+        }
+        .AskedInPart(asked) => {
+            a.has_asked_in_part(move asked)
+            if !a.is_page_shown() { return }
+        }
+        .Laid(done) => {
+            a.has_laid(move done)
+            if !a.is_page_shown() { return }
+        }
         .Picked { ticket, picked } => a.is_picked(ticket, picked)
     }
     a.clock.is_due = true
+}
+/// The bars read these directly from the documents. A failed write or a successful retry can change them without sending an event.
+priv fn save_notices(state: settings.app.App) -> [(u32, Option<str>, bool); 4] {
+    [save_notice(state.settings()), save_notice(state.layouts()), save_notice(state.notes()), save_notice(state.simulator().shelf())]
+}
+priv fn save_notice<T>(document: settings.machine.Persisted<T>) -> (u32, Option<str>, bool) {
+    (document.failures(), if document.why() is .Some(why) { .Some(why.to_owned()) } else { .None }, document.is_retrying())
 }
 /// The game's own keys go into the shortcuts. The buttons of its map come with the map.
 fn App.follow_game_keys(mut a: App, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
@@ -174,7 +210,10 @@ priv fn App.hear_desktop(mut a: App, told: window.Told, mut turn: Turn) needs { 
         .ReaderLeft(whose) => if whose == MAIN { a.shell.has_reader = false } else if whose == POPOUT { a.popped_reader(false) }
         .ReaderAsks { window: whose, request } => if whose == MAIN { turn.reader.push(request.clone()) } else if whose == POPOUT { turn.popped_reader.push(request.clone()) }
         .Picked { ticket, picked } => a.is_picked(ticket, picked)
-        .Laid(whose) => if whose == MAIN { a.is_laid() }
+        .Laid(whose) => {
+            if whose == MAIN { a.is_laid() }
+            return
+        }
         .Refused { ask, why } => a.post(.Fact(app.bars.ABOUT_FRAME), refused_words(ask, why), .ByUser)
         .Tray(_) => {}
     }
@@ -193,12 +232,12 @@ priv fn card_window(native: window.Native) -> wgpu.Window {
 pub fn first_window(inbox: Inbox, cards: std.sync.Channel<CardOrder>) -> Vec<window.Told> {
     let early: Vec<window.Told> = []
     loop {
-        let _ = inbox.wait(.None)
+        let _ = inbox.wait_told(.None)
         while inbox.next_told() is .Some(told) {
             early.push(told.clone())
             match told {
-                .Opened { window: whose, native, .. } => if whose == MAIN {
-                    let _ = cards.send(.Open(.Some(card_window(native))))
+                .Opened { window: whose, native, shape } => if whose == MAIN {
+                    let _ = cards.send(.First(card_window(native), shape.size))
                     return early
                 }
                 .NotOpened { window: whose, .. } | .Closed(whose) => if whose == MAIN { return early }

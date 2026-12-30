@@ -160,7 +160,16 @@ test "ships keep their names and what names them, and less than a step of experi
         forces.afloat.shelf[0].rows[0].name = .None
         ship.name = .Value(.None)
         ship.naming = .Value(.Some(record.tables.domains.naval.ShipNamingOperands { kind: 1, order: -7, ordered: 0xfe, override_name: b"Paw".to_vec(), programmatic: 0xab, equipment: .Some(70) }))
-        assert tell_forces(mut forces, 3).ships == .Changed { on: 2, rows: [ship], gone: [], kept: [] }
+        // These two cells are told and nothing else of the ship.
+        let third = tell_forces(mut forces, 3)
+        assert third.ships is .ChangedCells { on: 2, cells, gone } && gone.is_empty() && cells.len() == 1
+        if third.ships is .ChangedCells { cells, .. } {
+            let one = record.rows.Cells.new()
+            cells.put_cells(0, mut one)
+            assert [i for i in 0..one.len() if one.states[i] != .Absent] == [9, 10]
+            let row: record.tables.domains.naval.ShipRow = record.rows.row_from_cells(cells.keys()[0], 1u64 << 9 | 1u64 << 10, one)?
+            assert row.id == 11 && row.name == ship.name && row.naming == ship.naming
+        }
         forces.went.ships = .Unavailable("ship fields unreadable")
         let last = tell_forces(mut forces, 4)
         assert last.ships == .Unavailable("ship fields unreadable") && last.fleets == .Same { on: 3 } && last.task_forces == .Same { on: 3 }

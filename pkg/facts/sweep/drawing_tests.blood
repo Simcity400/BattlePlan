@@ -49,7 +49,7 @@ priv fn words_at(points: facts.kit.Points, hour: i32) -> str {
         match points.held_at(line, hour) {
             .Absent => ()
             .Value(units) => held.push((points.keys[line], "$units"))
-            .Missing(why) | .AtLeast { why, .. } => held.push((points.keys[line], points.reasons[why.to_u64()].clone()))
+            .Missing(why) => held.push((points.keys[line], points.reasons[why.to_u64()].clone()))
         }
     }
     held.sort_by { a, b => a.0.cmp(b.0) }

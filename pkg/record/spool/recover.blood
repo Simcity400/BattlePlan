@@ -37,22 +37,25 @@ priv fn recover_all(bytes: [u8], mut recovery: Recovery, mut state: SegmentState
     loop {
         let .Some(place) = next_place(bytes, recovery.valid_bytes)? else { return state.check_end()? }
         let from = place.offset + HEADER_BYTES
-        let body = bytes[from..from + place.length]
-        if std.hash.crc32(body) != place.sum { fail invalid("record CRC mismatch") }
-        if body[0] == FRAME {
-            decoder.take(body[1..])?
-            let .Some(head) = decoder.head else { fail invalid("recovered spool frame is missing") }
-            state.accept_frame(head)?
-            recovery.found.push(.Frame(FrameFound { head, place, load_signal: decoder.load_signal() }))
-        } else {
-            let read = read_body(body)?
-            // A refused record leaves the state as it was: nothing is read behind it.
-            state.accept(read)?
-            if read is .SessionStart(_) | .BranchStart(_) { decoder.clear() }
-            recovery.found.push(.Record(read))
-        }
+        recovery.found.push(take_found(place, bytes[from..from + place.length], mut state, mut decoder)?)
         recovery.valid_bytes = from + place.length
     }
+}
+
+/// Reads the bytes behind an envelope. The decoder has the tables of a frame afterwards.
+fn take_found(place: RecordPlace, body: [u8], mut state: SegmentState, mut decoder: record.frame.FrameDecoder) -> Found fails { record.Invalid } {
+    if std.hash.crc32(body) != place.sum { fail invalid("record CRC mismatch") }
+    if body[0] == FRAME {
+        decoder.take(body[1..])?
+        let .Some(head) = decoder.head else { fail invalid("recovered spool frame is missing") }
+        state.accept_frame(head)?
+        return .Frame(FrameFound { head, place, load_signal: decoder.load_signal() })
+    }
+    let read = read_body(body)?
+    // A refused record leaves the state as it was: nothing is read behind it.
+    state.accept(read)?
+    if read is .SessionStart(_) | .BranchStart(_) { decoder.clear() }
+    .Record(read)
 }
 
 /// Why a folder's spool is not read.

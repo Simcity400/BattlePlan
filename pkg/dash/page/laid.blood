@@ -1,0 +1,193 @@
+/// Laying widgets out beside the turns. A dear widget takes 5 to 75 ms: its words are measured and shaped, its rows and columns get their places, its marks are made. A picture of the screen has 16. So the widget goes out with everything that this
+/// takes (`LayJob`), somebody lays it out while the turns go on, and it comes back whole (`Page.take_laid`): the turn only takes it, and hands to the card what is new.
+///
+///     page.lay_beside(true)                                     // each turn; without it `build` lays all out itself, as for a film
+///     page.build(moment, fades, cx, design)
+///     for job in move page.take_lays() { sends job }            // to anybody, in any order
+///     job.run(look)                                             // there, with `Plain` and `Atlas` over things of its own
+///     page.take_laid(move job, is_past, kinds, catalogue)       // the turn in which it is back; `build` goes on from there
+///
+/// What is on the screen of it stays there until then, header and figures of the same picture, and goes along when the page is scrolled. The page keeps a body in its place that only writes down what `read` does to it meanwhile
+/// (`Apart`, as for a page that plays). Nobody else may touch it: what the user does to it waits as well (`Page.is_out`), in its order.
+///
+/// When it is back, the picture that it brings goes to the card before anything else is done to it, also when there is something newer by then: while time plays, or the hour or the edge of the window is pulled, there always is, and a widget
+/// that went out again at once would show nothing of all that before the hand rests. So what `read` has written down goes on waiting through that turn (`Tile.stand`) and is done in the next one, behind the inputs: those are meant for the
+/// picture that is seen, and its rows are still the ones that it was laid out from.
+///
+/// Which widget goes decides its own last cost, whatever it is and wherever it stands: one with a picture that it never had, or whose pictures take long, goes; the cheap ones are laid out in the turn, up to `IN_TURN` in all. What somebody does on a
+/// picture that stays, a row that lights up or a list that is scrolled, has a cost of its own and is laid out under his hand as long as that takes less than `UNDER_HAND`.
+namespace dash.page
+
+/// What a turn lays out itself, in nanoseconds: all its widgets together.
+priv const IN_TURN: u64 = 400_000
+priv const UNDER_HAND: u64 = 1_500_000
+/// After so many seconds a widget that waits for its picture says so.
+const BUSY_AFTER: f32 = 0.1
+
+/// What a widget is laid out with (`widget.core.Cx`), for somebody who can't be lent the app's own.
+pub struct LayLook { pub tokens: draw.style.Tokens, pub styles: std.Box<draw.style.FamilyStyles>, pub drawings: draw.icons.Drawings, pub design: draw.style.Design, pub look: u64 }
+fn LayLook.cx(own: LayLook) -> widget.core.Cx from { own } { widget.core.Cx { tokens: own.tokens, styles: own.styles.view(), drawings: own.drawings, look: own.look } }
+
+/// A widget that is laid out. It borrows nothing. `spread`: how it lay on the page when it went.
+pub struct LayJob { priv ticket: u64, priv tile: Tile, priv spread: Spread, priv fades: draw.marks.Fades, priv is_new: bool, priv laid_from: draw.marks.Stamp, priv built: u32 = 0, priv took: u64 = 0 }
+/// Just what `build` would have done.
+pub fn LayJob.run(mut job: LayJob, with: LayLook) needs { std.sys.Clock, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let (clock, did) = (std.time.Timer.start(), Did {})
+    job.tile.rebuild(job.fades, with.cx(), with.design, mut did)
+    job.built = did.built
+    job.took = std.num.max(clock.elapsed_ns(), 1)
+}
+/// For reports: which widget it is.
+pub fn LayJob.placement(job: LayJob) -> settings.pages.PlacementId { job.tile.id }
+
+/// Whether there is somebody who lays out beside the turns.
+pub fn Page.lay_beside(mut page: Page, on: bool) {
+    page.lays_beside = on
+    if !page.is_blank() { page.leaves[page.at].lays_beside = on }
+}
+/// The widgets that `build` wants laid out.
+pub fn Page.take_lays(mut page: Page) -> Vec<LayJob> { std.mem.replace(mut page.lays, []) }
+/// Whether a widget is away: it can't be asked or told anything now, and what the user does to it has to wait until it is back.
+pub fn Page.is_out(page: Page, at: u64) -> bool { !page.is_blank() && at < page.listed.len() && page.leaves[page.at].tiles[at].is_out() }
+/// Whether that is so of the one under the pointer. Its hover card stays as it is.
+pub fn Page.is_hovered_out(page: Page) -> bool { !page.is_blank() && page.hovered is .Some(id) && page.leaves[page.at].tiles.any({ tile => tile.id == id && tile.is_out() }) }
+fn Tile.is_out(tile: Tile) -> bool { tile.laying is .Some(_) }
+
+/// Whether it has to be laid out anew, and somebody else should do it. `spent`: what the turn has laid out itself. Never one that somebody pulls at, for it follows his hand, nor one whose menu is open, which asks it.
+fn Tile.goes_out(mut tile: Tile, cx: widget.core.Cx, mut spent: u64) -> bool needs { draw.icons.Atlas } {
+    if tile.is_map || tile.is_preview || tile.lone is .Some(_) || !tile.before.is_empty() || !tile.incoming.is_empty() || tile.given.opened is .Some(_) || tile.shown_hour is .None || !tile.given.body.shows_picture() || tile.bodies.is_pulled() { return false }
+    if tile.is_laid(cx) { return false }
+    let is_new = tile.laid_for != tile.laid_from(cx)
+    // A picture that has to say of which hour it is says so in this turn.
+    if !is_new { return tile.cost_touched > UNDER_HAND && tile.turned_at is .None }
+    if tile.fits(spent) { spent += tile.cost; return false }
+    true
+}
+/// Whether the turn has the time to lay it out itself.
+fn Tile.fits(tile: Tile, spent: u64) -> bool { tile.cost > 0 && spent + tile.cost <= IN_TURN }
+/// Whether its sheet is right as it is.
+priv fn Tile.is_laid(mut tile: Tile, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } {
+    tile.bodies.expand(tile.has_page())
+    tile.told_of(true, cx) == tile.told && tile.bodies.is_right(tile.given, tile.shown_hour ?? 0, cx)
+}
+/// Whether something of the body waits until its picture is on the screen, and whether that has been there for a turn.
+fn Bodies.holds_back(bodies: Bodies) -> bool { bodies.apart.any({ own => own.is_here }) }
+fn Bodies.has_stood(bodies: Bodies) -> bool { bodies.apart.any({ own => own.is_here && own.has_stood }) }
+/// Does what waits.
+fn Bodies.catch_up(mut bodies: Bodies) {
+    if !bodies.holds_back() { return }
+    for own in move std.mem.replace(mut bodies.apart, []) {
+        let Apart { deeds, around, .. } = move own
+        for deed in move deeds { bodies.do_deed(move deed, around) }
+    }
+}
+/// Whether there is something newer than what it has brought.
+fn Tile.is_overtaken(mut tile: Tile, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } { tile.is_head_due || tile.bodies.apart.any({ own => !own.deeds.is_empty() }) || !tile.is_laid(cx) }
+/// The picture that it has brought goes to the card, header and figures of one hour, and only moves on meanwhile.
+fn Tile.stand(mut tile: Tile, moment: Moment, cx: widget.core.Cx, mut did: Did, mut changes: Vec<settings.app.WidgetChange>) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    for own in mut tile.bodies.apart { own.has_stood = true }
+    let time = tile.time_in(moment)
+    // Its hour is over, so what moves towards the next one has arrived there.
+    if moment.next() is .Some(_) && tile.bodies.own().kept.sheet.hour() is .Some(hour) && hour < (tile.shown_hour ?? hour) { time.fraction = 1.0 }
+    tile.move_on(time, cx, mut did, mut changes)
+    tile.note_fault()
+}
+/// Stands for the pictures that it shows, the room it has and the theme: with the same of all three a build only does what somebody has done on it.
+fn Tile.laid_from(tile: Tile, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((tile.bodies.base.bits, tile.given.width, tile.given.height, (cx.look, tile.has_page()))) }
+/// It is away while somebody turns to its page, and what the card has of it is of before: its own empty form is there until it is back, as for a widget that has no picture yet, and no hole.
+fn Tile.stand_empty(mut tile: Tile, head: HeadOf, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if tile.stands_empty || !tile.bodies.tables.is_empty() { return }
+    let (kept, is_due, steps) = (tile.given.clone(), tile.is_head_due, tile.steps)
+    tile.given = widget.core.WidgetGiven { body: .Loading { label: .Loading, label_shown: false }, data: .None, foot: widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }, counted: .None, heading: .None, opened: .None, busy_after: BUSY_AFTER, ..kept.clone() }
+    // Its header is of this hour and this country.
+    tile.compose(head)
+    tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
+    tile.given = move kept
+    tile.is_head_due = is_due
+    tile.steps = steps
+    tile.stands_empty = true
+}
+/// It sets out with its body and what that is told of. The page keeps the rest.
+fn Tile.set_out(mut tile: Tile, ticket: u64, fades: draw.marks.Fades, cx: widget.core.Cx) -> LayJob {
+    let from = tile.laid_from(cx)
+    let (now, next) = tile.bodies.essences()
+    tile.stands_empty = false
+    let stand = Bodies.new(tile.bodies.forms)
+    stand.folds = tile.bodies.folds.clone()
+    stand.is_expanded = tile.bodies.is_expanded
+    stand.apart = [Apart { now, next, page_from: tile.bodies.page_from(), zoom: tile.bodies.zoom(), wanted: tile.bodies.wanted_hour() }]
+    tile.spoken_as = tile.bodies.own().kept.sheet.spoken_revision()
+    tile.laying = .Some(ticket)
+    tile.laid = tile.says()
+    let bodies = std.mem.replace(mut tile.bodies, move stand)
+    let own = Tile {
+        id: tile.id, saved: tile.saved.clone(), drawn: tile.drawn.clone(), drilling: tile.drilling.clone(), head: widget.core.Frame { title: "" }, led: std.BTreeMap.new(), bodies: move bodies, given: tile.given.clone()
+        spread: tile.spread, steps: tile.steps, told: tile.told, came_from: tile.came_from.clone(), shown_hour: tile.shown_hour
+    }
+    LayJob { ticket, tile: move own, spread: tile.spread, fades, is_new: tile.laid_for != from, laid_from: from }
+}
+/// It is not waited for any more: another view or subject begins in its place, and what comes back is thrown away.
+fn Tile.give_up_laying(mut tile: Tile) {
+    if tile.laying is .None { return }
+    tile.laying = .None
+    tile.stands_empty = false
+    tile.late = ToTell {}
+    tile.bodies.apart = []
+}
+/// What was changed about a widget while it was away, and its body has to be told: its root, its columns, its folded groups, and that the card has lost what it held.
+@derive(Copy)
+struct ToTell { root: bool = false, table: bool = false, folds: bool = false, card: bool = false, leaves: bool = false }
+
+/// Takes a widget back, laid out. Whether it was still waited for. `is_past`: its pictures or the theme are others by now, so nothing of it may go to the card and it is laid out once more.
+pub fn Page.take_laid(mut page: Page, move job: LayJob, is_past: bool, catalogue: settings.pages.Catalogue) -> bool {
+    let ticket = job.ticket
+    for n in 0..page.leaves.len() {
+        let .Some(i) = page.leaves[n].tiles.find_index({ tile => tile.laying == .Some(ticket) }) else { continue }
+        if n == page.at { page.laid_built += job.built }
+        let around = std.mem.replace(mut page.leaves[n].around, widget.family.Around {})
+        page.leaves[n].tiles[i].take_laid(move job, is_past, n != page.at, around, catalogue)
+        page.leaves[n].around = around
+        return true
+    }
+    false
+}
+priv fn Tile.take_laid(mut tile: Tile, move job: LayJob, is_past: bool, is_left: bool, around: widget.family.Around, catalogue: settings.pages.Catalogue) {
+    let LayJob { tile: came, spread, took, is_new, laid_from, .. } = move job
+    let Tile { bodies, given, told, spread: found, shown_hour: hour, .. } = move came
+    let stand = std.mem.replace(mut tile.bodies, move bodies)
+    let late = std.mem.replace(mut tile.late, ToTell {})
+    tile.laying = .None
+    tile.told = told
+    // The card has the empty form that stood there: it gets all of this one, and not what is new since it had it last.
+    if std.mem.replace(mut tile.stands_empty, false) { tile.bodies.resend() }
+    // What the body has said of its widget (`Bodies.tell`). Everything else of `given` is the page's, and may be another thing by now.
+    tile.given.data = given.data
+    tile.given.foot = given.foot
+    tile.given.heading = given.heading
+    tile.given.fades_in_play = given.fades_in_play
+    tile.given.frame.back = given.frame.back
+    // Which plate it needs. Meanwhile it may have got the page, or given it back.
+    if tile.spread == spread { if found != spread { tile.spread_out(found) } } else { tile.told = draw.marks.Stamp { bits: 0 } }
+    if late.root { tile.bodies.set_root(tile.saved.root) }
+    if late.table { for table in mut tile.bodies.tables { table.state.restore(dash.tables.saved(tile.saved.table, catalogue.widgets)) } }
+    if late.folds { tile.bodies.folds = [value.RowKey.of(key) for key in tile.saved.folded] }
+    for own in move stand.apart {
+        let held = own
+        held.is_here = true
+        held.hour = hour
+        held.around = around.clone()
+        tile.bodies.apart.push(move held)
+    }
+    // Nobody sees its page, or nothing of the picture may be seen.
+    if is_left || is_past || late.card { tile.bodies.catch_up() }
+    if late.leaves { tile.let_go() }
+    if is_past || late.card {
+        for table in mut tile.bodies.tables { table.widget.forget() }
+        tile.bodies.widget.forget()
+    }
+    tile.last = took
+    tile.laid_for = laid_from
+    tile.note_cost(took, is_new)
+}
+/// How dear it is to lay out: what it took last, and less than before only by and by, for one hour brings a new row and the next one all of them.
+fn Tile.note_cost(mut tile: Tile, took: u64, is_new: bool) { if is_new { tile.cost = std.num.max(took, tile.cost - tile.cost / 4) } else { tile.cost_touched = took } }

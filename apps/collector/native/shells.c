@@ -1,34 +1,38 @@
 #include "core.h"
 
+enum { NEVER_IDLE, WHILE_AS_LONG, WHILE_NO_BYTE, WHILE_NO_INT, WHILE_NO_LOCAL };
+typedef struct Idle { u32 what, argument; i64 offset; } Idle;
 typedef struct Rules {
-    const char *name;
+    _Alignas(64) const char *name;
+    void *before, *after;
+    u32 family, marks, duty, noted;
+    Idle idle;
     void *entry;
     void **original;
-    void *before, *after;
-    u32 family, marks, duty, kind;
     u64 site;
-    u32 sees_end, noted;
-    u32 count;
+    u32 kind, sees_end, count;
     uint8_t kinds[8];
     u32 target, passes;
     const u32 *passed;
+    void *quick;
 } Rules;
 static const Rules *rules_of(u32 hook);
-static _Atomic(u32) refused[FAMILIES], refusals;
+static _Atomic(uint8_t) refused[FAMILIES];
+static _Atomic(u32) refusals;
 u32 core_family_refused(u32 family) { return atomic_load_explicit(&refused[family], memory_order_acquire); }
 
-static __forceinline void tell_inside(Thread *t, u32 depth, u32 inside) {
+COLLECTOR_INLINE void tell_inside(Thread *t, u32 depth, u32 inside) {
     atomic_store_explicit(&t->inside, inside, memory_order_relaxed);
     if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst);
     else atomic_signal_fence(memory_order_seq_cst);
 }
-static __forceinline u32 hour_is_due(void) { return atomic_load_explicit(&core_hour_due, memory_order_relaxed); }
-static __forceinline void writer_leaves(Thread *t, u32 depth) {
+COLLECTOR_INLINE u32 hour_is_due(void) { return atomic_load_explicit(&core_hour_due, memory_order_relaxed); }
+COLLECTOR_INLINE void writer_leaves(Thread *t, u32 depth) {
     atomic_store_explicit(&t->inside, depth, memory_order_release);
     atomic_signal_fence(memory_order_seq_cst);
     if (depth == 0 && atomic_load_explicit(&core_gate, memory_order_relaxed)) core_writer_left();
 }
-static __declspec(noinline) int stand_aside(Thread *t, u32 depth) {
+static COLLECTOR_NOINLINE int stand_aside(Thread *t, u32 depth) {
     if (core_reads_past(t)) { core_wait_at_gate(); return 1; }
     if (depth != 1 || !core_may_stand_aside(t)) return 0;
     core_short_off(t);
@@ -45,66 +49,87 @@ static __declspec(noinline) int stand_aside(Thread *t, u32 depth) {
     core_short_on(t);
     return 1;
 }
-static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
+COLLECTOR_INLINE void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
     int waited = 0, asked = 0;
     int first = depth == 0 && duty != HOUR;
+    if (duty == VOIDS) core_word_loads();
     if (duty == VOIDS) core_read_before_load();
     if (depth && duty != HOUR && (hour_is_due() == DUE || atomic_load_explicit(&core_gate, memory_order_relaxed))) {
-        if (stand_aside(t, depth)) bump(&t->waited[family]);
+        if (stand_aside(t, depth)) bump(&t->passed[family].waited);
         else if (hour_is_due() == DUE) core_hour_is_late(LATE);
     }
     if (first && (hour_is_due() || (duty == BATCH && atomic_load_explicit(&core_world_waits, memory_order_relaxed))) && core_wait_for_hour(duty == BATCH)) {
         waited = 1;
-        bump(&t->waited[family]);
+        bump(&t->passed[family].waited);
     }
     u32 deeper = (depth + 1) | (duty == BATCH || duty == HOUR ? 0 : HALFWAY);
     tell_inside(t, depth, deeper);
     while (depth == 0 && (atomic_load_explicit(&core_gate, memory_order_acquire) || (first && !asked && hour_is_due() == DUE))) {
         writer_leaves(t, 0);
-        if (!waited++) bump(&t->waited[family]);
+        if (!waited++) bump(&t->passed[family].waited);
         if (hour_is_due() == DUE) { asked = 1; core_wait_for_hour(duty == BATCH); } else core_wait_at_gate();
         tell_inside(t, depth, deeper);
     }
     if (first && hour_is_due() == DUE) core_hour_is_late(LATE);
 }
-static __forceinline void looker_enters(const Thread *t) {
+COLLECTOR_INLINE void looker_enters(const Thread *t) {
     if (hour_is_due() == DUE && !core_is_no_writer(t)) core_hour_is_late(LATE);
 }
 
-static __forceinline void count_in(Call *call, u32 family) {
+COLLECTOR_INLINE void count_in(Call *call, u32 family) {
     enum { TIMED_OF = 4096, FIRST_TIMED = 64 };
     Thread *t = core_own;
     u64 earlier;
     if (t) {
-        earlier = bump(&t->entered[family]);
+        earlier = bump(&t->passed[family].entered);
     } else {
         t = core_arrive(family);
-        earlier = atomic_load_explicit(&t->entered[family], memory_order_relaxed) - 1;
+        earlier = atomic_load_explicit(&t->passed[family].entered, memory_order_relaxed) - 1;
     }
     call->thread = t;
     call->timed = family == FAMILY_hours || earlier % TIMED_OF == FIRST_TIMED;
     call->begun = call->original = 0;
 }
-static __forceinline void count_out(const Call *call, u32 family) {
+COLLECTOR_INLINE void count_out(const Call *call, u32 family) {
     if (call->timed) core_timed(call, family);
-    bump(&call->thread->left[family]);
+    bump(&call->thread->passed[family].left);
 }
-static __forceinline void time_ours(Call *call) { if (call->timed) call->begun = core_ticks(); }
-static __forceinline void time_original(Call *call) { if (call->timed) call->original = core_ticks() - call->original; }
+COLLECTOR_INLINE void time_ours(Call *call) { if (call->timed) call->begun = core_ticks(); }
+COLLECTOR_INLINE void time_original(Call *call) { if (call->timed) call->original = core_ticks() - call->original; }
 
 enum { ASKED = 1, HEARD };
-static __forceinline u32 ask_callback(void *callback, void *of, const Rules *rules, u32 hook) {
+int32_t sys_read_8(uint64_t from, uint64_t *to), sys_read_32(uint64_t from, uint64_t *to), sys_read_64(uint64_t from, uint64_t *to);
+COLLECTOR_INLINE u64 length_of(u64 list) {
+    enum { MOST = INT32_MAX };
+    u64 data, room;
+    if (!sys_read_64(list, &data) || !sys_read_64(list + 8, &room)) return 0;
+    u32 capacity = (u32)room, count = (u32)(room >> 32);
+    return count > capacity || capacity > MOST || (count && (!data || data >> 48)) ? 0 : count | 1ull << 32;
+}
+uint64_t slots_local_load(uint32_t at);
+COLLECTOR_INLINE int is_idle_before(Call *call, const Idle *idle) {
+    if (idle->what == WHILE_NO_LOCAL) return !slots_local_load(idle->argument);
+    u64 at = call->arguments[idle->argument] + (u64)idle->offset, value;
+    if (idle->what == WHILE_AS_LONG) return (call->kept[0] = length_of(at)) != 0;
+    return (idle->what == WHILE_NO_BYTE ? sys_read_8(at, &value) : sys_read_32(at, &value)) && !value;
+}
+COLLECTOR_INLINE int is_idle_after(const Call *call, const Idle *idle) {
+    if (idle->what == WHILE_NO_LOCAL && slots_local_load(idle->argument)) return 0;
+    if (idle->what != WHILE_AS_LONG) return !call->kept[0] && !call->kept[1];
+    return call->kept[0] && call->kept[0] == length_of(call->arguments[idle->argument] + (u64)idle->offset);
+}
+COLLECTOR_INLINE u32 ask_callback(void *callback, void *of, const Rules *rules, u32 hook) {
     u32 answer = core_try(callback, of, rules->name);
     if (!answer && !core_is_gone()) core_give_family_up(hook);
     return answer;
 }
-static __forceinline void begin(Call *call) {
+COLLECTOR_INLINE void begin(Call *call) {
     call->depth = atomic_load_explicit(&call->thread->inside, memory_order_relaxed);
     call->row = EVERY_ROW;
     call->has_event = call->counted = 0;
     call->kept[0] = call->kept[1] = 0;
 }
-static __forceinline void before(Call *call, const Rules *rules) {
+COLLECTOR_INLINE void before(Call *call, const Rules *rules) {
     begin(call);
     if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);
     else looker_enters(call->thread);
@@ -117,18 +142,20 @@ static __forceinline void before(Call *call, const Rules *rules) {
     if (!call->watched || core_family_refused(rules->family)) return;
     if (rules->noted) { core_note(call); return; }
     if (!rules->before) return;
+    if (rules->idle.what && is_idle_before(call, &rules->idle)) { call->watched = HEARD; return; }
     if (ask_callback(rules->before, call, rules, call->hook)) call->watched = HEARD;
     else { call->row = EVERY_ROW; call->has_event = 0; }
     if (rules->marks != MARKS_NO_MARKS) core_mark(rules->marks, call->row);
 }
 
-static __forceinline void after(Call *call, const Rules *rules) {
+COLLECTOR_INLINE void after(Call *call, const Rules *rules) {
     i64 named = call->row;
     if (rules->duty & WRITES && atomic_load_explicit(&core_gate, memory_order_relaxed) && core_reads_past(call->thread)) core_wait_at_gate();
     if (!(rules->duty & WRITES) && rules->after) looker_enters(call->thread);
     if (call->watched && (atomic_load_explicit(&core_watching, memory_order_acquire) || (call->watched == HEARD && atomic_load(&core_lapsed)))) {
         int is_out = core_family_refused(rules->family) != 0;
-        if (rules->after && (!is_out || call->watched == HEARD) && !ask_callback(rules->after, call, rules, call->hook)) { call->row = EVERY_ROW; is_out = 1; }
+        int is_idle = rules->idle.what && (call->watched == HEARD || !rules->before) && is_idle_after(call, &rules->idle);
+        if (rules->after && !is_idle && (!is_out || call->watched == HEARD) && !ask_callback(rules->after, call, rules, call->hook)) { call->row = EVERY_ROW; is_out = 1; }
         if (call->has_event && !is_out) core_event(&call->event);
     }
     if (rules->marks != MARKS_NO_MARKS && !(rules->noted && call->watched)) {
@@ -151,13 +178,13 @@ static __forceinline void after(Call *call, const Rules *rules) {
 }
 
 extern u32 core_escaped(Call *call);
-static __declspec(noinline) void escaped(Call *call, const Rules *rules) {
+static COLLECTOR_NOINLINE void escaped(Call *call, const Rules *rules) {
     int first = core_stop(ESCAPED, rules->name, NULL);
     if (rules->duty == VOIDS) core_world_void();
     if (call->counted) core_hour_ends(call->row);
     if (rules->duty == BATCH && call->depth == 0) core_batch_ends(call->thread);
     if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);
-    bump(&call->thread->escaped[rules->family]);
+    bump(&call->thread->passed[rules->family].escaped);
     if (first) core_answer(core_escaped, call, rules->name);
 }
 
@@ -195,10 +222,10 @@ void core_noticed(const u64 *registers, u32 hook, u64 stack) { notice(registers,
 enum { RETURN_SLOT = 25 };
 void core_tapped(const u64 *registers, u64 hook) { notice(registers, (u64)&registers[RETURN_SLOT], rules_of((u32)hook), (u32)hook); }
 
-static __forceinline u64 bits_of_f64(f64 value) { union { f64 value; u64 bits; } u = {value}; return u.bits; }
-static __forceinline u64 bits_of_f32(f32 value) { union { f32 value; u32 bits; } u = {value}; return u.bits; }
-static __forceinline u64 bits_of_i32(i32 value) { return (u64)(i64)value; }
-static __forceinline u64 bits_of_word(u64 value) { return value; }
+COLLECTOR_INLINE u64 bits_of_f64(f64 value) { union { f64 value; u64 bits; } u = {value}; return u.bits; }
+COLLECTOR_INLINE u64 bits_of_f32(f32 value) { union { f32 value; u32 bits; } u = {value}; return u.bits; }
+COLLECTOR_INLINE u64 bits_of_i32(i32 value) { return (u64)(i64)value; }
+COLLECTOR_INLINE u64 bits_of_word(u64 value) { return value; }
 #define BITS(value) _Generic((value), f64: bits_of_f64, f32: bits_of_f32, i32: bits_of_i32, default: bits_of_word)(value)
 
 #define TYPES_1(a) a p0
@@ -250,8 +277,19 @@ static __forceinline u64 bits_of_word(u64 value) { return value; }
 #define ASKS_NOTED(name) NULL, NULL
 enum { IS_BEFORE, IS_AFTER = 0, IS_BOTH = 0, IS_NEITHER = 0, IS_NOTICE = 0, IS_NOTED };
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_target, 8, ".quad 0")
+WIN_TLS_PTR(u64, core_target)
+#define core_target (*win_tls_at_core_target())
+typedef u64 core_seen_t[17];
+_Static_assert(sizeof(core_seen_t) == 136, "core_seen bytes");
+WIN_TLS_STORAGE_GLOBAL(core_seen, 8, ".zero 136")
+WIN_TLS_PTR(core_seen_t, core_seen)
+#define core_seen (*win_tls_at_core_seen())
+#else
 __declspec(thread) u64 core_target;
 __declspec(thread) u64 core_seen[17];
+#endif
 u64 core_passed(u32 which) { return which < ARRAYSIZE(core_seen) ? core_seen[which] : 0; }
 #define WITHIN(rva, bytes) ((u64)(rva) | (u64)(bytes) << 32)
 #define BY_NAME 0
@@ -259,15 +297,94 @@ u64 core_passed(u32 which) { return which < ARRAYSIZE(core_seen) ? core_seen[whi
 
 enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 6, SKIPS = 7 };
 
-#ifdef _WIN32
-#define ARRIVES
-#define THROUGH(...) __try { __VA_ARGS__ } __finally { if (!returned) escaped(&call, rules); }
-#define COMES_BACK
+#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 15)
+#define COLLECTOR_MUSTTAIL __attribute__((musttail))
 #else
-#include "../../collector_linux/native/arrives.h"
+#define COLLECTOR_MUSTTAIL
 #endif
 
-#define SHELL(name, family, marks, duty, asks, kind, entry, site, type, count, types, find, caller_is) \
+#ifdef _WIN32
+#define ANSWER
+#define ITS_ANSWER NULL
+COLLECTOR_INLINE void arrives(Call *call, u64 *answer) { (void)call; (void)answer; }
+COLLECTOR_INLINE void comes_back(Call *call, u64 *answer) { (void)call; (void)answer; }
+#ifndef __clang__
+#define COLLECTOR_RETURN_ADDR() __builtin_return_address(0)
+#define COLLECTOR_RETURN_SLOT() ((void *)((uint64_t *)__builtin_dwarf_cfa() - 1))
+#define FIELDS_1(a) a p0;
+#define FIELDS_2(a, b) FIELDS_1(a) b p1;
+#define FIELDS_3(a, b, c) FIELDS_2(a, b) c p2;
+#define FIELDS_4(a, b, c, d) FIELDS_3(a, b, c) d p3;
+#define FIELDS_5(a, b, c, d, e) FIELDS_4(a, b, c, d) e p4;
+#define FIELDS_6(a, b, c, d, e, f) FIELDS_5(a, b, c, d, e) f p5;
+#define FIELDS_7(a, b, c, d, e, f, g) FIELDS_6(a, b, c, d, e, f) g p6;
+#define FIELDS_8(a, b, c, d, e, f, g, h) FIELDS_7(a, b, c, d, e, f, g) h p7;
+#define PACK_1 a->p0
+#define PACK_2 PACK_1, a->p1
+#define PACK_3 PACK_2, a->p2
+#define PACK_4 PACK_3, a->p3
+#define PACK_5 PACK_4, a->p4
+#define PACK_6 PACK_5, a->p5
+#define PACK_7 PACK_6, a->p6
+#define PACK_8 PACK_7, a->p7
+typedef struct ThroughCall {
+    Call *call;
+    const Rules *rules;
+    void (*run)(void *args);
+    void *args;
+    int returned;
+} ThroughCall;
+_Static_assert(offsetof(ThroughCall, run) == 16 && offsetof(ThroughCall, args) == 24 && offsetof(ThroughCall, returned) == 32, "core_through layout");
+extern void core_through(ThroughCall *t);
+EXCEPTION_DISPOSITION core_through_unwind(EXCEPTION_RECORD *fault, void *frame, CONTEXT *context, DISPATCHER_CONTEXT *there) {
+    (void)context;
+    (void)there;
+    if (fault->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) {
+        ThroughCall *t = ((ThroughCall *const *)frame)[4];
+        if (t && !t->returned) escaped(t->call, t->rules);
+    }
+    return ExceptionContinueSearch;
+}
+#define SHELL_HELPER(name, type, count, types) \
+    typedef struct Args_##name { Type_##name original; type value; FIELDS_##count types } Args_##name; \
+    static void run_##name(void *of) { Args_##name *a = of; a->value = a->original(PACK_##count); }
+#define SHELL_CALL(name, type, count) \
+    Args_##name args = {original, (type)0, NAMES_##count}; \
+    ThroughCall through = {&call, rules, run_##name, &args, 0}; \
+    core_through(&through); \
+    value = args.value;
+#else
+#define COLLECTOR_RETURN_ADDR() _ReturnAddress()
+#define COLLECTOR_RETURN_SLOT() _AddressOfReturnAddress()
+#define SHELL_HELPER(name, type, count, types)
+#define SHELL_CALL(name, type, count) \
+    int returned = 0; \
+    __try { value = original(NAMES_##count); returned = 1; } __finally { if (!returned) escaped(&call, rules); }
+#endif
+#else
+#include "../../collector_linux/native/arrives.h"
+#define COLLECTOR_RETURN_ADDR() _ReturnAddress()
+#define COLLECTOR_RETURN_SLOT() _AddressOfReturnAddress()
+#define SHELL_HELPER(name, type, count, types)
+#define SHELL_CALL(name, type, count) \
+    int returned = 0; \
+    THROUGH(value = original(NAMES_##count); returned = 1;)
+#endif
+
+static COLLECTOR_NOINLINE void goes_in(Call *call, const Rules *rules, u64 *answer) {
+    count_in(call, rules->family);
+    arrives(call, answer);
+    before(call, rules);
+    time_original(call);
+}
+static COLLECTOR_NOINLINE void comes_out(Call *call, const Rules *rules, u64 *answer) {
+    time_original(call);
+    comes_back(call, answer);
+    after(call, rules);
+    count_out(call, rules->family);
+}
+
+#define SHELL(name, family, marks, duty, asks, kind, entry, quick, site, type, count, types, find, caller_is) \
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || ((duty) & WRITES), "a function that changes rows waits at the gate"); \
     _Static_assert((duty) != INSIDE, "a function whose end is seen is a writer itself"); \
     _Static_assert(!IS_##asks || (duty) != LOOKS, "a note is written by a writer: whoever only looks is never waited for, so the reader may empty his list under him"); \
@@ -275,44 +392,45 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
     typedef type (*Type_##name)(TYPES_##count types); \
     void *original_##name; \
     type enter_##name(TYPES_##count types); \
-    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site, 1, IS_##asks, count, {KINDS_##count types}, 0, 0, NULL}; \
+    SHELL_HELPER(name, type, count, types) \
+    static Rules rules_##name = {#name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, IS_##asks, {0, 0, 0}, (void *)entry, &original_##name, site, kind, 1, count, {KINDS_##count types}, 0, 0, NULL, quick}; \
     type enter_##name(TYPES_##count types) { \
         const Rules *rules = &rules_##name; \
         Type_##name original = (Type_##name)(find); \
         Call call; \
         type value; \
-        int returned = 0; \
-        count_in(&call, FAMILY_##family); \
         call.hook = HOOK_##name; \
-        call.caller = (u64)_ReturnAddress() + (caller_is); \
-        call.stack = (u64)_AddressOfReturnAddress(); \
+        call.caller = (u64)COLLECTOR_RETURN_ADDR() + (caller_is); \
+        call.stack = (u64)COLLECTOR_RETURN_SLOT(); \
         EACH_##count(KEEP) \
-        ARRIVES \
-        before(&call, rules); \
-        time_original(&call); \
-        THROUGH(value = original(NAMES_##count); returned = 1;) \
-        time_original(&call); \
+        ANSWER \
+        goes_in(&call, rules, ITS_ANSWER); \
+        SHELL_CALL(name, type, count) \
         call.result = BITS(value); \
-        COMES_BACK \
-        after(&call, rules); \
-        count_out(&call, FAMILY_##family); \
+        comes_out(&call, rules, ITS_ANSWER); \
         return value; \
     }
-#define HOOK(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, INLINE, enter_##name, site, type, count, types, original_##name, 0)
-#define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, site, type, count, types, original_##name, 0)
+#define HOOK(name, family, marks, duty, asks, site, type, count, types) \
+    type quick_##name(TYPES_##count types); \
+    SHELL(name, family, marks, duty, asks, INLINE, enter_##name, (duty) == LOOKS ? (void *)quick_##name : NULL, site, type, count, types, original_##name, 0) \
+    type quick_##name(TYPES_##count types) { \
+        if (!slots_local_load(rules_##name.idle.argument)) COLLECTOR_MUSTTAIL return ((Type_##name)original_##name)(NAMES_##count); \
+        COLLECTOR_MUSTTAIL return enter_##name(NAMES_##count); \
+    }
+#define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, NULL, site, type, count, types, original_##name, 0)
 #define CALL_SEEN(name, family, marks, duty, asks, site, type, count, types) \
     extern char core_pass_##name[]; \
-    SHELL(name, family, marks, duty, asks, OVER_CALL, core_pass_##name, site, type, count, types, original_##name, 0)
+    SHELL(name, family, marks, duty, asks, OVER_CALL, core_pass_##name, NULL, site, type, count, types, original_##name, 0)
 #define INDIRECT(name, family, marks, duty, asks, site, slot, type, count, types) \
     extern char core_pass_##name[]; \
-    SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, site, type, count, types, core_target, 1)
+    SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, NULL, site, type, count, types, core_target, 1)
 #define NOTICED(name, family, marks, duty, asks, kind, entry, site) \
     _Static_assert((duty) == LOOKS || (duty) == INSIDE || (duty) == VOIDS, "this kind of line doesn't see the function's end"); \
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || (duty) == INSIDE, "a line that marks and sees no end is INSIDE a writer"); \
     _Static_assert(!IS_##asks || (duty) == LOOKS, "a place that leaves a note only looks"); \
     SAYS_##asks(name) \
     void *original_##name; \
-    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site, 0, IS_##asks, 0, {0}, 0, 0, NULL};
+    static Rules rules_##name = {#name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, IS_##asks, {0, 0, 0}, (void *)entry, &original_##name, site, kind, 0, 0, {0}, 0, 0, NULL, NULL};
 #define PASSES(name, family, marks, duty, asks, kind, site) \
     extern char core_pass_##name[]; \
     NOTICED(name, family, marks, duty, asks, kind, core_pass_##name, site)
@@ -327,7 +445,7 @@ extern void core_keep_wide(const u64 *registers, u64 hook);
     SAYS_##asks(name) \
     static const u32 passed_##name[] = {__VA_ARGS__}; \
     static void *original_##name; \
-    static const Rules rules_##name = {#name, NULL, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, SKIPS, site, 0, 0, 0, {0}, HOOK_##hook, ARRAYSIZE(passed_##name), passed_##name};
+    static Rules rules_##name = {#name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, 0, {0, 0, 0}, NULL, &original_##name, site, SKIPS, 0, 0, {0}, HOOK_##hook, ARRAYSIZE(passed_##name), passed_##name, NULL};
 #include "lines.h"
 
 #define ROW(name, ...) &rules_##name,
@@ -340,13 +458,21 @@ extern void core_keep_wide(const u64 *registers, u64 hook);
 #define COUNTED_CALL ROW
 #define PUSH_FRAME ROW
 #define TAP ROW
-static const Rules *const all[] = {
+static Rules *const all[] = {
 #include "lines.h"
 };
 static const Rules *rules_of(u32 hook) { return all[hook]; }
 _Static_assert(HOOK_batch == HOOKS - 2 && HOOK_hourly == HOOKS - 1, "the batch and then the hourly update stand last");
 
 u32 core_hook_family(u32 hook) { return all[hook]->family; }
+u32 core_idle(u32 hook, u32 argument, i64 offset, u32 what) {
+    Rules *rules = all[hook];
+    if (rules->marks != MARKS_NO_MARKS || rules->noted) return 0;
+    if (what == WHILE_NO_LOCAL || what == WHILE_AS_LONG ? !rules->after : !rules->before) return 0;
+    if (what != WHILE_NO_LOCAL && (!rules->before || !(rules->duty & WRITES) || argument >= rules->count)) return 0;
+    rules->idle = (Idle){what, argument, offset};
+    return 1;
+}
 u32 core_hook_marks(u32 hook) { return all[hook]->marks; }
 #define TAKES(base, offset, width) {base, width, offset}
 #define WORD(earlier) (MOST_ARGUMENTS + (earlier))
@@ -399,9 +525,10 @@ const char *core_hook_name(u32 hook) { return hook < HOOKS ? all[hook]->name : "
 
 typedef struct Entry { u64 entry, site; u32 family, marks, duty, kind; } Entry;
 u32 core_hooks(void) { return HOOKS; }
+static void *way_in(u32 hook) { return all[hook]->quick && all[hook]->idle.what == WHILE_NO_LOCAL ? all[hook]->quick : all[hook]->entry; }
 const char *core_hook(u32 hook, Entry *entry) {
     const Rules *rules = all[hook];
-    *entry = (Entry){rules->kind == SKIPS ? (u64)*all[rules->target]->original : (u64)rules->entry, rules->site, rules->family, rules->marks, rules->duty, rules->kind};
+    *entry = (Entry){rules->kind == SKIPS ? (u64)*all[rules->target]->original : (u64)way_in(hook), rules->site, rules->family, rules->marks, rules->duty, rules->kind};
     return rules->name;
 }
 static u64 sites[HOOKS];

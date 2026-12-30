@@ -65,7 +65,7 @@ pub fn Series.shift(series: Series) -> u32 {
 /// A reading in full.
 pub fn Series.value(series: Series, reading: Reading) -> value.Value<value.number.Fixed> {
     match reading {
-        .Figure { x, bound, reason } => if bound is .Some(known) { value.part(x, series.reason(reason), known) } else { .Known(x) }
+        .Figure { x } => .Known(x)
         .Missing { gap, reason } => .Absent { gap, reason: series.reason(reason) }
     }
 }
@@ -151,7 +151,7 @@ pub fn Series.finish(mut series: Series) {
 /// Whether `recorded` fits in a series without overflowing `OutOfRange`.
 pub fn is_recordable(recorded: value.Value<value.number.Fixed>) -> bool {
     match recorded {
-        .Known(x) | .Part { value: x, .. } => !is_too_large(x)
+        .Known(x) => !is_too_large(x)
         .Absent { .. } => true
     }
 }
@@ -159,8 +159,7 @@ pub fn is_recordable(recorded: value.Value<value.number.Fixed>) -> bool {
 /// A figure beyond half of what fits is refused: two of them could not be compared.
 priv fn read(mut reasons: Vec<value.Reason>, recorded: value.Value<value.number.Fixed>) -> Option<Reading> {
     match recorded {
-        .Known(x) => if is_too_large(x) { .None } else { .Some(.Figure { x, bound: .None, reason: 0 }) }
-        .Part { value: x, reason, bound } => if is_too_large(x) { .None } else { .Some(.Figure { x, bound: .Some(bound), reason: place_of(mut reasons, reason) }) }
+        .Known(x) => if is_too_large(x) { .None } else { .Some(.Figure { x }) }
         .Absent { gap, reason } => .Some(.Missing { gap, reason: place_of(mut reasons, reason) })
     }
 }

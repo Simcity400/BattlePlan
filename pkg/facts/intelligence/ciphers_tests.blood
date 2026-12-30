@@ -39,7 +39,7 @@ test "a cipher that grows evenly is kept as one record, and tells when it broke"
         let next = cipher_run([(151, 10_000_000, 1), (172, 15_000_000, 1)], .Some(2), 200)
         let (joined, apart) = (entry.handed_on(found, .Some(next), over(150, true)), entry.handed_on(found, .Some(next), over(150, false)))
         assert [said(ciphers_now(180, 15_000_000, 0, .Some(2), joined), column, 0) for column in [CIPHER_STARTED, CIPHER_BROKEN_AT]] == ["100", "172"]
-        assert [said(ciphers_now(180, 15_000_000, 0, .Some(2), apart), column, 0) for column in [CIPHER_STARTED, CIPHER_BROKEN_AT]] == ["~151", "172"]
+        assert [said(ciphers_now(180, 15_000_000, 0, .Some(2), apart), column, 0) for column in [CIPHER_STARTED, CIPHER_BROKEN_AT]] == ["151", "172"]
     }
 }
 
@@ -50,7 +50,7 @@ test "a cipher whose strength nobody recorded is broken only by a bonus" {
         let unsure = ciphers_now(180, 15_000_000, 0, .None, entry)
         assert cipher_state(unsure, 0) == .Some(.Untold) && said(unsure, CIPHER_PROGRESS, 0) == NO_STRENGTH && said(unsure, CIPHER_BROKEN_AT, 0) == NOT_BROKEN && told(cipher_names(unsure, [0]).texts[0][0]) == NO_STRENGTH
         let helped = ciphers_now(180, 15_000_000, 1, .None, entry)
-        assert cipher_state(helped, 0) == .Some(.Broken) && said(helped, CIPHER_PROGRESS, 0) == "~100" && said(helped, CIPHER_BONUS_DAYS, 0) == "20"
+        assert cipher_state(helped, 0) == .Some(.Broken) && said(helped, CIPHER_PROGRESS, 0) == "100" && said(helped, CIPHER_BONUS_DAYS, 0) == "20"
     }
     provide { facts.kit.Plain(.Ok(1)) } { assert said(ciphers_now(180, 15_000_000, 0, .Some(2), CipherEntry.first(100, .Some(found))), CIPHER_THRESHOLD, 0) == "The game's cipher rules could not be read from the recording" }
 }

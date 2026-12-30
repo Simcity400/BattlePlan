@@ -16,7 +16,7 @@ pub layer Taken(move variables: std.sys.EnvMap): Variables { fn all() -> std.sys
 pub bundle Outside = {
     agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc,
     sys.files.Native, sys.places.Native, sys.process.Native, sys.opened.Native, codec.zstd.Library, Programs, app.agent.script.Callbacks, publish.games.Native, recorder.proton.Callbacks,
-    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native, Variables,
+    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native, content.layers.Readers, Variables,
     std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks,
 }
 /// What of it is foreign code. `main` and tests provide this beside `std.sys.Host` and the pool of tasks:
@@ -24,7 +24,7 @@ pub bundle Outside = {
 pub bundle Foreign = {
     agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc,
     sys.files.Native, sys.places.Native, sys.process.Native, sys.opened.Native, codec.zstd.Library, Programs, app.agent.script.Callbacks, publish.games.Native, recorder.proton.Callbacks,
-    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native,
+    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native, content.layers.Readers,
 }
 
 pub const CLI_NAME: str = "battleplan-cli"
@@ -39,7 +39,7 @@ pub fn is_command(word: str) -> bool { word == OLD_EXPORT || word == "help" || w
 ///     if words.len() > 0 && app.agent.is_command(words[0]) { return app.agent.cli(words, version) }
 ///
 /// `session-host` is not among them: whoever has the app asks `Hosting.read` first. It lasts as long as the command: `mcp` until standard input ends.
-pub fn cli(words: [str], version: str) -> u8 needs { Outside, Films } {
+pub fn cli(words: [str], version: str, folder: Option<str> = .None) -> u8 needs { Outside, Films } {
     if sys.process.non_unicode_arg() is .Some(shown) {
         return refused_line("battleplan-cli", agent.request.not_unicode(shown).failure)
     }
@@ -53,7 +53,7 @@ pub fn cli(words: [str], version: str) -> u8 needs { Outside, Films } {
     if first == OLD_EXPORT {
         return refused_line(OLD_EXPORT, agent.Failure.usage("command.unknown", "`export-video` is now `export`; the extension of --out picks MP4, GIF or WebP.").with_hint("$CLI_NAME export --help"))
     }
-    let here = std.sys.Fs.resolve(".") ?? ""
+    let here = folder ?? (std.sys.Fs.resolve(".") ?? "")
     match move (try agent.request.parse(words, here)) {
         .Ok(.Version) => print_text(agent.request.version(build_id(version)))
         .Ok(.Help { topic, json }) => help(topic, json, version)

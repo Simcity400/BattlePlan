@@ -67,7 +67,7 @@ pub fn Page.read_counts(page: Page, at: u64) -> ReadCounts {
         if !leaf.fields[of].is_open || tile.role != .Some(leaf.fields[of].role) { continue }
         let board: view campaign.open.Board = leaf.fields[of].board
         let shown: view campaign.open.Shown = board.shown(tile.key())
-        counts.asked = .Some(board.asked(tile.key()))
+        counts.asked = .Some(board.asked(tile.key(), if tile.is_hidden || !tile.is_asking { 0 } else { tile.last_requests }))
         if !tile.is_hidden && !tile.is_next_same && shown.next == tile.next_hour { counts.next = shown.next }
         let source = tile.questions.text()
         if tile.is_asking && !source.is_empty() { counts.source = .Some(source) }

@@ -185,16 +185,16 @@ test "an instance is made one API at a time" {
 test "an API that could not be reached is told from one that was not asked for" {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
         let desc = noop_desc(0)
-        desc.backends = bgpu_types.Backends.NOOP | bgpu_types.Backends.DX12
+        desc.backends = bgpu_types.Backends.NOOP | bgpu_types.Backends.VULKAN
         let b = InstanceBuilder.new("test", desc)
-        b.try_add_custom(.Dx12, |_: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> { .Err(bgpu_hal.InstanceError { message: "no" }) })
+        b.try_add_custom(.Vulkan, |_: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> { .Err(bgpu_hal.InstanceError { message: "no" }) })
         let i = b.build()
         let why = match move try { i.request_adapter(AdapterRequest {}, bgpu_types.Backends.ALL_BITS)? } {
             .Ok(a) => { Adapter.close(move a); "" },
             .Err(e) => e.text(),
         }
         Instance.close(move i)
-        assert why.starts_with("No suitable graphics adapter found") && why.contains("dx12")
+        assert why.starts_with("No suitable graphics adapter found") && why.contains("vulkan")
     } }
 }
 

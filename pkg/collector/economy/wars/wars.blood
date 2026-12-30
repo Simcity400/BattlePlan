@@ -158,6 +158,7 @@ priv fn tell_all(mut held: WarsHeld, overview: Overview, claims: Claims, done: D
     let claims_end = claims.outcome()
     let done_end = done.outcome()
     let is_lost = done.why.is_some()
+    let balances = if !is_lost && done.delivery_failure is .Some(why) { engine.memory.Outcome.Unavailable(why.clone()) } else { done_end.clone() }
     WarTables {
         relations: collector.economy.tell_read(mut held.relations, stretch.at(.WarOwnedRelations, hour), is_new, overview.ends[0], { => [relation_row(one) for one in overview.owned] })
         goals: collector.economy.tell_read(mut held.goals, stretch.at(.WarRelationGoals, hour), is_new, overview.ends[1], { => [goal_row(one) for one in overview.goals] })
@@ -168,7 +169,7 @@ priv fn tell_all(mut held: WarsHeld, overview: Overview, claims: Claims, done: D
         justifications: collector.economy.tell_read(mut held.justifications, stretch.at(.WargoalJustifications, hour), claims.is_new, claims_end, { => claims.justifications() })
         participation: collector.economy.tell_read(mut held.participation, stretch.at(.WarParticipation, hour), done.are_scores_new || is_lost, done_end, { => done.scores() })
         captured_provinces: done.tell_provinces(mut held.captured_provinces, stretch.at(.WarCapturedProvinces, hour), is_forced)
-        lend_lease: collector.economy.tell_read(mut held.lend_lease, stretch.at(.WarLendLeaseHistories, hour), done.are_deliveries_new || is_lost, done_end, { => done.deliveries() })
+        lend_lease: collector.economy.tell_read(mut held.lend_lease, stretch.at(.WarLendLeaseHistories, hour), done.are_deliveries_new || balances is .Unavailable(_), balances, { => done.deliveries() })
     }
 }
 priv fn relation_row(one: engine.country.OwnedRow) -> record.tables.domains.wars.WarOwnedRelationRow {

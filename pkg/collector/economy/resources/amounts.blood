@@ -82,23 +82,37 @@ priv fn walk_pools(mut log: collector.raw.Log, reader: engine.country.CountryRea
     for i in 0u64..9 { pools.at[i] = log.take(found.amounts[i], found.bytes, HERE) ?? 0 }
 }
 
-/// The gate is open: brings the rows to the hour. In an hour that the plain reader has read there is nothing to do.
-fn Amounts.bring(mut amounts: Amounts, mut found: collector.economy.Found<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) {
-    if !amounts.is_kept { return }
+/// The gate is open: brings the rows to the hour. In an hour that the plain reader has read there is nothing to do. Answers the places of the rows that are others than before, rising, and `.None` when nobody can say.
+fn Amounts.bring(mut amounts: Amounts, mut found: collector.economy.Found<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) -> Option<Vec<u64>> {
+    if !amounts.is_kept { return .None }
+    let was_whole = found.end is .Rows(count) && count == found.rows.len() && count == amounts.countries.len() * kinds.len() && amounts.changed.len() < amounts.countries.len()
     let went = try amounts.make_rows(mut found.rows, kinds)
     amounts.changed.clear()
-    if went is .Err(refused) {
-        amounts.forget()
-        return found.refuse(refused.why)
+    match move went {
+        .Ok(others) => {
+            found.end = .Rows(found.rows.len())
+            if was_whole { .Some(others) } else { .None }
+        }
+        .Err(refused) => {
+            amounts.forget()
+            found.refuse(refused.why)
+            .None
+        }
     }
-    found.end = .Rows(found.rows.len())
 }
-priv fn Amounts.make_rows(amounts: Amounts, mut rows: Vec<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) fails { engine.memory.Refused } {
+priv fn Amounts.make_rows(amounts: Amounts, mut rows: Vec<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) -> Vec<u64> fails { engine.memory.Refused } {
+    let others: Vec<u64> = []
     let count = amounts.countries.len() * kinds.len()
     if rows.len() != count { rows = Vec.filled(count, std.Default.default<engine.production.CountryResourcesRow>()) }
     for place in amounts.changed {
         let country = amounts.countries[place]
         let bytes = amounts.picture.bytes(country.pointer)?
-        for i in 0..kinds.len() { rows[place * kinds.len() + i] = engine.production.CountryResources.row_of(country.id, kinds[i], i, bytes, amounts.pools[place].at)? }
+        for i in 0..kinds.len() {
+            let row = engine.production.CountryResources.row_of(country.id, kinds[i], i, bytes, amounts.pools[place].at)?
+            if rows[place * kinds.len() + i] == row { continue }
+            rows[place * kinds.len() + i] = row
+            others.push(place * kinds.len() + i)
+        }
     }
+    others
 }

@@ -155,6 +155,19 @@ priv fn window(data: Option<Vec<i64>>) -> content.save.economy.LoopWindow {
     let amounts: Option<Vec<content.parser.Decimal>> = if data is .Some(values) { .Some([content.parser.Decimal { raw: value, fractional_digits: 0, lexeme: [] } for value in values]) } else { .None }
     content.save.economy.LoopWindow { max_elements: 30, offset: 0, is_full: false, data: amounts }
 }
+test "an uncounted convoy pool cannot excuse another archetype's wrong stock" {
+    let history: std.BTreeMap<u32, content.save.economy.LoopHistory> = std.BTreeMap.new()
+    for series in [STOCK_SERIES, BALANCE_SERIES] {
+        history.insert(series, content.save.economy.LoopHistory { windows: [window(.None), window(.None), window(.None)] })
+    }
+    let convoy = record.tables.domains.economy.LogisticsEquipmentRow { country: 1, archetype: 0, token: 9, balance_raw: 0, stock_raw: 0, available_raw: .Value(.None) }
+    let train = record.tables.domains.economy.LogisticsEquipmentRow { country: 1, archetype: 1, token: 10, balance_raw: 0, stock_raw: 1, available_raw: .Value(.Some(0)) }
+    let report = oracle.Report.new(.None)
+    check_undecided("convoys", 1, .None, mut report)
+    assert compare_history("GER", history, [convoy, train], oracle.Tokens { rows: [] }, mut report)? == 2
+    assert report.differences == ["GER.logistics[1].stock_raw: replay 1, save 0"]
+}
+
 test "a series without data is all zeros and one of another size is told" {
     let history: std.BTreeMap<u32, content.save.economy.LoopHistory> = std.BTreeMap.new()
     history.insert(STOCK_SERIES, content.save.economy.LoopHistory { windows: [window(.None), window(.None), window(.None)] })

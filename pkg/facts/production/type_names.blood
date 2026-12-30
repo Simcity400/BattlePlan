@@ -2,7 +2,7 @@
 /// that was named once stays named: the names are gathered along the whole line, over gaps and loads.
 namespace facts.production
 
-const TYPE_NAME_READS: [facts.kit.Field; 3] = [ARCHETYPE, facts.shared.LITERAL, facts.kit.PRODUCED_VALUES.rows()]
+const TYPE_NAME_READS: [facts.kit.Field; 4] = [ARCHETYPE, DESIGN_FLAGS, facts.shared.LITERAL, facts.kit.PRODUCED_VALUES.rows()]
 /// The finding tells it all; the hour itself is not read.
 pub fn type_names_reads() -> Vec<facts.kit.Field> { [] }
 
@@ -10,17 +10,19 @@ pub fn type_names_reads() -> Vec<facts.kit.Field> { [] }
 pub const EQUIPMENT_TYPE_NAME: u64 = 0
 pub const EQUIPMENT_TYPE_ART: u64 = 0
 
-/// From this hour on the word of a type is this.
+/// From this hour on the word of a type is this. The recorded design flags tell which factories build it, even when the
+/// installation can no longer say. The bits are BY_FACTORIES and BY_DOCKYARDS, both if the designs disagree.
 @derive(Eq, record.rows.Value)
-pub struct FoundTypeName { pub hour: i32, pub token: u32, pub word: Vec<u8> }
+pub struct FoundTypeName { pub hour: i32, pub token: u32, pub word: Vec<u8>, pub builders: u8 = 0 }
 /// By hour. Some 100 for a run. `produced_words`: spellings seen for tokens produced in `PRODUCED_VALUES`, kept across later dark lexical hours.
 @derive(Eq, record.rows.Value)
 pub struct TypeNamesFound { pub names: Vec<FoundTypeName>, pub produced_words: Vec<FoundTypeName> = [] }
 pub fn TypeNamesFound.nothing() -> TypeNamesFound { TypeNamesFound { names: [], produced_words: [] } }
 impl facts.sweep.Lasting for TypeNamesFound {
     fn name() -> str { "equipment-type-names" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: TypeNamesFound, first: i32, through: i32) -> bool {
+        if found.names.any({ name => name.builders > BY_UNKNOWN }) { return false }
         let hours: Vec<i32> = [name.hour for name in found.names]
         let phours: Vec<i32> = [name.hour for name in found.produced_words]
         facts.sweep.in_hours(hours, first, through) && facts.sweep.in_hours(phours, first, through)
@@ -43,7 +45,7 @@ pub fn TypeNamesFound.produced_word_at(found: TypeNamesFound, token: u32, hour: 
 }
 
 /// `is_behind`: an hour passed in which the tables could not be told, so everything is looked at in the next that can.
-pub struct TypeNameSweep { found: TypeNamesFound, seen: Map<u32, str>, is_behind: bool, produced_seen: Map<u32, str>, produced_behind: bool }
+pub struct TypeNameSweep { found: TypeNamesFound, seen: Map<u32, u64>, is_behind: bool, produced_seen: Map<u32, u64>, produced_behind: bool }
 pub fn TypeNameSweep.new() -> TypeNameSweep { TypeNameSweep { found: TypeNamesFound.nothing(), seen: Map.new(), is_behind: true, produced_seen: Map.new(), produced_behind: true } }
 pub fn TypeNameSweep.found(mut sweep: TypeNameSweep) -> TypeNamesFound { std.mem.replace(mut sweep.found, TypeNamesFound.nothing()) }
 impl facts.sweep.Sweep for TypeNameSweep {
@@ -55,15 +57,17 @@ impl facts.sweep.Sweep for TypeNameSweep {
         if !definitions.complete() || !lexical_ok { sweep.is_behind = true } else {
             let all = sweep.is_behind || past.whole || lexical_moved || past.moves(facts.kit.VARIANT_DEFINITIONS).stood
             sweep.is_behind = false
-            let looked: Set<u32> = Set.new()
+            let looked: Set<(u32, u8)> = Set.new()
             let rows: Vec<u32> = if all { definitions.rows() } else { past.moves(facts.kit.VARIANT_DEFINITIONS).touched.clone() }
             for row in rows {
                 let token = small_token(definitions.number(ARCHETYPE, row))
-                if token == 0 || !looked.insert(token) { continue }
+                let builders: u8 = if definitions.number(DESIGN_FLAGS, row) is .Some(flags) {
+                    if record.tables.domains.economy.EquipmentDomain.of(flags.to_u64()) == .Naval { BY_DOCKYARDS } else { BY_FACTORIES }
+                } else { 0 }
+                if token == 0 || !looked.insert((token, builders)) { continue }
                 let .Ok(.Some(word)) = facts.shared.spelling(past.tables, token) else { continue }
-                if sweep.seen.get_cloned(token) == .Some(word.clone()) { continue }
-                sweep.found.names.push(FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word) })
-                sweep.seen.insert(token, word)
+                let name = FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word), builders }
+                name.follow(mut sweep.found.names, mut sweep.seen)
             }
         }
         let produced: view facts.kit.TableAt = past.at(facts.kit.PRODUCED_VALUES)
@@ -76,9 +80,8 @@ impl facts.sweep.Sweep for TypeNameSweep {
                 let .Some((_, token)) = typed_key(produced.key(row)) else { continue }
                 if token == 0 || !looked.insert(token) { continue }
                 let .Ok(.Some(word)) = facts.shared.spelling(past.tables, token) else { continue }
-                if sweep.produced_seen.get_cloned(token) == .Some(word.clone()) { continue }
-                sweep.found.produced_words.push(FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word) })
-                sweep.produced_seen.insert(token, word)
+                let name = FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word) }
+                name.follow(mut sweep.found.produced_words, mut sweep.produced_seen)
             }
         }
     }
@@ -101,10 +104,12 @@ impl facts.sweep.Parted for TypeNameSweep {
     }
 }
 /// Puts down a name behind those of earlier hours, unless the type is called so already.
-priv fn FoundTypeName.follow(name: FoundTypeName, mut names: Vec<FoundTypeName>, mut seen: Map<u32, str>) {
-    let word = std.text.from_utf8_lossy(name.word)
-    if seen.get_cloned(name.token) == .Some(word.clone()) { return }
-    seen.insert(name.token, word)
+priv fn FoundTypeName.follow(name: FoundTypeName, mut names: Vec<FoundTypeName>, mut seen: Map<u32, u64>) {
+    if seen.get_cloned(name.token) is .Some(at) && names[at].word == name.word {
+        names[at].builders |= name.builders
+        return
+    }
+    seen.insert(name.token, names.len())
     names.push(name.clone())
 }
 

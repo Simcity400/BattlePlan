@@ -1,0 +1,24 @@
+namespace oracle.state.production
+
+test "a refit with delivered units answers for its purpose independently of its total" {
+    let line: record.tables.domains.economy.ProductionLineRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    line.kind = game.values.native.production_line.KIND_SHIP_REFIT
+    let output: record.tables.domains.economy.ProductionLineOutputRow = record.rows.Row.blank(uint.U128.ZERO)
+    output.line = line.handle
+    output.units = 4
+    output.since_hour = 3
+    output.purpose = .Value(3)
+    let rows = [output]
+    let lines = [line]
+    let census = Census { since: 3, compared: 0, unavailable: 0, unclassified: 0 }
+    let report = oracle.Report.new(.None)
+    census.compare(rows, lines, 9, mut report)?
+    assert report.differences.is_empty() && census.compared == 1 && census.unclassified == 0
+    rows[0].purpose = .Value(1)
+    census.compare(rows, lines, 9, mut report)?
+    assert report.differences.len() == 1 && report.differences[0].contains(".purpose at hour 9: replay New")
+    rows[0].purpose = .NotRecorded
+    census.compare(rows, lines, 9, mut report)?
+    census.finish(mut report)
+    assert census.unclassified == 1 && report.limitations.len() == 1 && report.differences.len() == 1
+}

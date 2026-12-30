@@ -10,13 +10,14 @@ With no option: what testing needs, and the libraries and fonts the windowed app
 Then follow README's steps for a Python environment and the pinned compiler archive."
 
 BUILD=(
-  ca-certificates git python3 python3-venv clang lld llvm build-essential cmake ninja-build patch pkg-config
+  ca-certificates git python3 python3-venv llvm build-essential cmake ninja-build patch pkg-config
   libasound2-dev libdbus-1-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev
   libwayland-dev wayland-protocols libdecor-0-dev libxkbcommon-dev
   libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
 )
 TEST=(
   "${BUILD[@]}"
+  clang lld
   libvulkan1 mesa-vulkan-drivers
   xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
 )

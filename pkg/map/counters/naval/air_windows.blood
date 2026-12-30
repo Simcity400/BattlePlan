@@ -115,7 +115,7 @@ pub fn AirWindows.is_running(windows: AirWindows) -> bool { windows.are_entries_
 pub fn AirWindows.retries(windows: AirWindows, mut out: Vec<map.gui.files.Retry>) { if move windows.view_.retry() is .Some(retry) { out.push(retry) } }
 
 pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
-    let tick = tick_of(mut windows.last, now.time)
+    let tick = map.gui.files.Tick.since(mut windows.last, now.time)
     windows.are_entries_running = false
     if windows.extent != now.extent() {
         windows.extent = now.extent()

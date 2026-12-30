@@ -181,12 +181,12 @@ pub fn GroundIcons.load(given: map.world.LoadGiven, mut uploads: map.base.Upload
     }
     let resources = resources_or_why(basis, layers, mut notes)
     if resources is .Err(why) { notes.push("The resources map mode draws no state icons: $why") }
-    let straits = Straits.of(rules_of_straits(basis, layers, mut notes), strait_cutoff(basis.rules), basis.game_version)
+    let straits = Straits.of(rules_of_straits(basis, layers, mut notes), strait_cutoff(basis.drawing_rules()), basis.game_version)
     for at in 0..straits.icons.len() {
         let own = straits.icons[at]
         if basis.stacks.at(own.province, map.base.STANDSTILL) is .Some(stand) { straits.icons[at].world = .Some([stand[0] + own.offset[0], stand[1] + own.offset[1], stand[2] + own.offset[2]]) }
     }
-    let read = layers.graphics_define("map labels", shown_rules(basis), basis.rules, { rules => try label_rules(rules) })
+    let read = layers.graphics_define("map labels", shown_rules(basis), basis.drawing_rules(), { rules => try label_rules(rules) })
     let (labels, priorities) = match move read {
         .Ok(own) => own
         .Err(failure) => fail failure
@@ -272,7 +272,7 @@ priv fn marks_or_why(basis: map.world.Basis, layers: content.layers.Layers) -> R
 }
 
 priv fn occupation_rules(basis: map.world.Basis, layers: content.layers.Layers) -> OccupationRules needs { map.world.Loading } fails { content.Failure } {
-    let read = layers.graphics_define("occupation map icons", shown_rules(basis), basis.rules, { rules => try mark_numbers(rules) })
+    let read = layers.graphics_define("occupation map icons", shown_rules(basis), basis.drawing_rules(), { rules => try mark_numbers(rules) })
     let own = match move read {
         .Ok(numbers) => numbers
         .Err(failure) => fail failure
@@ -410,18 +410,23 @@ const FALLING_ARROW: str = "decrease_reversed_texticon"
 const ICON_MARK: str = "\u{13}"
 const COLOR_MARK: str = "\u{11}"
 
+priv fn occupation_sprites(basis: map.world.Basis) -> Vec<Vec<u8>> needs { content.Reading } {
+    basis.layers().kept_after("occupation-sprites", "1", ["names"], { stack =>
+        let out: Vec<Vec<u8>> = []
+        if (try content.politics.occupation_modifiers.read(stack, basis.names.names)) is .Ok(modifiers) {
+            modifiers.definitions.for_each { _, own => out.push(std.bytes.of_str(own.sprite)) }
+        }
+        .Ok(out)
+    }) ?? []
+}
+
 /// Adds the sprites and fonts that this folder draws by name and that no window of the map shows: the strip of resources, the arrows and
 /// badges of resistance, and the fonts of floating texts. `map.gui.sprites` asks it before the first picture.
 pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
     let assets = map.gui.files.Assets.new()
     assets.add_text("$ICON_MARK$RESOURCE_STRIP|1 $ICON_MARK$RISING_ARROW $ICON_MARK$FALLING_ARROW ")
     for name in assets.sprites.to_vec_cloned() { let _ = wanted.sprites.insert(name.clone()) }
-    let read = try content.politics.occupation_modifiers.read(basis.layers(), basis.names.names)
-    if read is .Ok(modifiers) {
-        modifiers.definitions.for_each { _, own =>
-            let _ = wanted.sprites.insert(std.bytes.of_str(own.sprite))
-        }
-    }
+    for sprite in occupation_sprites(basis) { let _ = wanted.sprites.insert(sprite.clone()) }
     let (objects, refusals) = basis.interface.registry.objects_and_refusals()
     for name in ["CombatLoss", "siegeinfo"] { if style_named(objects, refusals, name) is .Ok(style) { let _ = wanted.fonts.insert(style.text.text_block.font.clone()) } }
 }

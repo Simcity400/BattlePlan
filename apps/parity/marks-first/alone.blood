@@ -52,7 +52,7 @@ fn one_hour(bench: Bench, known: Known, moves: map.reads.moves.MoveContent, coun
 
 fn alone(bench: Bench, known: Known) needs { All } fails { Broken } {
     let stretch = bench.line.stretches[0]
-    let last = if bench.args.len() > 8 { std.num.min(stretch.last, stretch.first.saturating_add(number_of(bench.args[8]).to_i32() - 1)) } else { stretch.last }
+    let last = if bench.args.len() > 7 { std.num.min(stretch.last, stretch.first.saturating_add(number_of(bench.args[7]).to_i32() - 1)) } else { stretch.last }
     let moves = known.moves()?
     let countries = player_at(bench)
     say("hours ${stretch.first} to $last of run ${stretch.run}")

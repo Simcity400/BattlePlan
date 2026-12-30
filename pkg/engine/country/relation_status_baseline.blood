@@ -22,6 +22,9 @@ pub struct RelationStatusBaseline {
     priv next_update: u64
     /// The opinions of the country that was replayed or recorded last.
     priv current: Vec<HeldOpinion>
+    /// Whether a country whose opinions are all as they were is only named, in `same`, and its rows are left out.
+    priv leaves_same: bool
+    priv same: Vec<u32>
     priv is_recording: bool
     priv counts: RelationStatusBaselineCounts
 }
@@ -46,7 +49,7 @@ pub struct RelationStatusBaselineObservation { pub token: (u64, u64), pub marks:
 
 pub fn RelationStatusBaseline.new() -> RelationStatusBaseline {
     RelationStatusBaseline {
-        game_state: 0, token: .None, census: 0, owners: [], rows: [], pending: [], by_diplomacy: [], updates: [], next_update: 0, current: [], is_recording: false
+        game_state: 0, token: .None, census: 0, owners: [], rows: [], pending: [], by_diplomacy: [], updates: [], next_update: 0, current: [], leaves_same: false, same: [], is_recording: false
         counts: std.Default.default()
     }
 }
@@ -61,6 +64,10 @@ pub fn RelationStatusBaseline.rows(baseline: RelationStatusBaseline) -> u64 {
     for rows in baseline.rows { total += rows.len() }
     total
 }
+/// Before a walk, for whoever still has the rows of the last one: the walk names the countries whose opinions are all as they were (`same`) and gives no rows of them.
+pub fn RelationStatusBaseline.leaves_same(mut baseline: RelationStatusBaseline, is_left: bool) { baseline.leaves_same = is_left }
+/// The numbers of those countries, once the walk is over.
+pub fn RelationStatusBaseline.same(baseline: RelationStatusBaseline) -> [u32] from { baseline } { baseline.same.view_of() }
 /// The number of the country that a diplomacy belongs to, if its opinions are known.
 pub fn RelationStatusBaseline.owner(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u32> { .Some(baseline.owners[baseline.slot_of(diplomacy)?]?.id) }
 priv fn RelationStatusBaseline.slot_of(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u64> {
@@ -167,6 +174,7 @@ pub fn RelationStatusBaseline.begin(mut baseline: RelationStatusBaseline, game_s
     }
     baseline.census = census
     baseline.is_recording = is_recording
+    baseline.same.clear()
 }
 pub fn RelationStatusBaseline.identity_of(baseline: RelationStatusBaseline, slot: u32) -> Option<OwnerIdentity> { baseline.owners[slot.to_u64()] }
 /// The slot has no country.
@@ -181,6 +189,8 @@ pub fn RelationStatusBaseline.replay(mut baseline: RelationStatusBaseline, slot:
     baseline.counts.reused_owners += 1
     while baseline.next_update < baseline.updates.len() && baseline.updates[baseline.next_update].0 < slot { baseline.next_update += 1 }
     baseline.current.clear()
+    let is_marked = baseline.next_update < baseline.updates.len() && baseline.updates[baseline.next_update].0 == slot
+    if baseline.leaves_same && !is_marked { return baseline.same.push(identity.id) }
     let old: u64 = 0
     let count = baseline.rows[slot.to_u64()].len()
     loop {
@@ -192,6 +202,10 @@ pub fn RelationStatusBaseline.replay(mut baseline: RelationStatusBaseline, slot:
         if recorded.is_some() && recorded_slot <= marked_slot { old += 1 }
         if marked.is_some() && marked_slot <= recorded_slot { baseline.next_update += 1 }
         if next.opinion != 0 { baseline.current.push(next) }
+    }
+    if baseline.leaves_same && baseline.current == baseline.rows[slot.to_u64()] {
+        baseline.current.clear()
+        return baseline.same.push(identity.id)
     }
     baseline.keep(slot, identity)
 }

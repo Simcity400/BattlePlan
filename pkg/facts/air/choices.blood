@@ -17,8 +17,7 @@ pub fn regions_refused(tables: facts.kit.Tables, list: RegionList) -> Option<val
 pub fn regions(tables: facts.kit.Tables, at: record.file.RunHour, list: RegionList) -> facts.kit.Answer needs { facts.kit.Content } {
     if regions_refused(tables, list) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
     if list == .WithLosses {
-        let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
-        return numbers(at, [(table.key(row).low >> 32).to_u32() for row in table.rows()])
+        return loss_options(tables, at, [], false)
     }
     let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
     let shown: Vec<u32> = []
@@ -50,9 +49,22 @@ pub fn causes_reads() -> Vec<facts.kit.Field> { [facts.kit.AIR_LOSS_TOTALS.rows(
 pub fn causes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_alone(tables, facts.kit.AIR_LOSS_TOTALS, LOSSES_ARE) }
 /// The causes that `AirLossTotals` counts something for, by number.
 pub fn causes(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    loss_options(tables, at, [], true)
+}
+/// Use the same regional history and prior runs for the choices as for their figures.
+pub fn AirLossEntry.options(entry: AirLossEntry, tables: facts.kit.Tables, at: record.file.RunHour, by_cause: bool) -> facts.kit.Answer {
+    loss_options(tables, at, entry.before.keys(), by_cause)
+}
+priv fn loss_options(tables: facts.kit.Tables, at: record.file.RunHour, before: [AirLossKey], by_cause: bool) -> facts.kit.Answer {
     if causes_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
     let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
-    numbers(at, [table.key(row).low.to_u32() for row in table.rows()])
+    let ids: Vec<u32> = []
+    for key in before { ids.push(if by_cause { key.cause } else { key.area }) }
+    for row in table.rows() {
+        let raw = table.key(row).low
+        ids.push(if by_cause { raw.to_u32() } else { (raw >> 32).to_u32() })
+    }
+    numbers(at, move ids)
 }
 pub fn cause_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
     let names = facts.kit.Names.of(1, 0)
@@ -89,7 +101,7 @@ pub fn region_name(area: u32, absent: str) -> value.Value<value.Text> needs { fa
 pub const NO_REGION: str = "This strategic region is not in the recording's game content"
 priv fn by_number(area: u32, why: str) -> value.Value<value.Text> {
     let reason = value.Reason.of(why)
-    if (try value.Text.of("Region $area")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    if (try value.Text.of("Region $area")) is .Ok(text) { .Known(text) } else { value.not_recorded(reason) }
 }
 
 /// Whether a region is left out: number 0 where the game's files have none, and empty ones unless hidden regions are shown.

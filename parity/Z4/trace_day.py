@@ -43,6 +43,7 @@ import game as first_runs
 from game import Stop, date_of
 import machine
 from play_on import hour_at
+from z4_recordings import audit
 
 GIB = 2 ** 30
 NEEDS = ("battleplan-cli.exe", "battleplan.exe", "battleplan-recorder.exe", "collector.dll", "trace-replay.exe")
@@ -109,7 +110,6 @@ class Traces(first_runs.Run):
 
     def record(self, name, play):
         """One attach of today's recorder: `play` plays the hours. What it holds."""
-        from recordings import audit
         self.doing = f"recording {name}"
         first = self.present()["hour"]
         self.loaded = None

@@ -15,7 +15,7 @@ fn tell_designs(mut designs: collector.capture.sampling.Designs, hour: Common, m
 /// The losses are told in a map recording too, which keeps none of their tables: its hooks stand there, and only this lets go of the texts that they keep.
 priv fn tell_design_parts(mut designs: collector.capture.sampling.Designs, hour: Common, mut times: collector.timing.TableTimes) -> DesignsSaid needs { collector.core.Afterwards } {
     DesignsSaid {
-        groups: designs.groups.tell(hour.at, hour.stretch, mut times)
+        groups: if hour.rests.has(.Armies) { .NotRead } else { designs.groups.tell(hour.at, hour.stretch, mut times) }
         losses: designs.losses.tell(hour.at, hour.events, hour.stretch, hour.standing.losses, mut times)
         ships: designs.ships.tell(hour.at, hour.stretch, mut times)
         subunits: designs.subunits.tell(hour.at_of(.Subunits), hour.stretch, mut times)

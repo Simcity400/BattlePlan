@@ -1,0 +1,12 @@
+/// What reading out of a recording costs, by kind of question, and what each question answers. Its head says what it prints.
+Package {
+    name: "parity_read_once"
+    entry: "parity_read_once.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

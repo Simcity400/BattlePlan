@@ -131,7 +131,8 @@ priv fn read_target(reference: u32) -> engine.events.CountryIdentity needs { See
     world.country(reference)?
 }
 /// A decision's name in the scripts.
-fn text_of_decision(definition: u64) -> engine.memory.TextAt needs { Seeing } fails { engine.memory.Refused } {
+fn text_of_decision(definition: u64) -> engine.memory.TextAt needs { Seeing } fails { engine.memory.Refused } { name_of_decision(definition)? }
+fn name_of_decision(definition: u64) -> engine.memory.TextAt needs { engine.memory.Memory } fails { engine.memory.Refused } {
     engine.memory.TextAt.read(beside(definition, engine.events.Decision.TOKEN.offset, "decision token overflow")?)?
 }
 

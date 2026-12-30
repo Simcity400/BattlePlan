@@ -10,6 +10,7 @@
 /// `parity_bgpu yank MIB`      the card goes while a piece of the ring is written to.
 /// `parity_bgpu loops`         the end of a loop reads what its body worked out.
 /// `parity_bgpu unsent`        finished lists that are let go of unsent give their memory back.
+/// `parity_bgpu broken HOW`    the library makes a mistake inside itself (broken.py), and the next card is as good as the first.
 /// `parity_bgpu rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
 namespace parity_bgpu
 
@@ -304,6 +305,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, 
     let anchor = sys.process.Anchor.now()
     if args[0] == "gone" { return gone(number(args[1])?)? }
     if args[0] == "shown" { return shown()? }
+    if args[0] == "broken" { return broken(args[1], anchor.meter())? }
     if args[0] == "storm" { return storm(number(args[1])?, number(args[2])?, args[3] == "lose")? }
     let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None))?
     defer wgpu.Card.close(move card)
@@ -332,7 +334,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     if args.is_empty() { return 2 }
     let least: u64 = match args[0] {
         "side" | "storm" => 4
-        "gone" | "yank" => 2
+        "gone" | "yank" | "broken" => 2
         _ => 1
     }
     if args.len() < least { return 2 }

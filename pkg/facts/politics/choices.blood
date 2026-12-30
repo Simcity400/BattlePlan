@@ -32,12 +32,18 @@ pub struct ChoiceLog {
     words: Vec<str>
     /// How things stood when the run began.
     start: Waiting
+    /// How things stood at the end of the run while runs are being joined.
+    end: Option<(i32, bool, Waiting)> = .None
 }
-
+/// Releases the cached end-of-run state once all runs of the log have been joined.
+pub fn ChoiceLog.drop_end(mut log: ChoiceLog) { log.end = .None }
+priv fn Waiting.memory(waiting: Waiting) -> u64 {
+    facts.sweep.list_bytes(waiting.all) + words_bytes(waiting.words) + waiting.open.capacity() * std.mem.size_of<((u64, u32), u32)>() + waiting.seen.len() * std.mem.size_of<(u64, u64)>()
+}
 /// The bytes that it takes.
 pub fn ChoiceLog.memory(log: ChoiceLog) -> u64 {
-    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.children) + words_bytes(log.words) + facts.sweep.list_bytes(log.start.all) + words_bytes(log.start.words)
-        + log.start.open.capacity() * std.mem.size_of<((u64, u32), u32)>() + log.start.seen.len() * std.mem.size_of<(u64, u64)>()
+    let end_bytes: u64 = if facts.all.lent(log.end) is .Some(end) { end.2.memory() } else { 0 }
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.children) + words_bytes(log.words) + log.start.memory() + end_bytes
 }
 priv fn words_bytes(words: Vec<str>) -> u64 {
     let bytes = facts.sweep.list_bytes(words)
@@ -60,6 +66,8 @@ pub struct Waiting {
     all: Vec<Waits>
     /// By generation and the game's number of what waits.
     open: Map<(u64, u32), u32>
+    /// By the game's instance number: places in `all` currently in `open`.
+    by_instance: Map<u32, Vec<u32>>
     /// Places in `all` of those that wait, and of those that the hour changed.
     active: Vec<u32>
     touched: Vec<u32>
@@ -70,14 +78,16 @@ pub struct Waiting {
     dark: Option<i32>
     joined: Option<facts.kit.Seam>
     words: Vec<str>
+    /// Memoized `offers_choices` per word index.
+    offers: Vec<Option<bool>>
     /// Where each of the words stands.
     places: Map<str, u32>
 }
-pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [], places: Map.new() } }
+pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), by_instance: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [], offers: [], places: Map.new() } }
 fn Waiting.twin(waiting: Waiting) -> Waiting {
     Waiting {
-        all: waiting.all.clone(), open: waiting.open.clone(), active: waiting.active.clone(), touched: waiting.touched.clone(), children: [], seen: waiting.seen.clone(), next: waiting.next
-        first: waiting.first, dark: waiting.dark, joined: waiting.joined, words: waiting.words.clone(), places: waiting.places.clone()
+        all: waiting.all.clone(), open: waiting.open.clone(), by_instance: waiting.by_instance.clone(), active: waiting.active.clone(), touched: waiting.touched.clone(), children: [], seen: waiting.seen.clone(), next: waiting.next
+        first: waiting.first, dark: waiting.dark, joined: waiting.joined, words: waiting.words.clone(), offers: waiting.offers.clone(), places: waiting.places.clone()
     }
 }
 
@@ -90,17 +100,38 @@ priv fn Waiting.say(mut waiting: Waiting, text: str) -> u32 {
     if waiting.places.get_cloned(text) is .Some(at) { return at }
     let at = waiting.words.len().to_u32()
     waiting.words.push(text.clone())
+    waiting.offers.push(.None)
     waiting.places.insert(text.clone(), at)
     at
 }
+priv fn Waiting.say_found(mut waiting: Waiting, found: ChoiceEvents, text: u32, mut text_words: Vec<Option<u32>>) -> u32 {
+    if text_words[text.to_u64()] is .Some(word) { return word }
+    let word = waiting.say(std.text.from_utf8_lossy(found.texts[text.to_u64()]))
+    text_words[text.to_u64()] = .Some(word)
+    word
+}
 /// From now on this is the event that waits under a number.
 priv fn Waiting.open_as(mut waiting: Waiting, key: (u64, u32), place: u32) {
-    if waiting.open.get_cloned(key) is .Some(before) { waiting.all[before.to_u64()].open = .None }
+    if waiting.open.get_cloned(key) is .Some(before) {
+        waiting.all[before.to_u64()].open = .None
+        waiting.unindex_instance(key.1, before)
+    }
     waiting.open.insert(key, place)
+    let list = waiting.by_instance.get_cloned(key.1) ?? []
+    list.push(place)
+    waiting.by_instance.insert(key.1, list)
     waiting.all[place.to_u64()].open = .Some(key)
 }
+priv fn Waiting.unindex_instance(mut waiting: Waiting, instance: u32, place: u32) {
+    let .Some(list) = waiting.by_instance.get_cloned(instance) else { return }
+    list.retain { own => own != place }
+    if list.is_empty() { let _ = waiting.by_instance.remove(instance) } else { waiting.by_instance.insert(instance, list) }
+}
 priv fn Waiting.close(mut waiting: Waiting, place: u32) {
-    if waiting.all[place.to_u64()].open is .Some(key) { let _ = waiting.open.remove(key) }
+    if waiting.all[place.to_u64()].open is .Some(key) {
+        let _ = waiting.open.remove(key)
+        waiting.unindex_instance(key.1, place)
+    }
     waiting.all[place.to_u64()].open = .None
 }
 priv fn Waiting.touch(mut waiting: Waiting, at: u32) {
@@ -111,7 +142,8 @@ priv fn Waiting.touch(mut waiting: Waiting, at: u32) {
 /// Says of those that wait why nobody knows what becomes of them. `even_if`: also of those of which that was said before.
 priv fn Waiting.lose(mut waiting: Waiting, why: str, even_if: bool) {
     let word: Option<u32> = .None
-    for at in waiting.active.clone() {
+    for idx in 0..waiting.active.len() {
+        let at = waiting.active[idx]
         if waiting.all[at.to_u64()].state != .Active || (waiting.all[at.to_u64()].unread is .Some(_) && !even_if) { continue }
         if word is .None { word = .Some(waiting.say(why)) }
         waiting.all[at.to_u64()].unread = word
@@ -127,7 +159,8 @@ priv fn Waiting.light(mut waiting: Waiting, hour: i32) {
     let .Some(first) = waiting.dark else { return }
     waiting.dark = .None
     let why = waiting.say("Feed events were not recorded from ${value.date.format_date_time(first)} to ${value.date.format_date_time(hour - 1)}")
-    for at in waiting.active.clone() {
+    for idx in 0..waiting.active.len() {
+        let at = waiting.active[idx]
         if waiting.all[at.to_u64()].state != .Active || waiting.all[at.to_u64()].unread is .None { continue }
         waiting.all[at.to_u64()].unread = .Some(why)
         waiting.touch(at)
@@ -143,13 +176,16 @@ priv fn Waiting.wake(waiting: Waiting) -> i32 {
     std.num.max(wake, std.i32.MIN.to_i64()).to_i32()
 }
 priv fn Waiting.overdue(mut waiting: Waiting, hour: i32) {
-    for at in waiting.active.clone() {
+    let day = game.number.div_euclid(hour.to_i64(), 24)
+    let why: Option<u32> = .None
+    for idx in 0..waiting.active.len() {
+        let at = waiting.active[idx]
         let own = waiting.all[at.to_u64()]
         if own.state != .Active || own.unread is .Some(_) { continue }
         let .Some(due) = own.said.until else { continue }
-        if game.number.div_euclid(due, 24) >= game.number.div_euclid(hour.to_i64(), 24) { continue }
-        let why = waiting.say(UNSEEN_END)
-        waiting.all[at.to_u64()].unread = .Some(why)
+        if game.number.div_euclid(due, 24) >= day { continue }
+        let said = if why is .Some(word) { word } else { let word = waiting.say(UNSEEN_END); why = .Some(word); word }
+        waiting.all[at.to_u64()].unread = .Some(said)
         waiting.touch(at)
     }
 }
@@ -173,11 +209,12 @@ pub fn ChoiceLog.unread(hours: (i32, i32), why: str) -> ChoiceLog {
 /// The rows of a run, which begins as `start` says.
 pub fn choice_log(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> ChoiceLog needs { facts.kit.Content } {
     let begun = start.twin()
-    let (log, _) = replay(found, span, move start)
-    ChoiceLog { start: move begun, ..log }
+    let (log, waiting) = replay(found, span, move start)
+    ChoiceLog { start: move begun, end: .Some((span.last, span.ends, move waiting)), ..log }
 }
 /// How things stood at the end of an hour of a run.
 pub fn choices_at(found: ChoiceEvents, log: ChoiceLog, span: ChoiceSpan) -> Waiting needs { facts.kit.Content } {
+    if facts.all.lent(log.end) is .Some(end) && end.0 == span.last && end.1 == span.ends { return end.2.twin() }
     let (_, waiting) = replay(found, span, log.start.twin())
     waiting
 }
@@ -186,7 +223,8 @@ pub fn Waiting.joins(mut waiting: Waiting, seam: facts.kit.Seam) {
     waiting.joined = .Some(seam)
     if seam.missed() { return }
     let .Some(stopped) = waiting.places.get_cloned(STOPPED) else { return }
-    for at in waiting.active.clone() {
+    for idx in 0..waiting.active.len() {
+        let at = waiting.active[idx]
         if waiting.all[at.to_u64()].state != .Active || waiting.all[at.to_u64()].unread != .Some(stopped) { continue }
         waiting.all[at.to_u64()].unread = .None
         waiting.touch(at)
@@ -197,6 +235,7 @@ pub fn Waiting.breaks_off(mut waiting: Waiting, hour: i32) {
     waiting.lose("Feed events were not recorded from ${value.date.format_date_time(hour)}", false)
     for own in mut waiting.all { own.open = .None }
     waiting.open = Map.new()
+    waiting.by_instance = Map.new()
     waiting.joined = .None
     waiting.first = .None
     waiting.dark = .None
@@ -207,6 +246,7 @@ pub fn Waiting.breaks_off(mut waiting: Waiting, hour: i32) {
 priv fn replay(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> (ChoiceLog, Waiting) needs { facts.kit.Content } {
     let waiting = move start
     let making = Making { run: span.run, book: facts.sweep.LogBook.new(), rows: [], changes: [], children: [] }
+    let text_words: Vec<Option<u32>> = [Option<u32>.None for _ in 0..found.texts.len()]
     let (event, dark, unplaced): (u64, u64, u64) = (0, 0, 0)
     if waiting.first is .None { waiting.first = .Some(span.first) }
     let hour = span.first
@@ -224,7 +264,7 @@ priv fn replay(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> (C
             making.book.tell(hour, .None)
             waiting.light(hour)
             if why is .None {
-                while event < found.events.len() && found.events[event].at <= hour { event = waiting.take(found, mut making, event) }
+                while event < found.events.len() && found.events[event].at <= hour { event = waiting.take(found, mut making, event, mut text_words) }
                 waiting.overdue(hour)
             }
         }
@@ -247,7 +287,7 @@ priv fn replay(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> (C
 }
 
 /// Goes through what was seen, and returns the place behind it.
-priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64) -> u64 needs { facts.kit.Content } {
+priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64, mut text_words: Vec<Option<u32>>) -> u64 needs { facts.kit.Content } {
     let event: view ChoiceEvent = found.events[at]
     match event.what {
         .ListBegins => return waiting.take_up(found, at)
@@ -270,34 +310,39 @@ priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Maki
         .Partial => waiting.lose("Feed events were not recorded in full from ${value.date.format_date_time(event.at)}", false)
         _ => {
             if event.read < (waiting.first ?? event.at) || !waiting.seen.insert((event.generation, event.sequence)) { return at + 1 }
-            if event.what == .Shown { waiting.show(found, event) } else { waiting.happen(found, mut making, at) }
+            if event.what == .Shown { waiting.show(found, event, mut text_words) } else { waiting.happen(found, mut making, at, mut text_words) }
         }
     }
     at + 1
 }
-priv fn Waiting.show(mut waiting: Waiting, found: ChoiceEvents, event: ChoiceEvent) {
+priv fn Waiting.show(mut waiting: Waiting, found: ChoiceEvents, event: ChoiceEvent, mut text_words: Vec<Option<u32>>) {
+    let .Some(instance) = event.instance else { return }
+    let .Some(candidates) = waiting.by_instance.get_view(instance) else { return }
     // The newest that waits under this number, whichever list of the game it stands in.
     let newest: Option<u32> = .None
-    waiting.open.for_each { key, place => if event.instance == Option<u32>.Some(key.1) && place >= (newest ?? 0) { newest = .Some(place) } }
+    for place in candidates[..] { if place >= (newest ?? 0) { newest = .Some(place) } }
     let .Some(place) = newest else { return }
-    let token = std.text.from_utf8_lossy(found.texts[(event.number ?? 0).to_u64()])
-    if waiting.all[place.to_u64()].word is .Some(word) && waiting.words[word.to_u64()] != token { return }
-    let said = waiting.say(std.text.from_utf8_lossy(found.texts[(event.text ?? 0).to_u64()]))
+    if waiting.all[place.to_u64()].word is .Some(word) {
+        let token = std.text.from_utf8_lossy(found.texts[(event.number ?? 0).to_u64()])
+        if waiting.words[word.to_u64()] != token { return }
+    }
+    let said = waiting.say_found(found, event.text ?? 0, mut text_words)
     waiting.all[place.to_u64()].said.window = .Said(said)
     waiting.touch(place)
 }
 /// An event fired, or something was chosen for it.
-priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64) needs { facts.kit.Content } {
+priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64, mut text_words: Vec<Option<u32>>) needs { facts.kit.Content } {
     let event: view ChoiceEvent = found.events[at]
     let held: Option<u32> = if event.instance is .Some(instance) { waiting.open.get_cloned((event.generation, instance)) } else { .None }
-    let word: Option<u32> = if event.text is .Some(text) { .Some(waiting.say(std.text.from_utf8_lossy(found.texts[text.to_u64()]))) } else { .None }
+    let word: Option<u32> = if event.text is .Some(text) { .Some(waiting.say_found(found, text, mut text_words)) } else { .None }
     let is_again = event.what != .Option && (held is .Some(_) || event.window == WAITS_ALREADY)
     let place: u32 = if held is .Some(own) { own } else {
         let row = making.book.born(event.at, waiting.next)
         waiting.next += 1
         if event.receiver.state == NAMED { making.book.choose(row, COUNTRY_COLUMN, event.receiver.slot.to_u64(), event.at) }
         let said = ChoiceSaid { choice: .Untold, until: .None, window: if event.window >= 2 && event.window <= 7 { .NotShown } else { .Unseen } }
-        making.rows.push(ChoiceRow { event: at.to_u32(), opened_before: event.what == .Option, offers: offers_choices(waiting.words, word), said, children: (0, 0) })
+        let offers = waiting.offers_choices(word)
+        making.rows.push(ChoiceRow { event: at.to_u32(), opened_before: event.what == .Option, offers, said, children: (0, 0) })
         waiting.all.push(Waits { run: making.run, row, state: .Untold, unread: .None, said, word, is_new: true, touched: false })
         let own = waiting.all.len().to_u32() - 1
         if event.instance is .Some(instance) { waiting.open_as((event.generation, instance), own) }
@@ -315,9 +360,12 @@ priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Ma
     }
     waiting.children.push(NewChild { of: place.to_u64(), child })
 }
-priv fn offers_choices(words: [str], word: Option<u32>) -> bool needs { facts.kit.Content } {
+priv fn Waiting.offers_choices(mut waiting: Waiting, word: Option<u32>) -> bool needs { facts.kit.Content } {
     let .Some(place) = word else { return true }
-    if facts.kit.Content.event(words[place.to_u64()]) is .Ok(.Some(event)) { !event.option_keys.is_empty() } else { true }
+    if waiting.offers[place.to_u64()] is .Some(held) { return held }
+    let held = if facts.kit.Content.event(waiting.words[place.to_u64()]) is .Ok(.Some(event)) { !event.option_keys.is_empty() } else { true }
+    waiting.offers[place.to_u64()] = .Some(held)
+    held
 }
 
 /// Finds those that wait in what the game had waiting when the run took it up.

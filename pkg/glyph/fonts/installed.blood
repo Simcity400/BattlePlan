@@ -1,41 +1,14 @@
 /// The fonts installed on this computer, found where the system keeps them.
 namespace glyph.fonts
 
-pub shareable extern service Folders {
-    /// The names in a folder as the system tells them: `f` a file, `d` a folder, `l` a link, then the name and a 0. Returns how
-    /// many bytes that takes, which may be more than `room`, or -1 for a folder that can't be read. `Fs.list` sorts, and the
-    /// order decides between fonts that suit equally well.
-    fn names(path: [u8], @ptr mut to: [u8], room: u64) -> i64 = "glyph_folder_names"
-}
-
-priv fn entries_of(folder: str) -> Vec<str> needs { Folders } {
-    let room: u64 = 0x1_0000
-    loop {
-        let bytes: Vec<u8> = [0 for _ in 0..room]
-        let len = Folders.names(folder, mut bytes, room)
-        if len < 0 { return [] }
-        if len.to_u64() > room {
-            room = len.to_u64()
-            continue
-        }
-        let names: Vec<str> = []
-        let start: u64 = 0
-        for at in 0..len.to_u64() {
-            if bytes[at] != 0 { continue }
-            // A name that is not text can't be opened by one.
-            let name: Vec<u8> = [byte for byte in bytes[start..at]]
-            if (try std.text.from_utf8(name)).ok() is .Some(name) { names.push(name) }
-            start = at + 1
-        }
-        return names
-    }
-}
+/// Reads folders in the system's own order: `Fs.list` sorts, and the order decides between fonts that suit equally well.
+pub bundle Folders = { sys.files.Native }
 
 /// Adds the faces of every font file below a folder. What can't be read is left out.
 priv fn list_folder(folder: str, mut into: Vec<Listed>, mut seen: Set<str>) needs { Folders, std.sys.Fs } {
-    for entry in entries_of(folder) {
-        let kind = entry.byte(0)
-        let name: str = entry[1..].clone()
+    // A folder that can't be read has none, and a name that is not text can't be opened by one.
+    for (held, name) in (try sys.files.names_as_told(folder)).ok() ?? [] {
+        let kind: u8 = match held { .File => 'f', .Folder => 'd', .Link => 'l', _ => continue }
         let path = sys.files.join(folder, name)
         if kind == 'l' {
             // A link counts once, by what it leads to.

@@ -7,6 +7,18 @@ priv fn reader(table: record.tables.Table, field: str) -> Reader {
 
 test "every column of the list has its reader, and all others have none" {
     assert reader(.Provinces, "owner") != .Nobody
+    assert reader(.Clock, "seed") == .Map
+    for field in ["risk", "auto_launch", "launch_threshold"] { assert reader(.Raids, field) == .Both }
+    assert reader(.States, "controller_weights") == .Map && reader(.States, "building_limits") == .Map
+    assert reader(.States, "province_limits") == .Map && reader(.States, "slot_queues") == .Map
+    assert reader(.StateBuildingInputs, "slot_category") == .Map && reader(.CountryStabilityInputs, "recruitment_ratio") == .Map
+    assert reader(.RailwayGunCounterInputs, "range_index") == .Map
+    assert reader(.Divisions, "standing_turn") == .Map
+    assert reader(.Divisions, "figure_clock") == .Map
+    assert reader(.StateBuildingInputs, "resource_sources") == .Map
+    assert reader(.StateBuildingInputs, "population_sources") == .Map
+    assert reader(.SliceReads, "sample_hour") == .Both
+    assert reader(.NuclearStrikes, "impact_order") == .Map && reader(.MapEvents, "bombardment_order") == .Map
     assert reader(.Countries, "political_power_raw") == .Both
     assert reader(.Clock, "speed") == .Map && reader(.Campaign, "start") == .Page
     assert reader_of(record.file.Column { table: .Recorded(record.tables.Table.id(.Countries)), field: .Alive }) == .Both
@@ -24,7 +36,13 @@ test "every column of the list has its reader, and all others have none" {
     let found: u64 = 0
     for id in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
-        for column in 0..table.columns().len() { if reader_of(record.file.Column { table: .Recorded(id.to_u16()), field: .Value(column.to_u16()) }) != .Nobody { found += 1 } }
+        let columns = table.columns()
+        assert table.column_count() == columns.len()
+        for column in 0..columns.len() {
+            let expected: record.file.ColumnKind = if columns[column].kind.is_number() { .Number } else { .Bytes }
+            assert table.column_kind(column) == .Some(expected)
+            if reader_of(record.file.Column { table: .Recorded(id.to_u16()), field: .Value(column.to_u16()) }) != .Nobody { found += 1 }
+        }
     }
     assert found == listed
 }
@@ -43,4 +61,10 @@ test "a state pays off once the hours since the last one cost as much as its byt
     // Nothing to replay is never worth a state.
     let still = Cutter.after(10, KAPPA)
     for _ in 0..1_000 { assert !still.hour(0, 0) }
+    // Few remaining hours cannot pay back a state, nor can a larger actual state than the opening one.
+    assert !cutter.would_pay(1) && cutter.would_pay(2)
+    assert cutter.pays_for(1, 7_100 * 6, 2) && !cutter.pays_for(1, 7_100 * 6, 1)
+    assert !cutter.pays_for(2, 7_100 * 6, 10)
+    cutter.raise_limit(2, 7_100 * 6)
+    assert !cutter.hour(0, 0) && cutter.hour(0, 0)
 }

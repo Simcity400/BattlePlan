@@ -170,9 +170,9 @@ pub struct Oklch { pub l: f64, pub c: f64, pub h: f64 }
 
 pub fn Oklab.from_linear(rgb: [f64; 3]) -> Oklab needs { sys.maths.C64 } {
     let (r, g, b) = (rgb[0], rgb[1], rgb[2])
-    let l = sys.maths.C64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    let m = sys.maths.C64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    let s = sys.maths.C64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let l = sys.maths.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = sys.maths.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = sys.maths.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
     Oklab {
         l: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
         a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,

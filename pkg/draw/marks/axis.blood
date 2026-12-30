@@ -55,7 +55,7 @@ pub fn DomainFollower.step(mut f: DomainFollower, target: (f32, f32), data: (f32
 /// A number as whole units of a power of ten below 1: `units / 10^scale`.
 @derive(Copy, Eq)
 pub struct Decimal { pub units: game.number.Wide, pub scale: u8 }
-pub fn Decimal.to_f64(d: Decimal) -> f64 needs { sys.maths.C64 } { nearest(d.units) / sys.maths.C64.powi(10.0, d.scale.to_i32()) }
+pub fn Decimal.to_f64(d: Decimal) -> f64 needs { sys.maths.C64 } { nearest(d.units) / sys.maths.powi_at_run_f64(10.0, d.scale.to_i32()) }
 /// The nearest f64, the even one of two as near.
 priv fn nearest(units: game.number.Wide) -> f64 {
     if (try units.to_i64()).ok() is .Some(small) { return small.to_f64() }
@@ -85,7 +85,7 @@ priv fn nice_step(span: f64, count: u32, whole: bool) -> Option<Decimal> needs {
     if span <= 0.0 { return .Some(Decimal { units: game.number.Wide.from_i64(1), scale: 0 }) }
     let raw = span / std.num.clamp(count, 1, 999).to_f64()
     let exponent = sys.maths.C64.log10(raw).floor().to_i32()
-    let fraction = raw / sys.maths.C64.powi(10.0, exponent)
+    let fraction = raw / sys.maths.powi_at_run_f64(10.0, exponent)
     let (units, shift): (i64, i32) = if fraction <= 1.0 + 1e-9 { (1, 0) } else if fraction <= 2.0 + 1e-9 { (2, 0) } else if fraction <= 2.5 + 1e-9 { (25, 1) } else if fraction <= 5.0 + 1e-9 { (5, 0) } else { (1, -1) }
     if whole && exponent - shift < 0 {
         let above = if shift == -1 { exponent + 1 } else { exponent }

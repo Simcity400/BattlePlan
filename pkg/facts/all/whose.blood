@@ -1,0 +1,127 @@
+/// Which findings lie in a recording by country as well (`facts.sweep.Whose`), and the one way to their leaves. A page of one country's rows is made of them, whatever log it is of: they are taken for a part of the finding (`PartHeld`).
+/// A recording without them is read as before.
+namespace facts.all
+
+/// Those behind the logs whose rows are asked for by country. The other two, the service record and the details of battles, are asked for by division and by battle.
+pub const BY_COUNTRY: [Finding; 14] = [
+    Finding.LandBattles, Finding.DivisionEvents, Finding.EventChoices, Finding.Decisions, Finding.Feed, Finding.Operations, Finding.Raids
+    Finding.MarketDeals, Finding.PeaceDeals, Finding.Threats, Finding.NavalBattles, Finding.NavalSinkings, Finding.ConstructionProjects, Finding.GovernmentChanges
+]
+/// The finding in whose leaves another one lies: a part of it is made of the same.
+priv fn Finding.cut_from(finding: Finding) -> Option<Finding> {
+    match finding {
+        .FeedMoments => .Some(.Feed)
+        .NavalBattleLog => .Some(.NavalBattles)
+        // A leaf holds the log of the battles and nothing of the rest.
+        .NavalBattles => .None
+        _ => if BY_COUNTRY.find_index({ own => own == finding }) is .Some(_) { .Some(finding) } else { .None }
+    }
+}
+/// Its table of leaves in a recording and their version.
+pub fn leaves_called(finding: Finding) -> Option<(str, u32)> {
+    match finding {
+        .LandBattles => leaves_mark<facts.land.LandBattles>()
+        .DivisionEvents => leaves_mark<facts.land.DivisionEvents>()
+        .EventChoices => leaves_mark<facts.politics.ChoiceEvents>()
+        .Decisions => leaves_mark<facts.politics.FoundDecisions>()
+        .Feed => leaves_mark<facts.politics.FoundFeed>()
+        .GovernmentChanges => leaves_mark<facts.politics.GovernmentFound>()
+        .Operations => leaves_mark<facts.intelligence.OperationEvents>()
+        .Raids => leaves_mark<facts.intelligence.RaidEvents>()
+        .MarketDeals => leaves_mark<facts.economy.MarketDeals>()
+        .PeaceDeals => leaves_mark<facts.diplomacy.PeaceDeals>()
+        .Threats => leaves_mark<facts.world.Threats>()
+        .NavalBattles => leaves_mark<facts.naval.NavalBattles>()
+        .NavalSinkings => leaves_mark<facts.naval.NavalSinkings>()
+        .ConstructionProjects => leaves_mark<facts.production.ProjectsFound>()
+        _ => .None
+    }
+}
+priv fn leaves_mark<T: facts.sweep.Lasting>() -> Option<(str, u32)> { .Some((facts.sweep.whose_name<T>(), facts.sweep.whose_version<T>())) }
+/// Whether a recording names the leaves of a finding for a run. Reads nothing.
+pub fn has_leaves(on: record.file.Recording, run: record.file.Run, finding: Finding) -> bool {
+    match finding {
+        .LandBattles => facts.sweep.has_leaves<facts.land.LandBattles>(on, run)
+        .DivisionEvents => facts.sweep.has_leaves<facts.land.DivisionEvents>(on, run)
+        .EventChoices => facts.sweep.has_leaves<facts.politics.ChoiceEvents>(on, run)
+        .Decisions => facts.sweep.has_leaves<facts.politics.FoundDecisions>(on, run)
+        .Feed => facts.sweep.has_leaves<facts.politics.FoundFeed>(on, run)
+        .GovernmentChanges => facts.sweep.has_leaves<facts.politics.GovernmentFound>(on, run)
+        .Operations => facts.sweep.has_leaves<facts.intelligence.OperationEvents>(on, run)
+        .Raids => facts.sweep.has_leaves<facts.intelligence.RaidEvents>(on, run)
+        .MarketDeals => facts.sweep.has_leaves<facts.economy.MarketDeals>(on, run)
+        .PeaceDeals => facts.sweep.has_leaves<facts.diplomacy.PeaceDeals>(on, run)
+        .Threats => facts.sweep.has_leaves<facts.world.Threats>(on, run)
+        .NavalBattles => facts.sweep.has_leaves<facts.naval.NavalBattles>(on, run)
+        .NavalSinkings => facts.sweep.has_leaves<facts.naval.NavalSinkings>(on, run)
+        .ConstructionProjects => facts.sweep.has_leaves<facts.production.ProjectsFound>(on, run)
+        _ => false
+    }
+}
+
+/// The leaves of a finding that was made or read, for a run that ended. `made`: tables of earlier runs that no file has yet. Nothing where it is not known whose the things were before a load: then a leaf might lack one.
+fn Found.leaves(found: Found, on: record.file.Recording, run: record.file.Run, finding: Finding, made: [record.write.FoundTable], mut unpacker: record.file.Unpacker) -> Option<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } {
+    match finding {
+        .LandBattles => cut_event_rows(found.land_battles, on, run, made, mut unpacker)
+        .DivisionEvents => cut_event_rows(found.division_events, on, run, made, mut unpacker)
+        .EventChoices => cut_event_rows(found.choices, on, run, made, mut unpacker)
+        .Decisions => cut_event_rows(found.decisions, on, run, made, mut unpacker)
+        .Feed => cut_event_rows(found.feed, on, run, made, mut unpacker)
+        .GovernmentChanges => cut_event_rows(found.governments, on, run, made, mut unpacker)
+        .Operations => cut_event_rows(found.operations, on, run, made, mut unpacker)
+        .Raids => cut_event_rows(found.raids, on, run, made, mut unpacker)
+        .MarketDeals => cut_event_rows(found.deals, on, run, made, mut unpacker)
+        .PeaceDeals => cut_event_rows(found.peaces, on, run, made, mut unpacker)
+        .Threats => cut_event_rows(found.threats, on, run, made, mut unpacker)
+        .NavalBattles => cut_event_rows(found.naval_battles, on, run, made, mut unpacker)
+        .NavalSinkings => cut_event_rows(found.naval_sinkings, on, run, made, mut unpacker)
+        .ConstructionProjects => cut_event_rows(found.construction, on, run, made, mut unpacker)
+        _ => .None
+    }
+}
+priv fn cut_event_rows<T: facts.sweep.Lasting + facts.sweep.Whose + record.rows.Value>(held: Option<T>, on: record.file.Recording, run: record.file.Run, made: [record.write.FoundTable], mut unpacker: record.file.Unpacker) -> Option<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } {
+    let own = lent(held)?
+    facts.sweep.whose_of<T>(on, run.directory, own, made, mut unpacker)
+}
+
+/// Whether the rows of a log that belong to some country are read by country in a line, and nothing else has to be known for them. In a frame: some comparisons for each run.
+pub fn Dataset.lies_by_country(dataset: Dataset, on: record.file.Recording, line: record.hour.Line, focus: Focus) -> bool {
+    let .Slots(slots) = focus else { return false }
+    if slots.len() != 1 || !(dataset.descriptor().shape is .Log) { return false }
+    let findings = dataset.findings()
+    if findings.is_empty() { return false }
+    for finding in findings {
+        let .Some(whole) = finding.cut_from() else { return false }
+        for stretch in line.stretches {
+            let .Some(run) = on.run(stretch.run) else { return false }
+            if !has_leaves(on, run, whole) { return false }
+        }
+    }
+    goes_as_recorded(on, line.joins)
+}
+/// Whether the runs of a history go on from each other as the recording names it. Leaves go by that, and somebody may have chosen another run to go on from.
+fn goes_as_recorded(on: record.file.Recording, joins: [record.hour.Join]) -> bool { joins.all({ join => if on.run(join.child) is .Some(run) && run.directory.start.join is .Some(parent) { parent.run == join.parent } else { false } }) }
+/// The findings of the runs of a history as they are about a country. Nothing where one of them has to be asked of the whole.
+pub fn leaves_read(on: record.file.Recording, runs: [u32], findings: [Finding], slot: u32) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } {
+    let all: Vec<Found> = [Found.nothing(run) for run in runs]
+    for finding in findings {
+        match finding.cut_from()? {
+            .LandBattles => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.land.LandBattles>(on, runs, slot)? { all[next].land_battles = .Some(move own); next += 1 } }
+            .DivisionEvents => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.land.DivisionEvents>(on, runs, slot)? { all[next].division_events = .Some(move own); next += 1 } }
+            .EventChoices => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.ChoiceEvents>(on, runs, slot)? { all[next].choices = .Some(move own); next += 1 } }
+            .Decisions => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.FoundDecisions>(on, runs, slot)? { all[next].decisions = .Some(move own); next += 1 } }
+            .Feed => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.FoundFeed>(on, runs, slot)? { all[next].feed = .Some(move own); next += 1 } }
+            .GovernmentChanges => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.GovernmentFound>(on, runs, slot)? { all[next].governments = .Some(move own); next += 1 } }
+            .Operations => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.intelligence.OperationEvents>(on, runs, slot)? { all[next].operations = .Some(move own); next += 1 } }
+            .Raids => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.intelligence.RaidEvents>(on, runs, slot)? { all[next].raids = .Some(move own); next += 1 } }
+            .MarketDeals => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.economy.MarketDeals>(on, runs, slot)? { all[next].deals = .Some(move own); next += 1 } }
+            .PeaceDeals => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.diplomacy.PeaceDeals>(on, runs, slot)? { all[next].peaces = .Some(move own); next += 1 } }
+            .Threats => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.world.Threats>(on, runs, slot)? { all[next].threats = .Some(move own); next += 1 } }
+            .NavalBattles => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.naval.NavalBattles>(on, runs, slot)? { all[next].naval_battles = .Some(move own); all[next].naval_parts = facts.naval.BattleParts { log: true }; next += 1 } }
+            .NavalSinkings => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.naval.NavalSinkings>(on, runs, slot)? { all[next].naval_sinkings = .Some(move own); next += 1 } }
+            .ConstructionProjects => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.production.ProjectsFound>(on, runs, slot)? { all[next].construction = .Some(move own); next += 1 } }
+            _ => return .None
+        }
+    }
+    .Some(move all)
+}

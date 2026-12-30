@@ -37,8 +37,6 @@ pub struct DeviceBufferTracker {
     /// The state of each between command buffers that are kept, and a bit for each that may be in another one.
     priv rest: Vec<u16> = []
     priv moved: Vec<u64> = []
-    /// The hardware wants to know every state, as Direct3D does. Otherwise it is all one to it how something is read.
-    pub has_states: bool = false
 }
 
 /// Uses that only read.
@@ -338,7 +336,7 @@ pub fn DeviceBufferTracker.leave_rest(t: DeviceBufferTracker, mut commands: Buff
     for index in commands.indices() {
         let i = index.to_u64()
         let (from, to) = (t.rest[i], commands.start[i])
-        if from == to && from & ~t.ordered == 0 || !t.has_states && (from | to) & ~BUFFER_READS == 0 { continue }
+        if from == to && from & ~t.ordered == 0 || (from | to) & ~BUFFER_READS == 0 { continue }
         commands.barriers.push(BufferBarrier { index, from, to })
     }
 }
@@ -349,7 +347,7 @@ pub fn DeviceBufferTracker.go_to_rest(t: DeviceBufferTracker, mut commands: Buff
     for index in commands.indices() {
         let i = index.to_u64()
         let (from, to) = (commands.end[i], t.rest[i])
-        if from == to && from & ~t.ordered == 0 || !t.has_states && !written.contains(index) && (from | to | commands.start[i]) & ~BUFFER_READS == 0 { continue }
+        if from == to && from & ~t.ordered == 0 || !written.contains(index) && (from | to | commands.start[i]) & ~BUFFER_READS == 0 { continue }
         commands.barriers.push(BufferBarrier { index, from, to })
     }
 }

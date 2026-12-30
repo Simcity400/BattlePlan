@@ -137,7 +137,7 @@ priv fn legend_of(own: Matrix, grid: Grid, census: Census, dealt: widget.core.De
     for word in census.words { if !word.is_empty() { legend.entries.push(widget.heat.LegendItem { label: word.clone(), look: .Fill(cx.ink(st.track_ground)) }) } }
     if grid.rows.any({ i => mirror_of(grid, i) is .Some(_) }) { legend.entries.push(widget.heat.LegendItem { label: OWN.clone(), look: .Own }) }
     if census.has_none { legend.entries.push(widget.heat.LegendItem { label: NONE.clone(), look: .Fill(cx.ink(st.blank_ground)) }) }
-    if census.span.is_known() || census.met.is_missing || census.met.is_partial || grid.rows.is_empty() {
+    if census.span.is_known() || census.met.is_missing || grid.rows.is_empty() {
         legend.ramp = .Some(widget.heat.RampKey.of(census.span, spec.scale.format, .None))
         legend.unit = spec.scale.unit.clone()
     }

@@ -1,0 +1,35 @@
+{
+ "about": "Cancelling deletion keeps both same-name pages. Confirming on the second keeps the first page, its layout and the widget positions after reopening.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "steps": [
+  {"check": [
+   "first = {**defaults.layouts.pages[0], 'id': 'red', 'label': 'Twin'}",
+   "second = {**defaults.layouts.pages[1], 'id': 'blue', 'label': 'Twin'}",
+   "twins = {**defaults.layouts, 'shown': 'red', 'pages': [first, second]}"]},
+  {"write": "$(config)/pages.json", "json": {"version": 3, "document": "$(twins)"}},
+  {"play": [{"opened": "$(campaign)"}, "settle", 2], "points": true,
+   "so": [
+    "places = [part.bounds for part in nodes(it, 'Button', 'Twin') if part.label == 'Twin']",
+    "len(places) == 2",
+    "target = middle(max(places, key=lambda rect: rect[1]))"]},
+  {"play": [
+    {"opened": "$(campaign)"}, "settle", 2,
+    {"click": {"x": "$(target[0])", "y": "$(target[1])", "button": "secondary"}}, 2,
+    {"press": "Delete Page"}, 2, {"snapshot": "asking"},
+    {"press": "Cancel"}, 2, {"snapshot": "kept"},
+    {"click": {"x": "$(target[0])", "y": "$(target[1])", "button": "secondary"}}, 2,
+    {"press": "Delete Page"}, 2, {"press": "Delete Page"}, "settle", 2],
+   "points": true,
+   "so": [
+    "on(asking, 'Delete “Twin”?')",
+    "kept.documents.layouts.pages == [first, second]",
+    "it.documents.layouts.pages == [first]",
+    "it.documents.layouts.shown == 'red'",
+    "read_json(config + '/pages.json').document.pages == [first]"]},
+  {"play": [{"opened": "$(campaign)"}, "settle", 2],
+   "so": [
+    "it.documents.layouts.pages == [first]",
+    "it.documents.layouts.shown == 'red'"]}
+ ]
+}

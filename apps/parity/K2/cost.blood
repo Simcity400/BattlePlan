@@ -30,7 +30,7 @@ priv fn put_word(at: u64, word: u64) needs { Costs } {
 priv const STATE: u64 = 0x4000_0000
 priv const ELSEWHERE: u64 = 0x5000_0000
 
-fn cost(case: [u8], game_path: str) needs { Costs, Nothing, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, engine.memory.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+fn cost(case: [u8], game_path: str) needs { collector.slots.Native, Costs, Nothing, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, engine.memory.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     for (at, size) in [(0x100_0000u64, 0x400_0000u64), (STATE, 0x10_0000), (ELSEWHERE, 0x10_0000), (0x1_0000_0000, 0x2000_0000)] { if Costs.place(at, size, 0x3000, 4) != at { fail Failure { text: "a place of the game is taken" } } }
     let cursor = Cursor { at: 0 }
     let zeros = Vec.zeroed_u8(0x800_0000)

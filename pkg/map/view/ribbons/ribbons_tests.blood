@@ -1,5 +1,13 @@
 namespace map.view.ribbons
 
+test "the general's four links use the inclusive proximity limits" {
+    let rules = GeneralDefines { lines: true, close: 4, medium: 8, height: 321.0f32 }
+    assert rules.shows(321.0f32) && !rules.shows(321.1f32)
+    assert rules.line(-1) is .None && rules.line(0) == .Some(0) && rules.line(4) == .Some(1)
+    assert rules.line(5) == .Some(2) && rules.line(8) == .Some(2) && rules.line(9) == .Some(3)
+    assert GeneralDefines { lines: false, ..rules }.line(1) is .None
+}
+
 test "a way of length one, turned by a quarter with the game's own sine" {
     assert unit_way([300000, 400000]) == [60000, 80000] && unit_way([0, 0]) == [0, 0]
     // The game's sine ends behind its third term, so a quarter is neither 1 nor 0.
@@ -33,6 +41,21 @@ test "a way is smoothed between its neighbours as they were, and only from its f
     let line: Vec<[i64; 2]> = [[0, 0], [800000, 0]]
     curve(mut line, 0, Smoothing { smoothness: 50000, passes: 2 }, true)
     assert line == [[0i64, 0], [200000, 0], [400000, 0], [600000, 0], [800000, 0]]
+}
+
+test "a line is divided as long as the game has room for its points, and a define that asks for more is refused" {
+    assert passes_of(0, "x")? == 0 && passes_of(18, "x")? == 18
+    let refused = try passes_of(19, "NGraphics.ORDER_MOVE_SMOOTHEN_PASSES")
+    assert refused is .Err(why) && std.text.contains(why.why, "NGraphics.ORDER_MOVE_SMOOTHEN_PASSES is 19")
+    assert (try passes_of(std.i32.MAX, "x")) is .Err(_) && (try passes_of(-1, "x")) is .Err(_)
+    // Two points after 18 passes are 262,145; with one pass more they would be 524,289.
+    let two: Vec<[i64; 2]> = [[0, 0], [800_000, 0]]
+    curve(mut two, 0, Smoothing { smoothness: 50_000, passes: 40 }, true)
+    assert two.len() == 262_145 && two[262_144] == [800_000, 0]
+    // The points before the line do not count.
+    let behind: Vec<[i64; 2]> = [[9, 9], [0, 0], [800_000, 0]]
+    curve(mut behind, 1, Smoothing { smoothness: 50_000, passes: 40 }, true)
+    assert behind.len() == 262_146 && behind[0] == [9, 9]
 }
 
 test "a straight way goes over the seam, in pieces" {

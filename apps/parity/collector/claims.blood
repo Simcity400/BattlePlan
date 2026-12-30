@@ -12,8 +12,18 @@ struct Slices {
 }
 fn Slices.new() -> Slices { Slices { content: Map.new(), told: Map.new(), open: [] } }
 /// The tables whose hours of reading may differ. For the others no claim is good.
-priv const SLICED: [record.tables.Table; 10] = [.RelationOpinions, .RelationTuples, .RaidAirSites, .StateResourceInputs, .StateResources, .StateDynamicModifiers, .CountryBuildingResources, .StateCores, .TradeRoutes, .AirNavalPatrolHistories]
+priv const SLICED: [record.tables.Table; 9] = [.RelationOpinions, .RelationTuples, .RaidAirSites, .StateResourceInputs, .StateResources, .StateDynamicModifiers, .CountryBuildingResources, .StateCores, .TradeRoutes]
 fn is_sliced(table: record.tables.Table) -> bool { SLICED.any({ one => one == table }) }
+priv fn owner_was_read(parts: collector.capture.sampling.Parts, table: record.tables.Table, owner: u32, hour: i32) -> bool {
+    let selection: view collector.workers.owners.Selection = match table {
+        .RelationOpinions | .RelationTuples => parts.intel.relations_selection()
+        .RaidAirSites => parts.projects.launch.selection()
+        .StateResourceInputs | .StateResources | .StateDynamicModifiers | .CountryBuildingResources | .StateCores => parts.projects.states.selection(table)
+        .TradeRoutes => parts.projects.trade.selection()
+        _ => return false
+    }
+    selection.hour == hour && selection.has_read(owner)
+}
 /// Notes whose rows are others than an hour ago. The owner stands in the highest 32 bits of a key.
 fn Slices.note(mut slices: Slices, table: record.tables.Table, rows: [Flat], hour: i32) {
     let bits = table.key_bits()
@@ -34,15 +44,16 @@ fn Slices.note(mut slices: Slices, table: record.tables.Table, rows: [Flat], hou
         first = next
     }
 }
-/// Behind all tables of an hour. An hour that ours tells for the first time has to be this one, and the table one that it has read in it; one that it told before may stand as long as nothing of that owner has become another since.
-fn Judge.claim_slices(mut judge: Judge, hour: collector.spool.Hour) {
+/// Behind all tables of an hour. An hour that ours tells for the first time has to be this one, and that owner must have been read in it; one that it told before may stand as long as nothing of that owner has become another since.
+fn Judge.claim_slices(mut judge: Judge, hour: collector.spool.Hour, parts: collector.capture.sampling.Parts) {
     let good: u64 = 0
     let open = std.mem.replace(mut judge.slices.open, [])
     for (key, ours) in open {
         let table: record.tables.Table = std.arena.Ordinal.of(key >> 32)
         if !is_sliced(table) { continue }
+        let owner = (key & 0xffff_ffff).to_u32()
         let is_new = judge.slices.told.lookup(key) != .Some(ours)
-        if is_new && (ours != judge.hour || !hour.is_read(table)) { continue }
+        if is_new && (ours != judge.hour || !hour.is_read(table) || !owner_was_read(parts, table, owner, judge.hour)) { continue }
         if judge.slices.content.lookup(key) is .Some(last) { if ours < last.1 { continue } }
         good += 1
     }

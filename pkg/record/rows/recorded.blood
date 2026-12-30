@@ -39,6 +39,7 @@ impl<T: Cell> Cell for Recorded<T> {
     fn take(cells: Cells, column: u64) -> Recorded<T> fails { record.Invalid } {
         if cells.states[column] is .Unrecorded | .Absent { .NotRecorded } else { .Value(Cell.take(cells, column)?) }
     }
+    fn take_at(cells: ColumnCells, place: u64) -> Recorded<T> fails { record.Invalid } { if cells.lacks(place) { .NotRecorded } else { .Value(Cell.take_at(cells, place)?) } }
     fn may_lack() -> bool { true }
     fn is_held(x: Recorded<T>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { if x is .Value(value) { Cell.is_held(value, held, slot, texts) } else { !held.is_recorded(slot) } }
 }
@@ -65,6 +66,7 @@ impl<T: Cell> Cell for Retired<T> {
     fn blank() -> Retired<T> { Retired { value: Cell.blank() } }
     fn put(x: Retired<T>, mut cells: Cells) fails { record.Invalid } { Cell.put(x.value, mut cells)? }
     fn take(cells: Cells, column: u64) -> Retired<T> fails { record.Invalid } { Retired { value: Cell.take(cells, column)? } }
+    fn take_at(cells: ColumnCells, place: u64) -> Retired<T> fails { record.Invalid } { Retired { value: Cell.take_at(cells, place)? } }
     fn is_held(x: Retired<T>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { Cell.is_held(x.value, held, slot, texts) }
 }
 
@@ -109,6 +111,15 @@ impl<T: Value> Value for Unwritten<T> {
 /// A last value that older rows end before: no bytes left means there is none.
 @derive(Eq, Copy)
 pub struct Witnessed<T> { pub value: Option<T> }
+
+/// A missing numeric witness occupies no value in the number column.
+impl Cell for Witnessed<i64> {
+    fn kind() -> Kind { .OptionalI64 }
+    fn blank() -> Witnessed<i64> { Witnessed { value: .None } }
+    fn put(x: Witnessed<i64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(x.value) }
+    fn take(cells: Cells, column: u64) -> Witnessed<i64> fails { record.Invalid } { Witnessed { value: cells.optional(column)? } }
+    fn is_held(x: Witnessed<i64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, x.value) }
+}
 
 impl<T: Value> Value for Witnessed<T> {
     fn zero() -> Witnessed<T> { Witnessed { value: .None } }

@@ -12,6 +12,7 @@ priv fn read_at(at: collector.projection.At, owed: collector.capture.sampling.Ow
     collector.capture.sampling.HourRead {
         at
         owed
+        rests: collector.capture.sampling.Rests.nobody()
         clock: engine.world.GameStateClock { game_state: at.game, hour: at.hour, start: .Some(0), play_time: 0, play_session_started_at: 1, seed: 0, campaign_id: b"one".to_vec(), speed: 1, tick_busy: 0 }
         counters: engine.army.AllocationCounters {
             debug_current_ref_id: .None, unit: .None, order_index: .None, front_index: .None, theatre_index: .None, theater_group_index: .None, military_deployment_line_index: .None, military_deployment_conveyor_index: .None
@@ -104,10 +105,10 @@ test "in a map recording nobody asks what happened in battles" {
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         for is_full in [true, false] {
             let common = Common {
-                at: collector.projection.At { game: 1, world: 1, hour: 8, look: 1, is_forced: true }, owed: collector.capture.sampling.Owed.nothing(), stretch: collector.projection.Stretch.from_hour(1, 8), standing: collector.capture.sampling.Standing.all(), events: [], is_full
+                at: collector.projection.At { game: 1, world: 1, hour: 8, look: 1, is_forced: true }, owed: collector.capture.sampling.Owed.nothing(), rests: collector.capture.sampling.Rests.nobody(), stretch: collector.projection.Stretch.from_hour(1, 8), standing: collector.capture.sampling.Standing.all(), events: [], is_full
             }
             let work = FightsWork { progress: collector.combat.progress.Progress.new(), land: collector.combat.land.LandEvents.new(), log: collector.combat.log.CombatLog.new() }
-            let done = do_alone(Round { errands: [.Fights(Box.new(move work))], common: move common })
+            let done = do_alone(Round { errands: [.Fights([move work])], common: move common })
             assert done.len() == 1 && done[0].errand is .Fights(_)
             assert done[0].said is .Fights(told) && told.is_empty() == !is_full
         }

@@ -102,7 +102,7 @@ priv fn IntelPass.begin(game: u64) -> IntelPass needs { engine.memory.Game } fai
     let manager = object<engine.world.GameState>(game).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, NO_INTEL)?
     let roster: Option<engine.memory.List> = .None
     if manager != 0 { roster = .Some(some(object<engine.parts.StrategicOperativeManager>(manager).list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, 8), NO_INTEL_LIST)?) }
-    IntelPass { countries: countries.clone(), roster, resolver: engine.equipment.HeaderResolver.new(), operands: [.None, .None] }
+    IntelPass { countries: countries.clone(), roster, resolver: engine.equipment.HeaderResolver.of_pass(), operands: [.None, .None] }
 }
 
 priv fn IntelPass.push_countries<A: RaidIntelInputsCarry>(mut pass: IntelPass, present: [engine.memory.Country], mut output: Vec<RaidIntelInputsRow>, mut operatives: Vec<RaidIntelInputsOperative>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {

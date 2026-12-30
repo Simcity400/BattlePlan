@@ -1,32 +1,9 @@
-/// What is read of the game's files while nobody waits for anything.
+/// The parts of the game's files that a page needs for its widgets.
 namespace campaign.content
 
-test "parts that nobody waits for are read some at a time, each once, in the order in which they are likely asked for" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-        let memory = content.layers.Memory.new()
-        let identity = record.identity.Identity {
-            game_version: "", exe_hash: std.crypto.sha256(""), exe_size: 0, vanilla_hash: std.crypto.sha256(""), language: "l_english", recorder_version: "", collector_hash: [0u8; 32], coverage_policy: 0, verification: .Unchecked
-            dlc: [], mods: []
-        }
-        // Without a pack nothing can be read, and each part says so.
-        let files = Files.of_pack(.None, identity, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, content.layers.Stop.new(), mut memory)
-        let own = Content.nothing(files)
-        let (first, one, all) = (few_of(own, 4), few_of(own, 1), few_of(own, 1_000))
-        let read: Vec<facts.kit.ContentPart> = []
-        let rounds: u64 = 0
-        loop {
-            let next = few_of(own, 4)
-            if next.is_empty() { break }
-            rounds += 1
-            for part in next { read.push(part) }
-            if (try own.read(files, next, content.layers.Stop.new())) is .Err(_) { break }
-        }
-        let is_whole = own.next() is .None
-        own.close()
-        files.close()
-        assert first == [facts.kit.ContentPart.Texts, .Sprites, .Defines, .Keys] && one == [facts.kit.ContentPart.Texts] && all.len() == ORDER.len()
-        assert read == all && rounds == 11 && is_whole
-    }
+test "factory columns have their building definitions and labels on the first page of a restored history" {
+    let first = parts_to_begin_with([.Factories])
+    assert first.contains(.Keys) && first.contains(.Texts)
 }
 
 test "a page begins without the scripts and with all other parts that its datasets are shown with" {

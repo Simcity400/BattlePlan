@@ -80,6 +80,31 @@ test "an overflowing kilobyte field is refused instead of wrapping" {
     }
 }
 
+test "Linux is short of memory once what it calls available has come down to the low marks of all its zones" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Native } {
+        // Two zones of 1,000 and 24 pages of four kilobytes: 4,096 kB.
+        let zones = c"Node 0, zone DMA\n  pages free 3840\n        min      20\n        low      24\n        high     28\nNode 0, zone Normal\n  pages free 9000\n        min      800\n        low      1000\n        high     1200\n"
+        assert Native.short_in(c"MemTotal: 32000000 kB\nMemAvailable:    4097 kB\n", zones, 4_096) == 0
+        assert Native.short_in(c"MemTotal: 32000000 kB\nMemAvailable:    4096 kB\n", zones, 4_096) == 1
+        assert Native.short_in(c"MemTotal: 32000000 kB\nMemAvailable:       0 kB\n", zones, 4_096) == 1
+        // A system that does not say says nothing.
+        assert Native.short_in(c"MemTotal: 32000000 kB\n", zones, 4_096) == 0 && Native.short_in(c"MemAvailable: 0 kB\n", c"", 4_096) == 0
+    }
+}
+
+test "Linux counts the low marks beyond a large zone's per-CPU pagesets" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Native, std.mem.Arena } {
+        let pages = "    pagesets\n      cpu: 0\n        count: 0\n".repeat(32_768)
+        let data = "Node 0, zone DMA\n        low      10\n${pages}Node 0, zone Normal\n        low      1000\n"
+        let .Ok(zones) = try std.ffi.CStr.from_str(data) else { assert false; return }
+        assert Native.short_in(c"MemAvailable: 4000 kB\n", zones, 4_096) == 1
+        assert Native.short_in(c"MemAvailable: 4041 kB\n", zones, 4_096) == 0
+        assert Native.short_in(c"MemAvailable: 1048576 kB\n", c"  low 262144\n", 4_096) == 1
+    }
+}
+
 test "memory in use is seen" {
     provide { Native } {
         let before = memory()
@@ -93,6 +118,8 @@ test "memory in use is seen" {
         assert block[64 * MIB - 1] == 7
         let .Some(available) = available_memory() else { assert false; return }
         assert available > MIB
+        let short = memory_is_short()
+        if std.os.target() is .Windows { assert available < 1024 * MIB || !short }
     }
 }
 
@@ -216,6 +243,16 @@ test "stamps are kept in order, some of them once" {
     }
 }
 
+test "a process goes below the others and comes back" {
+    provide { Native } {
+        // On Windows somebody may watch over the computer's programs and lift it again at once, so only its way back is certain.
+        if !(std.os.target() is .Windows) { assert !give_way(true) }
+        let _ = give_way(true)
+        assert !give_way(false)
+        assert !give_way(false)
+    }
+}
+
 /// Asked for as a trial they were memory of this process, for whoever counts it.
 test "whether there is memory is asked without taking any" {
     provide { Native } {
@@ -241,17 +278,38 @@ test "a job that a thread waits for has the level of that thread, and the thread
         let mine = standing()
         let before = enter(.High)?
         let own = standing()
+        let begun = std.sync.Latch.new(1)
         let (during, after) = scope {
             let job = fork {
+                begun.count_down()
                 let had = standing()
                 let there = own.lend({ => standing() })
                 (there == own && had != own, standing() == had)
             }
+            // Until it has begun the thread that waits for it could do it itself.
+            begun.wait()
             job.join_ok()
         }
         let same = own.lend({ => standing() }) == own
         leave(move before)?
         assert during && after && same && standing() == mine
+    }
+}
+
+test "Standing.lowered runs one step lower and restores the thread" {
+    provide { Native } {
+        let mine = standing()
+        let before = enter(.Highest)?
+        let own = standing()
+        let low = own.lowered()
+        let inside = low.lend({ => standing() })
+        let after = standing()
+        leave(move before)?
+        if std.os.target() is .Windows {
+            assert own != low && inside == low && after == own && standing() == mine
+        } else {
+            assert own != low && after == own && standing() == mine
+        }
     }
 }
 

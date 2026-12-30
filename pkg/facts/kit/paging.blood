@@ -43,7 +43,7 @@ priv fn LogRows.chosen_under(log: LogRows, column: u8, value: u64) -> [Chosen] f
     chosen[from..end]
 }
 /// Whether a row can be found under a value of the filter, by the places of the rows, in rising order and each once.
-priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
+fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
     let log = source.log_of(run)
     let (from, until) = born_within(log, runs[run], hour)
     let rows: Vec<u32> = []
@@ -443,13 +443,73 @@ priv fn nth_of_hour<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u3
     if hour <= runs[run].first { for before in 0..run { if runs[before].from <= hour && hour <= runs[before].last { count += born_in(source.log_of(before), hour).len() } } }
     count.to_u32()
 }
+/// How the rows of a page with a filter are called. A finding that holds some countries' rows alone cannot know what others did in the same hour, so only rows under the filter are counted, in the order in which they came under it:
+/// one that does so later, in another hour or because a later run says it, stands behind all others and takes no name from them.
+/// `later`: what later runs of the line say of earlier ones, by run and row. `hours`: those whose rows are in `names`, by run and row.
+struct Callings { later: Vec<Calling>, hours: Set<i32>, names: Map<(u64, u32), u32> }
+/// A row that came under the filter. `teller`: the place of the run that says so.
+@derive(Copy, Eq)
+struct Calling { since: i32, teller: u64, run: u64, row: u32 }
+priv fn Calling.order(own: Calling) -> (i32, u64, u64, u32) { (own.since, own.teller, own.run, own.row) }
+fn Callings.of<S: LogSource>(source: S, runs: [RunHours], hour: i32, filter: Filter) -> Callings {
+    let later: Vec<Calling> = []
+    for teller in 1..runs.len() {
+        for own in source.log_of(teller).chosen_before {
+            if own.column != filter.column.to_u32() || own.since > std.num.min(runs[teller].last, hour) || !filter.holds(own.value) { continue }
+            if runs[..teller].find_index({ held => held.run == own.run }) is .Some(run) { later.push(Calling { since: own.since, teller, run, row: own.row }) }
+        }
+    }
+    later.sort_by_key { own => (own.run, own.row) }
+    Callings { later, hours: Set.new(), names: Map.new() }
+}
+/// The rows that were born in an hour and came under the filter by the asked one, by their names.
+priv fn Callings.born<S: LogSource>(called: Callings, source: S, runs: [RunHours], hour: i32, filter: Filter, born: i32) -> Vec<Calling> {
+    let all: Vec<Calling> = []
+    if born > hour { return all }
+    for run in 0..runs.len() {
+        if born < runs[run].from || born > runs[run].last { continue }
+        let log = source.log_of(run)
+        let births = log.born.view_of()
+        let (from, until) = (births.partition_point({ birth => birth.hour < born }).to_u32(), births.partition_point({ birth => birth.hour <= born }).to_u32())
+        if from == until { continue }
+        for value in filter.values {
+            let chosen = log.chosen_under(filter.column, value)
+            for own in chosen[chosen.partition_point({ held => held.row < from })..chosen.partition_point({ held => held.row < until })] {
+                if own.since <= std.num.min(runs[run].last, hour) { all.push(Calling { since: own.since, teller: run, run, row: own.row }) }
+            }
+        }
+        let later = called.later.view_of()
+        for own in later[later.partition_point({ held => (held.run, held.row) < (run, from) })..later.partition_point({ held => (held.run, held.row) < (run, until) })] { all.push(own) }
+    }
+    all.sort_by_key { own => own.order() }
+    // A row that comes under several values, or under one again, did so when it first came.
+    let seen: Set<(u64, u32)> = Set.new()
+    [own for own in all if seen.insert((own.run, own.row))]
+}
+/// `PageRow.nth` of a row that the filter lets through.
+fn Callings.nth<S: LogSource>(mut called: Callings, source: S, runs: [RunHours], hour: i32, filter: Filter, run: u64, row: u32) -> u32 {
+    let born = source.log_of(run).born[row.to_u64()].hour
+    if called.hours.insert(born) {
+        let all = called.born(source, runs, hour, filter, born)
+        for at in 0..all.len() { called.names.insert((all[at].run, all[at].row), at.to_u32()) }
+    }
+    called.names.get_cloned((run, row)) ?? std.u32.MAX
+}
 priv fn born_in(log: LogRows, hour: i32) -> [Birth] from { log } {
     let born = log.born.view_of()
     born[born.partition_point({ birth => birth.hour < hour })..born.partition_point({ birth => birth.hour <= hour })]
 }
-/// The rows that somebody names (`PageAsk.only`), as far as the log has them by the hour.
-pub fn pick_named<S: LogSource>(source: S, runs: [RunHours], hour: i32, named: [RowNamed]) -> Picked {
+/// The rows that somebody names (`PageAsk.only`), as far as the log has them by the hour. `filter`: that of the page on which they are called so.
+pub fn pick_named<S: LogSource>(source: S, runs: [RunHours], hour: i32, filter: Option<Filter>, named: [RowNamed]) -> Picked {
     let rows: Vec<PickedRow> = []
+    if filter is .Some(own) {
+        let called = Callings.of(source, runs, hour, own)
+        for row in named {
+            let all = called.born(source, runs, hour, own, row.born)
+            if row.nth.to_u64() < all.len() { let held = all[row.nth.to_u64()]; rows.push(PickedRow { position: row.position, run: held.run, row: held.row }) }
+        }
+        return Picked { total: rows.len(), rows }
+    }
     for own in named {
         let left = own.nth.to_u64()
         for run in 0..runs.len() {
@@ -481,9 +541,10 @@ pub fn page_of<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: 
 }
 /// The page that shows these rows, the newest first. Whoever counts something else than rows, as the event feed does its moments, picks them himself.
 pub fn page_with<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: str, ask: PageAsk, at: record.file.RunHour, decimals: [u8], picked: Picked) -> Page {
-    let page = Page { answer: Answer.new(at, decimals), rows: [], offset: ask.offset, total: picked.total, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let page = Page { answer: Answer.new(at, decimals), rows: [], offset: ask.offset, total: picked.total, bounded: false, gaps: [], reasons: [], light: .Lit, filter: ask.filter.clone() }
     let reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
     let ahead: Map<u64, u64> = Map.new()
+    let called = if ask.filter is .Some(own) { Callings.of(source, runs, at.hour, own) } else { Callings { later: [], hours: Set.new(), names: Map.new() } }
     for row in picked.rows {
         let birth = source.log_of(row.run).born[row.row.to_u64()]
         let own = row_at(source, runs, row.run, row.row, at.hour)
@@ -496,7 +557,9 @@ pub fn page_with<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread
             id = id.wrapping_add(ahead.get_cloned(row.run) ?? 0)
         }
         // A row that is not to be seen is counted all the same.
-        if count > 0 { page.rows.push(PageRow { position: row.position, run: runs[row.run].run, row: row.row, born: birth.hour, id, first, count, amended, nth: nth_of_hour(source, runs, row.run, row.row) }) }
+        if count == 0 { continue }
+        let nth: u32 = if ask.filter is .Some(filter) { called.nth(source, runs, at.hour, filter, row.run, row.row) } else { nth_of_hour(source, runs, row.run, row.row) }
+        page.rows.push(PageRow { position: row.position, run: runs[row.run].run, row: row.row, born: birth.hour, id, first, count, amended, nth })
     }
     let gaps = log_gaps(source, runs, at.hour, loads, unread, mut page.reasons)
     page.bounded = !gaps.is_empty()

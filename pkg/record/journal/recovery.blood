@@ -9,7 +9,7 @@ pub fn hours_left(folder: str, recorded: [(u64, i32, i32)]) -> str needs { std.s
     for name in segments(folder) ?? [] {
         let journal = Journal.open(folder, name.capture, true)
         journal.seek(name.segment)
-        journal.describe(mut spans)
+        let _ = journal.describe(mut spans, { _ => () })
         journal.close()
     }
     if spans.is_empty() { return "no whole hour can be read in it" }
@@ -28,11 +28,175 @@ pub fn hours_left(folder: str, recorded: [(u64, i32, i32)]) -> str needs { std.s
 
 priv fn named(branch: u64, first: i32, last: i32) -> str { "branch $branch hours $first to $last" }
 
-priv fn Journal.describe(mut journal: Journal, mut spans: Vec<(u64, i32, i32)>) needs { std.sys.Fs } {
+/// The highest number of a branch that the journals of a folder name. Hours are passed over by their length alone, for a campaign may have waited for thousands of them.
+/// What is cut off or damaged ends the look into its segment.
+pub fn highest_branch(folder: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let highest: Option<u64> = .None
+    for name in segments(folder)? {
+        let file = std.sys.Fs.open(sys.files.join(folder, name.text()), .Read)?
+        let found = try highest_in(file)
+        std.sys.Fs.close_quiet(move file)
+        if found? is .Some(branch) && !(highest is .Some(before) && before >= branch) { highest = .Some(branch) }
+    }
+    highest
+}
+
+priv fn highest_in(file: std.os.Fd) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let highest: Option<u64> = .None
+    let length = std.sys.Fs.size(file)?
+    let at = MAGIC.len()
+    let bytes = std.bytes.Bytes.new()
+    while at + FRAMING <= length {
+        bytes.clear()
+        let _ = std.sys.Fs.read_at(file, at, HEAD, mut bytes)?
+        if bytes.len() < HEAD { break }
+        let kind = bytes.view_of()[0]
+        let whole = FRAMING + std.bytes.load_u32_le(bytes.view_of(), 1).to_u64()
+        if kind < BEGIN || kind > FINISH || at + whole > length { break }
+        if kind == RUN || kind == CONTROLS {
+            bytes.clear()
+            while bytes.len() < whole { if std.sys.Fs.read_at(file, at + bytes.len(), whole - bytes.len(), mut bytes)? == 0 { return highest } }
+            let end = whole - 4
+            if std.bytes.load_u32_le(bytes.view_of(), end) != std.hash.crc32(bytes.view_of()[..end]) { break }
+            let .Ok(read) = try decode(kind, bytes.view_of()[HEAD..end]) else { break }
+            for branch in branches_named(read) { if !(highest is .Some(before) && before >= branch) { highest = .Some(branch) } }
+        }
+        at += whole
+    }
+    highest
+}
+
+/// The hours that the journals of a folder hold, stretch by stretch, of the captures behind `after` or of all of them. As in `highest_branch` they are passed over by their length alone. Only those of a capture's last
+/// segment are read whole, for the power may have gone before all of it was on the disk: an hour that isn't what its checksum says counts for none, and nothing behind it.
+pub fn hours_in(folder: str, after: Option<u32>) -> Vec<(u64, i32, i32)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let spans: Vec<(u64, i32, i32)> = []
+    let names = segments(folder)?
+    for at in 0..names.len() {
+        if after is .Some(before) && names[at].capture <= before { continue }
+        let is_last = at + 1 == names.len() || names[at + 1].capture != names[at].capture
+        let file = std.sys.Fs.open(sys.files.join(folder, names[at].text()), .Read)?
+        let done = try add_hours(file, is_last, mut spans)
+        std.sys.Fs.close_quiet(move file)
+        done?
+    }
+    spans
+}
+
+/// Which packets of commands the journals of a folder hold.
+pub fn packets_in(folder: str) -> Vec<record.records.PacketHead> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let heads: Vec<record.records.PacketHead> = []
+    let spans: Vec<(u64, i32, i32)> = []
+    for name in segments(folder)? {
+        let journal = Journal.open(folder, name.capture, true)
+        journal.seek(name.segment)
+        let _ = journal.describe(mut spans) { controls => for bytes in controls { if (try record.spool.SpoolRecord.decode(bytes)) is .Ok(.Control(.PlayerCommands { packet, .. })) { heads.push(packet.head) } } }
+        journal.close()
+    }
+    heads
+}
+
+/// The longest beginning of an hour's record that tells whose it is.
+priv const HOUR_NAMED: u64 = 48
+
+priv fn add_hours(file: std.os.Fd, is_last: bool, mut spans: Vec<(u64, i32, i32)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let length = std.sys.Fs.size(file)?
+    let at = MAGIC.len()
+    let bytes = std.bytes.Bytes.new()
+    while at + FRAMING <= length {
+        bytes.clear()
+        let _ = std.sys.Fs.read_at(file, at, HEAD + HOUR_NAMED, mut bytes)?
+        if bytes.len() < HEAD { return }
+        let kind = bytes.view_of()[0]
+        let body = std.bytes.load_u32_le(bytes.view_of(), 1).to_u64()
+        if kind < BEGIN || kind > FINISH || at + FRAMING + body > length { return }
+        if kind == HOUR {
+            let .Ok((branch, hour)) = try hour_begins(body, bytes.view_of()[HEAD..std.num.min(bytes.len(), HEAD + body)]) else { return }
+            if is_last && !is_sound(file, at, FRAMING + body)? { return }
+            let count = spans.len()
+            if count > 0 && spans[count - 1].0 == branch && spans[count - 1].2.to_i64() + 1 == hour.to_i64() { spans[count - 1].2 = hour } else { spans.push((branch, hour, hour)) }
+        }
+        at += FRAMING + body
+    }
+}
+
+/// Whether a record is what its checksum says.
+priv fn is_sound(file: std.os.Fd, from: u64, whole: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let (sum, at, end) = (std.hash.crc32([]), from, from + whole - 4)
+    while at < end {
+        bytes.clear()
+        if std.sys.Fs.read_at(file, at, std.num.min(end - at, 262_144), mut bytes)? == 0 { return false }
+        sum = std.hash.crc32_from(sum, bytes.view_of())
+        at += bytes.len()
+    }
+    bytes.clear()
+    while bytes.len() < 4 { if std.sys.Fs.read_at(file, end + bytes.len(), 4 - bytes.len(), mut bytes)? == 0 { return false } }
+    std.bytes.load_u32_le(bytes.view_of(), 0) == sum
+}
+
+priv fn branches_named(found: JournalRecord) -> Vec<u64> {
+    if found is .Run { branch, .. } { return [branch] }
+    let .Controls(controls) = found else { return [] }
+    let named: Vec<u64> = []
+    for bytes in controls {
+        match (try record.spool.SpoolRecord.decode(bytes)) {
+            .Ok(.BranchStart(start)) => named.push(start.id)
+            .Ok(.Control(.PlayerCommands { packet, .. })) => named.push(packet.head.branch)
+            _ => ()
+        }
+    }
+    named
+}
+
+/// A kept segment is never part of a live journal, even when there is a fresh
+/// capture beside it with the same number. Open only the file the caller named.
+pub fn inspect_kept(path: str, say: str -> ()) needs { std.sys.Fs } fails { Failed } {
+    let journal = open_kept(path)?
+    defer journal.close()
+    let size = journal.unread_bytes()?
+    let campaign: Option<str> = .None
+    if (try journal.record()) is .Ok(.Some(.Begin { identity, .. })) {
+        if (try record.columnar.section.CaptureIdentity.read(identity)) is .Ok(held) {
+            campaign = .Some(game.text.quoted(std.text.from_utf8_lossy(held.campaign)))
+        }
+    }
+    let spans: Vec<(u64, i32, i32)> = []
+    let read = journal.describe(mut spans, { _ => () })
+    let folder = game.text.path_name(game.text.parent_path(path) ?? "")
+    say("kept=$path bytes=$size unread_bytes=${size.saturating_sub(read)} campaign_folder=$folder")
+    if campaign is .Some(id) { say("campaign=$id") }
+    for (branch, first, last) in spans { say("branch=$branch hours=$first..=$last") }
+}
+
+priv fn open_kept(path: str) -> Journal needs { std.sys.Fs } fails { Failed } {
+    let file = std.sys.Fs.open(path, .Read) catch { error => fail .File(error) }
+    let journal = Journal.open("", 0, true)
+    if std.mem.replace(mut journal.file, .Some(move file)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+    journal
+}
+
+/// The capture, the branches it names and the hours that can be read in a kept segment. A later session can have replaced the branch numbers in the resume state.
+pub fn read_kept(path: str, mut starts: Vec<record.records.BranchStart>) -> (Option<Vec<u8>>, Vec<(u64, i32, i32)>) needs { std.sys.Fs } fails { Failed } {
+    let journal = open_kept(path)?
+    defer journal.close()
+    let capture: Option<Vec<u8>> = .None
+    if journal.record()? is .Some(.Begin { capture: told, .. }) { capture = .Some(told.clone()) }
+    let spans: Vec<(u64, i32, i32)> = []
+    let _ = journal.describe(mut spans) { controls =>
+        for bytes in controls {
+            if (try record.spool.SpoolRecord.decode(bytes)) is .Ok(.BranchStart(start)) { starts.push(start) }
+        }
+    }
+    (capture, spans)
+}
+
+priv fn Journal.describe(mut journal: Journal, mut spans: Vec<(u64, i32, i32)>, see: [Vec<u8>] -> ()) -> u64 needs { std.sys.Fs } {
     let segment = journal.segment
+    let read: u64 = 0
     let span: Option<(u64, i32, i32)> = .None
     while journal.segment == segment {
         let .Ok(.Some(found)) = try journal.record() else { break }
+        if found is .Controls(controls) { see(controls) }
         if found is .Hour { manifest, .. } {
             let at: u64 = 0
             let .Ok((branch, hour)) = try record.columnar.section.Manifest.take_place(manifest, mut at) else { break }
@@ -43,7 +207,8 @@ priv fn Journal.describe(mut journal: Journal, mut spans: Vec<(u64, i32, i32)>) 
             }
             span = .Some((branch, first, hour))
         }
-        journal.advance()
+        read = journal.pass_record()
     }
     if span is .Some(left) { spans.push(left) }
+    read
 }

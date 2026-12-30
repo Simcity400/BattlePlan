@@ -36,6 +36,7 @@ struct Force {
     country: u64 = 0
     country_terms: [i64; 4] = NOTHING
     doctrine: [i64; 4] = NOTHING
+    doctrine_keys: engine.ship.DoctrineCountryKeys = engine.ship.DoctrineCountryKeys { overflow: true }
     /// The strategic region that it is in, and its terrain.
     land: Option<(u64, u64)> = .None
     weather: Option<engine.ship.OrganisationWeather> = .None
@@ -45,9 +46,9 @@ struct Force {
     night: Option<u64> = .None
     leader: Option<u64> = .None
     fleet_terms: [i64; 4] = NOTHING
-    /// The ship that its country is most proud of, and whether officers added something.
+    /// The ship that its country is most proud of, and what the officers add.
     pride: [u8; 8] = [0; 8]
-    is_supported: bool = false
+    support: [i64; 4] = NOTHING
     /// All of them together. `.None` until it was read.
     is_known: bool = false
     terms: Option<engine.ship.TaskTerms> = .None
@@ -59,41 +60,44 @@ fn Force.of(handle: u64) -> Force {
     Force { fields, first: 0, end: 0 }
 }
 
-/// The last country that was asked for, for the next task force is mostly its own too.
-struct Trees { country: u64, is_same: bool }
-priv fn Trees.stands(mut trees: Trees, country: u64, since: u32) -> bool needs { collector.timing.Marking } {
-    if trees.country != country {
-        trees.country = country
-        trees.is_same = collector.observe.changes.leaders.MODIFIER_TREES.is_same(country, since)
-    }
-    trees.is_same
-}
+/// Whose modifiers were touched, countries and admirals, and the weather of which regions. A few names, taken once for all task forces.
+struct Heard { trees: collector.timing.Touched, weather: collector.timing.Touched }
+fn Heard.since(since: u32) -> Heard needs { collector.timing.Marking } { Heard { trees: collector.observe.changes.leaders.MODIFIER_TREES.touched_since(since), weather: REGION_WEATHER.touched_since(since) } }
 
 /// Looks which pieces still stand, when the watches vouch for all that they weren't told of. `fields` are what the count of this hour has read, and become the force's own.
-fn Force.look(mut force: Force, fields: engine.ship.TaskForceFields, touched: Touched, since: u32, mut trees: Trees, mut memo: engine.ship.OrganisationMemo) -> Stands needs { engine.memory.Game, collector.timing.Marking } {
+fn Force.look(mut force: Force, fields: engine.ship.TaskForceFields, touched: Touched, heard: Heard, mut memo: engine.ship.OrganisationMemo) -> Stands needs { engine.memory.Game } {
     let was = force.fields
     force.fields = fields
     let stands = Stands {}
     if !force.is_known { return stands }
     if was.pointer != fields.pointer || was.handle != fields.handle || was.roster_owner != fields.roster_owner || was.vtable != fields.vtable { return stands }
-    stands.country = trees.stands(force.country, since)
-    stands.doctrine = stands.country && !touched.has(fields.pointer)
+    let tree_same = heard.trees.is_same(force.country)
+    stands.country = tree_same || memo.read_country_terms(force.country) == .Some(force.country_terms)
+    stands.doctrine = !touched.has(fields.pointer) && (tree_same || force.doctrine_keys_stand(mut memo))
     stands.land = was.location == fields.location
-    stands.weather = stands.land && (fields.location == 0 || (stands.country && was.mine_exposure == fields.mine_exposure && force.has_same_weather(since, memo)))
+    let penalty_same = tree_same || (force.weather is .Some(weather) && memo.read_weather_penalty(force.country) == .Some(weather.country_adjustment()))
+    stands.weather = stands.land && (fields.location == 0 || (penalty_same && was.mine_exposure == fields.mine_exposure && force.has_same_weather(heard, mut memo)))
     stands.fleet = was.fleet == fields.fleet && (fields.fleet == 0 || !touched.has(fields.fleet))
-    if force.leader is .Some(leader) { stands.fleet = stands.fleet && collector.observe.changes.leaders.MODIFIER_TREES.is_same(leader, since) }
-    // Without officers nobody supports it, and with some no hook tells of them.
-    stands.support = fields.influences_count == .Some(0)
-    stands.is_whole = stands.doctrine && stands.weather && stands.fleet && stands.support && !force.is_supported && memo.read_pride(force.country) == .Some(force.pride)
+    if force.leader is .Some(leader) { stands.fleet = stands.fleet && heard.trees.is_same(leader) }
+    // No hook tells of the officers, so what they add is read. Without any nobody supports it.
+    stands.support = if fields.influences_count == .Some(0) { force.support == NOTHING } else { memo.read_support(fields.pointer) == .Some(force.support) }
+    stands.is_whole = stands.country && stands.doctrine && stands.weather && stands.fleet && stands.support && memo.read_pride(force.country) == .Some(force.pride)
     stands
 }
+priv fn Force.doctrine_keys_stand(force: Force, mut memo: engine.ship.OrganisationMemo) -> bool needs { engine.memory.Game } {
+    if force.doctrine_keys.overflow { return false }
+    for i in 0..force.doctrine_keys.count.to_u64() {
+        if memo.read_country_scalar(force.country, force.doctrine_keys.keys[i]) != .Some(force.doctrine_keys.values[i]) { return false }
+    }
+    true
+}
 /// The region's weather has a hook. The night has none, but mostly it changes nothing that counts here.
-priv fn Force.has_same_weather(mut force: Force, since: u32, memo: engine.ship.OrganisationMemo) -> bool needs { engine.memory.Game, collector.timing.Marking } {
-    if force.area == 0 || !REGION_WEATHER.is_same(force.area, since) { return false }
+priv fn Force.has_same_weather(mut force: Force, heard: Heard, mut memo: engine.ship.OrganisationMemo) -> bool needs { engine.memory.Game } {
+    if force.area == 0 || !heard.weather.is_same(force.area) { return false }
     let .Some(night) = engine.memory.read<u64>(force.night_at) else { return false }
     if force.night == .Some(night) { return true }
     let .Some(weather) = force.weather else { return false }
-    if !weather.province_weather_unchanged(memo) { return false }
+    if !weather.province_weather_unchanged(mut memo) { return false }
     force.night = .Some(night)
     true
 }
@@ -107,7 +111,7 @@ fn Force.refresh(mut force: Force, stands: Stands, mut memo: engine.ship.Organis
     if stands.land && force.land is .Some(land) { memo.hold_location(fields.location, land.0, land.1) }
     if stands.weather && force.weather is .Some(weather) { memo.hold_weather(weather) }
     if stands.fleet { memo.hold_fleet(fields.fleet, force.leader, force.fleet_terms) }
-    if stands.support { memo.hold_support(fields.pointer, NOTHING) }
+    if stands.support { memo.hold_support(fields.pointer, force.support) }
     let before = force.terms
     if stands.is_whole && before is .Some(terms) {
         memo.hold_owner(terms.owner())
@@ -117,10 +121,11 @@ fn Force.refresh(mut force: Force, stands: Stands, mut memo: engine.ship.Organis
     force.terms = .Some(terms)
     force.is_known = true
     force.pride = terms.pride()
-    force.is_supported = terms.support() != NOTHING
+    force.support = terms.support()
     force.country = terms.owner().2
     force.country_terms = if memo.country_terms() is .Some(country) { country.1 } else { NOTHING }
     force.doctrine = memo.doctrine(fields.pointer) ?? NOTHING
+    if !stands.doctrine { force.doctrine_keys = memo.doctrine_country_keys(fields.pointer) }
     force.land = .None
     force.weather = .None
     force.area = 0

@@ -155,7 +155,7 @@ test "a world of tables that somebody holds answers from them, and names every t
     let rows = sample_rows()
     let held: Vec<record.derive.Held> = [
         record.derive.Held.of_rows_in(.CountryLinks, rows.country_links, .Complete, .None)?, record.derive.Held.of_rows_in(.Countries, rows.countries, .Complete, .None)?
-        record.derive.Held.of_rows_in(.States, rows.states, .Complete, .None)?, record.derive.Held.of_rows_in(.CountryCounterInputs, rows.country_counter_inputs, .Complete, .None)?
+        record.derive.Held.of_rows_in(.States, rows.states, .Complete, .None)?, record.derive.Held.of_rows_in(.CountryCounterInputs, recorded_counts(rows.country_counter_inputs), .Complete, .None)?
     ]
     let provinces = [record.tables.domains.world.ProvinceRow { state: own.state, owner: own.owner, controller: own.controller, ..blank<record.tables.domains.world.ProvinceRow>(0, own.id) } for own in rows.provinces]
     held.push(record.derive.Held.of_rows_in(.Provinces, provinces, .Truncated { missing: 2 }, .None)?)
@@ -252,7 +252,7 @@ priv fn change_lands(mut rows: Rows, strange: u32) {
     rows.states[2].controller = 11
     rows.country_counter_inputs = []
     for raw in [11u32, strange] {
-        let counts: record.tables.domains.presentation.CountryCounterInputRow = blank(0, raw)
+        let counts: CountryCounterInputRow = blank(0, raw)
         rows.country_counter_inputs.push(counts)
     }
     let war: record.tables.domains.world.WarRelationRow = blank(11, strange)
@@ -278,7 +278,7 @@ priv fn add_named(mut rows: Rows, raw: u32) {
     rows.completed_focuses.push(focus)
     let leader: record.tables.domains.politics.PartyLeaderRow = record.rows.Row.blank(uint.U128.from_halves(raw.to_u64(), (1u64 << 32) | 1))
     rows.party_leaders.push(leader)
-    let project: record.tables.domains.projects.ProjectRow = blank(raw, 1)
+    let project: ProjectRow = blank(raw, 1)
     project.completed = 1
     rows.projects.push(project)
     rows.research_technologies.keys.push(raw.to_u64() << 32)
@@ -319,7 +319,7 @@ priv fn add_people(mut rows: Rows, at: u32, other: bool, strange: u32) {
     let advisor: record.tables.domains.intelligence.AdvisorTokenRow = blank(0, 1 + at)
     advisor.token = std.bytes.of_str(word)
     rows.advisor_tokens.push(advisor)
-    let character: record.tables.domains.intelligence.CharacterRow = blank(0, 5 + at)
+    let character: CharacterRow = blank(0, 5 + at)
     character.name_token_id = if !other { 200 + at.to_i32() } else if at == 0 { 201 } else { 999 }
     rows.characters.push(character)
     let commander: record.tables.domains.intelligence.UnitLeaderRow = blank(1 + at, 1)
@@ -328,7 +328,7 @@ priv fn add_people(mut rows: Rows, at: u32, other: bool, strange: u32) {
     let theatre: record.tables.domains.land.LandTheatreRow = blank(0, 1 + at)
     theatre.owner = if !other { 11 + at } else if at == 0 { 12 } else { strange }
     rows.land_theatres.push(theatre)
-    let group: record.tables.domains.land.OrdersGroupRow = blank(0, 1 + at)
+    let group: OrdersGroupRow = blank(0, 1 + at)
     group.theatre = if other { 2 - at.to_u64() } else { 1 + at.to_u64() }
     group.theatre_ordinal = if other && at == 1 { .None } else { .Some(0) }
     rows.orders_groups.push(group)

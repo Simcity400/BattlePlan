@@ -71,7 +71,7 @@ pub struct WarOverview {
 pub fn WarOverview.nothing() -> WarOverview { WarOverview { relations: [], groups: [], sights: [], scenes: [], again: [], notes: [], shares: [], falls: [], dark: [], reasons: [], texts: [] } }
 impl facts.sweep.Lasting for WarOverview {
     fn name() -> str { "war-overview" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: WarOverview, first: i32, through: i32) -> bool {
         let (relations, groups, sights, shares, texts) = (found.relations.len(), found.groups.len(), found.sights.len(), found.shares.len(), found.texts.len())
         let scenes: Vec<i32> = [scene.hour for scene in found.scenes]
@@ -86,6 +86,24 @@ impl facts.sweep.Lasting for WarOverview {
             && found.again.len() <= (if scenes.is_empty() { 0 } else { ((through.to_i64() - scenes[0].to_i64()) / 64).to_u64() + 1 })
             && found.falls.all({ fall => fall.tag.to_u64() < texts && fall.capitulated <= fall.hour })
             && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
+    }
+    fn joined(mut parts: Vec<WarOverview>) -> Option<WarOverview> {
+        let all = WarOverview.nothing()
+        for part in move std.mem.take(mut parts) {
+            let WarOverview { relations, groups, sights, scenes, again, notes, shares, falls, dark, reasons, texts } = part
+            all.relations.append_move(relations)
+            all.groups.append_move(groups)
+            all.sights.append_move(sights)
+            all.scenes.append_move(scenes)
+            all.again = again
+            all.notes.append_move(notes)
+            all.shares.append_move(shares)
+            all.falls.append_move(falls)
+            all.dark.append_move(dark)
+            all.reasons = reasons
+            all.texts = texts
+        }
+        .Some(all)
     }
     fn memory(found: WarOverview) -> u64 {
         let bytes = facts.sweep.list_bytes(found.relations) + facts.sweep.list_bytes(found.groups) + facts.sweep.list_bytes(found.sights) + facts.sweep.list_bytes(found.scenes) + facts.sweep.list_bytes(found.again) + facts.sweep.list_bytes(found.notes) + facts.sweep.list_bytes(found.shares) + facts.sweep.list_bytes(found.falls) + facts.sweep.list_bytes(found.dark)
@@ -136,14 +154,22 @@ fn WarOverview.next_lit(found: WarOverview, hour: i32) -> i32 {
 struct Roster { sights: Vec<u32>, viewpoint: Vec<u32>, opposing: Vec<u32>, first: Vec<u32>, second: Vec<u32>, shown: Option<u32>, participants: u32, outside: u32 }
 /// `sights`: those of the war, `scene`: all of the scene, because the game's own group for a merged war may be any of them.
 fn WarOverview.roster(found: WarOverview, sights: [u32], scene: [u32]) -> Roster {
+    if sights.len() == 1 {
+        let group: view FoundGroup = found.group_of(sights[0])
+        let everybody: Set<u32> = Set.new()
+        for slot in group.first { let _ = everybody.insert(slot) }
+        for slot in group.second { let _ = everybody.insert(slot) }
+        return Roster {
+            sights: sights.to_vec(), viewpoint: group.first.clone(), opposing: group.second.clone()
+            first: group.first.clone(), second: group.second.clone(), shown: .Some(sights[0]), participants: everybody.len().to_u32(), outside: 0
+        }
+    }
     let own: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in sights]
     let merged = game.model.war_overview.merge_sides(own)
     let shown: Option<u32> = .None
-    if own.len() == 1 { shown = .Some(sights[0]) } else {
-        let native: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in scene]
-        let place = game.model.war_overview.contribution_group(merged, native) ?? (native.find_index({ sides => sides == merged }) ?? native.len())
-        if place < native.len() { shown = .Some(scene[place]) }
-    }
+    let native: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in scene]
+    let place = game.model.war_overview.contribution_group(merged, native) ?? (native.find_index({ sides => sides == merged }) ?? native.len())
+    if place < native.len() { shown = .Some(scene[place]) }
     let everybody: Set<u32> = Set.new()
     for slot in merged.first { let _ = everybody.insert(slot) }
     for slot in merged.second { let _ = everybody.insert(slot) }
@@ -159,16 +185,6 @@ fn WarOverview.viewpoint_attacks(found: WarOverview, sight: u32) -> Option<bool>
     let own = found.sights[sight.to_u64()]
     if own.named is .None { return .None }
     .Some(found.groups[own.group.to_u64()].first.contains(own.instigator))
-}
-/// The groups of a scene as the wars are told by them.
-fn WarOverview.seen_groups(found: WarOverview, scene: FoundScene) -> Vec<game.model.war_overview.SeenGroup<WarRelation>> {
-    let groups: Vec<game.model.war_overview.SeenGroup<WarRelation>> = []
-    for place in scene.sights {
-        let sight = found.sights[place.to_u64()]
-        let relations: Vec<WarRelation> = [found.relations[at.to_u64()] for at in found.groups[sight.group.to_u64()].relations]
-        groups.push(game.model.war_overview.SeenGroup { relations, representative: if sight.named is .Some(at) { .Some(found.relations[at.to_u64()]) } else { .None } })
-    }
-    groups
 }
 
 /// The tables on which it rests who fights whom, and in which view.
@@ -197,14 +213,31 @@ pub struct OverviewSweep {
     fallen: Set<(u32, i32, u32)>
     /// The next hour in which a country capitulates that is already noted to do so.
     coming: i32
+    /// The hour of the first scene. How many of each list were given out already (`shed`): the sweep looks at the relations, the groups and the sights again and keeps them, and of the
+    /// scenes the last one.
+    begun: i32
+    given: OverviewGiven
 }
+@derive(Copy)
+priv struct OverviewGiven { relations: u64, groups: u64, sights: u64, scenes: u64, shares: u32 }
 pub fn OverviewSweep.new() -> OverviewSweep {
     OverviewSweep {
         found: WarOverview.nothing(), stands: Stands.nothing(), now: OverviewNow.nothing(), is_dark: false, groups: [], relations: Map.new(), places: Map.new(), sights: Map.new()
-        since: Map.new(), fallen: Set.new(), coming: std.i32.MAX
+        since: Map.new(), fallen: Set.new(), coming: std.i32.MAX, begun: std.i32.MAX, given: OverviewGiven { relations: 0, groups: 0, sights: 0, scenes: 0, shares: 0 }
     }
 }
-pub fn OverviewSweep.found(mut sweep: OverviewSweep) -> WarOverview { std.mem.replace(mut sweep.found, WarOverview.nothing()) }
+pub fn OverviewSweep.found(mut sweep: OverviewSweep) -> WarOverview {
+    let found = std.mem.replace(mut sweep.found, WarOverview.nothing())
+    found.drop_given(sweep.given)
+    found
+}
+/// Leaves what an earlier part has of the lists that the sweep keeps.
+priv fn WarOverview.drop_given(mut found: WarOverview, given: OverviewGiven) {
+    if given.relations > 0 { found.relations = found.relations.slice(given.relations, found.relations.len()) }
+    if given.groups > 0 { found.groups = found.groups.slice(given.groups, found.groups.len()) }
+    if given.sights > 0 { found.sights = found.sights.slice(given.sights, found.sights.len()) }
+    if given.scenes > 0 { found.scenes = found.scenes.slice(given.scenes, found.scenes.len()) }
+}
 impl facts.sweep.Sweep for OverviewSweep {
     fn reads(sweep: OverviewSweep) -> Vec<facts.kit.Field> {
         let _ = sweep.coming
@@ -231,10 +264,31 @@ impl facts.sweep.Sweep for OverviewSweep {
         sweep.look_at_falls(past, past.whole || was_dark)
     }
     fn wake(sweep: OverviewSweep) -> i32 { sweep.coming }
+    fn goes_back(_sweep: OverviewSweep) -> bool { true }
     fn remembers(sweep: OverviewSweep) -> i32 { let _ = sweep.coming; std.i32.MAX }
     fn end(mut sweep: OverviewSweep, through: i32) { facts.sweep.close(mut sweep.found.dark, through.saturating_add(1)) }
+    fn shed(mut sweep: OverviewSweep) -> Option<Vec<u8>> {
+        let found: view WarOverview = sweep.found
+        let weight = found.scenes.len() * SCENE_BYTES + found.notes.len() * std.mem.size_of<FoundNote>() + found.shares.len() * std.mem.size_of<FoundShare>() + (found.groups.len() - sweep.given.groups) * GROUP_BYTES
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, WarOverview.nothing())
+        sweep.found.relations = part.relations.clone()
+        sweep.found.groups = part.groups.clone()
+        sweep.found.sights = part.sights.clone()
+        sweep.found.again = std.mem.take(mut part.again)
+        sweep.found.reasons = std.mem.take(mut part.reasons)
+        sweep.found.texts = std.mem.take(mut part.texts)
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        if !part.scenes.is_empty() { sweep.found.scenes.push(part.scenes[part.scenes.len() - 1].clone()) }
+        part.drop_given(sweep.given)
+        sweep.given = OverviewGiven { relations: sweep.found.relations.len(), groups: sweep.found.groups.len(), sights: sweep.found.sights.len(), scenes: sweep.found.scenes.len(), shares: sweep.given.shares + part.shares.len().to_u32() }
+        facts.sweep.part_of(part)
+    }
 }
 
+/// A scene and a group with what they lead to, about.
+priv const SCENE_BYTES: u64 = 96
+priv const GROUP_BYTES: u64 = 256
 /// Takes in scores that moved, when that is all that did. False when everything has to be read anew: a country has no score any more or
 /// got one, or a group is called after another relation now; the scores stay those of the hour before then. Scores move in most hours, so only
 /// the groups of countries whose score is another one are looked at.
@@ -281,6 +335,7 @@ priv fn OverviewSweep.show(mut sweep: OverviewSweep, mut past: facts.sweep.Past,
     let is_same_view = count > 0 && sweep.found.scenes[count - 1].slot == now.view && sweep.found.scenes[count - 1].country == country
     if is_same_view && sweep.found.scenes[count - 1].sights == sights { sweep.note_again(past.hour) } else {
         if !sweep.is_dark && !sweep.groups.is_empty() && (!is_same_view || sweep.found.may_end(count - 1, sights)) { sweep.note_groups(mut past, has_moved_holders) }
+        sweep.begun = std.num.min(sweep.begun, past.hour)
         sweep.found.scenes.push(FoundScene { hour: past.hour, slot: now.view, country, sights })
     }
     note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, .None)
@@ -291,7 +346,7 @@ priv fn OverviewSweep.show(mut sweep: OverviewSweep, mut past: facts.sweep.Past,
 /// The scene stays, and the app groups its wars anew. Nothing can come of that for a single group.
 priv fn OverviewSweep.note_again(mut sweep: OverviewSweep, hour: i32) {
     if sweep.groups.len() < 2 || sweep.found.scenes.is_empty() { return }
-    let at = (hour.to_i64() - sweep.found.scenes[0].hour.to_i64()).to_u64()
+    let at = (hour.to_i64() - sweep.begun.to_i64()).to_u64()
     while sweep.found.again.len() <= at / 64 { sweep.found.again.push(0) }
     let bits = sweep.found.again[at / 64] | (1u64 << (at % 64))
     sweep.found.again[at / 64] = bits
@@ -369,7 +424,7 @@ priv fn OverviewSweep.note_groups(mut sweep: OverviewSweep, mut past: facts.swee
         let operands = war_operands(past.tables, stands, pair, named)
         let group = sweep.found.group_of(sight).to_owned()
         let sides = both_sides(true, ledgers, group.first, group.second, { a, b => sweep.now.world.active(a, b) })
-        let shares = sweep.found.shares.len().to_u32()
+        let shares = sweep.given.shares + sweep.found.shares.len().to_u32()
         for at in 0..group.first.len() { let share = sweep.share_of(sides[0], at, stands.called(group.first[at])); sweep.found.shares.push(share) }
         for at in 0..group.second.len() { let share = sweep.share_of(sides[1], at, stands.called(group.second[at])); sweep.found.shares.push(share) }
         sweep.found.notes.push(FoundNote { hour: hour - 1, sight, operands, shares })

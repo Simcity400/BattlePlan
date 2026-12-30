@@ -175,7 +175,9 @@ priv fn ProvinceCapture.patch_rows(mut capture: ProvinceCapture, game_state: u64
         }
         store.hold(numbers[i].to_u64(), one)
         let before = capture.rows[places[i]]
-        capture.rows[places[i]] = ProvinceRow { controller_area: before.controller_area, owner_area: before.owner_area, area_node: before.area_node, ..one.row }
+        let now = ProvinceRow { controller_area: before.controller_area, owner_area: before.owner_area, area_node: before.area_node, ..one.row }
+        if now != before { store.counts.others += 1 }
+        capture.rows[places[i]] = now
         capture.areas[places[i]] = one.areas
     }
     store.counts.read = numbers.len()
@@ -186,6 +188,7 @@ priv fn ProvinceCapture.patch_rows(mut capture: ProvinceCapture, game_state: u64
             if row.fort_positive == 0 || row.controller.to_i32() <= 0 || row.state == 0 || !holds(store.modifier_marks, row.state) || (try numbers.binary_search(row.id)).is_ok() { continue }
             let bunker = reader.bunker(store.held[row.id.to_u64()].state, row.controller)
             if bunker.is_none() { store.lacks_bunker = true }
+            if bunker != row.fort_bunker { store.counts.others += 1 }
             store.held[row.id.to_u64()].row.fort_bunker = bunker
             capture.rows[i].fort_bunker = bunker
             store.counts.refreshed += 1
@@ -218,6 +221,7 @@ priv fn ProvinceCapture.read_rows(mut capture: ProvinceCapture, game_state: u64,
     } else { slots.pages("table pointer unreadable") { first, page => capture.read_page(mut reader, first + 1, page, false, keeps_bunkers, mut store, mut conflict_failure)? }? }
     if capture.rows.is_empty() { fail engine.memory.Refused { why: "province table has no readable provinces" } }
     if !carries || store.counts.read != 0 || store.counts.refreshed != 0 || store.rows != capture.rows.len() { store.turn += 1 }
+    store.counts.others = store.counts.read + store.counts.refreshed
     store.rows = capture.rows.len()
 }
 /// Some provinces, from the number `first` on, with where each lies, or 0 for a number that no province has.

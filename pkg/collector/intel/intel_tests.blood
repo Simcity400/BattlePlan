@@ -199,12 +199,12 @@ test "an operation that ended is told once, with its text" {
 }
 
 /// An hour of the whole unit, as K17 will play it.
-priv fn play(mut intel: Intel, hour: i32, made: MadeGame) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+priv fn play(mut intel: Intel, hour: i32, made: MadeGame, events: [collector.core.Event]) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let at = made_at(hour, collector.timing.Marking.look())
     let times = collector.timing.TableTimes.new()
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         intel.each_picture() { mut picture => picture.compare_by_reading() }
-        assert intel.walk(at, [], all_hooks(), mut times)
+        assert intel.walk(at, events, all_hooks(), mut times)
     }
     let told = intel.tell(at, collector.projection.Stretch.from_hour(1, 10), mut times)
     intel.each_picture() { mut picture => picture.settled() }
@@ -223,25 +223,54 @@ test "the hours of flags, of variables and of the whole unit" {
         let made = MadeGame.new()
         made.put_flags(made_flags(0), [(7, 1)])
         made.put_variables(made_store(0), [("b", 1)])
+        let agency = MADE_FREE
+        made.put_64(MADE_COUNTRY + engine.country.Country.INTELLIGENCE_AGENCY.offset, agency)
+        made.put_64(agency, engine.parts.IntelligenceAgency.VTABLE_RVA.at)
+        made.put_64(agency + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, MADE_COUNTRY)
+        made.put_64(agency + engine.parts.IntelligenceAgency.NAME.offset + 24, 15)
+        let (manager, kinds, targets) = (agency + 0x200, agency + 0x300, agency + 0x400)
+        made.put_64(MADE_COUNTRY + engine.country.Country.OPERATION_MANAGER.offset, manager)
+        made.put_64(manager + 8, MADE_COUNTRY)
+        made.put_64(manager + 0x38, kinds)
+        made.put_32(manager + 0x40, 1)
+        made.put_32(manager + 0x44, 1)
+        made.put_8(kinds + 4, 1)
+        made.put_32(kinds + 8, 17)
+        made.put_64(kinds + 0x18, targets)
+        made.put_32(kinds + 0x20, 1)
+        made.put_32(kinds + 0x24, 1)
+        made.put_8(targets, 1)
+        made.put_32(targets + 4, 1)
+        made.put_32(targets + 8, 7)
         let intel = Intel.new(.None, .Full)?
         assert intel.relations_selection().owners().is_empty()
-        let told = play(mut intel, 10, made)
+        let told = play(mut intel, 10, made, [])
+        assert told.agencies is .Whole(agencies) && agencies.len() == 1 && agencies[0].completed_operations == .Value(.Some(7))
         assert intel.relations_selection().hour == 10
         assert told.script_flags is .Whole(rows) && rows.len() == 1
         assert told.script_variable_values is .Whole(values) && values.len() == 1
         // The game has nothing else, and says so table by table.
         assert told.operation_completions is .Unavailable(_) && told.intel_sources is .Unavailable(_) && told.intel_contributions is .Unavailable(_)
         assert told.country_intel is .NotRead && told.country_intel_sample.is_none()
-        told = play(mut intel, 11, made)
+        told = play(mut intel, 11, made, [])
         assert told.script_flags == .Same { on: 10 } && told.script_variable_values == .Same { on: 10 } && told.script_variables == .Same { on: 10 }
         assert told.operation_completions == .Whole([])
         assert intel.relations_selection().hour == 11 && intel.status().intel_sources.lost == 1
         intel.forget()
-        told = play(mut intel, 12, made)
+        made.put_32(targets + 8, 3)
+        told = play(mut intel, 12, made, [])
+        assert told.agencies is .Whole(reloaded) && reloaded.len() == 1 && reloaded[0].completed_operations == .Value(.Some(3))
         assert told.script_flags is .Whole(_) && told.script_variable_names is .Whole(_)
+        // The count outlives the completion description. The same notice cannot add a second operation.
+        let done = event_of(14, .OperationCompleted, [COMPLETION_LOST, 0, 0, 0, 0, 0])
+        made.put_32(targets + 8, 4)
+        told = play(mut intel, 13, made, [done])
+        assert told.agencies is .Changed { on: 12, rows: next, .. } && next.len() == 1 && next[0].completed_operations == .Value(.Some(4))
+        told = play(mut intel, 14, made, [done])
+        assert told.agencies == .Same { on: 13 }
         // A map recording has the subjects, and neither flags nor variables.
         let small = Intel.new(.None, .Map)?
-        told = play(mut small, 10, made)
+        told = play(mut small, 10, made, [])
         assert told.script_flags is .NotRead && told.script_variable_values is .NotRead && told.intel_sources is .NotRead && told.operation_completions is .NotRead && !(told.subjects is .NotRead)
         collector.observe.changes.end(all)
     }

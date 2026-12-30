@@ -10,6 +10,15 @@ fn rows_about(combats: Vec<u64>) -> Vec<facts.kit.KeyRange> {
     }
     rows
 }
+/// The rows of some results in every table that has any of a result.
+fn rows_of_results(results: Vec<u64>) -> Vec<facts.kit.KeyRange> {
+    let rows: Vec<facts.kit.KeyRange> = []
+    for own in results {
+        for table in [facts.kit.NAVAL_RESULTS, facts.kit.NAVAL_RESULT_OBSERVATIONS, facts.kit.NAVAL_COMBAT_RESULT_DETAILS] { rows.push(row_of(table, own)) }
+        rows.push(facts.kit.NAVAL_RESULT_COUNTRIES.between(record.file.Key { high: own >> 24, low: own << 40 }, record.file.Key { high: own >> 24, low: (own << 40) | 0xff_ffff_ffff }))
+    }
+    rows
+}
 priv fn row_of(table: facts.kit.Table, number: u64) -> facts.kit.KeyRange { table.between(record.file.Key { high: 0, low: number }, record.file.Key { high: 0, low: number }) }
 
 /// Goes ahead through all hours that are asked and looks only at who fights, at the results and at the list of sunk ships. `results`: those that came from the battle, `combats`: those that they came from.
@@ -180,33 +189,61 @@ priv fn BattleGlance.take_sunk(mut glance: BattleGlance, past: facts.sweep.Past,
 }
 
 /// Adds the combats in which a ship of some countries was, or whose result names one of them, and every ship that fought in these: that is what tells of the battles of these countries, whoever they fought. `countries`: in rising
-/// order. False when some of it cannot be read.
-pub fn find_battles(on: record.file.Recording, runs: [u32], countries: [u32], mut combats: Vec<u64>, mut ships: Vec<u64>, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+/// order. `within`: only these hours are looked at. False when some of it cannot be read.
+pub fn find_battles(on: record.file.Recording, runs: [u32], within: Option<(i32, i32)>, countries: [u32], mut combats: Vec<u64>, mut ships: Vec<u64>, mut results: Vec<u64>, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let told: Vec<(u64, u64)> = []
     for number in runs {
         let .Some(run) = on.run(number) else { continue }
-        let hours = (run.directory.first, run.directory.through)
+        let hours = within ?? (run.directory.first, run.directory.through)
         let .Some(owners) = facts.sweep.values_in(on.container, run, hours, MEMBER_OWNER, mut unpacker)? else { return false }
         let .Some(members) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_COMBAT_PARTICIPANTS, mut unpacker)? else { return false }
         for (row, owner) in owners { if owner >= 0 && is_country(countries, owner.to_u64()) && row.to_u64() < members.len() { combats.push(combat_of(members[row.to_u64()])) } }
         let .Some(named) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_RESULT_COUNTRIES, mut unpacker)? else { return false }
-        let results: Vec<u64> = [result_of_country(key) for key in named if is_country(countries, key.low & 0xffff_ffff)]
-        results.sort_u64()
-        results.dedup()
+        let own: Vec<u64> = [result_of_country(key) for key in named if is_country(countries, key.low & 0xffff_ffff)]
+        own.sort_u64()
+        own.dedup()
+        results.append_copy(own)
         let .Some(seen) = facts.sweep.values_in(on.container, run, hours, SEEN_COMBAT, mut unpacker)? else { return false }
         let .Some(observed) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_RESULT_OBSERVATIONS, mut unpacker)? else { return false }
-        for (row, combat) in seen { if combat > 0 && row.to_u64() < observed.len() && is_listed(results, observed[row.to_u64()].low) { combats.push(combat.to_u64()) } }
+        for (row, combat) in seen {
+            if combat <= 0 || row.to_u64() >= observed.len() { continue }
+            let result = observed[row.to_u64()].low
+            if is_listed(own, result) { combats.push(combat.to_u64()) }
+            told.push((combat.to_u64(), result))
+        }
     }
     combats.sort_u64()
     combats.dedup()
+    for (combat, result) in told { if is_listed(combats, combat) { results.push(result) } }
+    results.sort_u64()
+    results.dedup()
     for number in runs {
         let .Some(run) = on.run(number) else { continue }
-        let .Some(aboard) = facts.sweep.values_in(on.container, run, (run.directory.first, run.directory.through), MEMBER_SHIP, mut unpacker)? else { return false }
+        let .Some(aboard) = facts.sweep.values_in(on.container, run, within ?? (run.directory.first, run.directory.through), MEMBER_SHIP, mut unpacker)? else { return false }
         let .Some(members) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_COMBAT_PARTICIPANTS, mut unpacker)? else { return false }
         for (row, ship) in aboard { if ship > 0 && row.to_u64() < members.len() && is_listed(combats, combat_of(members[row.to_u64()])) { ships.push(ship.to_u64()) } }
     }
     ships.sort_u64()
     ships.dedup()
     true
+}
+/// The last hours of a run in which some countries have at least `count` battles that begin, and those battles. `through`: the last of these hours. `begins`: the hour before the first of them, or the first of the run where it has no more. Nothing where that is more than half of the run, or when some of it cannot be read.
+pub struct LastBattles { pub begins: i32, pub asked: facts.sweep.CountriesAsked }
+pub fn last_battles(on: record.file.Recording, run: record.file.Run, slots: [u32], reads: [facts.kit.Field], through: i32, count: u64, mut unpacker: record.file.Unpacker) -> Option<LastBattles> needs { record.file.Reading } fails { record.file.Refused } {
+    let (first, sought) = (run.directory.first, count)
+    loop {
+        let before = facts.sweep.hour_before_births(on.container, run, BATTLE_BIRTHS, through, sought, mut unpacker)?
+        let begins = std.num.max(before ?? first, first)
+        let .Some(asked) = facts.sweep.CountriesAsked.in_runs(on, [run.directory.run], slots, reads, mut unpacker, .Some((begins, through)))? else { return .None }
+        if begins == first { return .Some(LastBattles { begins, asked }) }
+        let .Some(told) = facts.sweep.told_in(on.container, run, (begins, through), BATTLE_BEGAN, mut unpacker)? else { return .None }
+        let .Some(battles) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_BATTLES, mut unpacker)? else { return .None }
+        let born: Vec<i32> = [hour for (row, hour, _) in told if hour > begins && hour <= through && row.to_u64() < battles.len() && is_listed(asked.combats, battles[row.to_u64()].low)]
+        born.sort()
+        if born.len() >= count { return .Some(LastBattles { begins: std.num.max(born[born.len() - count] - 1, begins), asked }) }
+        if (through.to_i64() - begins.to_i64()) * 2 > through.to_i64() - first.to_i64() { return .None }
+        sought = std.num.max(sought * 2, std.num.min(sought * 8, sought * count / std.num.max(born.len(), 1) * 5 / 4))
+    }
 }
 priv fn is_country(countries: [u32], number: u64) -> bool {
     let at = countries.partition_point({ own => own.to_u64() < number })

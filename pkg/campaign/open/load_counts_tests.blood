@@ -211,8 +211,9 @@ priv fn looks_for_all(path: str, load: MadeLoad) -> (u64, str) needs { record.wr
     defer opened.close()
     let .Some(line) = opened.lines.find_index({ held => held.stretches.len() == 2 }) else { return (0, "no load") }
     let .Some(join) = join_into(opened.lines[line], 1) else { return (0, "no join") }
-    let looked = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }.look_at_loads(facts.all.every_dataset())?
-    let again = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found, loads: looked.clone() }.look_at_loads(facts.all.every_dataset())?
+    let never = record.write.Stop.new()
+    let looked = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }.look_at_loads(facts.all.every_dataset(), never) catch { why => match why { .At(refused) => fail refused, .Stopped => return (0, "stopped") } }
+    let again = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found, loads: looked.clone() }.look_at_loads(facts.all.every_dataset(), never) catch { why => match why { .At(refused) => fail refused, .Stopped => return (0, "stopped") } }
     let letters: str = if again.is_empty() { "" } else { "looked again" }
     for (letter, dataset) in ASKED {
         let .Some(checks) = checks_of(dataset) else { letters.push("?"); continue }

@@ -43,7 +43,7 @@ priv fn node(index: u32, province: u32, kind: u32, available: i64, parent: i32, 
 }
 priv fn made_rows() -> MadeRows { MadeRows { nodes: [node(0, 1, 0, 900000, 0, 0, 0), node(1, 3, 2, 250000, 1, 0, 3)], paths: [3, 2, 1] } }
 
-/// An engine three units long, and wagons of two.
+/// Couplings of three and two units, mesh spans of four and one and a half.
 priv fn made_trains() -> Trains {
     let wagon = content.gui.train_gfx.Wagon { entity: "wagon", scale: 1.0f32, rotation: 0.0f32, shift: [0.0f32, 0.0f32, 0.0f32], length: 2.0f32 }
     let database = content.gui.train_gfx.Database.default()
@@ -54,7 +54,7 @@ priv fn made_trains() -> Trains {
     for own in [("train_equipment_1", 0u64), ("train_equipment", 1), ("bare", 2)] { let _ = equipment.places.insert(small_letters(std.bytes.of_str(own.0)), own.1) }
     Trains {
         library: map.models.Library.new(), art: map.models.Art {}, rules: TrainRules { speed: 2.0f32, timetable: [1000, 3000], wagons: [2, 4] }, cultures: std.BTreeSet.new(), database
-        wagon_models: [.Some(0), .Some(1)], reaches: [.None, .None], longest_wagon: 3.0f32, equipment
+        wagon_models: [.Some(0), .Some(1)], reaches: [.None, .None], spans: [wagon_span(.Some([-1.0f32, 0.9f32]), 2.0f32), wagon_span(.Some([-1.0f32, 1.9f32]), 0.5f32)], longest_wagon: 4.0f32, equipment
     }
 }
 
@@ -134,6 +134,44 @@ priv fn are_like(a: TrainsShown, b: TrainsShown) -> bool {
         if one.route != other.route || one.number != other.number || one.departed != other.departed || one.first != other.first || one.count != other.count { return false }
     }
     true
+}
+
+test "a closed route stays occupied for the train's mesh span" {
+    provide { std.tasks.PoolTasks } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let plan = TrainPlan.nothing()
+        plan.fill(trains, ways, field_of(land), network_of([(1, 2, 3), (2, 3, 2)], []), made_rows(), 0)?
+        let shown = TrainsShown {}
+        shown.take(plan, false)
+        shown.leave(trains, plan, 60.0f32)
+        assert !shown.services.is_empty()
+        for train in shown.services {
+            let span = 4.0f32 + (train.count - 1).to_f32() * 1.5f32
+            assert train.lifetime == plan.way(train.route).length() + span
+            assert train.ends == train.departed + train.lifetime.to_f64() / 2.0
+        }
+        trains.spans[0] = .None
+        let missing = TrainsShown {}
+        missing.take(plan, false)
+        missing.leave(trains, plan, 60.0f32)
+        assert missing.services.is_empty() && missing.cars.is_empty()
+        assert missing.refused.contains("wagon engine has no usable mesh bounds for this train")
+    }
+}
+
+test "an open route ends at the missing segment even without a wagon span" {
+    provide { std.tasks.PoolTasks } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let plan = TrainPlan.nothing()
+        plan.fill(trains, ways, field_of(land), network_of([(1, 2, 3)], []), made_rows(), 0)?
+        assert plan.way(0).is_open
+        trains.spans[0] = .None
+        let shown = TrainsShown {}
+        shown.take(plan, false)
+        shown.leave(trains, plan, 60.0f32)
+        assert !shown.services.is_empty() && shown.refused.is_empty()
+        for train in shown.services { assert train.lifetime == plan.way(train.route).length() }
+    }
 }
 
 test "trains that went on are those that a jump finds" {

@@ -1,0 +1,140 @@
+namespace recorder.after
+
+/// How far whoever makes the findings is, for a test that must not end a run before the hours are gone through that the file had.
+priv struct Watched { caught_up: std.sync.Atomic<u64> }
+priv fn find_watched(finder: publish.live.Finder, watched: Watched) needs { record.file.Reading, std.tasks.Tasks } {
+    let runs: Vec<FollowedRun> = []
+    let never = record.write.Stop.new()
+    while finder.next() is .Some(job) {
+        let is_going_on = job.step is .GoesOn { .. }
+        do_job(finder, job, mut runs, never)
+        if is_going_on { let _ = watched.caught_up.fetch_add(1, .AcqRel) }
+    }
+}
+
+/// One recorder: takes the recording up if there is one, writes until it has committed so many times more, and is gone without a word. Nothing: it goes on to the end.
+priv fn record_some(folder: str, commits: Option<u64>, watched: Watched) -> publish.live.Progress needs { publish.Outside } fails { publish.live.Failed } {
+    let (pace, own_finder, installed) = (record.session.Pace.new(), finder(), publish.made.an_installation())
+    let beside = publish.live.Beside.new()
+    let done = scope {
+        let works = fork { beside.work(pace) }
+        let finds = fork { find_watched(own_finder, watched) }
+        let done = try write_with(folder, commits, publish.live.Lent { pace, beside: .Some(beside), installed, finder: .Some(own_finder) }, watched)
+        own_finder.end()
+        beside.end()
+        finds.join_ok()
+        works.join_ok()
+        done
+    }
+    pace.close()
+    own_finder.close()
+    beside.close()
+    done?
+}
+/// Whether a recorder died in the middle of a run. Between two runs nothing has to be gone through again.
+priv fn has_open_run(path: str) -> bool needs { record.file.Reading } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            defer container.close()
+            !container.root.open.is_empty()
+        }
+        .Err(_) => false
+    }
+}
+priv fn write_with(folder: str, commits: Option<u64>, lent: publish.live.Lent, watched: Watched) -> publish.live.Progress needs { publish.Outside } fails { publish.live.Failed } {
+    let path = "$folder/a.battleplan"
+    let goes_on = has_open_run(path)
+    let before = watched.caught_up.load(.Acquire)
+    let orders = publish.live.Orders.everything()
+    let writer = publish.live.LiveWriter.open(publish.live.Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: orders.rhythm }, lent)?
+    defer writer.close()
+    while goes_on && watched.caught_up.load(.Acquire) == before { let _ = try std.tasks.sleep(std.time.millis(1)) }
+    let journal = record.journal.Journal.open("$folder/journal", 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let heard = publish.live.Heard.nothing()
+    let most = commits ?? std.u64.MAX
+    writer.advance(mut journal, orders, mut heard, lent, { so_far => so_far.commits.len() >= most })?
+}
+
+/// Of every run how many of its findings are what a sweep over the file makes.
+priv fn right_findings(path: str) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.write.NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let right: Vec<u64> = []
+    for run in on.runs {
+        let held = facts.all.held_in(on, run, facts.all.FINDINGS)
+        let made = facts.all.find(on, run, facts.all.FINDINGS, record.write.Stop.new(), mut unpacker)?
+        let count: u64 = 0
+        for finding in facts.all.FINDINGS { if held.bytes_of(finding) is .Some(own) && made.found.bytes_of(finding) == .Some(own) { count += 1 } }
+        right.push(count)
+    }
+    right
+}
+
+/// A session of three branches: a save was loaded twice, and the second time far behind the compactions of the first run.
+priv fn write_loads(folder: str) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let segment = publish.made.a_segment(1, [
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 400, load: 0, players: 1 }
+        publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 60, load: 77, players: 2 }
+        publish.made.Stretch { branch: 3, first: publish.made.FIRST + 50, count: 220, load: 78, players: 1 }
+    ])?
+    publish.made.write_journal("$folder/journal", 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+}
+
+test "every run has its findings after loads and compactions, and when recorders died in the middle of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for dies in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("beside")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            write_loads(folder.path())?
+            let watched = Watched { caught_up: std.sync.Atomic.new(0u64) }
+            if dies {
+                // The reported stall followed seven interrupted writers. Count the interruptions, including those between runs.
+                let interrupted: u64 = 0
+                loop {
+                    let ended = record_some(folder.path(), .Some(3), watched)?
+                    if ended == .Finished { break }
+                    assert ended == .Paused
+                    interrupted += 1
+                }
+                assert interrupted >= 7
+                assert watched.caught_up.load(.Acquire) > 2
+            } else {
+                assert record_some(folder.path(), .None, watched)? == .Finished
+            }
+            let path = "${folder.path()}/a.battleplan"
+            assert publish.made.count_right_hours(path)? == 680
+            assert right_findings(path)? == [54u64, 54, 54]
+        }
+    }
+}
+
+test "a restart cannot finish a finding behind parts the new sweep did not reproduce" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("earlier-parts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        write_loads(folder.path())?
+        let watched = Watched { caught_up: std.sync.Atomic.new(0u64) }
+        assert record_some(folder.path(), .Some(1), watched)? == .Paused
+        let path = "${folder.path()}/a.battleplan"
+        // The earlier writer cut a part before the new sweep would give any out.
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            writer.put_parts(0, facts.all.found_names(), [record.write.FoundPart { finding: 0, number: 0, is_last: false, bytes: [1] }])?
+            writer.commit()?
+        }
+        let own = finder()
+        defer own.close()
+        let length = std.sys.Fs.stat(path)?.len
+        assert gone_on(own, 1, path, length, 0) is .None
+        assert record_some(folder.path(), .None, watched)? == .Finished
+        assert publish.made.count_right_hours(path)? == 680
+    }
+}

@@ -23,6 +23,8 @@ pub trait Value {
     fn take(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
     /// The fewest bytes a value takes. A list of values of no bytes can't be read back, so only an empty one is written.
     fn least() -> u64 { 1 }
+    /// Whether this is `u8`, whose list reads raw bytes and refuses a short payload as `"truncated field"`.
+    fn is_byte() -> bool { false }
     /// Whether something inside is stored in steps. Whoever says so writes `round` too.
     fn has_steps() -> bool { false }
     /// Brings what is stored in steps to them. Called only where `has_steps` says that there is something.
@@ -43,6 +45,7 @@ impl Value for u8 {
     fn is_zero(x: u8) -> bool { x == 0 }
     fn put(x: u8, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x) }
     fn take(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } { record.codec.take_byte(bytes, mut at)? }
+    fn is_byte() -> bool { true }
 }
 
 impl Value for i8 {
@@ -166,7 +169,9 @@ impl<T: Value> Value for Vec<T> {
     }
     fn take(bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
         let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
-        if !record.codec.fits(count, Value.least<T>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        if !record.codec.fits(count, Value.least<T>(), bytes.len() - at) {
+            fail record.Invalid { why: if Value.is_byte<T>() { "truncated field" } else { "nested collection length exceeds remaining payload" } }
+        }
         let items = Vec.with_capacity<T>(count)
         for _ in 0..count { items.push(Value.take(bytes, mut at)?) }
         items

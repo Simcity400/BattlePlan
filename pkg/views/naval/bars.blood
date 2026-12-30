@@ -84,14 +84,10 @@ fn share_sides(share: value.Value<value.number.Fixed>, otherwise: str) -> [value
 fn ships_words(own: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     let (ours, theirs) = (own.figure(), enemy.figure())
     if ours is .Some(a) && theirs is .Some(b) { return known_words("$a / $b") }
-    if ours is .Some(a) { return in_part("$a Own", enemy, "The enemy's ships here were not recorded") }
-    if theirs is .Some(b) { return in_part("$b Enemy", own, "This side's own ships here were not recorded") }
+    if ours is .Some(a) { return known_words("$a Own") }
+    if theirs is .Some(b) { return known_words("$b Enemy") }
     if own.reason() is .Some(why) { return value.not_recorded(why) }
     value.not_recorded(if enemy.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SHIPS_UNREAD) })
-}
-priv fn in_part(text: str, unread: value.Value<value.number.Fixed>, otherwise: str) -> value.Value<value.Text> {
-    let reason = if unread.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(otherwise) }
-    if (try value.Text.of(text)) is .Ok(held) { .Part { value: held, reason, bound: .Partial } } else { value.not_recorded(reason) }
 }
 /// Who controls a region, in words.
 fn control_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Text> {

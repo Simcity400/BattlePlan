@@ -87,16 +87,18 @@ test "a kept file counts only with its own key and whole" {
 
 /// Lines as a piece has them: alike, and none twice.
 test "what waits to be written lies packed, and is the same bytes again" {
-    let front: Vec<u8> = []
-    for at in 0..3000u64 { front.push_str("province ${at * 7919 % 13001} belongs to state ${at % 977}\n") }
-    let rest: Vec<u8> = []
-    for at in 0..40_000u64 { rest.push_str("STATE_${at % 1011}_NAME:0 made name ${at * 31 % 4099}\n") }
-    let (packed, tail) = (Packed.of(front), Packed.of(rest))
-    let length = front.len() + rest.len()
-    packed.join(move tail)
-    front.push_bytes(rest)
-    assert packed.len() == length && packed.whole() == front
-    // More than a hundred megabytes wait at a first opening.
-    assert packed.held() < length / 2
-    assert Packed.nothing().whole().is_empty() && Packed.of([7]).whole() == [7]
+    provide { std.tasks.PoolTasks } {
+        let front: Vec<u8> = []
+        for at in 0..3000u64 { front.push_str("province ${at * 7919 % 13001} belongs to state ${at % 977}\n") }
+        let rest: Vec<u8> = []
+        for at in 0..40_000u64 { rest.push_str("STATE_${at % 1011}_NAME:0 made name ${at * 31 % 4099}\n") }
+        let (packed, tail) = (Packed.of(front), Packed.of(rest))
+        let length = front.len() + rest.len()
+        packed.join(move tail)
+        front.push_bytes(rest)
+        assert packed.len() == length && packed.whole() == front
+        // More than a hundred megabytes wait at a first opening.
+        assert packed.held() < length / 2
+        assert Packed.nothing().whole().is_empty() && Packed.of([7]).whole() == [7]
+    }
 }

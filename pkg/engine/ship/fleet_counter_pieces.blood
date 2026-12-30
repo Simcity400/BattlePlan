@@ -60,7 +60,7 @@ pub fn TaskForce.read_way(state: u64, task: u64) -> WayPiece needs { engine.memo
 
 // ---- When a task force can arrive ----
 
-/// What the arrival of one task force rests on that others share, or that changes in every hour and mostly makes no difference, each with the answer that it had.
+/// What the arrival of one task force rests on that stands in no log, because others share it or because it changes in every hour and mostly makes no difference, each with the answer that it had.
 @derive(Copy, Eq)
 priv enum SharedInput {
     Owner { raw: u32, country: engine.memory.Country }
@@ -69,17 +69,47 @@ priv enum SharedInput {
     Weather { area: u32, record: u64 }
     Admiral { fleet: u64, leader: Option<u64> }
     Fuel { share: i64 }
-    /// Something that isn't followed, such as the way to an officer: it is read in every hour.
+    /// Where the character of an officer lies, or who leads for him. Everything else on the way to an officer is read by the task force itself.
+    Reference { reference: u64, object: Option<u64> }
+    /// Something that isn't followed, because it couldn't be read: it is tried again in every hour.
     Unfollowed
 }
 
-/// What all task forces share, kept from hour to hour as `MapMotionCollector` does.
-pub struct Arrivals { priv memo: EtaMemo, priv guard: Result<(), engine.memory.Refused>, priv hour: i32 }
-pub fn Arrivals.new() -> Arrivals { Arrivals { memo: new_eta(), guard: .Ok(()), hour: 0 } }
+/// By what an input is looked for: its kind and whose it is.
+priv fn SharedInput.key(input: SharedInput) -> (u64, u64) {
+    match input {
+        .Owner { raw, .. } => (0, raw.to_u64())
+        .Values { address, is_country, .. } => (if is_country { 1 } else { 2 }, address)
+        .Weather { area, .. } => (3, area.to_u64())
+        .Admiral { fleet, .. } => (4, fleet)
+        .Reference { reference, .. } => (5, reference)
+        .Fuel { .. } | .Unfollowed => (6, 0)
+    }
+}
+/// An input on which task forces rest, and whether it still answered so in the turn in which it was asked for last. `FREE`: nobody rests on what stands there.
+@derive(Copy)
+priv struct Fact { input: SharedInput, turn: u32, is_same: bool }
+priv const FREE: u32 = 0
+
+/// What all task forces share, kept from hour to hour as `MapMotionCollector` does. Each answer has a place, and is asked for once in an hour, however many task forces rest on it.
+pub struct Arrivals {
+    priv memo: EtaMemo
+    priv guard: Result<(), engine.memory.Refused>
+    priv hour: i32
+    priv facts: Vec<Fact>
+    priv free: Vec<u32>
+    /// Where the newest answer of each stands.
+    priv fact_at: Map<(u64, u64), u32>
+    /// Counts the hours that were begun.
+    priv turn: u32
+}
+pub fn Arrivals.new() -> Arrivals { Arrivals { memo: new_eta(), guard: .Ok(()), hour: 0, facts: [], free: [], fact_at: Map.new(), turn: FREE } }
 /// Another hour. False when what was read of any task force counts no more: another world or none that is known, or another word on what may be read.
 pub fn Arrivals.begin(mut arrivals: Arrivals, state: u64, hour: i32, guard: Result<(), engine.memory.Refused>, world: Option<u64>) -> bool {
     let stands = world.is_some() && world == arrivals.memo.world && arrivals.memo.state == state && reason_of(arrivals.guard) == reason_of(guard)
     begin_eta(mut arrivals.memo, state, world)
+    arrivals.drop_facts()
+    arrivals.turn += 1
     arrivals.guard = guard.clone()
     arrivals.hour = hour
     stands
@@ -87,33 +117,81 @@ pub fn Arrivals.begin(mut arrivals: Arrivals, state: u64, hour: i32, guard: Resu
 priv fn reason_of(guard: Result<(), engine.memory.Refused>) -> str { if guard is .Err(refused) { refused.why.clone() } else { "" } }
 pub fn Arrivals.finish(mut arrivals: Arrivals, certify: u64 -> Option<(u64, u64)>) { finish_eta(mut arrivals.memo, true, certify) }
 
-/// `shared` is what `Arrivals.stands` looks at.
-pub struct Arrival { pub inputs: FreshEtaInputs, priv shared: Vec<SharedInput> }
+/// In an hour each arrival that is kept either stands, and then all that it rests on was asked for, or it is read anew. So what nobody has asked for in the turn that is over, and what was another one then, is nobody's any more.
+priv fn Arrivals.drop_facts(mut arrivals: Arrivals) {
+    for at in 0..arrivals.facts.len() {
+        let fact = arrivals.facts[at]
+        if fact.turn == FREE || fact.turn == arrivals.turn && fact.is_same { continue }
+        if arrivals.fact_at.lookup(fact.input.key()) == .Some(at.to_u32()) { let _ = arrivals.fact_at.remove(fact.input.key()) }
+        arrivals.facts[at].turn = FREE
+        arrivals.free.push(at.to_u32())
+    }
+}
+/// The place of an answer that was just given.
+priv fn Arrivals.place_of(mut arrivals: Arrivals, input: SharedInput) -> u32 {
+    let fact = Fact { input, turn: arrivals.turn, is_same: true }
+    if arrivals.fact_at.lookup(input.key()) is .Some(place) && arrivals.facts[place.to_u64()].input == input {
+        arrivals.facts[place.to_u64()] = fact
+        return place
+    }
+    let place = arrivals.facts.len().to_u32()
+    if arrivals.free.is_empty() { arrivals.facts.push(fact) } else {
+        place = arrivals.free[arrivals.free.len() - 1]
+        arrivals.free.truncate(arrivals.free.len() - 1)
+        arrivals.facts[place.to_u64()] = fact
+    }
+    arrivals.fact_at.insert(input.key(), place)
+    place
+}
+
+/// The rest is what `Arrivals.stands` looks at: the places of what it shares, how much of its fuel it had, if that could be read, and whether all of it can be followed.
+pub struct Arrival { pub inputs: FreshEtaInputs, priv shared: Vec<u32>, priv fuel: Option<i64>, priv is_followed: bool }
 /// Reads one. What the task forces share is read only when nobody has asked for it in this hour: so whoever notes the reads of one asks for it a second time.
+///
+/// Whoever keeps an arrival asks in every hour that is begun whether it stands, or reads it anew.
 pub fn Arrivals.read(mut arrivals: Arrivals, task: u64, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> Arrival needs { engine.memory.Game } {
     arrivals.memo.shared.clear()
     let (inputs, owner) = read_eta(task, arrivals.hour, arrivals.guard, mut arrivals.memo, certify, fleets)
     // Whatever failed was read by itself and stands in nobody's memory, so whoever notes the reads has it. But the countries of the hour are read by nobody.
-    if owner.is_err() { arrivals.memo.shared.push(.Unfollowed) }
-    Arrival { inputs: move inputs, shared: std.mem.take(mut arrivals.memo.shared) }
+    let arrival = Arrival { inputs: move inputs, shared: [], fuel: .None, is_followed: owner.is_ok() }
+    for input in std.mem.take(mut arrivals.memo.shared) {
+        match input {
+            .Fuel { share } => arrival.fuel = .Some(share)
+            .Unfollowed => arrival.is_followed = false
+            _ => {
+                let place = arrivals.place_of(input)
+                if !arrival.shared.contains(place) { arrival.shared.push(place) }
+            }
+        }
+    }
+    arrival
 }
 /// Whether everything shared still answers what it did when this was read.
 pub fn Arrivals.stands(mut arrivals: Arrivals, task: u64, arrival: Arrival, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> bool needs { engine.memory.Game } {
-    for one in arrival.shared {
-        let is_same = match one {
-            .Owner { raw, country } => (try eta_country(mut arrivals.memo, raw)) == .Ok(country)
-            .Values { address, receiver, is_country, values } => {
-                let now = if receiver == 0 { try hour_values(address, is_country, mut arrivals.memo) } else { try certified_values(address, receiver, is_country, mut arrivals.memo, certify) }
-                now == .Ok(values)
-            }
-            .Weather { area, record } => (try weather_of(area, mut arrivals.memo)) == .Ok(record)
-            .Admiral { fleet, leader } => (try fleet_admiral(fleet, mut arrivals.memo, certify, fleets)) == .Ok(leader)
-            .Fuel { share } => (try fuel_share(task, mut arrivals.memo)) == .Ok(share)
-            .Unfollowed => false
+    if !arrival.is_followed { return false }
+    for place in arrival.shared {
+        let at = place.to_u64()
+        if arrivals.facts[at].turn != arrivals.turn {
+            let is_same = arrivals.is_answered(arrivals.facts[at].input, certify, fleets)
+            arrivals.facts[at].turn = arrivals.turn
+            arrivals.facts[at].is_same = is_same
         }
-        if !is_same { return false }
+        if !arrivals.facts[at].is_same { return false }
     }
-    true
+    if arrival.fuel is .Some(share) { (try fuel_share(task, mut arrivals.memo)) == .Ok(share) } else { true }
+}
+priv fn Arrivals.is_answered(mut arrivals: Arrivals, input: SharedInput, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> bool needs { engine.memory.Game } {
+    match input {
+        .Owner { raw, country } => (try eta_country(mut arrivals.memo, raw)) == .Ok(country)
+        .Values { address, receiver, is_country, values } => {
+            let now = if receiver == 0 { try hour_values(address, is_country, mut arrivals.memo) } else { try certified_values(address, receiver, is_country, mut arrivals.memo, certify) }
+            now == .Ok(values)
+        }
+        .Weather { area, record } => (try weather_of(area, mut arrivals.memo)) == .Ok(record)
+        .Admiral { fleet, leader } => (try fleet_admiral(fleet, mut arrivals.memo, certify, fleets)) == .Ok(leader)
+        .Reference { reference, object } => (try followed(reference, mut arrivals.memo)) == .Ok(object)
+        .Fuel { .. } | .Unfollowed => false
+    }
 }
 
 // ---- All of them in one ----
@@ -140,11 +218,26 @@ pub fn FleetCounters.append(mut all: FleetCounters, piece: FleetCounters) {
         all.rosters.push(row.id)
     }
 }
+/// Puts a piece where the task force at `at` stands. What that one's row pointed to stays behind, and nobody points there any more.
+pub fn FleetCounters.replace(mut all: FleetCounters, at: u64, piece: FleetCounters) {
+    all.append(piece)
+    if move (try all.task_forces.pop()) is .Ok(row) { all.task_forces[at] = move row }
+    if (try all.rosters.pop()) is .Ok(id) { all.rosters[at] = id }
+}
 priv fn moved_by(span: Option<engine.memory.Span>, by: u64) -> Option<engine.memory.Span> { if span is .Some(own) { .Some(engine.memory.Span { start: own.start + by, length: own.length }) } else { .None } }
 pub fn MissionCollector.append(mut all: MissionCollector, piece: MissionCollector) {
     let start = all.regions.len()
     for number in piece.regions { all.regions.push(number) }
     for row in piece.rows { all.rows.push(MissionRow { regions_start: row.regions_start + start, ..row }) }
+}
+/// The same for a mission, which stands at `at` among those that there are.
+pub fn MissionCollector.replace(mut all: MissionCollector, at: u64, piece: MissionCollector) {
+    all.append(piece)
+    if (try all.rows.pop()) is .Ok(row) { all.rows[at] = row }
+}
+pub fn MapMotionCollector.replace(mut all: MapMotionCollector, at: u64, id: u64, piece: WayPiece) {
+    all.append(id, piece)
+    if move (try all.rows.pop()) is .Ok(row) { all.rows[at] = move row }
 }
 pub fn MapMotionCollector.append(mut all: MapMotionCollector, id: u64, piece: WayPiece) {
     let row = piece.row.clone()

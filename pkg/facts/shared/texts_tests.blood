@@ -12,13 +12,23 @@ layer MissingLabels: facts.kit.Content {
     fn elided_filled(key: str, _fills: [facts.rules.Fill]) -> Option<str> { if key == "partial" { .Some("Army") } else { .None } }
 }
 
+test "a province can use the name of its state but never the number of the state instead of its own" {
+    provide { MissingLabels } {
+        let place = PlaceQuery { province: 37, state: .Some(12) }
+        assert province_name(place) is .Known(province) && province.text() == "Province 37"
+        assert state_name(12, .None, .None) is .Known(state) && state.text() == "State 12"
+        let named = PlaceQuery { state_custom: .Some(std.bytes.of_str("Coast")), ..place }
+        assert province_name(named) is .Known(coast) && coast.text() == "Coast"
+    }
+}
+
 test "labels and names with arguments have the same gaps as plain names" {
     provide { MissingLabels } {
         let args: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "ARG", with: .Number(2) }]
         assert text_with("missing", args) == plain_text("missing")
         assert text_with("blank", args) == plain_text("blank")
         assert text_with("failed", args) == partial_text("failed", "no translation")
-        assert text_with("partial", args) is .Part { value: words, .. } && words.text() == "Army"
+        assert text_with("partial", args) is .Known(words) && words.text() == "Army"
         assert label("missing") == "missing" && label("blank") == "blank"
     }
 }
@@ -61,5 +71,5 @@ layer HalfTold(why: str): facts.kit.Content {
 
 test "half of a text that is still being worked out is not told as the text" {
     provide { HalfTold(facts.rules.NOT_YET) } { assert text_from("plan", .Country(3), 9).0 is .Absent { gap: .Pending, .. } }
-    provide { HalfTold("no such scripted text") } { assert text_from("plan", .Country(3), 9).0 is .Part { value: words, .. } && words.text() == "The Plan" }
+    provide { HalfTold("no such scripted text") } { assert text_from("plan", .Country(3), 9).0 is .Known(words) && words.text() == "The Plan" }
 }

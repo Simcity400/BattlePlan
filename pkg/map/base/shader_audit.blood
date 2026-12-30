@@ -55,8 +55,11 @@ priv fn effect_named(items: [content.parser.Item], kind: str) -> str fails { con
 
 /// The shader files of all passes, with those of the arrows of battle plans and of their writing.
 pub fn shader_passes(layers: content.layers.Layers) -> Vec<(str, str)> needs { content.Reading } fails { content.Failure } {
+    shader_passes_of(content.parser.parse(layers.read_uncovered(ARROWS)?)?)?
+}
+/// The same from a `maparrows.txt` document that has already been parsed.
+pub fn shader_passes_of(document: content.parser.Document) -> Vec<(str, str)> fails { content.Failure } {
     let passes = PASSES.to_vec()
-    let document = content.parser.parse(layers.read_uncovered(ARROWS)?)?
     passes.push(("map arrows", effect_named(document.items, "arrows")?))
     let text: Option<u64> = .None
     for at in 0..document.items.len() { if document.items[at].key is .Some(key) && content.parser.lower(key) == b"arrowtext" { text = .Some(at) } }

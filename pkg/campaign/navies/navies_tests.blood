@@ -5,7 +5,7 @@ priv fn a_sight(battle: u32, hour: i32) -> facts.naval.LiveSight {
 }
 priv fn a_result(result: u64, hour: i32) -> facts.naval.ResultSight {
     facts.naval.ResultSight {
-        hour, result, result_hour: hour, province: .Some(5521), port_strike: false, status: 1, combat: 88, first_hour: 10, is_seen: true, ships: [.Some(3), .Some(1)], convoys: [.Some(0), .Some(2)]
+        hour, result, result_hour: hour, province: .Some(5521), port_strike: false, status: 1, combat: 88, first_hour: 10, has_counts: true, copied_ic: .None, ships: [.Some(3), .Some(1)], convoys: [.Some(0), .Some(2)]
         sunk: [.Some(0), .Some(1)], convoys_sunk: [.Some(0), .Some(0)], sides: [0, 0]
     }
 }

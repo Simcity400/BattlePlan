@@ -1,0 +1,13 @@
+/// What a recording says of the damage to some divisions and of the battles that they left, row by row, for parity questions of unit short-gate.
+Package {
+    name: "parity_short_gate"
+    entry: "parity_short_gate.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "oracle", caps: [.Clock, .Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

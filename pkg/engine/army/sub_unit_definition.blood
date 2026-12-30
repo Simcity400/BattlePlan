@@ -24,6 +24,8 @@ priv const SubUnitDefinition.SOFT_ATTACK: engine.memory.Field<SubUnitDefinition,
 priv const SubUnitDefinition.SUPPRESSION: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x100 }
 priv const SubUnitDefinition.FUEL_RATE: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x120 }
 priv const SubUnitDefinition.AIR_DEFENSE: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x220 }
+/// The signed fixed-point index into NRailwayGun.RAILWAY_GUN_POSSIBLE_RANGES.
+pub const SubUnitDefinition.RAILWAY_GUN_RANGE_INDEX: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x268 }
 pub const SubUnitDefinition.MAXIMUM_ORGANISATION: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x280 }
 pub const SubUnitDefinition.MAXIMUM_STRENGTH: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x288 }
 

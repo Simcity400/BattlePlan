@@ -6,9 +6,9 @@ namespace facts.sweep
 /// `readable`: a damaged block hides the hours between its first row and its last.
 struct LogWalk { table: u64, next_block: u64, readable: Readable }
 /// `number`: that of the table in the recording. Blocks that end before the first hour are passed over.
-fn LogWalk.new(table: u64, run: record.file.Run, number: u16, first: i32, through: i32) -> LogWalk {
+fn LogWalk.new(table: u64, run: record.file.RunDirectory, number: u16, first: i32, through: i32) -> LogWalk {
     let next_block: u64 = 0
-    if run.directory.table(.Recorded(number)) is .Some(directory) { while next_block < directory.log_blocks.len() && directory.log_blocks[next_block].last < first { next_block += 1 } }
+    if run.table(.Recorded(number)) is .Some(directory) { while next_block < directory.log_blocks.len() && directory.log_blocks[next_block].last < first { next_block += 1 } }
     LogWalk { table, next_block, readable: Readable { stretches: [(first, through)] } }
 }
 

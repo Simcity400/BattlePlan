@@ -2,19 +2,92 @@
 /// What must come out is worked out here from the rules themselves, so the shaders of the map need not contain them.
 namespace z5
 
-const RULES: str = r"[[vk::binding(0, 0)]] RWStructuredBuffer<uint> answers;
-[[vk::binding(1, 0)]] StructuredBuffer<float> given;
-[numthreads(1, 1, 1)] void main(uint3 at : SV_DispatchThreadID) {
-    float a = given[at.x * 3], b = given[at.x * 3 + 1], c = given[at.x * 3 + 2];
-    uint to = at.x * 6;
-    answers[to] = asuint(min(a, b));
-    answers[to + 1] = asuint(max(a, b));
-    answers[to + 2] = asuint(clamp(a, b, c));
-    answers[to + 3] = asuint(step(a, b));
-    answers[to + 4] = asuint(smoothstep(a, b, c));
-    answers[to + 5] = (isnan(a) ? 1 : 0) | (isinf(a) ? 2 : 0) | (a < b ? 4 : 0) | (a >= b ? 8 : 0) | (a != b ? 16 : 0) | (a == b ? 32 : 0);
+/// The test gives the rewriter each operation by its SPIR-V number. Use storage
+/// buffers of words at bindings 0 (answers) and 1 (inputs) so no source compiler
+/// can fold a comparison or substitute a different minimum before the test.
+priv fn operation(mut out: Vec<u32>, opcode: u32, operands: [u32]) {
+    out.push((operands.len().to_u32() + 1) << 16 | opcode)
+    for operand in operands { out.push(operand) }
 }
-"
+
+priv fn rules_module() -> Vec<u8> {
+    let words: Vec<u32> = [0x0723_0203, 0x0001_0000, 0, 92, 0]
+    operation(mut words, 17, [1]) // Shader
+    operation(mut words, 11, [1, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0]) // GLSL.std.450
+    operation(mut words, 14, [0, 1])
+    operation(mut words, 15, [5, 30, 0x6e69_616d, 0, 13]) // GLCompute main
+    operation(mut words, 16, [30, 17, 1, 1, 1])
+    operation(mut words, 71, [13, 11, 28]) // GlobalInvocationId
+    operation(mut words, 71, [9, 6, 4]) // ArrayStride
+    operation(mut words, 71, [10, 3]) // BufferBlock
+    operation(mut words, 72, [10, 0, 35, 0]) // Offset
+    for binding in 0u32..2 {
+        operation(mut words, 71, [14 + binding, 34, 0])
+        operation(mut words, 71, [14 + binding, 33, binding])
+    }
+    operation(mut words, 71, [15, 24]) // NonWritable
+    // 2 is uint, 3 float, 4 bool, 5 uint3. 6 points at the invocation,
+    // 11 to the beginning of either buffer and 12 to a word in it.
+    operation(mut words, 21, [2, 32, 0])
+    operation(mut words, 22, [3, 32])
+    operation(mut words, 20, [4])
+    operation(mut words, 23, [5, 2, 3])
+    operation(mut words, 32, [6, 1, 5])
+    operation(mut words, 19, [7])
+    operation(mut words, 33, [8, 7])
+    operation(mut words, 29, [9, 2])
+    operation(mut words, 30, [10, 9])
+    operation(mut words, 32, [11, 2, 10])
+    operation(mut words, 32, [12, 2, 2])
+    operation(mut words, 59, [6, 13, 1])
+    operation(mut words, 59, [11, 14, 2])
+    operation(mut words, 59, [11, 15, 2])
+    for i in 0u32..7 { operation(mut words, 43, [2, 16 + i, i]) }
+    for i in 0u32..6 { operation(mut words, 43, [2, 23 + i, 1u32 << i]) }
+    operation(mut words, 54, [7, 30, 0, 8])
+    operation(mut words, 248, [31])
+    operation(mut words, 61, [5, 32, 13])
+    operation(mut words, 81, [2, 33, 32, 0])
+    operation(mut words, 132, [2, 34, 33, 19])
+    operation(mut words, 132, [2, 35, 33, 22])
+    for i in 0u32..3 {
+        let at = 36 + 4 * i
+        operation(mut words, 128, [2, at, 34, 16 + i])
+        operation(mut words, 65, [12, at + 1, 15, 16, at])
+        operation(mut words, 61, [2, at + 2, at + 1])
+        operation(mut words, 124, [3, at + 3, at + 2])
+    }
+    // 39, 43 and 47 are a, b and c. The five results follow the order in wrong_answers.
+    operation(mut words, 12, [3, 50, 1, 37, 39, 43])
+    operation(mut words, 12, [3, 51, 1, 40, 39, 43])
+    operation(mut words, 12, [3, 52, 1, 43, 39, 43, 47])
+    operation(mut words, 12, [3, 53, 1, 48, 39, 43])
+    operation(mut words, 12, [3, 54, 1, 49, 39, 43, 47])
+    // IsNan, IsInf, less, at least, unequal, equal. The last word holds these six bits.
+    operation(mut words, 156, [4, 55, 39])
+    operation(mut words, 157, [4, 56, 39])
+    operation(mut words, 184, [4, 57, 39, 43])
+    operation(mut words, 190, [4, 58, 39, 43])
+    operation(mut words, 182, [4, 59, 39, 43])
+    operation(mut words, 180, [4, 60, 39, 43])
+    for i in 0u32..6 {
+        let at = 61 + 2 * i
+        operation(mut words, 169, [2, at, 55 + i, 23 + i, 16])
+        operation(mut words, 197, [2, at + 1, if i == 0 { 16 } else { at - 1 }, at])
+    }
+    for i in 0u32..5 { operation(mut words, 124, [2, 73 + i, 50 + i]) }
+    for i in 0u32..6 {
+        let at = 80 + 2 * i
+        operation(mut words, 128, [2, at, 35, 16 + i])
+        operation(mut words, 65, [12, at + 1, 14, 16, at])
+        operation(mut words, 62, [at + 1, if i == 5 { 72 } else { 73 + i }])
+    }
+    operation(mut words, 253, [])
+    operation(mut words, 56, [])
+    let out: Vec<u8> = Vec.with_capacity(words.len() * 4)
+    for word in words { out.push_u32_le(word) }
+    out
+}
 
 const NAN: f32 = std.f32.from_bits(0x7fc0_0000)
 const GIVEN: [f32; 7] = [NAN, std.f32.from_bits(0x7f80_0000), std.f32.from_bits(0xff80_0000), 1.5f32, -2.0f32, 0.25f32, 3.0f32]
@@ -101,8 +174,8 @@ priv fn run_rules(mut card: wgpu.Card, spirv: [u8], given: [u8], cases: u64) -> 
     card.read_buffer(answers, cases * 24)?
 }
 
-pub fn rules(mut card: wgpu.Card, library: str) -> bool needs { wgpu.Gpu, shade.Compiling, std.sys.Stdio } fails { wgpu.CardFault, shade.ShaderFault, std.sys.IoError } {
-    let plain = shade.ShaderCompiler.open(library)?.compile(RULES, ["-spirv", "-fspv-target-env=vulkan1.0", "-HV", "2016", "-E", "main", "-T", "cs_6_0", "rules.hlsl"])?
+pub fn rules(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, shade.ShaderFault, std.sys.IoError } {
+    let plain = rules_module()
     let (wrong, compared, first) = wrong_answers(mut card, shade.direct3d_numbers(plain)?)?
     std.sys.Stdio.write_out("${if wrong == 0 { "PASS" } else { "FAIL" }} Direct3D's number rules: $wrong of $compared answers are wrong $first\n")?
     // What the card does by itself. It says whether the check above could fail at all here.

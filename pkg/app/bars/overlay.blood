@@ -495,7 +495,7 @@ fn Scene.draw_day(s: Scene, mut out: draw.marks.Out, hour: i32, o: f32) needs { 
     out.text(draw.marks.Key.of("over map day"), draw.marks.Point { x: left.round(), y: (middle + (day.ascent - day.descent) * 0.5).round() }, day, cx.ink(c.overlay_ink).faded(o))
     out.text(draw.marks.Key.of("over map year"), draw.marks.Point { x: (left + day.width + gap).round(), y: (middle + (year.ascent - year.descent) * 0.5).round() }, year, cx.ink(c.overlay_quiet_ink).faded(o))
 }
-/// The line of all hours: what is played, the marked hours, the saves, where the pointer is and the knob.
+/// The line of all hours: what is played, the gaps, the saves, where the pointer is and the knob.
 fn Scene.draw_scrubber(s: Scene, mut out: draw.marks.Out, box: draw.marks.Rect, line: Line, now: Playhead, hover: Option<f32>, is_held: bool, o: f32) {
     let c = s.look.c()
     let cx = s.look.cx
@@ -506,7 +506,9 @@ fn Scene.draw_scrubber(s: Scene, mut out: draw.marks.Out, box: draw.marks.Rect, 
     let key = draw.marks.Key.of("over map line")
     out.rect(key.child("track"), s.r(draw.marks.Rect.of(x0, y - thin, x1, y + thin)), filled(cx.ink(c.shell_track).faded(o)).with_radius(thin * s.look.scale))
     if x > x0 { out.rect(key.child("played"), s.r(draw.marks.Rect.of(x0, y - thin, x, y + thin)), filled(cx.ink(c.shell_quiet_ink).faded(c.line_played_opacity * o)).with_radius(thin * s.look.scale)) }
-    line.draw_doubts(mut out, g, box.height() * 0.5, cx.ink(c.warning_mark).faded(o), s.look)
+    for k in 0..line.gaps.len() {
+        if g.gap_span(line.gaps[k], c) is .Some(span) { g.draw_gap(mut out, span, k, box.height() * 0.5, o, s.look) }
+    }
     for k in 0..line.loads.len() { put_disc(mut out, key.child(("load", k)), s.r(square_at((box.x0 + g.x_of(line.loads[k].hour)).clamp(x0, x1), y, c.line_gap_height)), cx.ink(c.warning_mark).faded(o)) }
     if hover is .Some(pointer) && !is_held {
         let (at, wide) = (pointer.clamp(x0, x1), c.line_mark_width * 0.25)
@@ -594,12 +596,10 @@ fn Bars.say_alone(bars: Bars, mut spoken: ui.spoken.Page, given: Given, look: Lo
 fn Bars.say_scrubber(bars: Bars, mut group: ui.spoken.Group, c: draw.style.ChromeStyle) {
     if bars.model.line.is_empty() || bars.line_places.is_empty() { return }
     let line: view Line = bars.model.line[0]
-    let said = line.mark_said(bars.now.position) ?? day_said(shown_hour(bars.now.position))
+    let said = if line.is_in_gap(bars.now.position) { line.said(bars.now.position) } else { day_said(shown_hour(bars.now.position)) }
     let node = ui.spoken.slider(TIMELINE, window.access.Range { value: bars.now.position, least: .Some(line.hours.first), most: .Some(line.hours.last) }, said, .Open)
     node.disabled = !bars.now.is_on
     let _ = group.say(bars.line_places[0], move node, .None)
-    let g = bars.scrubber_geometry(c)
-    line.say_doubts(mut group, g, bars.keys, g.box.height(), c)
 }
 fn day_said(hour: i32) -> str { if value.date.date_parts(hour) is .Some(parts) { parts.full.clone() } else { "" } }
 fn Bars.node_alone(bars: Bars, act: draw.acts.BarAct, given: Given, is_caption: bool) -> window.access.Node {
@@ -616,17 +616,16 @@ fn Bars.node_alone(bars: Bars, act: draw.acts.BarAct, given: Given, is_caption: 
     } else { false }
     ui.spoken.pressed(label, is_on, .Open)
 }
-/// What the card over the line of the plate says: the save the pointer is at, or the day; while it is pulled the hour as well. A marked hour says so in place of the day, or below the save.
+/// What the card over the line of the plate says: the save the pointer is at, or the day; while it is pulled the hour as well.
 fn Bars.scrubber_tip(bars: Bars, x: f32, c: draw.style.ChromeStyle) -> (str, Option<str>) {
     let line: view Line = bars.model.line[0]
-    if bars.overlay.is_scrubbing { return (line.mark_said(bars.now.position) ?? value.date.format_date_time(shown_hour(bars.now.position)), .None) }
+    if bars.overlay.is_scrubbing { return (value.date.format_date_time(shown_hour(bars.now.position)), .None) }
     let hour = bars.scrubbed_at(x, c)
     let g = bars.scrubber_geometry(c)
     let box = g.box
-    let marked: Option<str> = if line.mark_at(g, (x - box.x0).clamp(g.left, g.right), c.line_mark_width) is .Some((at, how)) { .Some(mark_text(at, at, how)) } else { .None }
     let reach = (c.line_mark_width.max(c.overlay_knob_size) * 0.5).to_f64() / box.width().max(1.0).to_f64() * line.hours.span()
-    for load in line.loads { if (load.hour - hour).abs() <= reach && (box.x0 + g.x_of(load.hour) - x).abs() <= c.overlay_knob_size { return (load.text.clone(), marked) } }
-    (marked ?? day_said(shown_hour(hour)), .None)
+    for load in line.loads { if (load.hour - hour).abs() <= reach && (box.x0 + g.x_of(load.hour) - x).abs() <= c.overlay_knob_size { return (load.text.clone(), .None) } }
+    (if line.is_in_gap(hour) { value.missing.RECORDING_GAP.clone() } else { day_said(shown_hour(hour)) }, .None)
 }
 /// The card beside the pointer while it is on that line.
 fn Bars.show_scrubber_tip(bars: Bars, mut surfaces: app.menus.Surfaces, look: Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {

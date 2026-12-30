@@ -8,13 +8,15 @@ pub struct ProvinceWalk {
     pub capture: engine.world.ProvinceCapture
     /// Why the last walk has no areas, for the status.
     pub areas_refusal: Option<str>
+    /// Whether the last walk took over the areas of the one before, for no province was touched that could move a border.
+    pub has_same_areas: bool
     /// The look as of which the stores are right, 0 before the first.
     priv looked: u32
     /// How often nobody could vouch for what lies in the stores: for the land, for the buildings, for the modifiers of states. The stores hold on to what they have as long as they hear
     /// the same number.
     priv lost: [u64; 3]
 }
-pub fn ProvinceWalk.new() -> ProvinceWalk { ProvinceWalk { capture: engine.world.ProvinceCapture.new(), areas_refusal: .None, looked: 0, lost: [1; 3] } }
+pub fn ProvinceWalk.new() -> ProvinceWalk { ProvinceWalk { capture: engine.world.ProvinceCapture.new(), areas_refusal: .None, has_same_areas: false, looked: 0, lost: [1; 3] } }
 /// Another world: nothing holds.
 pub fn ProvinceWalk.forget(mut walk: ProvinceWalk) {
     walk.looked = 0
@@ -25,6 +27,7 @@ pub fn ProvinceWalk.forget(mut walk: ProvinceWalk) {
 /// Reads all provinces, behind the closed gate. `look` is the number of the look at hand. What is kept is right as of this walk, whatever becomes of the frame.
 pub fn ProvinceWalk.walk(mut walk: ProvinceWalk, game_state: u64, look: u32) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
     walk.areas_refusal = .None
+    walk.has_same_areas = false
     let take = walk.take_marks()
     walk.looked = 0
     walk.capture.walk_carrying(game_state, take)?
@@ -69,6 +72,7 @@ priv fn ProvinceWalk.read_areas(mut walk: ProvinceWalk, take: Option<[u64; 2]>) 
         walk.refresh({ _ => true })?
         read = try walk.capture.area_store.capture_anew(mut walk.capture.rows, walk.capture.areas, mut walk.capture.area_nodes, take)
     }
+    walk.has_same_areas = is_quiet && !has_fallen_back
     if read is .Err(refused) { walk.areas_refusal = .Some(refused.why.clone()) }
 }
 priv fn contains(sorted: [u32], id: u32) -> bool {

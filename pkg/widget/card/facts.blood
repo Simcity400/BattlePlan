@@ -8,7 +8,6 @@ pub const FACT_FIGURE: str = "row figure"
 pub const FACT_STATE: str = "state"
 pub const FACT_HERO_FIGURE: str = "figure"
 pub const FACT_CHANGE: str = "change"
-pub const CHANGE_PARTIAL: str = "The change is not shown as a figure, because a reading it compares is only partly recorded:"
 pub const CHANGE_TOO_LARGE: str = "The change is too large to work out exactly."
 priv const SUB_JOIN: str = " · "
 
@@ -33,12 +32,9 @@ priv fn fact_rows(facts: [Fact]) -> Vec<widget.core.TipRow> needs { value.missin
 
 // The figures of the head.
 
-/// The difference between two readings. One that is only partly known has none.
+/// The difference between two readings.
 pub fn change_of(now: value.Value<value.number.Fixed>, then: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
-    let left = value.difference(now, then) catch { std.Overflow {} => return value.not_applicable(value.Reason.of(CHANGE_TOO_LARGE)) }
-    if !(left is .Part { .. }) { return left }
-    let why = if now is .Part { reason, .. } { "${reason.text()}" } else if then is .Part { reason, .. } { "${reason.text()}" } else { "" }
-    value.not_applicable(value.Reason.of("$CHANGE_PARTIAL $why"))
+    value.difference(now, then) catch { std.Overflow {} => return value.not_applicable(value.Reason.of(CHANGE_TOO_LARGE)) }
 }
 priv struct HeroSaid { figure: widget.family.Fact, change: Option<widget.family.Fact> }
 priv fn hero_said(hero: Hero, spec: Spec) -> HeroSaid needs { value.missing.Met } {

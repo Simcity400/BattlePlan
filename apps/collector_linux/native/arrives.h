@@ -13,6 +13,6 @@ static __forceinline void comes_back(Call *call, u64 *answer) {
     call->result = (u64)answer;
 }
 
-#define ARRIVES u64 answer = 0; arrives(&call, &answer);
+#define ANSWER u64 answer = 0;
+#define ITS_ANSWER &answer
 #define THROUGH(...) Passing passing __attribute__((cleanup(passed_by))) = {&call, rules, &returned}; __VA_ARGS__
-#define COMES_BACK comes_back(&call, &answer);

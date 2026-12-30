@@ -3,7 +3,7 @@
 /// Both follow the game's own windows in build 1.20.2.1. They stand in the
 /// window of `map.windows.land_combat.host`, which lays out, paints and answers the pointer, and they are told from the same `RaidDesk` as the cards.
 ///
-/// The recording lacks what the player has chosen for a raid: how much risk he takes, and whether it starts by itself. What hangs on it says so.
+/// The recording lacks what the player has chosen for a raid: how much risk he takes, and whether it starts by itself. The corresponding fields stay blank.
 namespace map.raids
 
 /// What became of a window.
@@ -14,9 +14,6 @@ pub enum RaidStands {
     /// The hour cannot be read.
     Refused(str)
 }
-
-/// What stands where the recording has nothing.
-const NOT_RECORDED: str = "Not recorded"
 
 /// What any card or window of a raid may read.
 fn all_reads() -> Vec<record.derive.Reads> {
@@ -127,7 +124,7 @@ fn tagged_parts(text: str) -> Vec<(str, str)> {
 }
 /// Says that the recording has nothing for it, and tells the report what is missing.
 fn RaidSheet.missing(_sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, path: str, what: str) {
-    out.values.set_text(path, NOT_RECORDED)
+    out.values.set_text(path, "")
     out.refuse("Raid window: $what is not recorded.")
 }
 /// Puts a picture into the window, or leaves its place empty with the reason.

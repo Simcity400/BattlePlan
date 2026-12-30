@@ -17,6 +17,18 @@ test "every layer is built behind the ones it needs" {
     }
 }
 
+test "groups of layers that are built beside each other read nothing of one another, and none is larger than it must be" {
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        for needed in layer.after() { if needed is .Some(before) && before != .Viewer { assert before.group() == layer.group() } }
+        // Whoever shares a group is needed by another one of it, or needs one.
+        for other in 0..LAYER_COUNT { if other != at && Layer.of(other).group() == layer.group() { assert layer.after().any({ own => own is .Some(one) && one != .Viewer }) || std.slice.any(Vec.from_fn(LAYER_COUNT) { own => Layer.of(own) }, { own => own.after().any({ needed => needed == .Some(layer) }) }) } }
+    }
+    // The dear ones that nobody waits for each stand alone, and railways hold up nothing but the trains.
+    for alone in [Layer.Orders, .Aircraft, .Names, .Labels, .Snow, .Viewer] { for at in 0..LAYER_COUNT { assert Layer.of(at) == alone || Layer.of(at).group() != alone.group() } }
+    assert Layer.Rails.group() == Layer.Trains.group() && Layer.Rails.group() != Layer.Vision.group() && Layer.Political.group() != Layer.Vision.group()
+}
+
 priv const LIMITS: Limits = Limits {
     counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
     bases: 900.0f32, map_objects: 1100.0f32, buildings: 350.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
@@ -60,6 +72,11 @@ test "a camera reads for the layers that it can see" {
     // A camera that glides down shows what it will need there.
     let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
     assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)
+    // Its railways take many pictures to reach the card: they begin three times as high, and only on the way down.
+    for (height, target, there) in [(1800.0f32, Option<f32>.Some(899.0f32), true), (1800.0f32, .Some(900.0f32), false), (800.0f32, .None, false), (600.0f32, .Some(800.0f32), false), (800.0f32, .Some(800.0f32), false), (299.0f32, .None, true)] {
+        let set = LayerSet.of(options("default"), Heights { height, target }, LIMITS)
+        assert set.layers.contains(.Rails) == there && set.layers.contains(.Trains) == (height < 300.0f32)
+    }
     // One that glides up shows the names it will need, and none of it below their height.
     for (height, target, there) in [(200.0f32, Option<f32>.None, false), (260.0f32, .None, true), (200.0f32, .Some(259.0f32), false), (200.0f32, .Some(260.0f32), true), (300.0f32, .Some(200.0f32), true)] {
         assert Heights { height, target }.reaches(LIMITS.names) == there
@@ -73,6 +90,56 @@ test "a camera reads for the layers that it can see" {
     assert Layer.Buildings.shows(options("default"), Heights { height: 300.0f32, target: .Some(120.0f32) }, town_limits)
     let high_objects = Limits { map_objects: 1100.0f32, buildings: 150.0f32, sprawl: 1.0f32, ..LIMITS }
     assert !Layer.Buildings.shows(options("default"), Heights { height: 159.5f32, target: .None }, high_objects)
+}
+
+test "the last height of a general asks for a borrowed HQ's sight, but the far map can skip it" {
+    let rules = Limits { generals: 1200.0f32, ..LIMITS }
+    let look = options("default")
+    assert Layer.Vision.shows(look, Heights { height: 1200.0f32, target: .None }, rules)
+    assert !Layer.Vision.shows(look, Heights { height: 1201.0f32, target: .None }, rules)
+    assert map.reads.shows_hq(.None, .None)
+    assert !map.reads.shows_hq(.Some(map.reads.BorrowedHQ { unit: 1, owner: 4, province: 5 }), .None)
+}
+
+test "mines need their own height and their own hour, separate from moving ships" {
+    let rules = Limits { mines: 733.0f32, ..LIMITS }
+    let look = options("default")
+    let near = Heights { height: 732.0f32, target: .None }
+    let far = Heights { height: 733.0f32, target: .None }
+    assert !Layer.Mines.shows(look, far, rules)
+    let set = LayerSet.of(look, near, rules)
+    assert set.layers.contains(.Mines) && set.wanted(.Beside).holds(map.hour.column(.NavalRegionalMines, "amount"))
+    assert set.wanted(.Beside).holds(map.hour.column(.Provinces, "controller"))
+    look.graphics.unit_figures = false
+    assert !Layer.Mines.shows(look, near, rules)
+}
+
+test "a mine vector length is not a mined region and needs no map or models" {
+    let hand = map.layers.counters.HandHour.new()
+    hand.table(.SimulationFeatures, [0])
+    hand.all(.SimulationFeatures, "dlc_mask", 16)
+    hand.table(.NavalRegionalMines, [7u64 << 33 | 20])
+    hand.all(.NavalRegionalMines, "amount", 0)
+    provide { std.sys.MemFs, codec.zstd.Library } { hand.done()? }
+    let parts = map.world.Parts.nothing()
+    let world = parts.bare()
+    let look = options("default")
+    let camera = Heights { height: 50.0f32, target: .None }
+    let ground = Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+    let scene = Scene { hour: hand.look(), world, options: look, camera, ground }
+    let wanted = map.hour.Wanted.nothing()
+    map.layers.forces.Mines.wants(mut wanted)
+    let chosen = hand.shown.choose(wanted)
+    let used = Used.nothing()
+    let earlier = Layers.counted_from(0)
+    let given = scene.given(.Mines, chosen, used, earlier)
+    let out = LayerOut.of(.Mines)
+    provide { sys.process.Native, sys.maths.C, sys.maths.C64, std.tasks.Tasks.Deterministic } {
+        build_layer(given, .Mines, mut out)?
+    }
+    let wanted_models: Vec<map.units.EntityId> = []
+    out.mines[0].entities(mut wanted_models)
+    assert wanted_models.is_empty()
 }
 
 test "ships on a mission at sea are asked for from every height, without vision or formations" {
@@ -95,6 +162,26 @@ test "ships on a mission at sea are asked for from every height, without vision 
     assert close.wanted(.Beside).holds(map.hour.column(.NavalMissionLedgers, "task_forces"))
     assert close.wanted(.Beside).holds(map.hour.column(.TaskForceMapMotion, "path"))
     assert close.wanted(.Beside).holds(map.hour.column(.DivisionMovement, "path"))
+}
+
+test "a camera that goes up and down asks each layer once for its columns, and reads what it would read anew" {
+    let known = ReadsKnown {}
+    let room = map.hour.Wanted.nothing()
+    let told = MapOptions { report: true, ..options("default") }
+    for (own, is_first) in [(options("default"), true), (options("default"), false), (told, true), (options("strategic_air"), true)] {
+        let asked: u64 = 0
+        for height in [3_000.0f32, 1_800.0f32, 1_000.0f32, 700.0f32, 500.0f32, 300.0f32, 200.0f32, 120.0f32, 90.0f32, 50.0f32, 120.0f32, 1_000.0f32, 3_000.0f32] { for target in [Option<f32>.None, .Some(60.0f32), .Some(2_500.0f32)] {
+            let camera = Heights { height, target }
+            let anew = LayerSet.of(own, camera, LIMITS)
+            let (set, news) = LayerSet.of_known(own, camera, LIMITS, mut known)
+            assert set.layers == anew.layers && set.reads == anew.reads && set.report == anew.report && set.refused.len() == anew.refused.len()
+            if !news.tables.is_empty() { asked += 1 }
+            // What it calls new is all for which there may be no room yet.
+            room.add_all(news)
+            assert anew.wanted(.Every).without(room).tables.is_empty()
+        } }
+        assert (asked > 0) == is_first
+    }
 }
 
 test "a province is shown wherever a copy of the map has it in the ground" {
@@ -303,10 +390,10 @@ priv struct Bench {
     offers: map.raids.RaidOffers
     /// The still map, of which no part is there. As in the app a view has one until the map is loaded anew.
     parts: map.world.Parts
-    /// Whether the camera moves, so that layers may come later.
+    /// The live map can wait for columns that have yet to arrive.
     later: bool = false
-    /// One batch a picture.
-    deal: Deal = Deal { share: 1 }
+    jumps: bool = false
+    is_renewed: bool = false
 }
 
 priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { record.file.Reading, std.tasks.Tasks } {
@@ -331,10 +418,8 @@ priv fn Bench.turn(mut bench: Bench, on: record.file.Recording, hour: i32, mut m
 priv fn Bench.part(mut bench: Bench, on: record.file.Recording, hour: i32, part: Part, mut made: Pretended) needs { record.file.Reading, std.tasks.Tasks } {
     map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, bench.chosen, mut bench.shown)
     let world = bench.parts.bare()
-    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground, raid_offers: .Some(bench.offers), later: bench.later }
-    // The real layers are not here yet, so none of these builds anything.
-    for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { slot.took = 10 } }
-    bench.layers.build_dealt(scene, part, bench.deal) { given => try made.build(given) }
+    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground, raid_offers: .Some(bench.offers), later: bench.later, jumps: bench.jumps, is_renewed: bench.is_renewed }
+    bench.layers.build_with(scene, part) { given => try made.build(given) }
 }
 
 /// Goes to the hour and builds nothing.
@@ -1221,22 +1306,19 @@ test "layers behind a moving camera come one by one, and one that comes back sho
         bench.layers.adopt_for(near, bench.shown, bench.shown.shown, true)
         assert bench.turn(on, 1_201, mut made) == "viewer 1, vision 0, radar 1, units 0"
         assert bench.layers.out(.Vision) is .None && bench.layers.out(.Units) is .None && bench.layers.out(.Radar) is .Some(_)
-        // Another still map: the viewer comes at once, and what else is there stays until each is built anew.
+        // Another still map invalidates all of the affected layers together.
         bench.one(.Vision, mut made)
         bench.one(.Units, mut made)
         let before = bench.turn(on, 1_201, mut made)
         bench.parts = map.world.Parts.nothing()
-        for left in [2u64, 1, 0] {
-            assert bench.turn(on, 1_201, mut made) != before && !bench.layers.waits() && bench.layers.pictures_behind(bench.shown.shown) == 0
-            assert bench.layers.late_ones().len() == left && bench.layers.out(.Units) is .Some(_)
-        }
+        assert bench.turn(on, 1_201, mut made) != before && !bench.layers.waits() && bench.layers.pictures_behind(bench.shown.shown) == 0
+        assert !bench.layers.is_late() && bench.layers.out(.Units) is .Some(_)
         let chosen = map.hour.Chosen.nothing()
         bench.layers.add_chosen(.Every, mut chosen)
         assert !chosen.columns.is_empty()
-        // Another hour: the vision goes first, and the units show the hour before for one picture.
+        // Units follow the new vision in the same picture.
         let _ = bench.turn(on, 1_500, mut made)
-        assert bench.layers.late_ones() == [Layer.Units] && bench.layers.out(.Units) is .Some(_) && bench.layers.pictures_behind(bench.shown.shown) == 1
-        let _ = bench.turn(on, 1_500, mut made)
+        assert bench.layers.out(.Units) is .Some(_)
         assert !bench.layers.is_late() && bench.layers.pictures_behind(bench.shown.shown) == 0
         // One that has nothing yet names none, until a whole picture is asked for.
         bench.layers.adopt_for(far, bench.shown, bench.shown.shown, true)
@@ -1251,7 +1333,7 @@ test "layers behind a moving camera come one by one, and one that comes back sho
     }
 }
 
-test "behind a part of the still map only who reads it is built, one after the other, and who needs that one behind it" {
+test "a changed map part and every layer that reads it appear together" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
@@ -1276,7 +1358,7 @@ test "behind a part of the still map only who reads it is built, one after the o
         assert bench.layers.slot(.Rails) is .Some(rails) && rails.parts == bench.parts.version
         // The vision has other rules, so the units are built behind it, though they do not read them.
         bench.give_up(.UnitRules)
-        assert bench.turn(on, 1_200, mut made) == "viewer 1, vision 2, snow 1, units 1, rails 2, trains 2" && bench.layers.late_ones() == [Layer.Units]
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, vision 2, snow 1, units 2, rails 2, trains 2"
         assert bench.turn(on, 1_200, mut made) == "viewer 1, vision 2, snow 1, units 2, rails 2, trains 2" && !bench.layers.is_late()
         // While the camera is elsewhere only those of the layers that read the part begin anew.
         bench.layers.adopt_for(far, bench.shown, bench.shown.shown, true)
@@ -1298,7 +1380,57 @@ priv fn Bench.retell(mut bench: Bench, layer: Layer) {
     for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { if slot.layer == layer && slot.key is .Some(own) { slot.key = .Some(LayerKey { change: own.change, earlier: own.earlier + 7 }) } } }
 }
 
-test "what a layer remembers stays while the camera is elsewhere, and more of the recording is followed layer by layer" {
+test "behind more of the recording the picture builds nothing while somebody beside it makes its hour anew, and all of it when nobody does" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let set = set_of([(.Viewer, named([])), (.Radar, named([])), (.Vision, named([MOVING])), (.Units, named([MOVING]))])
+        let (bench, others, made, theirs) = (Bench.new(on, set), Bench.new(on, set), Pretended.new(), Pretended.new())
+        others.layers = Layers.counted_from(500)
+        others.layers.adopt(set, others.shown)
+        let first = bench.turn(on, 1_200, mut made)
+        bench.later = true
+        bench.is_renewed = true
+        assert bench.turn(on, 1_200, mut made) == first && !bench.layers.renews()
+        for own in [99u64, 100] {
+            bench.history.recording = own
+            let before = told(bench.layers)
+            // It shows what it has of the hour, picture by picture.
+            for _ in 0..3 { assert bench.turn(on, 1_200, mut made) == before && bench.layers.renews() && !bench.layers.is_late() }
+            if own == 99 {
+                others.history.recording = 99
+                let _ = others.turn(on, 1_200, mut theirs)
+                assert bench.take_over(mut others).is_empty()
+            } else {
+                bench.is_renewed = false
+                assert bench.turn(on, 1_200, mut made) != before
+            }
+            let now = told(bench.layers)
+            for layer in ["viewer", "radar", "vision", "units"] { assert !now.contains("$layer 1") || own == 100 }
+            assert now != before && !bench.layers.renews() && bench.layers.hours().all({ hour => hour.1 == 1_200 }) && bench.turn(on, 1_200, mut made) == now
+        }
+        // The file stands, but the memory knows by now that what a layer reads has changed at another hour than it was told: the same, for those that read it and nobody else.
+        for slot in mut bench.layers.waves[Layer.Vision.wave()] { if slot.layer == .Vision && slot.key is .Some(key) { slot.key = .Some(LayerKey { change: map.hour.LastChange { hour: key.change.hour - 1, ..key.change }, ..key }) } }
+        bench.is_renewed = true
+        let known = told(bench.layers)
+        for _ in 0..3 { assert bench.turn(on, 1_200, mut made) == known && bench.layers.renews() }
+        bench.is_renewed = false
+        let again = bench.turn(on, 1_200, mut made)
+        assert again != known && !bench.layers.renews() && bench.turn(on, 1_200, mut made) == again
+        // Another hour waits for nobody.
+        bench.is_renewed = true
+        bench.history.recording = 101
+        let before = told(bench.layers)
+        assert bench.turn(on, 1_500, mut made) != before && bench.layers.hours().all({ hour => hour.1 == 1_500 }) && !bench.layers.renews()
+    }
+}
+
+test "a layer keeps its data while away and follows a changed recording immediately" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
@@ -1324,13 +1456,13 @@ test "what a layer remembers stays while the camera is elsewhere, and more of th
         bench.one(.Vision, mut made)
         bench.one(.Units, mut made)
         let whole = bench.turn(on, 1_201, mut made)
-        // More of the recording has come: each layer has its own picture, and those that need it come behind it.
+        // Each reader learns of the new vision in the picture that receives it.
         bench.retell(.Vision)
-        assert bench.turn(on, 1_201, mut made) != whole && bench.layers.late_ones() == [Layer.Units]
+        assert bench.turn(on, 1_201, mut made) != whole && !bench.layers.is_late()
         let _ = bench.turn(on, 1_201, mut made)
         assert !bench.layers.is_late()
         // An hour that does not follow the one before is whole at once.
-        bench.deal.jumps = true
+        bench.jumps = true
         let _ = bench.turn(on, 1_500, mut made)
         assert !bench.layers.is_late() && !bench.layers.waits()
     }
@@ -1373,7 +1505,7 @@ test "the report names every layer of the app, and of each the hour that it real
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
         on.hold_epochs()
-        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Ships, named([])), (.Radar, named([MOVING])), (.Pins, named([MOVING])), (.NavalResults, named([]))]))
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Ships, named([])), (.Mines, named([])), (.Radar, named([MOVING])), (.Pins, named([MOVING])), (.NavalResults, named([]))]))
         let made = Pretended.new()
         let _ = bench.turn(on, 1_200, mut made)
         // The names that e2e/map-modes/asks/kept/made-up-world.json has of the Rust app, in its order.
@@ -1381,22 +1513,34 @@ test "the report names every layer of the app, and of each the hour that it real
         let first = told_of(bench.layers, "radar").hour
         // The results of battles at sea, patrols and the theatres are parts of the app's layers. Of the figures nothing is made from here, which is told.
         assert first is .Some(_) && told_of(bench.layers, "ships").hour == first && told_of(bench.layers, "naval_markers").hour == first && told_of(bench.layers, "counters").hour == first && told_of(bench.layers, "units").hour is .None
-        // While the time runs one of the two is an hour behind, and says so.
+        // Both readings show the new hour as soon as it is available.
         bench.later = true
         let _ = bench.turn(on, 1_201, mut made)
-        assert (told_of(bench.layers, "radar").hour == first) != (told_of(bench.layers, "counters").hour == first)
+        let next = told_of(bench.layers, "radar").hour
+        assert next is .Some(_) && next != first && told_of(bench.layers, "counters").hour == next
         for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { if slot.layer == .NavalResults { slot.fault = .Some(map.hour.Withheld { why: "no results" }) } } }
         // A per-hour fault keeps the layer unready without marking it refused in `layers`; only a declaration refusal sets `refused`.
         assert told_of(bench.layers, "naval_markers").refused is .None && !told_of(bench.layers, "naval_markers").is_ready
         for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { if slot.layer == .NavalResults { slot.refused = true } } }
         assert told_of(bench.layers, "naval_markers").refused == .Some("naval_results: no results") && !told_of(bench.layers, "naval_markers").is_ready
+        // A mine failure belongs to the sea figures in the report. The ships can still sail.
+        for wave in mut bench.layers.waves {
+            for slot in mut wave {
+                if slot.layer == .Mines {
+                    slot.fault = .Some(map.hour.withheld("no mine counts"))
+                    slot.refused = true
+                }
+            }
+        }
+        assert told_of(bench.layers, "ships").refused == .Some("naval mines: no mine counts")
+        assert bench.layers.out(.Ships) is .Some(_) && bench.layers.out(.Mines) is .None
     }
 }
 
 /// By layer the version, whether it is late, and which hour it shows.
 priv fn Layers.stood(layers: Layers, layer: Layer) -> (u64, u32, map.hour.Shown) { if layers.slot(layer) is .Some(slot) { (slot.version, slot.late, slot.stands ?? .Nothing) } else { (0, 0, .Nothing) } }
 
-test "while the time runs every layer comes in its turn, those that are shown as one together, and none whose columns are missing" {
+test "while time runs every ready layer shows the hour being drawn" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
@@ -1410,39 +1554,17 @@ test "while the time runs every layer comes in its turn, those that are shown as
         let made = Pretended.new()
         let _ = bench.turn(on, 1_200, mut made)
         bench.later = true
-        // Four batches, an hour a picture: each comes in every fourth picture, so none is more than three behind.
+        // Five changing layers across four batches in each of twelve pictures.
         for picture in 1i32..13 {
             let before = [bench.layers.stood(layer) for layer in turning]
             let _ = bench.turn(on, 1_200 + picture, mut made)
             let now = [bench.layers.stood(layer) for layer in turning]
             let built: Vec<Layer> = [turning[at] for at in 0..turning.len() if now[at].0 != before[at].0]
-            assert built.len() == (if built.contains(.Pins) { 2 } else { 1 }) && built.contains(.Pins) == built.contains(.Countries)
-            // The interface joins these two, so they are never of two hours.
-            assert now[2].2 == now[3].2 && bench.layers.pictures_behind(bench.shown.shown) <= 3
-            for at in 0..turning.len() { assert (now[at].1 == 0) == (now[at].2 == bench.shown.shown) && bench.layers.out(turning[at]) is .Some(_) }
+            assert built.len() == turning.len()
+            assert bench.layers.pictures_behind(bench.shown.shown) == 0
+            for at in 0..turning.len() { assert now[at].1 == 0 && now[at].2 == bench.shown.shown && bench.layers.out(turning[at]) is .Some(_) }
         }
-        for at in 0..turning.len() { assert bench.layers.stood(turning[at]).0 == 4 }
-        for _ in 0..3 { let _ = bench.turn(on, 1_212, mut made) }
-        assert !bench.layers.is_late()
-        // One that is laid in pieces shows nothing before the last of them, so its turn comes sooner, and nothing else falls too far behind by it.
-        let goes: u64 = 0
-        for picture in 1i32..13 {
-            for wave in 0..WAVES {
-                for slot in mut bench.layers.waves[wave] {
-                    if slot.layer != .Radar { continue }
-                    slot.holds.is_unfinished = true
-                    slot.fault = .Some(map.hour.Withheld { why: "laid in pieces" })
-                }
-            }
-            bench.layers.count_missing()
-            assert bench.layers.pictures_missing() == picture.to_u32()
-            let before = bench.layers.stood(.Radar).0
-            let _ = bench.turn(on, 1_212 + picture, mut made)
-            if bench.layers.stood(.Radar).0 != before { goes += 1 }
-            assert bench.layers.pictures_behind(bench.shown.shown) < LATEST
-        }
-        assert goes > 4
-        for _ in 0..4 { let _ = bench.turn(on, 1_224, mut made) }
+        for layer in turning { assert bench.layers.stood(layer).0 == 13 }
         assert !bench.layers.is_late()
         // Two of them read what only the file tells at every hour. What they made of the hour before is no answer for this one: they show nothing, and everything else goes on, also what is shown with
         // them as one.
@@ -1468,10 +1590,10 @@ test "while the time runs every layer comes in its turn, those that are shown as
         for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { slot.lacks = slot.layer == .Units || slot.layer == .Pins } }
         let _ = bench.turn(on, 1_300, mut made)
         // Behind a gap nothing of the hour before may be seen, so what cannot be built yet shows nothing.
-        bench.deal.jumps = true
+        bench.jumps = true
         let _ = bench.turn(on, 1_301, mut made)
         assert bench.layers.late_ones() == [Layer.Units, .Pins] && bench.layers.out(.Units) is .None && bench.layers.out(.Radar) is .Some(_) && bench.layers.pictures_behind(bench.shown.shown) == 0
-        bench.deal.jumps = false
+        bench.jumps = false
         // What a layer made of this very hour stays to be seen when it is to look at more that the memory does not have.
         for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { slot.lacks = slot.lacks || slot.layer == .Radar } }
         bench.retell(.Radar)
@@ -1481,10 +1603,9 @@ test "while the time runs every layer comes in its turn, those that are shown as
         bench.layers.count_missing()
         for _ in 0..2 { let _ = bench.turn(on, 1_301, mut made) }
         assert !bench.layers.is_late()
-        // Those that wait need the vision of this very hour, so it goes with the picture that brings them, and nothing else does.
-        bench.deal = Deal { share: 0, ahead_of: .Some(.Counters) }
+        // Every dependency of the counters also belongs to this hour.
         let _ = bench.turn(on, 1_302, mut made)
-        assert bench.layers.late_ones() == [Layer.Radar, .Snow, .Units] && bench.layers.is_ready(.Counters, bench.shown.shown)
+        assert !bench.layers.is_late() && bench.layers.is_ready(.Counters, bench.shown.shown)
     }
 }
 
@@ -1515,7 +1636,7 @@ test "ships stay on one hour across mission changes and wait for vision when zoo
         let _ = bench.turn(on, 1_200, mut made)
         assert bench.layers.refusals().is_empty() && bench.layers.slot(.Vision) is .Some(v) && !v.waits
         assert bench.layers.stood(.Ships).0 == 2 && bench.layers.stood(.Ships).1 == 0
-        // E322: at height 100 with tight share = 1 advancing 1200 -> 1201, one Ships layer publishes both formations and patrols from the same hour.
+        // E322: at height 100 advancing 1200 -> 1201, one Ships layer publishes both formations and patrols from the same hour.
         let before = bench.layers.stood(.Ships)
         let _ = bench.turn(on, 1_201, mut made)
         let after = bench.layers.stood(.Ships)
@@ -1532,7 +1653,7 @@ test "ships stay on one hour across mission changes and wait for vision when zoo
         assert bench.layers.stood(.Ships).2 == bench.shown.shown
         // Zooming in behind a jump when Vision lacks columns clears stale Ships without faulting.
         bench.camera.height = 100.0f32
-        bench.deal.jumps = true
+        bench.jumps = true
         bench.layers.adopt_for(near_set, bench.shown, bench.shown.shown, true)
         for slot in mut bench.layers.waves[Layer.Vision.wave()] { if slot.layer == .Vision { slot.lacks = true } }
         assert bench.layers.slot(.Vision) is .Some(v) && v.waits
@@ -1607,19 +1728,16 @@ test "look2 a turn below the ship limit cannot split a fleet between mission and
         bench.camera.height = 239.0f32
         let _ = bench.turn(on, 1_208, mut made)
         bench.later = true
-        bench.deal.share = 0
         let before = bench.layers.stood(.Ships)
         let _ = bench.turn(on, 1_209, mut made)
-        assert bench.layers.stood(.Ships).2 == before.2 && bench.layers.stood(.Ships).0 == before.0
-        bench.deal.ahead_of = .Some(.Ships)
+        assert bench.layers.stood(.Ships).2 == bench.shown.shown && bench.layers.stood(.Ships).0 == before.0 + 1
         let _ = bench.turn(on, 1_209, mut made)
         assert bench.layers.stood(.Ships).2 == bench.shown.shown && bench.layers.stood(.Ships).0 == before.0 + 1
         assert bench.layers.refusals().is_empty()
-        // A history refresh leaves no share. On crossing back into close view all columns are ready.
+        // On crossing back into close view all columns are ready.
         bench.camera.height = 250.0f32
         let _ = bench.turn(on, 1_210, mut made)
         assert bench.layers.stood(.Ships).2 == bench.shown.shown
-        bench.deal = Deal { share: 0 }
         bench.camera.height = 239.0f32
         let _ = bench.turn(on, 1_211, mut made)
         assert bench.layers.refusals().is_empty() && bench.layers.stood(.Ships).2 == bench.shown.shown

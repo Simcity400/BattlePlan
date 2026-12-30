@@ -154,6 +154,7 @@ pub fn begin(move given: Recipe, move held: app.turn.Held, move card: wgpu.Card)
     let known = apart.held.campaign.known()
     let line: Option<record.hour.Line> = if apart.held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) is .Some(at) { .Some(apart.held.campaign.lines[at.index].clone()) } else { .None }
     if apart.held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) is .Some(at) { let _ = apart.held.campaign.look_at(at.index, recipe.job.config.first_hour()) }
+    if !(recipe.job.config.output is .Picture) { let _ = apart.held.campaign.hold_playback(true, .Some(recipe.job.config.to)) }
     let reel = Reel { recipe: encoded, known, line, said: move reel_hears, tells: move reel_tells, halt: halt.share() }
     let film = Film {
         recipe, apart: move apart, said: move film_hears, tells: move film_tells, halt: move halt, desks: Vec.new_linear<Desk>(), courses: Vec.new_linear<Course>()
@@ -279,6 +280,7 @@ priv fn Film.start(mut film: Film, pass: Pass, tools: Tools) needs { Painting } 
 }
 priv fn Course.again(mut course: Course) {
     course.cursor = course.schedule.begin()
+    course.painter.drawn = Set.new()
     course.next = .None
     course.window = 0
     course.is_fresh = true

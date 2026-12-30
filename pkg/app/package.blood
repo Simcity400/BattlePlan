@@ -17,12 +17,14 @@ Package {
             c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
         }
         linux: Link {
+            include_dirs: ["native/glibc"]
             c_sources: ["native/stopped.c"]
             c_flags: ["-std=gnu17", "-Wall", "-Wextra", "-Werror"]
         }
     }
     deps: [
         Dep { name: "game" }
+        Dep { name: "gate", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler] }
         Dep { name: "value" }
         Dep { name: "codec", allow_ffi: true }
         Dep { name: "record", allow_ffi: true, caps: [.Fs, .Scheduler] }

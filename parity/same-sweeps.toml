@@ -1,0 +1,91 @@
+how = """
+The recorder writes the findings that the app reads, by one source (28 December 2026). App: branch blood/same-sweeps. Recorder: branch blood/same-sweeps-rec. `pkg/facts` is the same tree in both.
+
+  python tools/blood/same_findings.py APP RECORDER      without a run: every finding whose version is another, and every file of pkg/facts that differs under the same versions. The joiners of either program run it before they name a head
+  parity_finish_1s again FILE INTO [HOURS] [fault=1 to 7]   (recorder) every run of a recording written anew, hour by hour, with the findings beside it in parts: read back and compared byte for byte with a sweep over the new file
+  parity_finish_1s long COPY 0                          (recorder) the longest run of a finished recording taken up again and ended: its findings through all of its years, as after a restart. With more than 0 it tells
+                                                            hours that were made up, and then findings differ there by the recorder of before as well (the same 13 behind 22 years): no proof of findings
+  parity_finish_1s end FOLDER RECORDING FACTS; pass RECORDING; check RECORDING   (recorder) a played journal through the live writer, then the pass after play, then all 55 against what the file's hours make
+  parity_decades_found lacking | agree RECORDING        (app) what the app would have to make anew of such a file, and whether what it reads is what its own sweep makes
+"""
+folders = ["pkg/facts", "pkg/record/write", "pkg/record/looks", "pkg/record/derive/engaged", "tools/blood"]
+
+rules = """WHO LEADS. The app's rules: every version is the app's, 18 were higher than the recorder's. Two went up here, because a part has to say what a later one changes in an earlier: construction-projects 3 to 4, land-battles 2 to 3.
+The recorder's way of making them beside the hours is facts/sweep/passage.blood and beside.blood; each finding has its own `shed` and `joined`.
+THE MARKS OF BATTLES (finding.map-engaged) are the 55th. No sweep makes them and nobody makes them beside the hours: the pass after play does. Until then the map follows a battle from its own first hour, as before.
+A RUN WHOSE RECORDER WAS KILLED has parts and no last ones. `facts.sweep.is_named_in` says no for it, from the directory alone: the last parts of all findings lie behind the run's last hour.
+WHOLE STEPS OF CHARTS (finding.steps-*) and the looks of the map have no last part, so they don't count there (`record.write.has_last_part`).
+LOOKS IN PARTS come with those of all hours behind the last part. `record.looks.of_hours_if` asks for room for both together; without it the asked hours are worked out by themselves."""
+
+older_app = """AN APP OF BEFORE WITH A CAMPAIGN OF THIS RECORDER (version 35, afd615de26, its own program over files that this recorder wrote). It sweeps what it can't take, and shows nothing wrong.
+Of uk8 whole (30,048 hours) it takes 44 of 54 findings, each byte for byte what its own sweep makes. Two have another version (land-battles, construction-projects). Eight it can't put together, because it knows no parts of them:
+equipment-losses, leader-commands, service-records, men-lost, raids, trade-rates, civilian-use, war-overview. They count as not there (`Missing.look`), and it sweeps the campaign for them at every opening. The looks of the map it works out
+itself. A short campaign has one part of each, and then it is only the two: loads8 52 of 54 in each of 3 runs; long8, 600 hours of 8 runs, the same, with service-records in one run. No finding was read otherwise than swept, in none of the 12 runs.
+So the app goes out before the recorder or with it: before, a new campaign costs that app time at each opening, never a wrong figure."""
+
+cost = """AGAINST THE RECORDER OF BEFORE (NEXT7, 75d6928aec), both with --final on four processors of a shared sandbox, three rounds by turns.
+THE END of the war's journal (409 hours), middle, ms by the clock / of processors: everything still to do 1,527 / 943 before, 1,479 / 978 now; the collector's 300 ms counted in 1,868 / 1,042 before, 1,813 / 1,106 now. Load 14 to 28,
+so the clock says little; the last findings are 282 and 234 ms, and 143 and 150. Peace (168 hours): 239 / 194 before, 124 / 139 now. blood/stop-1s, which takes most of the rest away, is not in either; it joins without a clash.
+THE SWEEPS beside the game, uk8's first 2,500 hours, thread time an hour: 0.455 and 0.458 ms before, 0.402 and 0.311 now.
+BEHIND 22 YEARS (192,960 hours): the end 1,243 ms by the clock, 737 of processors, 817 by the clock of it for what lay loose; at most 873 MB. In the run with 504 made-up hours at most 2,693 MB, and 3,822 by the recorder of before.
+NOT MEASURED: the helper itself (recorder-app/ends.py), and nothing was played in the real game."""
+
+[[case]]
+name = "versions"
+kind = "test"
+what = "tools/blood/same_findings_test.py: another version, a finding that one side lacks, a rule changed under its version, and what can't be read are each named; the heads of before (blood/same-sweeps against recorder-next-7 d3f3b965e4) are refused with 18 findings"
+
+[[case]]
+name = "beside"
+kind = "digests"
+what = "again: fixture8 whole (1,015 hours), loads8 whole (3 runs, 2,200 hours), uk8's first 1,200, long8's first 600 of each of 8 runs: 0 of 54 differ in any of the 13 runs"
+
+[[case]]
+name = "wrong-values"
+kind = "digests"
+what = "again fixture8 with a row that never goes (fault 2), rows that are lost (3), changes an hour late (5) and numbers one too high (7): 8, 6, 27 and 30 findings are named"
+
+[[case]]
+name = "whole-campaigns"
+kind = "digests"
+what = "long 0 and check: 22 years (192,960 hours), uk8 (30,048), fixture8 and the longest run of loads8: 54 of 54 beside the pass's one"
+
+[[case]]
+name = "cut-off"
+kind = "digests"
+what = "end cut=100 and cut=250 on the war's journal: the first writer is gone without a word and another goes on: 54 of 54"
+
+[[case]]
+name = "journals"
+kind = "digests"
+what = "end, pass, check: the journals of peace (168 hours) and of the war (409): 54 of 55 before the pass, 55 of 55 behind it"
+
+[[case]]
+name = "read-by-the-app"
+kind = "digests"
+what = "lacking and agree by the app's program over files that the recorder's wrote: 0 of 55 lacking behind the pass; 54 of 54 agree in peace, in the journal and in each of the 3 runs with loads"
+
+[[case]]
+name = "killed"
+kind = "test"
+what = "pkg/facts/all: parts behind the last hour without the marked ones are no finding, and nobody says that they are at hand"
+
+[[case]]
+name = "looks-in-parts"
+kind = "test"
+what = "pkg/record/looks: of the recorder's parts those are read that hold the hours asked for; a gap or other settings of the game make none"
+
+[[case]]
+name = "steps-beside"
+kind = "test"
+what = "pkg/facts/all/in_parts_tests: a log of whole chart steps that ends before the run hides no finding that ended. Fails when such logs count"
+
+[[case]]
+name = "room-for-the-tail"
+kind = "test"
+what = "pkg/record/looks/looks_tests: with parts to hour 199 and a tail to 299 the room asked for is that of both; a byte less, and hours in the parts come alone, hours behind them wait. Fails when the tail isn't counted"
+
+[[case]]
+name = "older-app"
+kind = "digests"
+what = "agree by version 35's program over uk8 whole, loads8 and long8 as this recorder writes them: 0 of 12 runs with a finding that differs; what it can't take is named UNREAD or OTHER"

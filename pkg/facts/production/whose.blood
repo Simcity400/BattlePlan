@@ -1,0 +1,63 @@
+/// The construction log by country (`facts.sweep.Whose`).
+namespace facts.production
+
+/// A project by the number of its line, which a save keeps.
+impl facts.sweep.Whose for ProjectsFound {
+    fn goes_on() -> bool { true }
+    fn whose(found: ProjectsFound) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = []
+        for own in found.projects {
+            all.push((own.line, record.write.NOBODY))
+            if own.slot is .Some(slot) { all.push((own.line, slot)) }
+        }
+        all
+    }
+    fn about_these(found: ProjectsFound, things: [u64]) -> ProjectsFound {
+        let (projects, cells, outputs): (Vec<FoundProjectRow>, Vec<FoundProjectCell>, Vec<FoundProjectOutput>) = ([], [], [])
+        for at in 0..found.projects.len() {
+            if !facts.sweep.is_among(things, found.projects[at].line) { continue }
+            let (place, project) = (at.to_u32(), projects.len().to_u32())
+            projects.push(found.projects[at])
+            let cell = found.first_cell(place)
+            while found.is_cell_of(cell, place, std.i32.MAX) { cells.push(FoundProjectCell { project, ..found.cells.at(cell) }); cell += 1 }
+            let output = found.first_output(place)
+            while found.is_output_of(output, place, std.i32.MAX) { outputs.push(FoundProjectOutput { project, ..found.outputs.at(output) }); output += 1 }
+        }
+        ProjectsFound {
+            projects, cells: facts.kit.HeldList.of(cells), outputs: facts.kit.HeldList.of(outputs), buildings: found.buildings.clone(), dark: found.dark.clone(), lexical_dark: found.lexical_dark.clone(), texts: found.texts.clone()
+        }
+    }
+    fn packs() -> bool { true }
+    fn pack(found: ProjectsFound, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let projects: view Vec<FoundProjectRow> = found.projects
+        facts.sweep.put_columns(projects.len(), 6, { row, column => project_part(projects[row], column) }, mut out)
+        found.cells.put_as_held(mut out)
+        found.outputs.put_as_held(mut out)
+        record.rows.Value.put(found.buildings, mut out)?
+        record.rows.Value.put(found.dark, mut out)?
+        record.rows.Value.put(found.lexical_dark, mut out)?
+        record.rows.Value.put(found.texts, mut out)?
+    }
+    fn unpack(bytes: [u8], mut at: u64) -> ProjectsFound fails { record.Invalid } {
+        let (columns, projects): (Vec<Vec<i64>>, Vec<FoundProjectRow>) = (facts.sweep.take_columns(bytes, mut at, 6)?, [])
+        for row in 0..columns[0].len() {
+            let flags = columns[2][row]
+            projects.push(FoundProjectRow {
+                hour: facts.sweep.hour_of(columns[0][row])?, line: columns[1][row].to_u64(), slot: if flags & 1 != 0 { .Some(facts.sweep.small(flags >> 3)?) } else { .None }, has_owner: flags & 2 != 0, unseen: flags & 4 != 0
+                left: facts.sweep.hour_of(columns[3][row])?, builds: facts.sweep.hour_of(columns[4][row])?, repairs: facts.sweep.hour_of(columns[5][row])?
+            })
+        }
+        let (cells, outputs): (facts.kit.HeldList<FoundProjectCell>, facts.kit.HeldList<FoundProjectOutput>) = (facts.kit.HeldList.take_as_held<FoundProjectCell>(bytes, mut at)?, facts.kit.HeldList.take_as_held<FoundProjectOutput>(bytes, mut at)?)
+        ProjectsFound { projects, cells, outputs, buildings: record.rows.Value.take(bytes, mut at)?, dark: record.rows.Value.take(bytes, mut at)?, lexical_dark: record.rows.Value.take(bytes, mut at)?, texts: record.rows.Value.take(bytes, mut at)? }
+    }
+}
+priv fn project_part(own: FoundProjectRow, column: u64) -> i64 {
+    match column {
+        0 => own.hour.to_i64()
+        1 => own.line.to_i64()
+        2 => (own.slot ?? 0).to_i64() << 3 | (if own.slot is .Some(_) { 1 } else { 0 }) | (if own.has_owner { 2 } else { 0 }) | (if own.unseen { 4 } else { 0 })
+        3 => own.left.to_i64()
+        4 => own.builds.to_i64()
+        _ => own.repairs.to_i64()
+    }
+}

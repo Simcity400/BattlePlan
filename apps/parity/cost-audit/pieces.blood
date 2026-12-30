@@ -44,6 +44,8 @@ pub layer Ruled: draw.text.Plain {
         for one in words { most = most.max(ruled_width(one, style)) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [ruled_width(one, style) for one in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 
 /// Stand-in picture atlas: every flag/icon is ready with fixed size.

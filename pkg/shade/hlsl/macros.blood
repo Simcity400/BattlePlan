@@ -1,0 +1,423 @@
+/// What stands behind a `#`: definitions, and which lines count.
+namespace shade.hlsl
+
+priv struct Macro {
+    name: u32
+    takes: Vec<u32>
+    is_call: bool
+    body: Vec<Token>
+    /// While what it stands for is being read, its own name is only a word.
+    is_open: bool = false
+}
+
+/// Tokens that are read before the rest of the text.
+priv struct Sheet {
+    tokens: Vec<Token>
+    at: u64 = 0
+    macro_at: u64
+    /// Nothing behind these is read with them.
+    is_wall: bool = false
+}
+
+/// Where a line of the text came from: behind this line of it stands line `number` of `file`.
+@derive(Copy)
+struct Origin {
+    line: u32
+    number: u32
+    file: u32
+}
+
+struct Source {
+    names: Names
+    /// The text as it stands, and how far it is read.
+    raw: Vec<Token>
+    at: u64 = 0
+    macros: Vec<Macro> = []
+    /// By word one more than the place of its macro.
+    defined: Vec<u32> = []
+    sheets: Vec<Sheet> = []
+    origins: Vec<Origin> = []
+    /// For each open `#if`: whether its lines count, whether one before it did, and whether it counts at all.
+    choices: Vec<(bool, bool, bool)> = []
+}
+
+priv const NO_MACRO: u64 = 0xffff_ffff
+
+/// DXC takes no more brackets in one another than this either.
+const MOST_NESTED: u32 = 256
+const TOO_DEEP: str = "brackets in one another, more than 256 deep"
+const LEAST_WHOLE_64: i64 = -0x7fff_ffff_ffff_ffff - 1
+
+/// What DXC itself defines, and we answer the same.
+priv const GIVEN: [(str, str); 7] = [("__hlsl_dx_compiler", "1"), ("__spirv__", "1"), ("__HLSL_VERSION", "2016"), ("__SHADER_TARGET_MAJOR", "6"), ("__SHADER_TARGET_MINOR", "0"), ("__SHADER_STAGE_PIXEL", "0"), ("__SHADER_STAGE_VERTEX", "1")]
+
+fn Source.open(text: str, is_pixel: bool) -> Source fails { Refused } {
+    let names = Names.new()
+    let raw = tokens_of(std.bytes.of_str(text), mut names)?
+    let source = Source { names, raw }
+    for (name, value) in GIVEN { source.give(name, value)? }
+    source.give("__SHADER_TARGET_STAGE", if is_pixel { "0" } else { "1" })?
+    source
+}
+
+priv fn Source.give(mut source: Source, name: str, value: str) fails { Refused } {
+    let word = source.names.number(std.bytes.of_str(name))
+    let body = tokens_of(std.bytes.of_str(value), mut source.names)?
+    source.define(Macro { name: word, takes: [], is_call: false, body })
+}
+
+/// The file and the line that a line of the text came from.
+fn Source.place(source: Source, line: u32) -> str {
+    let found: Option<Origin> = .None
+    for one in source.origins { if one.line < line { found = .Some(one) } }
+    let .Some(one) = found else { return "line ${line + 1}" }
+    let number = one.number + line - one.line - 1
+    if one.file == 0 { "line $number" } else { "${source.names.text(one.file)}:$number" }
+}
+
+fn Source.refusal(source: Source, line: u32, why: str) -> Refused { Refused { why: "${source.place(line)}: $why" } }
+
+priv fn Source.define(mut source: Source, move own: Macro) {
+    let word = own.name.to_u64()
+    while source.defined.len() <= word { source.defined.push(0) }
+    source.macros.push(move own)
+    source.defined[word] = source.macros.len().to_u32()
+}
+
+priv fn Source.macro_of(source: Source, word: u32) -> u64 {
+    if word.to_u64() >= source.defined.len() || source.defined[word.to_u64()] == 0 { return NO_MACRO }
+    source.defined[word.to_u64()].to_u64() - 1
+}
+
+/// The text with every macro written out.
+fn Source.read(mut source: Source) -> Vec<Token> fails { Refused } {
+    let out: Vec<Token> = Vec.with_capacity(source.raw.len())
+    loop {
+        let token = source.next()?
+        out.push(token)
+        if token.kind == .End { break }
+    }
+    if !source.choices.is_empty() { fail Refused { why: "an #if has no #endif" } }
+    out
+}
+
+/// The next token without a look at what it stands for.
+priv fn Source.take(mut source: Source) -> Token fails { Refused } {
+    while !source.sheets.is_empty() {
+        let top = source.sheets.len() - 1
+        if source.sheets[top].at < source.sheets[top].tokens.len() {
+            source.sheets[top].at += 1
+            return source.sheets[top].tokens[source.sheets[top].at - 1]
+        }
+        if source.sheets[top].is_wall { return Token { kind: .End, line: 0 } }
+        source.close_sheet()
+    }
+    while source.at < source.raw.len() {
+        let token = source.raw[source.at]
+        source.at += 1
+        if token.is_first && token.kind == .Mark && token.code == '#' {
+            source.directive()?
+            continue
+        }
+        if source.counts() { return token }
+        // Lines that don't count are passed as a whole.
+        while source.at < source.raw.len() && !source.raw[source.at].is_first { source.at += 1 }
+    }
+    Token { kind: .End, line: if source.raw.is_empty() { 0 } else { source.raw[source.raw.len() - 1].line } }
+}
+
+priv fn Source.close_sheet(mut source: Source) {
+    let own = source.sheets[source.sheets.len() - 1].macro_at
+    source.sheets.truncate(source.sheets.len() - 1)
+    if own != NO_MACRO { source.macros[own].is_open = false }
+}
+
+priv fn Source.counts(source: Source) -> bool { source.choices.is_empty() || source.choices[source.choices.len() - 1].0 }
+
+/// Whether an opening bracket comes next.
+priv fn Source.opens(source: Source) -> bool {
+    let at = source.sheets.len()
+    while at > 0 {
+        at -= 1
+        if source.sheets[at].at < source.sheets[at].tokens.len() { return is_mark(source.sheets[at].tokens[source.sheets[at].at], '(') }
+        if source.sheets[at].is_wall { return false }
+    }
+    source.at < source.raw.len() && is_mark(source.raw[source.at], '(')
+}
+
+fn is_mark(token: Token, c: u8) -> bool { token.kind == .Mark && token.code == c.to_u32() }
+
+/// The next token of the text as the compiler sees it.
+priv fn Source.next(mut source: Source) -> Token fails { Refused } {
+    loop {
+        let token = source.take()?
+        if token.kind != .Word || token.is_done { return token }
+        let own = source.macro_of(token.code)
+        if own == NO_MACRO { return token }
+        if source.macros[own].is_open { return Token { is_done: true, ..token } }
+        if source.macros[own].is_call && !source.opens() { return token }
+        let tokens = source.written_out(own, token.line)?
+        source.macros[own].is_open = true
+        source.sheets.push(Sheet { tokens, macro_at: own })
+    }
+}
+
+/// What a macro stands for here.
+priv fn Source.written_out(mut source: Source, own: u64, line: u32) -> Vec<Token> fails { Refused } {
+    if !source.macros[own].is_call { return [Token { line, ..token } for token in source.macros[own].body] }
+    let given: Vec<Vec<Token>> = [[]]
+    let depth: u64 = 0
+    loop {
+        let token = source.take()?
+        if token.kind == .End { fail source.refusal(line, "the macro ${source.names.text(source.macros[own].name)} has no closing bracket") }
+        if is_mark(token, '(') {
+            depth += 1
+            if depth == 1 { continue }
+        }
+        if is_mark(token, ')') {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        if is_mark(token, ',') && depth == 1 { given.push([]) } else { given[given.len() - 1].push(token) }
+    }
+    let count = source.macros[own].takes.len()
+    if count == 0 && given.len() == 1 && given[0].is_empty() { given = [] }
+    if given.len() != count { fail source.refusal(line, "the macro ${source.names.text(source.macros[own].name)} takes $count values and gets ${given.len()}") }
+    let whole: Vec<Vec<Token>> = []
+    for tokens in given { whole.push(source.written_out_all(tokens)?) }
+    let (out, body, takes): (Vec<Token>, Vec<Token>, Vec<u32>) = ([], source.macros[own].body.clone(), source.macros[own].takes.clone())
+    for at in 0..body.len() {
+        let token = body[at]
+        if token.kind == .Mark && token.code == M_PASTE { continue }
+        let is_pasted = at > 0 && body[at - 1].kind == .Mark && body[at - 1].code == M_PASTE
+        let is_open = at + 1 < body.len() && body[at + 1].kind == .Mark && body[at + 1].code == M_PASTE
+        let place = if token.kind == .Word { std.slice.find_index(takes, { word => word == token.code }) } else { Option<u64>.None }
+        let from: u64 = if is_pasted { out.len() } else { 0 }
+        if place is .Some(k) {
+            for own_token in if is_pasted || is_open { given[k] } else { whole[k] } { out.push(Token { line, ..own_token }) }
+        } else {
+            out.push(Token { line, ..token })
+        }
+        if is_pasted && from > 0 && from < out.len() { source.paste(mut out, from, line)? }
+    }
+    out
+}
+
+/// Joins the token before `at` with the one there.
+priv fn Source.paste(mut source: Source, mut out: Vec<Token>, at: u64, line: u32) fails { Refused } {
+    let (a, b) = (out[at - 1], out[at])
+    let is_plain = a.kind == .Word && (b.kind == .Word || b.kind == .Whole && b.code == 0)
+    if !is_plain { fail source.refusal(line, "## between something else than words") }
+    let word = "${source.names.text(a.code)}${if b.kind == .Word { source.names.text(b.code) } else if b.spelled != 0 { source.names.text(b.spelled) } else { "${b.bits}" }}"
+    out[at - 1] = Token { code: source.names.number(std.bytes.of_str(word)), ..a }
+    let _ = out.try_remove(at)
+}
+
+priv fn Source.written_out_all(mut source: Source, tokens: Vec<Token>) -> Vec<Token> fails { Refused } {
+    source.sheets.push(Sheet { tokens: tokens.clone(), macro_at: NO_MACRO, is_wall: true })
+    let out: Vec<Token> = []
+    loop {
+        let token = source.next()?
+        if token.kind == .End { break }
+        out.push(token)
+    }
+    source.close_sheet()
+    out
+}
+
+/// The rest of the line at hand.
+priv fn Source.rest_of_line(mut source: Source) -> Vec<Token> {
+    let out: Vec<Token> = []
+    while source.at < source.raw.len() && !source.raw[source.at].is_first {
+        out.push(source.raw[source.at])
+        source.at += 1
+    }
+    out
+}
+
+priv fn Source.directive(mut source: Source) fails { Refused } {
+    let line = source.raw[source.at - 1].line
+    let tokens = source.rest_of_line()
+    if tokens.is_empty() { return }
+    let what = if tokens[0].kind == .Word { tokens[0].code } else { 0 }
+    let counts = source.counts()
+    match what {
+        W_IFDEF | W_IFNDEF => {
+            let is_there = tokens.len() > 1 && tokens[1].kind == .Word && source.macro_of(tokens[1].code) != NO_MACRO
+            if counts && tokens.len() > 1 && !is_there { source.check_unknown(tokens[1], line)? }
+            let holds = counts && is_there == (what == W_IFDEF)
+            source.choices.push((holds, holds, counts))
+        }
+        W_IF => {
+            let holds = counts && source.holds(tokens, line)?
+            source.choices.push((holds, holds, counts))
+        }
+        W_ELIF | W_ELSE => {
+            if source.choices.is_empty() { fail source.refusal(line, "an #else without an #if") }
+            let top = source.choices.len() - 1
+            let (_, was, may) = source.choices[top]
+            let holds = may && !was && (what == W_ELSE || source.holds(tokens, line)?)
+            source.choices[top] = (holds, was || holds, may)
+        }
+        W_ENDIF => {
+            if source.choices.is_empty() { fail source.refusal(line, "an #endif without an #if") }
+            source.choices.truncate(source.choices.len() - 1)
+        }
+        _ => if counts { source.do_directive(what, tokens, line)? }
+    }
+}
+
+/// DXC defines words of its own that begin so. We don't answer for one that we don't know.
+priv fn Source.check_unknown(source: Source, token: Token, line: u32) fails { Refused } {
+    if token.kind == .Word && source.names.text(token.code).starts_with("__") { fail source.refusal(line, "a question for ${source.names.text(token.code)}") }
+}
+
+priv fn Source.do_directive(mut source: Source, what: u32, tokens: Vec<Token>, line: u32) fails { Refused } {
+    match what {
+        W_DEFINE => source.add_macro(tokens, line)?
+        W_UNDEF => if tokens.len() > 1 && tokens[1].code.to_u64() < source.defined.len() { source.defined[tokens[1].code.to_u64()] = 0 }
+        W_LINE => {
+            if tokens.len() < 2 || tokens[1].kind != .Whole { fail source.refusal(line, "a #line without a number") }
+            let file = if tokens.len() > 2 && tokens[2].kind == .Quoted { tokens[2].code } else if source.origins.is_empty() { 0 } else { source.origins[source.origins.len() - 1].file }
+            source.origins.push(Origin { line, number: tokens[1].bits.to_u32(), file })
+        }
+        W_WARNING => ()
+        _ => fail source.refusal(line, "#${if tokens[0].kind == .Word { source.names.text(tokens[0].code) } else { "" }}")
+    }
+}
+
+priv fn Source.add_macro(mut source: Source, tokens: Vec<Token>, line: u32) fails { Refused } {
+    if tokens.len() < 2 || tokens[1].kind != .Word { fail source.refusal(line, "a #define without a name") }
+    let (takes, from): (Vec<u32>, u64) = ([], 2)
+    let is_call = tokens.len() > 2 && is_mark(tokens[2], '(') && !tokens[2].is_spaced
+    if is_call {
+        from = 3
+        while from < tokens.len() && !is_mark(tokens[from], ')') {
+            if tokens[from].kind == .Word { takes.push(tokens[from].code) } else if !is_mark(tokens[from], ',') { fail source.refusal(line, "a macro with something else than names in its brackets") }
+            from += 1
+        }
+        if from == tokens.len() { fail source.refusal(line, "a macro without a closing bracket") }
+        from += 1
+    }
+    let body: Vec<Token> = [tokens[at] for at in from..tokens.len()]
+    for token in body { if is_call && is_mark(token, '#') { fail source.refusal(line, "a macro that quotes what it gets") } }
+    if !body.is_empty() && body[0].kind == .Mark && body[0].code == M_PASTE { fail source.refusal(line, "a macro that begins with ##") }
+    source.define(Macro { name: tokens[1].code, takes, is_call, body })
+}
+
+/// Whether the condition behind an `#if` or `#elif` holds.
+priv fn Source.holds(mut source: Source, tokens: Vec<Token>, line: u32) -> bool fails { Refused } {
+    let (plain, at): (Vec<Token>, u64) = ([], 1)
+    while at < tokens.len() {
+        let token = tokens[at]
+        at += 1
+        if token.kind != .Word || token.code != W_DEFINED {
+            plain.push(token)
+            continue
+        }
+        let is_wrapped = at < tokens.len() && is_mark(tokens[at], '(')
+        if is_wrapped { at += 1 }
+        if at >= tokens.len() || tokens[at].kind != .Word { fail source.refusal(line, "defined without a name") }
+        let is_there = source.macro_of(tokens[at].code) != NO_MACRO
+        if !is_there { source.check_unknown(tokens[at], line)? }
+        plain.push(Token { kind: .Whole, bits: if is_there { 1 } else { 0 }, line })
+        at += if is_wrapped { 2 } else { 1 }
+    }
+    let sum = Sum { tokens: source.written_out_all(plain)? }
+    for token in sum.tokens { source.check_unknown(token, line)? }
+    let value = sum.value(0) catch { Refused { why } => fail source.refusal(line, why) }
+    if sum.at != sum.tokens.len() { fail source.refusal(line, "a condition that goes on behind its end") }
+    value.bits != 0
+}
+
+/// A condition between whole numbers.
+priv struct Sum {
+    tokens: Vec<Token>
+    at: u64 = 0
+    /// How many brackets and marks before a number are open.
+    depth: u32 = 0
+}
+
+/// A whole number of 64 bits. One without a sign makes one of whatever it meets.
+@derive(Copy)
+priv struct Sized {
+    bits: i64
+    is_unsigned: bool = false
+}
+
+priv fn strength(code: u32) -> u32 {
+    match code {
+        M_OR => 1
+        M_AND => 2
+        M_EQUAL | M_UNEQUAL => 3
+        0x3c | 0x3e | M_AT_MOST | M_AT_LEAST => 4
+        0x2b | 0x2d => 5
+        0x2a | 0x2f | 0x25 => 6
+        _ => 0
+    }
+}
+
+fn Sum.value(mut sum: Sum, least: u32) -> Sized fails { Refused } {
+    let left = sum.one()?
+    while sum.at < sum.tokens.len() && sum.tokens[sum.at].kind == .Mark {
+        let code = sum.tokens[sum.at].code
+        let own = strength(code)
+        if own == 0 || own <= least { break }
+        sum.at += 1
+        let right = sum.value(own)?
+        let (a, b, is_unsigned) = (left.bits, right.bits, left.is_unsigned || right.is_unsigned)
+        let (p, q) = (a.to_u64(), b.to_u64())
+        left = match code {
+            M_OR => said(a != 0 || b != 0)
+            M_AND => said(a != 0 && b != 0)
+            M_EQUAL => said(a == b)
+            M_UNEQUAL => said(a != b)
+            0x3c => said(if is_unsigned { p < q } else { a < b })
+            0x3e => said(if is_unsigned { p > q } else { a > b })
+            M_AT_MOST => said(if is_unsigned { p <= q } else { a <= b })
+            M_AT_LEAST => said(if is_unsigned { p >= q } else { a >= b })
+            0x2b => Sized { bits: a.wrapping_add(b), is_unsigned }
+            0x2d => Sized { bits: a.wrapping_sub(b), is_unsigned }
+            0x2a => Sized { bits: a.wrapping_mul(b), is_unsigned }
+            _ => {
+                if b == 0 { fail Refused { why: "a division by zero" } }
+                if !is_unsigned && b == -1 && a == LEAST_WHOLE_64 { fail Refused { why: "a division that comes to more than a number holds" } }
+                let bits = if is_unsigned { (if code == 0x2f { p / q } else { p % q }).to_i64() } else if code == 0x2f { a / b } else { a % b }
+                Sized { bits, is_unsigned }
+            }
+        }
+    }
+    left
+}
+priv fn said(value: bool) -> Sized { Sized { bits: if value { 1 } else { 0 } } }
+
+fn Sum.one(mut sum: Sum) -> Sized fails { Refused } {
+    if sum.at >= sum.tokens.len() { fail Refused { why: "a condition with nothing in it" } }
+    let token = sum.tokens[sum.at]
+    sum.at += 1
+    match token.kind {
+        .Whole => Sized { bits: token.bits.to_i64(), is_unsigned: token.code == 'u' || token.bits >> 63 != 0 }
+        .Word => Sized { bits: 0 }
+        .Mark => {
+            sum.depth += 1
+            if sum.depth > MOST_NESTED { fail Refused { why: TOO_DEEP } }
+            let value = sum.behind_mark(token.code)?
+            sum.depth -= 1
+            value
+        }
+        _ => fail Refused { why: "a condition with something else than whole numbers" }
+    }
+}
+
+priv fn Sum.behind_mark(mut sum: Sum, code: u32) -> Sized fails { Refused } {
+    if code == '!' { return said(sum.one()?.bits == 0) }
+    if code == '-' {
+        let own = sum.one()?
+        return Sized { bits: 0i64.wrapping_sub(own.bits), is_unsigned: own.is_unsigned }
+    }
+    if code != '(' { fail Refused { why: "a condition with a mark that has no meaning there" } }
+    let value = sum.value(0)?
+    if sum.at >= sum.tokens.len() || !is_mark(sum.tokens[sum.at], ')') { fail Refused { why: "a condition without a closing bracket" } }
+    sum.at += 1
+    value
+}

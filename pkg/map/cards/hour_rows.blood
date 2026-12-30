@@ -16,8 +16,8 @@ struct HourRows {
     links: record.derive.Links
     priv read: Vec<ReadTable> = []
     priv following: record.hour.Following = record.hour.Following.nothing()
-    /// When the recorder read who rules the seas.
-    priv reads: record.hour.LastReads = record.hour.LastReads.nothing()
+    /// One log cursor per table asked together. Each checks its run, recording and table.
+    priv reads: Vec<record.hour.LastReads> = []
 }
 fn HourRows.new() -> HourRows { HourRows { frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]) } }
 
@@ -66,10 +66,26 @@ fn HourRows.fill_wanted(mut rows: HourRows, on: record.file.Recording, kept: rec
 /// Notes when the recorder read who rules the seas: the game works it out once a day, and rows of another day do not count. No column tells it, and without it a sea region refuses to say who does. It
 /// belongs to the hour and not to the rows, so note it also when they stay. Notes that cannot be read leave it unsaid.
 fn HourRows.note_dominance(mut rows: HourRows, on: record.file.Recording, moment: map.hour.Moment) needs { record.file.Reading } {
+    rows.note_samples(on, moment, [.NavalSupremacy])
+}
+/// A new hour can have new read marks for unchanged rows. A failed read clears the previous hour's mark.
+fn HourRows.note_samples(mut rows: HourRows, on: record.file.Recording, moment: map.hour.Moment, tables: [record.tables.Table]) needs { record.file.Reading } {
+    for table in tables { rows.frame.note_read(table, .None) }
     let .Some(run) = on.run(moment.at.run) else { return }
-    if !rows.frame.is_complete(.NavalSupremacy) { return }
-    let last = rows.reads.last_read(on, run, .Recorded(record.tables.Table.NavalSupremacy.id()), moment.at.hour, moment.read_from) catch { _ => .None }
-    rows.frame.note_read(.NavalSupremacy, last)
+    while rows.reads.len() < tables.len() { rows.reads.push(record.hour.LastReads.nothing()) }
+    for at in 0..tables.len() {
+        let table = tables[at]
+        if !rows.frame.is_complete(table) { continue }
+        let last = rows.reads[at].last_read(on, run, .Recorded(table.id()), moment.at.hour, moment.read_from) catch { _ => .None }
+        rows.frame.note_read(table, last)
+    }
+}
+/// Whether all rows of the table are there for this hour, with these columns.
+fn HourRows.has_all(rows: HourRows, wanted: record.derive.Wanted) -> bool { if rows.place_of(wanted.table) is .Some(place) { wanted.mask & ~rows.read[place].wanted.mask == 0 && rows.at is .Some(at) && rows.read[place].held.holds(at.hour) } else { false } }
+/// Takes in some rows of a table. If all of them were there, they are not any more.
+fn HourRows.put_part(mut rows: HourRows, move held: record.derive.Held) {
+    if rows.place_of(held.table) is .Some(place) { let _ = try rows.read.remove(place) }
+    rows.frame.put(move held)
 }
 priv fn HourRows.place_of(rows: HourRows, table: record.tables.Table) -> Option<u64> { rows.read.find_index({ own => own.wanted.table == table }) }
 /// The hours in which nothing in these tables changes.

@@ -7,7 +7,7 @@
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
   {"keep": "page"},
-  ["app", "click", "Playback Speed"],
+  ["app", "click", "Page Speed", "--role", "combo-box"],
   {"keep": "speed"},
   ["app", "key", "Escape"],
   ["app", "click", "Recording Details"],

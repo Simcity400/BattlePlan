@@ -1,5 +1,5 @@
 /// Asking an open recording. Everything that a page wants to know at one hour is asked in one call, so each section is read once
-/// for all of its widgets; what is asked about an answer afterwards (names, keys, order, widths) goes on from what was read.
+/// for all of its widgets; what is asked about an answer afterwards (names, keys, order) goes on from what was read.
 ///
 /// `line` is a place in `Campaign.lines`; `place` one in the list of the questions, where the answer stands too.
 namespace campaign.open
@@ -87,16 +87,18 @@ priv const ROWS_AT_LEAST: u64 = 2_500_000
 pub fn has_time(turn: u64, own: u64, until: u64, least: u64) -> bool { turn < until || own < least }
 /// The rows, a widget after the other, for as long as the turn has time; the others wait for the next turn. `widgets`: the places of the questions of each. It
 /// begins with widget `first`, so that each comes in its turn while the hour goes on, and returns the one that the next turn has to begin with, if any waits. `turn`: since
-/// the turn began, `time`: until when it goes on, 0 for one widget a turn.
-fn Campaign.answer_in_turn(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], widgets: [Vec<u64>], first: u64, turn: std.time.Timer, time: u64, mut out: facts.all.Answers) -> Option<u64> needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    if questions.is_empty() { out.of.clear(); return .None }
+/// the turn began, `time`: until when it goes on, 0 for one widget a turn. `coming`: what is asked and can't be answered yet, because something is still made for it.
+fn Campaign.answer_in_turn(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], coming: [(facts.all.Dataset, Option<i32>)], widgets: [Vec<u64>], first: u64, turn: std.time.Timer, time: u64, mut out: facts.all.Answers) -> Option<u64> needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let asks = campaign.asks_for(line, hour, questions)
     facts.all.settle_answers(asks, mut out)
     // The tables of a page that was not there before come for all of its widgets at once: one after the other they took a thread as long as all of them together take the computer.
     let due: Vec<u64> = []
     for own in widgets { for place in own { if out.of[place].is_waiting && !due.contains(place) { due.push(place) } } }
     due.sort()
-    facts.all.read_together(campaign.recording, campaign.kept, asks, due, mut out)?
+    let later: Vec<(facts.all.Dataset, record.file.RunHour)> = []
+    for (dataset, own) in coming { if campaign.lines[line].place(own ?? hour) is .At(at) { later.push((dataset, at)) } }
+    facts.all.read_together(campaign.recording, campaign.kept, asks, due, later, mut out)?
+    if questions.is_empty() { return .None }
     let clock = std.time.Timer.start()
     let (behind, is_first): (Option<u64>, bool) = (.None, true)
     for step in 0..widgets.len() {
@@ -190,10 +192,4 @@ pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers
     let sorted = facts.all.sorted(campaign.recording, campaign.kept, campaign.found, mut out, place, sort, from, count)?
     sorted.held = sorted.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     sorted
-}
-/// The widest text in column `text` of its texts over all of its rows, in a style. Texts are measured on the calling thread.
-pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
-    let widest = facts.all.widest(campaign.recording, campaign.kept, campaign.found, mut out, place, text, style)?
-    widest.held = widest.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
-    widest
 }

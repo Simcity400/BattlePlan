@@ -188,11 +188,10 @@ priv fn deal_name(names: facts.kit.Names, row: u64) -> Option<str> {
     let .Some(own) = names.texts[0][row] else { return .None }
     if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
 }
-/// A figure of the ledger without what is said of a least one, which only the log itself tells.
+/// The ledger leaves a figure empty when it does not apply to the deal.
 priv fn deal_figure(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64) -> value.Value<value.number.Fixed> {
     if answer.is_nothing(figure.place(), row) { return value.not_applicable(value.Reason.of(NOT_SAID)) }
-    let own = answer.figure(figure.place(), row)
-    if own is .Part { value: amount, .. } { .Known(amount) } else { own }
+    answer.figure(figure.place(), row)
 }
 /// Nothing yet is 0.
 priv fn or_zero(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure is .Absent { gap: .NotApplicable, .. } { .Known(value.number.Fixed.ZERO) } else { figure.clone() } }
@@ -222,7 +221,6 @@ priv fn push_party(mut parties: Vec<widget.table.Who>, options: views.shared.Opt
         .Known(slot) => parties.push(views.shared.country_cell(on, options, slot.trunc().to_i64_wrapping().to_u32()))
         .Absent { gap: .NotApplicable, .. } => ()
         .Absent { reason, .. } => parties.push(widget.table.Who { name: value.not_recorded(reason) })
-        _ => ()
     }
 }
 
@@ -344,7 +342,8 @@ priv fn terms_tips(answer: facts.kit.Answer, names: facts.kit.Names, children: [
         for place in 0..items.len() {
             let (same, before) = (count_of(called, called[place]), count_of(called.view_of()[..place], called[place]))
             let agreed = deal_figure(answer, .Price, items[place])
-            let amount = "${drawn(delivered_of(answer, children, items[place]), amounts())} / ${drawn(deal_figure(answer, .Contracted, items[place]), amounts())}"
+            let delivered = or_zero(deal_figure(answer, .DesignDelivered, items[place]))
+            let amount = "${drawn(delivered, amounts())} / ${drawn(deal_figure(answer, .Contracted, items[place]), amounts())}"
             let text = if agreed.is_absent() { amount } else { "$amount \u{b7} ${drawn(agreed, price)}" }
             tips.push(widget.table.TipLine.words(if same > 1 { "${called[place]} (${before + 1})" } else { called[place].clone() }, words(text)))
         }
@@ -363,14 +362,4 @@ priv fn terms_tips(answer: facts.kit.Answer, names: facts.kit.Names, children: [
     }
     if designs.len() > 1 { for (name, delivered) in designs { tips.push(widget.table.TipLine.amount(name, delivered, amounts())) } }
     tips
-}
-/// What had been delivered of the design of some terms by its last delivery.
-priv fn delivered_of(answer: facts.kit.Answer, children: [u64], terms: u64) -> value.Value<value.number.Fixed> {
-    let none: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
-    let (design, total) = (facts.economy.DealFigure.Design.place(), facts.economy.DealFigure.DesignDelivered.place())
-    if answer.is_nothing(design, terms) { return none }
-    let found: Option<u64> = .None
-    for at in children { if facts.economy.deal_step(answer, at) != .Some(.Terms) && !answer.is_nothing(design, at) && answer.figures[design].units[at] == answer.figures[design].units[terms] { found = .Some(at) } }
-    let .Some(at) = found else { return none }
-    if answer.is_nothing(total, at) { none } else { deal_figure(answer, .DesignDelivered, at) }
 }

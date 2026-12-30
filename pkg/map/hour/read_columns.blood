@@ -22,8 +22,8 @@ enum Piece {
 }
 
 priv enum PieceRead {
-    Looks(Vec<Result<record.file.Plane, str>>)
-    States(Vec<record.hour.Planes>)
+    Looks(Vec<Result<record.file.Plane, str>>, record.file.Unpacked)
+    States(Vec<record.hour.Planes>, record.file.Unpacked)
     Log(u64, record.hour.LogAt)
     Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
     Keys(u64, RowsNews)
@@ -65,11 +65,15 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     if !looks.is_empty() {
         if on.runs.find_index({ held => held.directory.run == moment.at.run }) is .Some(run) && history.looks is .Some(_) { pieces.push(.Looks(run)) } else { for at in look_places { out.columns[at].take(.None) } }
     }
+    let lately = std.mem.replace(mut out.lately, .None)
+    let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own) } else { .None }
     let tables: view Vec<TableHour> = out.tables
-    let read = std.tasks.par_map_dynamic(pieces, 1) { piece => if piece is .Looks(run) && history.looks is .Some(rules) { PieceRead.Looks(record.looks.at_hour(on, run, moment.at.hour, looks, rules)) } else { read_piece(on, kept, moment, wishes, log_tables, tables, piece) } }
+    let read = std.tasks.par_map_dynamic(pieces, 1) { piece => if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf) } else { read_piece(on, kept, moment, wishes, log_tables, tables, shelf, piece) } }
+    let unpacked = record.file.Unpacked.nothing()
     for one in move read {
         match move one {
-            .States(planes) => {
+            .States(planes, told) => {
+                unpacked.join(move told)
                 let next: u64 = 0
                 for table in move planes {
                     let i = states[next]
@@ -84,7 +88,8 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
                 out.own = none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
             }
             .Keys(table, rows) => out.tables[table].own_rows.take(rows, [])
-            .Looks(planes) => {
+            .Looks(planes, told) => {
+                unpacked.join(move told)
                 let next: u64 = 0
                 for one in move planes {
                     let at = look_places[next]
@@ -101,15 +106,28 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
             }
         }
     }
+    if move lately is .Some(own) {
+        own.follow(move unpacked)
+        out.lately = .Some(move own)
+    }
 }
 
-priv fn read_piece(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], logs: [record.file.TableId], tables: Vec<TableHour>, piece: Piece) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+priv fn read_looks(on: record.file.Recording, run: u64, hour: i32, looks: [record.looks.Look], rules: record.looks.Rules, lately: Option<view record.file.Shelf>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacked = record.file.Unpacked.nothing()
+    let planes = record.looks.at_hour_near(on, run, hour, looks, rules, lately, mut unpacked)
+    .Looks(planes, unpacked)
+}
+
+priv fn read_piece(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], logs: [record.file.TableId], tables: Vec<TableHour>, lately: Option<view record.file.Shelf>, piece: Piece) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
     match piece {
-        .States => .States(record.hour.read(on, kept, wishes, [moment.at]))
+        .States => {
+            let (planes, unpacked) = record.hour.read_near(on, kept, wishes, [moment.at], lately)
+            .States(planes, unpacked)
+        }
         .Log(at) => .Log(at, read_log(on, logs[at], moment))
         .Notes(at) => .Notes(at, notes_of(on, at))
         .Keys { table, run } => .Keys(table, tables[table].own_rows.follow(on, on.runs.view_of()[run..run + 1]))
-        .Looks(_) => .Looks([])
+        .Looks(_) => .Looks([], record.file.Unpacked.nothing())
     }
 }
 

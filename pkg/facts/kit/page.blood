@@ -60,10 +60,15 @@ pub enum Vacant { Column(u8), Zero }
 
 /// Which rows of a log: `limit` of them behind the first `offset`. `moments`: of the feed, which kinds of moment are shown, as bits; then
 /// moments are counted instead of rows. `tells_changes`: `PageRow.amended` is wanted also of a log that has to look for it (`production.construction-log`).
+/// `carried_only`: start at the last run that did not continue its predecessor, even for a log that normally lists every run.
 /// `only`: these rows in this order, whatever else is asked; one that the log hasn't got by the hour is left out.
 @derive(Eq)
-pub struct PageAsk { pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}, pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub only: Vec<RowNamed> = [] }
-/// A row of a log by its birth and `PageRow.nth`, whether all of the log is known or its end. `position`: what `PageRow.position` is to say of it.
+pub struct PageAsk {
+    pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}
+    pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub carried_only: bool = false, pub only: Vec<RowNamed> = []
+}
+/// A row of a log by its birth and `PageRow.nth`, whether all of the log is known, its end, or what some countries have a part in. Whoever asks for it asks with the page's filter, under which it is called. `position`: what `PageRow.position` is
+/// to say of it.
 @derive(Copy, Eq)
 pub struct RowNamed { pub position: u64, pub born: i32, pub nth: u32 }
 
@@ -99,8 +104,8 @@ pub struct ChosenBefore { pub run: u32, pub row: u32, pub column: u32, pub value
 pub fn LogRows.nothing() -> LogRows { LogRows { born: [], chosen: [], dark: [], reasons: [], amended: [], chosen_before: [] } }
 
 /// A row that a page shows. `run`, `row`: where it stands. `first`, `count`: its places in `Page.answer`, its own first and then
-/// those of the rows below it. `id`: its number in the log, which in some logs counts all rows before it, so the newest rows alone cannot know it. `nth`: how many rows the line has of the hour in
-/// which it was born, before it: with that hour the same name whether all of the log is known or its end.
+/// those of the rows below it. `id`: its number in the log, which in some logs counts all rows before it, so the newest rows alone cannot know it. `nth`: how many rows of the hour in
+/// which it was born the line has before it, on a page with a filter how many of those that came under it: with that hour the same name in every hour, whether all of the log is known, its end, or what the filter's countries have a part in.
 @derive(Copy, Eq)
 pub struct PageRow { pub position: u64, pub run: u32, pub row: u32, pub born: i32, pub id: u64, pub first: u32, pub count: u32, pub amended: Option<i32>, pub nth: u32 = 0 }
 /// What a row is called for as long as its page is shown.
@@ -126,8 +131,10 @@ pub struct Page {
     pub reasons: Vec<str>
     /// Whether the page's own hour is known.
     pub light: Light
+    /// Under which its rows are called (`PageRow.nth`).
+    pub filter: Option<Filter> = .None
 }
 /// Whether two pages show the same.
 pub fn Page.shows_the_same(page: Page, other: Page) -> bool {
-    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.answer.shows_the_same(other.answer)
+    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.filter == other.filter && page.answer.shows_the_same(other.answer)
 }

@@ -101,6 +101,7 @@ pub linear struct Store {
     held: Vec<Held>
     priv free: Vec<u32>
     priv atlas: glyph.masks.Atlas
+    priv warmed: glyph.masks.Drawn
     priv letters: Vec<LetterHeld>
     /// Letters that lost their last user. They keep their room until another letter needs it.
     priv idle: Vec<u32>
@@ -135,7 +136,7 @@ pub fn Store.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Store needs { 
         ramps: card.new_buffer(wgpu.BufferAsk { label: "ramps", size: RAMPS * RAMP_STRIDE * 16, usage: table })?, lenses: card.new_buffer(wgpu.BufferAsk { label: "lenses", size: LENS_BYTES, usage: table })?
         letter_pages: new_pages(card, "letters", LETTER_PAGE, 1, .R8Unorm)?, art_pages: new_pages(card, "pictures", ART_PAGE, 1, .Rgba8Unorm)?, lent: []
         mark_blocks: Blocks.new(1024), order_blocks: Blocks.new(4096), slot_blocks: Blocks.new(256), clip_blocks: Blocks.new(256)
-        held: [], free: [], atlas: glyph.masks.Atlas.new(LETTER_PAGE, LETTER_BYTES), letters: [], idle: [], waiting: 0, shelves: ArtShelves.new(), ramp_known: Vec.filled(RAMPS, false), version: 1, looks: 1, grounds: 0, art_written: 0, lent_written: 0, desk: StoreDesk {}
+        held: [], free: [], atlas: glyph.masks.Atlas.new(LETTER_PAGE, LETTER_BYTES), warmed: glyph.masks.Drawn.none(), letters: [], idle: [], waiting: 0, shelves: ArtShelves.new(), ramp_known: Vec.filled(RAMPS, false), version: 1, looks: 1, grounds: 0, art_written: 0, lent_written: 0, desk: StoreDesk {}
     }
 }
 pub fn Store.close(move store: Store) needs { wgpu.Gpu } {
@@ -153,6 +154,51 @@ pub fn Store.bytes(store: Store) -> u64 {
 
 /// How many letters are drawn as an outline, because the pages have no room for their masks.
 pub fn Store.letters_waiting(store: Store) -> u64 { store.waiting }
+
+/// Collects glyph marks in `sheet` whose masks are not yet held by `store`, so a caller updating many sheets can rasterize them in one parallel batch.
+pub fn Store.collect_unheld(store: Store, id: Option<SheetId>, sheet: draw.marks.Sheet, known_glyphs: u64, mut out: Vec<glyph.InkedGlyph>) {
+    let is_new = true
+    if id is .Some(sid) {
+        if store.find(sid) is .Some(i) {
+            is_new = store.held[i].is_new
+            if sheet.is_told() && !is_new { return }
+        }
+    }
+    let marks = sheet.marks()
+    if is_new || sheet.is_unsent() {
+        for place in 0..marks.len() {
+            if !sheet.is_in_use(place.to_u32()) { continue }
+            let m = marks[place]
+            if m.kind != draw.marks.GLYPH || m.color2.to_u64() >= known_glyphs { continue }
+            let one = inked(m)
+            if !store.has_letter(one) { out.push(one) }
+        }
+        return
+    }
+    for place in sheet.dirty_marks() {
+        if place.to_u64() >= marks.len() || !sheet.is_in_use(place) { continue }
+        let m = marks[place.to_u64()]
+        if m.kind != draw.marks.GLYPH || m.color2.to_u64() >= known_glyphs { continue }
+        let one = inked(m)
+        if !store.has_letter(one) { out.push(one) }
+    }
+    for place in sheet.turned_marks() {
+        if place.to_u64() >= marks.len() || !sheet.is_in_use(place) { continue }
+        let m = marks[place.to_u64()]
+        if m.kind != draw.marks.GLYPH || m.color2.to_u64() >= known_glyphs { continue }
+        let one = inked(m)
+        if !store.has_letter(one) { out.push(one) }
+    }
+}
+priv fn Store.has_letter(store: Store, one: glyph.InkedGlyph) -> bool {
+    let i = one.index().to_u64()
+    i < store.letters.len() && store.letters[i].is_taken
+}
+/// Pre-rasterizes masks for `glyphs` in parallel and holds them for subsequent `update` calls until `clear_warm`.
+pub fn Store.warm_letters(mut store: Store, text: glyph.Text, glyphs: [glyph.InkedGlyph]) needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    store.warmed = if glyphs.is_empty() { glyph.masks.Drawn.none() } else { store.atlas.draw(text, glyphs) }
+}
+pub fn Store.clear_warm(mut store: Store) { store.warmed = glyph.masks.Drawn.none() }
 
 // Sheets.
 
@@ -229,9 +275,10 @@ priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, 
         desk.changes.marks.clear()
         desk.changes.marks.push(draw.marks.Run { first: 0, count: marks })
     }
-    for run in desk.changes.marks { for place in run.first..run.first + run.count { store.check(sheet, place, text)? } }
+    let known_glyphs = text.glyph_count()
+    for run in desk.changes.marks { for place in run.first..run.first + run.count { store.check(sheet, place, known_glyphs)? } }
     // A place that is in use again can show what was given back meanwhile.
-    for place in desk.changes.turned { store.check(sheet, place, text)? }
+    for place in desk.changes.turned { store.check(sheet, place, known_glyphs)? }
     store.note_shown(i, sheet, mut desk)
     store.take_letters(card, mut ring, mut frame, text, mut desk)?
 
@@ -327,12 +374,12 @@ priv fn runs_to_copy(changed: [draw.marks.Run], is_whole: bool, len: u32, gap: u
 }
 
 /// Refuses a mark that shows something nobody has given the store.
-priv fn Store.check(store: Store, sheet: draw.marks.Sheet, place: u32, text: glyph.Text) fails { Refused } {
+priv fn Store.check(store: Store, sheet: draw.marks.Sheet, place: u32, known_glyphs: u64) fails { Refused } {
     if !sheet.is_in_use(place) { return }
     let m = sheet.marks()[place.to_u64()]
     if m.kind == draw.marks.ART && !store.shelves.knows(m.color2) { fail Refused { why: "mark $place uses a picture that isn't loaded (${m.color2})" } }
     if m.kind == draw.marks.RECT && m.flags & draw.marks.RAMP != 0 && !store.ramp_known[(m.color & 0xff).to_u64()] { fail Refused { why: "mark $place uses a colour ramp that isn't loaded (${m.color & 0xff})" } }
-    if m.kind == draw.marks.GLYPH && !store.knows_letter(m.color2) && !text.knows(glyph.GlyphId { number: m.color2 }) { fail Refused { why: "mark $place uses a glyph that isn't loaded (${m.color2})" } }
+    if m.kind == draw.marks.GLYPH && !store.knows_letter(m.color2) && m.color2.to_u64() >= known_glyphs { fail Refused { why: "mark $place uses a glyph that isn't loaded (${m.color2})" } }
 }
 /// Whether a letter was drawn before in one of its inks.
 priv fn Store.knows_letter(store: Store, number: u32) -> bool {
@@ -416,7 +463,11 @@ priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Rin
         store.atlas.release(glyph.InkedGlyph { id: glyph.GlyphId { number: l / 2 }, ink: if l % 2 == 1 { .Light } else { .Dark } })
     }
     store.idle.clear()
-    if !desk.new.is_empty() { store.atlas.acquire(text, desk.new, glyph.masks.Drawn.none()) }
+    if !desk.new.is_empty() {
+        let warmed = std.mem.replace(mut store.warmed, glyph.masks.Drawn.none())
+        store.atlas.acquire(text, desk.new, warmed)
+        store.warmed = move warmed
+    }
     store.atlas.retry(text)
     for mask in store.atlas.take_uploads() {
         if mask.page.to_u32() >= store.letter_pages.count {

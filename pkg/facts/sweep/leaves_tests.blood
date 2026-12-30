@@ -1,0 +1,42 @@
+/// Histories in leaves: what a later part ends is told again with its end.
+namespace facts.sweep
+
+priv fn span(first: i32, last: i32, key: u64) -> facts.kit.FoundSpan { facts.kit.FoundSpan { first, last, key: (key << 32) | 1, lane: 1, id: 9, began: true } }
+priv fn slot(own: facts.kit.FoundSpan) -> u32 { (own.key >> 32).to_u32() }
+/// A finding that is a history and nothing else.
+@derive(Eq, record.rows.Value)
+priv struct Told { spans: facts.kit.SpanRows }
+impl Lasting for Told {
+    fn name() -> str { "told" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Told, first: i32, through: i32) -> bool { is_sound_history(found.spans, first, through) }
+    fn memory(_found: Told) -> u64 { 0 }
+}
+impl Leafy for Told {
+    fn nothing() -> Told { Told { spans: facts.kit.SpanRows.nothing() } }
+    fn say(mut found: Told, move _texts: Vec<Vec<u8>>, move spans: facts.kit.SpanRows) { found.spans = spans }
+    fn remember(mut _named: Told, mut open: OpenSpans, part: Told) { open.take(part.spans) }
+    fn share(part: Told, _named: Told, open: OpenSpans, mut leaves: Leaves<Told>) { share_spans(part.spans, open, mut leaves, { own => slot(own) }) }
+    fn settle(mut _found: Told) {}
+}
+priv fn history_of(spans: [facts.kit.FoundSpan], ended: [facts.kit.SpanEnd]) -> Told { Told { spans: facts.kit.SpanRows { spans: spans.to_vec(), ended: ended.to_vec(), ..facts.kit.SpanRows.nothing() } } }
+priv fn rows_for(all: [Vec<record.write.LeafRow>], slots: [u32]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for part in all { for own in part { if slots.any({ one => record.write.leaf_row(one) == own.row }) { out.push(own.bytes.clone()) } } }
+    out
+}
+
+test "a span that a later part ends has its end in its country's leaves" {
+    let still = facts.kit.STILL
+    let cutter = Cutter.new<Told>()
+    let all: Vec<Vec<record.write.LeafRow>> = []
+    all.push(cutter.cut_told(history_of([span(100, still, 3), span(100, still, 7), span(120, still, 3)], [])))
+    all.push(cutter.cut_told(history_of([span(150, still, 7)], [facts.kit.SpanEnd { place: 0, last: 119 }, facts.kit.SpanEnd { place: 1, last: 149 }])))
+    all.push(cutter.cut_told(history_of([], [facts.kit.SpanEnd { place: 3, last: 160 }])))
+    let .Some(three) = from_leaves<Told>(rows_for(all, [3]), 100, 200) else { std.r#test.fail_msg("no leaves"); return }
+    assert three.spans == history_of([span(100, 119, 3), span(120, still, 3)], []).spans
+    let .Some(both) = from_leaves<Told>(rows_for(all, [3, 7]), 100, 200) else { std.r#test.fail_msg("no leaves"); return }
+    assert both.spans == history_of([span(100, 119, 3), span(100, 149, 7), span(120, still, 3), span(150, 160, 7)], []).spans
+    // Without its first part the leaf ends what isn't there.
+    assert from_leaves<Told>(rows_for(all.view_of()[1..], [3]), 100, 200) is .None
+}

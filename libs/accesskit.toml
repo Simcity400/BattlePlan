@@ -2,6 +2,7 @@ version = "0.24.0"
 address = "https://github.com/AccessKit/accesskit-c/releases/download/0.24.0/accesskit-c-0.24.0.zip"
 sha256 = "648da01c966ad94aef91d15b3af3ffb1f988c137368608b441e3ca4e949cc186"
 into = "pkg/window/native/accesskit"
+linux_build_root = "/home/runner/"
 
 [take]
 "accesskit-c-0.24.0/lib/windows/x86_64/msvc/static/accesskit.lib" = "accesskit.lib"

@@ -25,6 +25,11 @@ test "what follows from the end of a recording" {
     assert After.captured(elsewhere, false).is_rerouted && !After.captured(elsewhere, false).is_held && After.captured(elsewhere, true).is_held
     let unbegun = After.failed(recorder.session.Failed { trouble: .NotStarted, why: "x" })
     let broken = After.failed(recorder.session.Failed { trouble: .Stopped, why: "x" })
+    let trapped = After.failed(recorder.session.Failed { trouble: .Unfinished, why: "recording completion is partial: collector terminal error: reading an hour: trap: bounds_check" })
+    assert trapped.tries_again && trapped.is_at_once && trapped.is_held && !unbegun.is_at_once
+    // Stop was pressed and something of ours trapped while the hours were saved.
+    let stopped_by_trap = After.failed(recorder.session.Failed { trouble: .Unfinished, why: "recording completion is partial: collector terminal error: reading an hour: trap: bounds_check", was_asked: true })
+    assert !stopped_by_trap.tries_again && !stopped_by_trap.is_at_once && stopped_by_trap.is_held && stopped_by_trap.is_until_load
     assert unbegun.tries_again && unbegun.is_held && !broken.tries_again && broken.is_held && !broken.is_until_load
 }
 
@@ -33,4 +38,22 @@ test "a recording is shown only when the game ended and nothing is to be told of
     assert !shows_saved(recorder.session.Captured { process_exited: false, ..an_end() }, false)
     assert !shows_saved(recorder.session.Captured { recordings: [], ..an_end() }, false)
     assert !shows_saved(recorder.session.Captured { unrenamed: ["x"], ..an_end() }, false)
+    assert !shows_saved(recorder.session.Captured { kept: ["x"], ..an_end() }, false)
+}
+
+test "only confirmed battery power suspends the work after play" {
+    assert unplugged(1, 0) && !unplugged(1, 1) && !unplugged(1, 255) && !unplugged(0, 0)
+}
+test "the last campaign goes first even when files come from several saves" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("last-played")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let early = std.path.join(folder.path(), "one.battleplan")
+        let late = std.path.join(folder.path(), "two.battleplan")
+        std.sys.Fs.write(early, b"first")?
+        std.sys.Fs.write(late, b"last")?
+        let day = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+        std.sys.Fs.set_times(early, .At { value: day }, .At { value: day })?
+        assert newest_first([early.clone(), late.clone()]) == [late, early]
+    }
 }

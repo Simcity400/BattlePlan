@@ -3,7 +3,7 @@
  "from": ["agent_contract.rs a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found", "data_cli.rs the_program_reads_a_recorded_table_as_json_and_csv"],
  "recordings": {"campaign": "two-days"},
  "steps": [
-  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "0"], "reply.schemaVersion == 3 and reply.command == 'data read'", "whole = it", "rows = it.readings[0].rows", "len(rows) > 1", "built = [column.key for column in it.columns].index('military.built') + 2", "zedland = [row for row in rows if row[0].startswith('ZZA')][0]", "zedland[1] == 'Zedland'", "zedland[built] == 6"],
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "0"], "reply.schemaVersion == 4 and reply.command == 'data read'", "whole = it", "rows = it.readings[0].rows", "len(rows) > 1", "built = [column.key for column in it.columns].index('military.built') + 2", "zedland = [row for row in rows if row[0].startswith('ZZA')][0]", "zedland[1] == 'Zedland'", "zedland[built] == 6"],
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "1"], "it.readings[0].rows == rows[:1]", "after = it.next"],
   {"for": "moment", "in": "$(list(range(1, len(rows))))", "do": [[["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "1", "--after", "$(after)"], "it.readings[0].rows == [rows[moment]]", "after = it.next"]]},
   {"check": ["after is None", "place = [moment for moment in range(len(whole.columns)) if all(isinstance(row[moment + 2], (int, float)) and not isinstance(row[moment + 2], bool) for row in rows)][0]"]},

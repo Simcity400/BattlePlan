@@ -304,7 +304,7 @@ fn crowd_for(chance: f64) -> Option<u64> needs { sys.maths.C64 } {
     let own = if chance > 0.0 { chance } else { 0.0 }
     let ships: i32 = 1
     loop {
-        if sys.maths.C64.powi(own, ships) < BY_CHANCE { return .Some(ships.to_u64()) }
+        if sys.maths.powi_at_run_f64(own, ships) < BY_CHANCE { return .Some(ships.to_u64()) }
         if ships == std.i32.MAX { return .None }
         ships += 1
     }

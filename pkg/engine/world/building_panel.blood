@@ -1,0 +1,738 @@
+/// What the state window says of buildings: how far each kind may still be built in a state and in its provinces, and what takes its shared slots.
+///
+///     let shares = BuildingShares.new()
+///     loop {
+///         if shares.panel(plans, game, state, provinces) is .Some(read) { .. }   // everything that this state alone rests on was read in here
+///         for share in shares.lacking() { let _ = shares.read(plans, game, share) }   // and here what it has in common with others
+///     }
+///
+/// **What states have in common is read once and not by each of them.** A country's list of modifiers has hundreds of entries, and each province asks it for two keys of each kind of building: read for every state anew that was 1.7 ms a state while the game waited, and
+/// one modifier of a country that moved had all of its states read again. So a state is read without them, says what it lacks, and rests on their values alone.
+///
+/// **What a province is stands apart** (`PanelProvinces.read`): its number, terrain, controller and which buildings it has. The game changes none of that without one of its own functions that we hear, and there are 10,000 of them, so whoever keeps it needn't look at it in every hour. What a building has under
+/// construction and how much more it may have nobody tells, and `panel` reads that.
+///
+/// The construction rules use the state's controller. Terrain modifiers use the province's status country instead, even when the state is split.
+namespace engine.world
+
+priv const TERRAIN_OVERRIDES: u64 = 0x1d8
+/// Of a kind of building, the keys that add levels in a country and in a state: one for everywhere, and a list by terrain.
+priv const NATIONAL_LEVEL: u64 = 0x394
+priv const NATIONAL_TERRAIN_LEVELS: u64 = 0x3a0
+priv const LOCAL_LEVEL: u64 = 0x398
+priv const LOCAL_TERRAIN_LEVELS: u64 = 0x3b8
+/// The state window subtracts conversions to the opposite factory from the source kind.
+priv const CONVERSION_FROM: u64 = 0x3c0
+priv const CONVERSION_TO: u64 = 0x3c8
+
+/// Only a queue that changes a slot needs an entry.
+@derive(Copy, Eq)
+pub struct SlotQueue { pub kind: u32, pub occupied: i16, pub converting: i16 }
+/// The game sums active construction lines for every shared building before the visible slots deduct conversions to the other factory type.
+@derive(Eq)
+pub struct SlotQueues { pub planned: i32, pub entries: Vec<SlotQueue> }
+/// State rows show the construction maximum. In a province only the status country sees it; other viewers see the current limit.
+@derive(Eq, Copy)
+pub struct StateBuildingLimit { pub kind: u32, pub bonus: i16, pub current: i32, pub maximum: i32 }
+@derive(Eq)
+pub struct StateBuildingLimits { pub country: u32, pub limits: Vec<StateBuildingLimit> }
+@derive(Eq)
+pub struct ProvinceLimits { pub provinces: Vec<u32>, pub values: StateBuildingLimits }
+
+/// All of it for one state. A part that can't be had is `.None`, and a kind of building that can't is missing among the limits.
+@derive(Eq)
+pub struct StatePanel {
+    pub limits: Option<StateBuildingLimits>
+    pub provinces: Option<Vec<ProvinceLimits>>
+    pub queues: Option<SlotQueues>
+    /// The countries, by number, on whose values it rests.
+    pub nations: Vec<u32>
+}
+
+/// Something that states have in common: the rules of building, a terrain and a category of states by their address, a country by its number.
+@derive(Copy, Eq)
+pub enum BuildingShare {
+    Rules
+    Terrain(u64)
+    Category(u64)
+    Nation(u32)
+}
+/// As the key of a piece: an address is even by 8.
+pub fn BuildingShare.key(share: BuildingShare) -> u64 {
+    match share {
+        .Rules => 0
+        .Terrain(address) => address & ~7u64 | 1
+        .Category(address) => address & ~7u64 | 2
+        .Nation(raw) => raw.to_u64() << 3 | 3
+    }
+}
+pub fn BuildingShare.of_key(key: u64) -> BuildingShare {
+    match key & 7 {
+        0 => .Rules
+        1 => .Terrain(key & ~7u64)
+        2 => .Category(key & ~7u64)
+        _ => .Nation((key >> 3).to_u32())
+    }
+}
+
+/// What a kind of building is to its place.
+@derive(Copy, Eq)
+priv struct PanelKind { kind: u32, group: u32, shares_slots: bool }
+/// The keys that add levels, for one kind.
+@derive(Eq)
+priv struct LevelKeys { general: Option<u32>, by_terrain: Option<Vec<u32>> }
+@derive(Eq)
+priv struct PanelRules {
+    fort: Option<i32>
+    largest_shared: Option<i32>
+    pair: Option<[u64; 2]>
+    /// Every template by its address, and in the order of the database its ordinal and kind.
+    kinds: Vec<(u64, PanelKind)>
+    ordinals: Vec<(u32, u32)>
+    /// By the provincial plans.
+    national: Vec<LevelKeys>
+    local: Vec<LevelKeys>
+    /// The national keys that anybody asks for, rising.
+    national_keys: Vec<u32>
+    /// Of every key that is asked for, rising, what makes the game's value of it. `.None` inside: it can't be read.
+    flags: Vec<(u32, Option<Option<u32>>)>
+}
+@derive(Eq)
+priv struct PanelTerrain { is_sound: bool, index: Option<i32>, limits: Vec<Option<i32>> }
+/// By the plans of states, and then those of provinces.
+@derive(Eq)
+priv struct PanelCategory { limits: Vec<Option<i32>> }
+@derive(Eq)
+priv struct PanelNation { is_sound: bool, technologies: Vec<Option<i32>>, values: Vec<Option<i64>> }
+
+pub struct BuildingShares {
+    priv rules: Option<PanelRules>
+    priv kinds: Map<u64, u32>
+    priv terrain_places: Map<u64, u32>
+    priv terrains: Vec<PanelTerrain>
+    priv category_places: Map<u64, u32>
+    priv categories: Vec<PanelCategory>
+    priv nation_places: Map<u32, u32>
+    priv nations: Vec<PanelNation>
+    priv lacking: Vec<BuildingShare>
+}
+pub fn BuildingShares.new() -> BuildingShares {
+    BuildingShares { rules: .None, kinds: Map.new(), terrain_places: Map.new(), terrains: [], category_places: Map.new(), categories: [], nation_places: Map.new(), nations: [], lacking: [] }
+}
+/// All that was read, the rules first.
+pub fn BuildingShares.known(shares: BuildingShares) -> Vec<BuildingShare> {
+    let all: Vec<BuildingShare> = []
+    if shares.rules.is_some() { all.push(.Rules) }
+    for address in shares.terrain_places.keys_view().to_vec() { all.push(.Terrain(address)) }
+    for address in shares.category_places.keys_view().to_vec() { all.push(.Category(address)) }
+    for raw in shares.nation_places.keys_view().to_vec() { all.push(.Nation(raw)) }
+    all
+}
+/// What the last `panel` could not go on without.
+pub fn BuildingShares.lacking(mut shares: BuildingShares) -> Vec<BuildingShare> { std.mem.take(mut shares.lacking) }
+
+/// Reads one of them, also again. Answers whether it is another one than before. What can't be read of it is kept as such. Behind other rules nothing that was read counts any more.
+pub fn BuildingShares.read(mut shares: BuildingShares, plans: StateBuildingPlans, game: u64, share: BuildingShare) -> bool needs { engine.memory.Game } {
+    match share {
+        .Rules => {
+            let now = read_rules(plans, game)
+            if shares.rules is .Some(before) {
+                if before == now { return false }
+            }
+            shares = BuildingShares.new()
+            for i in 0..now.kinds.len() { shares.kinds.insert(now.kinds[i].0, i.to_u32()) }
+            shares.rules = .Some(move now)
+            true
+        }
+        .Terrain(address) => {
+            let now = read_terrain(plans, address)
+            if shares.terrain_places.lookup(address) is .Some(place) {
+                if shares.terrains[place.to_u64()] == now { return false }
+                shares.terrains[place.to_u64()] = move now
+                return true
+            }
+            shares.terrain_places.insert(address, shares.terrains.len().to_u32())
+            shares.terrains.push(move now)
+            true
+        }
+        .Category(address) => {
+            let now = PanelCategory { limits: [(try category_of(plan, address)).ok() for plan in plans.each()] }
+            if shares.category_places.lookup(address) is .Some(place) {
+                if shares.categories[place.to_u64()] == now { return false }
+                shares.categories[place.to_u64()] = move now
+                return true
+            }
+            shares.category_places.insert(address, shares.categories.len().to_u32())
+            shares.categories.push(move now)
+            true
+        }
+        .Nation(raw) => {
+            let now = shares.read_nation(plans, game, raw)
+            if shares.nation_places.lookup(raw) is .Some(place) {
+                if shares.nations[place.to_u64()] == now { return false }
+                shares.nations[place.to_u64()] = move now
+                return true
+            }
+            shares.nation_places.insert(raw, shares.nations.len().to_u32())
+            shares.nations.push(move now)
+            true
+        }
+    }
+}
+priv fn StateBuildingPlans.each(plans: StateBuildingPlans) -> Vec<InfrastructurePlan> {
+    let all = plans.plans.clone()
+    for plan in plans.provinces { all.push(plan.clone()) }
+    all
+}
+priv fn category_of(plan: InfrastructurePlan, category: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    authenticate(category, State.CATEGORY_VTABLE_RVA)?
+    category_limit(category, plan.kind, plan.maximum)?
+}
+priv fn read_terrain(plans: StateBuildingPlans, terrain: u64) -> PanelTerrain needs { engine.memory.Game } {
+    PanelTerrain {
+        is_sound: (try authenticate(terrain, engine.parts.TerrainType.VTABLE_RVA)).is_ok()
+        index: engine.memory.read<i32>(terrain.wrapping_add(engine.parts.TerrainType.DATABASE_INDEX.offset))
+        limits: [(try override_limit(terrain.wrapping_add(TERRAIN_OVERRIDES), plan.kind, plan.maximum)).ok() for plan in plans.provinces]
+    }
+}
+priv fn largest_fort(game: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { operand<i32>(operand<u64>(game, GAME_RULES)?, FORT_MAXIMUM)? }
+priv fn kinds_of(plans: StateBuildingPlans, mut rules: PanelRules) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let templates = operand_list(plans.database, engine.parts.BuildingDatabase.TEMPLATES.offset, engine.parts.BuildingDatabase.TEMPLATE_STRIDE)?
+    templates.slots { _, definition =>
+        let kind = kind_of(definition)?
+        rules.kinds.push((definition, kind))
+        rules.ordinals.push((operand<u32>(definition, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?, kind.kind))
+    }?
+}
+priv fn kind_of(definition: u64) -> PanelKind needs { engine.memory.Game } fails { engine.memory.Refused } {
+    authenticate(definition, engine.parts.BuildingTemplate.VTABLE_RVA)?
+    PanelKind {
+        kind: operand<u32>(definition, engine.parts.BuildingTemplate.TYPE_ID.offset)?
+        group: operand<u32>(definition, BUILDING_GROUP)?
+        shares_slots: operand<u8>(definition, SHARES_SLOTS)? != 0
+    }
+}
+priv fn level_keys(definition: u64, general: u64, by_terrain: u64) -> LevelKeys needs { engine.memory.Game } { LevelKeys { general: engine.memory.read<u32>(definition.wrapping_add(general)), by_terrain: (try terrain_keys(definition, by_terrain)).ok() } }
+priv fn terrain_keys(definition: u64, at: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let keys: Vec<u32> = []
+    operand_list(definition, at, 4)?.push_numbers(mut keys, "terrain building modifier key unreadable")?
+    keys
+}
+/// No list of modifiers has the key 0, and asking for it is refused.
+priv fn LevelKeys.push_to(keys: LevelKeys, mut to: Vec<u32>) {
+    if keys.general is .Some(key) && key != 0 { to.push(key) }
+    if keys.by_terrain is .Some(listed) { for key in listed { if key != 0 { to.push(key) } } }
+}
+priv fn read_rules(plans: StateBuildingPlans, game: u64) -> PanelRules needs { engine.memory.Game } {
+    let rules = PanelRules { fort: (try largest_fort(game)).ok(), largest_shared: global_i32(MAXIMUM_SHARED_SLOTS), pair: .None, kinds: [], ordinals: [], national: [], local: [], national_keys: [], flags: [] }
+    if engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_FROM)) is .Some(one) && engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_TO)) is .Some(other) { rules.pair = .Some([one, other]) }
+    if (try kinds_of(plans, mut rules)).is_err() {
+        rules.kinds.clear()
+        rules.ordinals.clear()
+    }
+    let keys: Vec<u32> = []
+    let has_shared = false
+    for plan in plans.provinces {
+        let (national, local) = (level_keys(plan.definition, NATIONAL_LEVEL, NATIONAL_TERRAIN_LEVELS), level_keys(plan.definition, LOCAL_LEVEL, LOCAL_TERRAIN_LEVELS))
+        national.push_to(mut rules.national_keys)
+        local.push_to(mut keys)
+        rules.national.push(move national)
+        rules.local.push(move local)
+        if plan.shares_slots { has_shared = true }
+    }
+    if has_shared {
+        rules.national_keys.push(GLOBAL_BUILDING_SLOTS)
+        rules.national_keys.push(GLOBAL_BUILDING_SLOTS_FACTOR)
+        keys.push(LOCAL_BUILDING_SLOTS)
+        keys.push(LOCAL_BUILDING_SLOTS_FACTOR)
+    }
+    rules.national_keys.sort()
+    rules.national_keys.dedup()
+    for key in rules.national_keys { keys.push(key) }
+    keys.sort()
+    keys.dedup()
+    for key in keys { rules.flags.push((key, (try read_modifier_flags(key)).ok())) }
+    rules
+}
+/// What a value comes to in the game.
+priv fn PanelRules.applied(rules: PanelRules, key: u32, raw: i64) -> Option<i64> {
+    let at = lower_bound(rules.flags.len()) { i => rules.flags[i].0 < key }
+    if at == rules.flags.len() || rules.flags[at].0 != key { return .None }
+    let flags = rules.flags[at].1?
+    .Some(game.values.modifiers.applied(flags, raw))
+}
+priv fn BuildingShares.read_nation(shares: BuildingShares, plans: StateBuildingPlans, game: u64, raw: u32) -> PanelNation needs { engine.memory.Game } {
+    let count = plans.plans.len() + plans.provinces.len()
+    let .Some(rules) = shares.rules else { return PanelNation { is_sound: false, technologies: [], values: [] } }
+    let nation = PanelNation { is_sound: false, technologies: Vec.filled(count, Option<i32>.None), values: Vec.filled(rules.national_keys.len(), Option<i64>.None) }
+    let .Ok(country) = (try country_of(game, raw)) else { return nation }
+    nation.is_sound = true
+    let limits = (try technology_limits(country.pointer)).ok()
+    if limits is .Some(list) {
+        let at: u64 = 0
+        for plan in plans.each() {
+            if plan.has_technology { nation.technologies[at] = engine.memory.read<i32>(list.element(plan.ordinal, 4) ?? 0) }
+            at += 1
+        }
+    }
+    let found: Vec<engine.memory.ModifierValue> = Vec.filled(rules.national_keys.len(), engine.memory.ModifierValue { raw: 0, present: false })
+    if (try ModifierAccumulator.lookup_many_at(country_accumulator(country.pointer), rules.national_keys, mut found)).is_err() { return nation }
+    for i in 0..found.len() { nation.values[i] = if found[i].present { rules.applied(rules.national_keys[i], found[i].raw) } else { .Some(0i64) } }
+    nation
+}
+priv fn country_of(game: u64, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { engine.country.CountryReader.new(game)?.resolve(raw)? }
+priv fn technology_limits(country: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    operand_list(target(engine.memory.read<u64>(country.wrapping_add(engine.country.Country.TECHNOLOGY_STATUS.offset)), "building technology status unavailable")?, TECHNOLOGY_LIMITS, 4)?
+}
+
+/// A building as it stands. `kind` is `.None` when its template can't be what it says.
+@derive(Copy)
+priv struct PanelBuilding { pointer: u64, is_sound: bool, template: u64, kind: Option<PanelKind>, level: i16, bonus: i16, queued: Option<(i16, i16)> }
+/// Its levels with those being built. The game's sum is of 16 bits first.
+priv fn PanelBuilding.planned(building: PanelBuilding) -> Option<i32> { .Some(building.level.to_i32() + building.queued?.0.to_i32()) }
+/// The buildings of a state or of a province. A list that can't be read is `.None`.
+priv struct PanelPlace { indices: Option<Vec<i32>>, buildings: Option<Vec<PanelBuilding>> }
+/// Which buildings a place has.
+@derive(Eq)
+priv struct PanelLists { indices: Option<Vec<i32>>, buildings: Option<Vec<u64>> }
+
+priv const TABLE_PART: engine.memory.Part = engine.memory.Part { from: 0, length: 8 }
+priv const PANEL_BUILDING: engine.memory.Shape<Building> = engine.memory.Shape.new([
+    TABLE_PART
+    engine.memory.Part { from: Building.PRIMARY_CONSTRUCTION_LINES.offset, length: 16 }
+    engine.memory.Part { from: Building.SECONDARY_CONSTRUCTION_LINES.offset, length: 16 }
+    Building.LEVEL.part()
+    Building.TEMPLATE.part()
+    engine.memory.Part { from: MAXIMUM_BONUS, length: 2 }
+])
+priv const PANEL_STATUS: u64 = Province.BUILDING_STATUS.offset
+priv fn status_field<T>(offset: u64) -> engine.memory.Field<Province, T> { engine.memory.Field { offset: PANEL_STATUS + offset } }
+priv const PANEL_PROVINCE: engine.memory.Shape<Province> = engine.memory.Shape.new([
+    TABLE_PART
+    Province.ID.part()
+    Province.DEFINITION.part()
+    Province.STATE.part()
+    Province.CONTROLLER.part()
+    engine.memory.Part { from: PANEL_STATUS, length: 8 }
+    engine.memory.Part { from: PANEL_STATUS + ProvinceBuildings.BUILDING_INDICES.offset, length: 16 }
+    engine.memory.Part { from: PANEL_STATUS + ProvinceBuildings.BUILDINGS.offset, length: 16 }
+    engine.memory.Part { from: PANEL_STATUS + ProvinceBuildings.FLAGS.offset, length: 12 }
+])
+priv const PANEL_DEFINITION: engine.memory.Shape<ProvinceDefinition> = engine.memory.Shape.new([ProvinceDefinition.TERRAIN.part(), ProvinceDefinition.ID.part()])
+
+/// The numbers and the addresses in the two lists of a place. One that can't be read is `.None`.
+priv fn lists_at(indices: Option<engine.memory.List>, buildings: Option<engine.memory.List>) -> PanelLists needs { engine.memory.Game } {
+    let lists = PanelLists { indices: .None, buildings: .None }
+    if indices is .Some(list) {
+        let numbers: Vec<u32> = []
+        if (try list.push_numbers(mut numbers, NO_OPERAND)).is_ok() { lists.indices = .Some([number.to_i32() for number in numbers]) }
+    }
+    if buildings is .Some(list) {
+        let pointers: Vec<u64> = []
+        if (try list.pages(NO_OPERAND) { _, page => for pointer in page { pointers.push(pointer) } }).is_ok() { lists.buildings = .Some(move pointers) }
+    }
+    lists
+}
+priv fn BuildingShares.place_at(shares: BuildingShares, lists: PanelLists) -> PanelPlace needs { engine.memory.Game } {
+    let place = PanelPlace { indices: lists.indices.clone(), buildings: .None }
+    let .Some(pointers) = lists.buildings else { return place }
+    if pointers.is_empty() {
+        place.buildings = .Some([])
+        return place
+    }
+    let table = exe.sites.at(Building.VTABLE_RVA)
+    let rows = engine.memory.gather(pointers.clone(), PANEL_BUILDING)
+    let all: Vec<PanelBuilding> = Vec.with_capacity(pointers.len())
+    for i in 0..pointers.len() {
+        let one = PanelBuilding { pointer: pointers[i], is_sound: false, template: 0, kind: .None, level: 0, bonus: 0, queued: .None }
+        let primary = list_in(rows, i, Building.PRIMARY_CONSTRUCTION_LINES.offset, 8)
+        let secondary = list_in(rows, i, Building.SECONDARY_CONSTRUCTION_LINES.offset, 8)
+        if primary is .Some(first) && secondary is .Some(second) { one.queued = if first.count == 0 && second.count == 0 { .Some((0i16, 0i16)) } else { (try construction(first, second)).ok() } }
+        if table.is_some() && rows.read(i, engine.memory.Field<Building, u64> { offset: 0 }) == table {
+            one.is_sound = true
+            one.template = rows.read(i, Building.TEMPLATE) ?? 0
+            one.level = rows.read(i, Building.LEVEL) ?? 0
+            one.bonus = rows.read(i, engine.memory.Field<Building, i16> { offset: MAXIMUM_BONUS }) ?? 0
+            one.kind = shares.kind_at(one.template)
+        }
+        all.push(one)
+    }
+    place.buildings = .Some(move all)
+    place
+}
+/// The header of a list out of the copy, or from the memory where a row isn't whole.
+priv fn list_in<Of>(rows: engine.memory.Gathered<Of>, row: u64, from: u64, stride: u64) -> Option<engine.memory.List> needs { engine.memory.Game } {
+    if rows.bytes(row, from, 16) is .Some(header) { return engine.memory.List.from_header(header, stride) }
+    engine.memory.List.read(rows.object(row).address.wrapping_add(from), stride)
+}
+/// A template that the database doesn't list is read where it lies.
+priv fn BuildingShares.kind_at(shares: BuildingShares, template: u64) -> Option<PanelKind> needs { engine.memory.Game } {
+    if shares.kinds.lookup(template) is .Some(at) && shares.rules is .Some(rules) { return .Some(rules.kinds[at.to_u64()].1) }
+    (try kind_of(template)).ok()
+}
+/// The building of a kind, if there is one. `.None`: it can't be known.
+priv fn PanelPlace.building(place: PanelPlace, plan: InfrastructurePlan) -> Option<Option<PanelBuilding>> {
+    let .Some(indices) = place.indices else { return .None }
+    if indices.is_empty() { return .Some(.None) }
+    if plan.ordinal.to_u64() >= indices.len() { return .None }
+    let index = indices[plan.ordinal.to_u64()]
+    if index == ProvinceBuildings.NO_BUILDING_INDEX { return .Some(.None) }
+    let building = place.at_index(index)?
+    if building.pointer == 0 { return .Some(.None) }
+    if building.is_sound && building.template == plan.definition { .Some(.Some(building)) } else { .None }
+}
+priv fn PanelPlace.at_index(place: PanelPlace, index: i32) -> Option<PanelBuilding> {
+    let .Some(buildings) = place.buildings else { return .None }
+    if index < 0 || index.to_u64() >= buildings.len() { .None } else { .Some(buildings[index.to_u64()]) }
+}
+/// Whether every building is what it says.
+priv fn PanelPlace.is_whole(place: PanelPlace) -> bool {
+    let .Some(buildings) = place.buildings else { return false }
+    for building in buildings { if !building.is_sound || building.kind.is_none() { return false } }
+    true
+}
+/// The levels of a group with those being built. The game's sum wraps.
+priv fn PanelPlace.grouped(place: PanelPlace, plan: InfrastructurePlan) -> Option<i32> needs { exe.sites.Sites } {
+    if plan.group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { return match place.building(plan)? { .Some(building) => building.planned(), .None => .Some(0) } }
+    if !place.is_whole() { return .None }
+    let .Some(buildings) = place.buildings else { return .None }
+    let total: i32 = 0
+    for building in buildings { if building.kind is .Some(kind) && kind.group == plan.group { total = total.wrapping_add(building.planned()?) } }
+    .Some(total)
+}
+
+/// A province of the state. `is_sound`: it is what the state says, `is_province`: at least a province, `is_torn`: its lists of buildings can't be read.
+@derive(Eq)
+priv struct PanelMember { is_province: bool, is_torn: bool, is_sound: bool, is_vacant: bool, id: u32, terrain: u64, country: u32, has_country: bool, lists: PanelLists }
+/// The provinces of a state, as `BuildingShares.panel` wants them. `.None`: their list can't be read.
+@derive(Eq)
+pub struct PanelProvinces { priv members: Option<Vec<PanelMember>> }
+/// A state while it is worked out.
+priv struct PanelState {
+    game: u64
+    state: u64
+    controller: Option<u32>
+    category: Option<u64>
+    has_country: bool
+    place: PanelPlace
+    members: Vec<PanelMember>
+    /// By the members.
+    places: Vec<PanelPlace>
+    /// Its own modifiers for a country, once somebody has asked. `.None`: they can't be read.
+    locals: Vec<(u32, Option<Vec<(u32, i64)>>)>
+    nations: Vec<u32>
+}
+
+/// Reads a state. `.None` when it lacks something that states have in common: whoever asks reads that and asks again.
+pub fn BuildingShares.panel(mut shares: BuildingShares, plans: StateBuildingPlans, game: u64, state: u64, provinces: PanelProvinces) -> Option<StatePanel> needs { engine.memory.Game } {
+    shares.lacking.clear()
+    if shares.rules.is_none() {
+        shares.lacking.push(.Rules)
+        return .None
+    }
+    let status = state.wrapping_add(State.BUILDING_STATUS.offset)
+    let country = engine.memory.read<i32>(status.wrapping_add(ProvinceBuildings.COUNTRY.offset))
+    let own = PanelState {
+        game, state
+        controller: engine.memory.read<u32>(state.wrapping_add(State.CONTROLLER.offset))
+        category: engine.memory.read<u64>(state.wrapping_add(State.CATEGORY.offset))
+        has_country: (country ?? 0) > 0
+        place: shares.place_at(lists_at(engine.memory.List.read(status.wrapping_add(ProvinceBuildings.BUILDING_INDICES.offset), 4), engine.memory.List.read(status.wrapping_add(ProvinceBuildings.BUILDINGS.offset), 8)))
+        members: [], places: [], locals: [], nations: []
+    }
+    let has_members = true
+    if !plans.provinces.is_empty() || plans.has_group() {
+        if provinces.members is .Some(found) {
+            own.members = found.clone()
+            own.places = [shares.place_at(member.lists) for member in found]
+        } else { has_members = false }
+    }
+    let limits: Option<StateBuildingLimits> = .None
+    let seen_by: Option<u32> = if country is .Some(raw) { if raw > 0 { .Some(raw.to_u32()) } else { own.controller } } else { .None }
+    if seen_by is .Some(country) {
+        let all: Vec<StateBuildingLimit> = []
+        for i in 0..plans.plans.len() { if shares.limit(mut own, plans.plans[i], i, .None, has_members) is .Some(limit) { all.push(limit) } }
+        limits = .Some(StateBuildingLimits { country, limits: move all })
+    }
+    let in_provinces: Option<Vec<ProvinceLimits>> = .None
+    if plans.provinces.is_empty() { in_provinces = .Some([]) } else if has_members { in_provinces = shares.of_provinces(mut own, plans) }
+    let queues = shares.queues(own)
+    if !shares.lacking.is_empty() { return .None }
+    .Some(StatePanel { limits: move limits, provinces: move in_provinces, queues: move queues, nations: std.mem.take(mut own.nations) })
+}
+/// Whether any kind counts what the whole state has of its group.
+priv fn StateBuildingPlans.has_group(plans: StateBuildingPlans) -> bool needs { exe.sites.Sites } {
+    let none = exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition)
+    for plan in plans.plans { if plan.state_maximum > 0 && plan.group != none { return true } }
+    false
+}
+
+/// What the provinces of a state are, and which buildings each has.
+///
+/// **Who writes it.** A province gets its number and definition when the map is made, and its status flags, number and country there as well (they are written nowhere else, and the country is 0 for a province). Its controller, its state and the buildings of its status change in the functions
+/// that `collector.observe.changes.territory` and `collector.economy.buildings` hear.
+pub fn PanelProvinces.read(state: u64) -> PanelProvinces needs { engine.memory.Game } { PanelProvinces { members: members_of(state) } }
+/// Of a state that nobody has read.
+pub fn PanelProvinces.nothing() -> PanelProvinces { PanelProvinces { members: .None } }
+/// Their numbers.
+pub fn PanelProvinces.numbers(provinces: PanelProvinces) -> Vec<u32> { if provinces.members is .Some(members) { [member.id for member in members] } else { [] } }
+priv fn members_of(state: u64) -> Option<Vec<PanelMember>> needs { engine.memory.Game } {
+    let list = engine.memory.List.read(state.wrapping_add(State.PROVINCES.offset), 8)?
+    let pointers: Vec<u64> = []
+    if (try list.pages(NO_OPERAND) { _, page => for pointer in page { pointers.push(pointer) } }).is_err() { return .None }
+    if pointers.is_empty() { return .Some([]) }
+    let rows = engine.memory.gather(pointers.clone(), PANEL_PROVINCE)
+    let definitions = engine.memory.gather([rows.read(i, Province.DEFINITION) ?? 0 for i in 0..pointers.len()], PANEL_DEFINITION)
+    let (table, status_table) = (exe.sites.at(Province.VTABLE_RVA), exe.sites.at(ProvinceBuildings.VTABLE_RVA))
+    let all: Vec<PanelMember> = Vec.with_capacity(pointers.len())
+    for i in 0..pointers.len() {
+        let member = PanelMember { is_province: false, is_torn: false, is_sound: false, is_vacant: false, id: rows.read(i, Province.ID) ?? 0, terrain: definitions.read(i, ProvinceDefinition.TERRAIN) ?? 0, country: 0, has_country: false, lists: PanelLists { indices: .None, buildings: .None } }
+        member.is_province = table.is_some() && rows.read(i, engine.memory.Field<Province, u64> { offset: 0 }) == table
+        if member.is_province {
+            let status = [rows.read(i, status_field<u32>(ProvinceBuildings.FLAGS.offset)), rows.read(i, status_field<u32>(ProvinceBuildings.ID.offset)), rows.read(i, status_field<u32>(ProvinceBuildings.COUNTRY.offset))]
+            let raw = (status[2] ?? 0).to_i32()
+            member.has_country = raw > 0
+            let country: Option<u32> = if raw > 0 { .Some(raw.to_u32()) } else { rows.read(i, Province.CONTROLLER) }
+            member.country = country ?? 0
+            member.is_sound = member.id != 0 && member.terrain != 0 && country.is_some() && status[2].is_some() && rows.read(i, Province.STATE) == .Some(state) && definitions.read(i, ProvinceDefinition.ID) == .Some(member.id) &&
+                status_table.is_some() && rows.read(i, status_field<u64>(0)) == status_table && status[1] == .Some(member.id) && (status[0] ?? 0) & 1 != 0
+            let indices = list_in(rows, i, PANEL_STATUS + ProvinceBuildings.BUILDING_INDICES.offset, 4)
+            let buildings = list_in(rows, i, PANEL_STATUS + ProvinceBuildings.BUILDINGS.offset, 8)
+            member.is_torn = indices.is_none() || buildings.is_none()
+            member.is_vacant = indices is .Some(one) && one.count == 0 && buildings is .Some(other) && other.count == 0
+            member.lists = if member.is_vacant { PanelLists { indices: .Some([]), buildings: .Some([]) } } else { lists_at(indices, buildings) }
+        }
+        all.push(move member)
+    }
+    .Some(move all)
+}
+
+/// Empty provinces with one terrain and country share their limits, and those with the same ones a group. The headers of every member's own lists were read, so a first building is seen.
+priv fn BuildingShares.of_provinces(mut shares: BuildingShares, mut own: PanelState, plans: StateBuildingPlans) -> Option<Vec<ProvinceLimits>> needs { engine.memory.Game } {
+    let groups: Vec<ProvinceLimits> = []
+    let empty: Vec<(u64, u64)> = []
+    for i in 0..own.members.len() {
+        if !own.members[i].is_sound || !shares.has_terrain(own.members[i].terrain) { continue }
+        if own.members[i].is_torn { return .None }
+        if own.members[i].is_vacant {
+            let matched = false
+            for (other, place) in empty {
+                if own.members[other].terrain == own.members[i].terrain && own.members[other].country == own.members[i].country && own.members[other].has_country == own.members[i].has_country {
+                    groups[place].provinces.push(own.members[i].id)
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+        }
+        let limits: Vec<StateBuildingLimit> = []
+        for j in 0..plans.provinces.len() { if shares.limit(mut own, plans.provinces[j], plans.plans.len() + j, .Some((i, j)), true) is .Some(limit) { limits.push(limit) } }
+        let values = StateBuildingLimits { country: own.members[i].country, limits: move limits }
+        let at = groups.len()
+        for j in 0..groups.len() {
+            if groups[j].values == values {
+                at = j
+                break
+            }
+        }
+        if at == groups.len() { groups.push(ProvinceLimits { provinces: [], values: move values }) }
+        groups[at].provinces.push(own.members[i].id)
+        if own.members[i].is_vacant { empty.push((i, at)) }
+    }
+    .Some(move groups)
+}
+/// No when it isn't one, and when it is still to be read.
+priv fn BuildingShares.has_terrain(mut shares: BuildingShares, terrain: u64) -> bool {
+    if terrain & 7 != 0 { return false }
+    let .Some(place) = shares.terrain_places.lookup(terrain) else {
+        shares.lacks(.Terrain(terrain))
+        return false
+    }
+    shares.terrains[place.to_u64()].is_sound
+}
+priv fn BuildingShares.lacks(mut shares: BuildingShares, share: BuildingShare) { if !shares.lacking.contains(share) { shares.lacking.push(share) } }
+/// Where a country stands. The state rests on it from here on.
+priv fn BuildingShares.nation(mut shares: BuildingShares, mut own: PanelState, raw: u32) -> Option<u64> {
+    let .Some(place) = shares.nation_places.lookup(raw) else {
+        shares.lacks(.Nation(raw))
+        return .None
+    }
+    if !own.nations.contains(raw) { own.nations.push(raw) }
+    .Some(place.to_u64())
+}
+priv fn BuildingShares.national(mut shares: BuildingShares, mut own: PanelState, raw: u32, key: u32) -> Option<i64> {
+    let place = shares.nation(mut own, raw)?
+    let .Some(rules) = shares.rules else { return .None }
+    let at = lower_bound(rules.national_keys.len()) { i => rules.national_keys[i] < key }
+    if at == rules.national_keys.len() || rules.national_keys[at] != key || at >= shares.nations[place].values.len() { return .None }
+    shares.nations[place].values[at]
+}
+priv fn BuildingShares.local(shares: BuildingShares, mut own: PanelState, raw: u32, key: u32) -> Option<i64> needs { engine.memory.Game } {
+    if key == 0 { return .None }
+    let place = own.locals.len()
+    for i in 0..own.locals.len() { if own.locals[i].0 == raw { place = i } }
+    if place == own.locals.len() { own.locals.push((raw, (try local_entries(own.game, own.state, raw)).ok())) }
+    let .Some(entries) = own.locals[place].1 else { return .None }
+    let at = lower_bound(entries.len()) { i => entries[i].0 < key }
+    if at == entries.len() || entries[at].0 != key { return .Some(0) }
+    let .Some(rules) = shares.rules else { return .None }
+    rules.applied(key, entries[at].1)
+}
+priv fn local_entries(game: u64, state: u64, raw: u32) -> Vec<(u32, i64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries: Vec<(u32, i64)> = []
+    ModifierAccumulator.entries_at(State.country_modifier_accumulator(game, state, raw)?) { key, value => entries.push((key, value)) }?
+    entries
+}
+/// The game floors each fixed-point modifier before adding it, including negative fractions. Both terrain key arrays use the terrain database index.
+priv fn whole_levels(first: i64, second: i64) -> i32 { game.number.div_euclid(first, 100_000).to_i32().wrapping_add(game.number.div_euclid(second, 100_000).to_i32()) }
+/// The key for everywhere and the one of this terrain.
+priv fn LevelKeys.at(keys: LevelKeys, index: u64) -> Option<(u32, u32)> {
+    let .Some(listed) = keys.by_terrain else { return .None }
+    if index >= listed.len() { return .None }
+    .Some((keys.general?, listed[index]))
+}
+/// `at` counts the provincial plans.
+priv fn BuildingShares.terrain_limit(mut shares: BuildingShares, mut own: PanelState, plan: InfrastructurePlan, at: u64, member: u64) -> Option<i32> needs { engine.memory.Game } {
+    let country = own.members[member].country
+    let terrain = shares.terrain_places.lookup(own.members[member].terrain)?.to_u64()
+    let index = shares.terrains[terrain].index?
+    if index < 0 { return .None }
+    let base = shares.terrains[terrain].limits[at]?
+    let .Some(rules) = shares.rules else { return .None }
+    if plan.has_fort {
+        let largest = rules.fort?
+        if largest >= 0 { base = largest }
+    }
+    let (in_state, in_country) = (rules.local[at].at(index.to_u64())?, rules.national[at].at(index.to_u64())?)
+    let national = (shares.national(mut own, country, in_country.0)?, shares.national(mut own, country, in_country.1)?)
+    let local = (shares.local(mut own, country, in_state.0)?, shares.local(mut own, country, in_state.1)?)
+    .Some(base.wrapping_add(whole_levels(local.0, local.1)).wrapping_add(whole_levels(national.0, national.1)))
+}
+/// How many more buildings the shared slots of the state take.
+priv fn BuildingShares.free_slots(mut shares: BuildingShares, mut own: PanelState) -> Option<i32> needs { engine.memory.Game } {
+    let owner = engine.memory.read<u32>(own.state.wrapping_add(State.OWNER.offset))?
+    let slots = shares.local(mut own, owner, LOCAL_BUILDING_SLOTS)?.wrapping_add(shares.national(mut own, owner, GLOBAL_BUILDING_SLOTS)?)
+    if slots > 0 {
+        let factor = 100_000i64.wrapping_add(shares.local(mut own, owner, LOCAL_BUILDING_SLOTS_FACTOR)?).wrapping_add(shares.national(mut own, owner, GLOBAL_BUILDING_SLOTS_FACTOR)?)
+        slots = factor.wrapping_mul(slots) / 100_000
+    }
+    let extra = engine.memory.read<i32>(own.state.wrapping_add(State.EXTRA_SHARED_SLOTS.offset))?
+    let .Some(rules) = shares.rules else { return .None }
+    let maximum = std.num.min(std.num.max((slots / 100_000).to_i32().wrapping_add(extra), 0), rules.largest_shared?)
+    if !own.place.is_whole() { return .None }
+    let .Some(buildings) = own.place.buildings else { return .None }
+    let occupied: i32 = 0
+    for building in buildings { if building.kind is .Some(kind) && kind.shares_slots { occupied = occupied.wrapping_add(building.planned()?) } }
+    .Some(std.num.max(maximum.wrapping_sub(occupied), 0))
+}
+/// Whether a building that rules out this kind stands in the state or is being built there.
+priv fn BuildingShares.is_excluded(shares: BuildingShares, own: PanelState, plan: InfrastructurePlan) -> Option<bool> needs { engine.memory.Game } {
+    let active = engine.memory.List.read(own.state.wrapping_add(State.BUILDING_STATUS.offset + ProvinceBuildings.ACTIVE_BUILDINGS.offset), 8)?
+    let is_found = false
+    for i in 0..active.count {
+        let building = engine.memory.read<u64>(active.element(i, 8) ?? 0)?
+        if (try authenticate(building, Building.VTABLE_RVA)).is_err() { return .None }
+        if lists(plan.exclusive, engine.memory.read<u32>(building.wrapping_add(Building.TYPE_ID.offset))?) { is_found = true }
+    }
+    if is_found { return .Some(true) }
+    let .Some(rules) = shares.rules else { return .None }
+    let .Some(indices) = own.place.indices else { return .None }
+    for (ordinal, kind) in rules.ordinals {
+        if !lists(plan.exclusive, kind) { continue }
+        if ordinal.to_u64() >= indices.len() { return .None }
+        let index = indices[ordinal.to_u64()]
+        if index == ProvinceBuildings.NO_BUILDING_INDEX { continue }
+        let building = own.place.at_index(index)?
+        if building.pointer == 0 { continue }
+        let (new_levels, converted) = building.queued?
+        if new_levels.wrapping_add(converted) > 0 { return .Some(true) }
+    }
+    .Some(false)
+}
+/// The levels of the kind's group in the state and in all its provinces.
+priv fn PanelState.grouped(own: PanelState, plan: InfrastructurePlan, has_members: bool) -> Option<i32> needs { exe.sites.Sites } {
+    if !has_members { return .None }
+    let used = own.place.grouped(plan)?
+    for i in 0..own.members.len() {
+        if !own.members[i].is_province { return .None }
+        used = used.wrapping_add(own.places[i].grouped(plan)?)
+    }
+    .Some(used)
+}
+
+/// `at` counts the plans of states and then those of provinces. `member`: which province, and which of the provincial plans. `.None`: it can't be known.
+priv fn BuildingShares.limit(mut shares: BuildingShares, mut own: PanelState, plan: InfrastructurePlan, at: u64, member: Option<(u64, u64)>, has_members: bool) -> Option<StateBuildingLimit> needs { engine.memory.Game } {
+    let none = exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition)
+    let found = match member { .Some((i, _)) => own.places[i].building(plan)?, .None => own.place.building(plan)? }
+    let has_country = match member { .Some((i, _)) => own.members[i].has_country, .None => own.has_country }
+    let (level, new_levels, converted, bonus): (i16, i16, i16, i16) = (0, 0, 0, 0)
+    if found is .Some(building) {
+        let queued = building.queued?
+        level = building.level
+        new_levels = queued.0
+        converted = queued.1
+        bonus = building.bonus
+    }
+    let aggregate = level.wrapping_add(new_levels).wrapping_add(converted).to_i32()
+    let standing = level.to_i32().wrapping_add(new_levels.to_i32())
+    let category = own.category?
+    if category & 7 != 0 { return .None }
+    let .Some(place) = shares.category_places.lookup(category) else {
+        shares.lacks(.Category(category))
+        return .None
+    }
+    let base = shares.categories[place.to_u64()].limits[at]?
+    if member is .Some((i, provincial)) { base = std.num.min(base, shares.terrain_limit(mut own, plan, provincial, i)?) }
+    let current = std.num.min(plan.maximum, base.wrapping_add(bonus.to_i32()))
+    let maximum = current
+    if has_country { maximum = std.i32.MAX } else {
+        if plan.has_fort {
+            let .Some(rules) = shares.rules else { return .None }
+            let largest = rules.fort?
+            if largest >= 0 { maximum = largest }
+        }
+        if plan.has_technology {
+            let nation = shares.nation(mut own, own.controller?)?
+            if !shares.nations[nation].is_sound { return .None }
+            maximum = std.num.min(maximum, shares.nations[nation].technologies[at]?)
+        }
+    }
+    if !plan.exclusive.is_empty() && shares.is_excluded(own, plan)? { maximum = 0 } else {
+        if plan.state_maximum > 0 {
+            let used = if plan.group != none { own.grouped(plan, has_members)? } else if member.is_some() { own.place.grouped(plan)? } else { standing }
+            maximum = std.num.min(maximum, aggregate.wrapping_add(std.num.max(plan.state_maximum.wrapping_add(bonus.to_i32()).wrapping_sub(used), 0)))
+        }
+        if member is .Some((i, _)) {
+            let used = if plan.group == none { standing } else { own.places[i].grouped(plan)? }
+            maximum = std.num.min(maximum, aggregate.wrapping_add(std.num.max(plan.province_maximum.wrapping_add(bonus.to_i32()).wrapping_sub(used), 0)))
+        }
+        if plan.shares_slots { maximum = std.num.min(maximum, aggregate.wrapping_add(shares.free_slots(mut own)?)) }
+    }
+    .Some(StateBuildingLimit { kind: plan.kind, bonus, current, maximum })
+}
+
+priv fn BuildingShares.queues(shares: BuildingShares, own: PanelState) -> Option<SlotQueues> {
+    let .Some(rules) = shares.rules else { return .None }
+    let pair = rules.pair?
+    if !own.place.is_whole() { return .None }
+    let .Some(buildings) = own.place.buildings else { return .None }
+    let planned: i32 = 0
+    let converting: [i16; 2] = [0, 0]
+    let entries: Vec<(u64, SlotQueue, bool)> = []
+    for building in buildings {
+        let kind = building.kind?
+        if !kind.shares_slots { continue }
+        let (added, converted) = building.queued?
+        if building.template == pair[0] { converting[1] = converted }
+        if building.template == pair[1] { converting[0] = converted }
+        let occupied = building.level.wrapping_add(added).wrapping_add(converted)
+        planned = planned.wrapping_add(occupied.to_i32())
+        entries.push((building.template, SlotQueue { kind: kind.kind, occupied, converting: converted }, added != 0))
+    }
+    let queues: Vec<SlotQueue> = []
+    for (template, entry, adding) in entries {
+        let removed = if template == pair[0] { converting[0] } else if template == pair[1] { converting[1] } else { 0i16 }
+        if adding || entry.converting != 0 || removed != 0 { queues.push(SlotQueue { occupied: std.num.max(entry.occupied.to_i32() - removed.to_i32(), 0).to_i16(), ..entry }) }
+    }
+    .Some(SlotQueues { planned, entries: move queues })
+}

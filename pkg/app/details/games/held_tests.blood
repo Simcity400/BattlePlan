@@ -88,15 +88,16 @@ test "a window appears whole or with the reason" {
     let g = an_organisation()
     assert !g.is_ready() && g.own_close() && !g.needs_button() && g.note() == value.missing.BUSY && g.regions().is_empty() && g.form() is .None && g.picture() is .None && g.shown_hour() == 50
     let told: Vec<str> = []
-    g.put_waits(true, mut told)
-    g.put_waits(false, mut told)
-    assert told == ["a game window is being composed", "a game window has no picture"]
+    g.put_waits(true, false, mut told)
+    g.put_waits(false, false, mut told)
+    g.put_waits(false, true, mut told)
+    assert told == ["a game window is being composed", "a game window has no picture", "a game window has no picture"]
     // Neither the window nor the game's own popup with the reason can be shown.
     g.refused = .Some("no such organisation")
     g.is_unnamed = true
     assert g.is_ready() && g.note() == "no such organisation" && g.form() is .None
-    g.put_waits(false, mut told)
-    assert told.len() == 2
+    g.put_waits(false, false, mut told)
+    assert told.len() == 3
     // What lies deeper is said first.
     g.unhosted = .Some("no folders")
     assert g.note() == "no folders"
@@ -119,6 +120,21 @@ test "before anything is written a window keeps its place" {
     assert g.act_of(.Region(3)) == .Body && g.hit_of(.Region(draw.acts.region_of("a/b"))) is .None && g.hit_of(.Body) is .None && g.hit_of(.Row(1)) is .None
     assert g.hit_at(draw.marks.Point { x: 5.0, y: 5.0 }, .None) == .Body && g.can_drag(.Body) && !g.can_drag(.Close) && !g.can_drag(.Region(0)) && !g.is_thumb(.Region(0)) && g.stops() == [Hit.Close]
     assert !g.back() && g.press(.Close, .None, window.input.Mods {}) is .Close && g.press(.Region(0), .None, window.input.Mods {}) is .Nothing && g.state.subject == an_organisation().state.subject
+}
+
+test "the pressed picker stays in place until release, then follows focus again" {
+    let g = an_organisation()
+    g.nothing = [map.windows.host.Region { path: "modules[4]/background", rect: [0.0, 0.0, 10.0, 10.0], preview: .Some("try gun"), press: .Some(map.windows.host.Press { act: .Show("gun") }) }]
+    g.hold(.Region(0))
+    assert !g.try_out(.Some(0)) && g.state.preview is .None
+    let was = g.let_go()
+    assert was == .Some(g.act_of(.Region(0)))
+    assert g.try_out(.Some(0)) && g.state.preview == .Some("try gun")
+    g.hold(.Region(0))
+    assert !g.try_out(.None) && g.state.preview == .Some("try gun")
+    let _ = g.let_go()
+    assert g.press(.Region(0), .None, window.input.Mods {}) == .Changed
+    assert g.state.preview is .None && g.state.seen.sub_view == .Some("gun")
 }
 
 test "a press counts when the window was written anew before the button came up" {
@@ -251,5 +267,113 @@ test "a cold history icon keeps the old panel and its controls together" {
             }
             assert form.composition() is .Some(shown) && shown.told.read_hour == .Some(42)
         }
+    }
+}
+
+priv fn hour_read(what: HourFor, hour: i32) -> GameHour {
+    let read = GameHour.nothing(HourAsked { hour, what }, "")
+    read.lost = .None
+    read
+}
+test "the next window begins with the hour that the one before it has read, and asks for nothing" {
+    let before = GameHeld.of(.Designer, "design:17", 50, false)
+    before.find_needs()
+    let _ = before.next_hour()
+    before.take_hour(hour_read(.Design { is_scripted: false }, 50))
+    before.tables.push(.Countries)
+    before.hours[0].tables = 1
+    let kept = before.give_hours()
+    assert before.hours.is_empty() && kept.hours.len() == 1
+    // Another design at the same hour.
+    let next = GameHeld.of(.Designer, "design:18", 50, false)
+    next.find_needs()
+    assert next.wants_kept()
+    next.take_kept(mut kept)
+    assert next.has_hour() && next.at_target() && next.next_hour() is .None && next.tables == [.Countries] && kept.hours.is_empty() && !next.wants_kept()
+    // An hour later it only goes on from it.
+    let kept_again = next.give_hours()
+    let later = GameHeld.of(.Designer, "design:18", 51, false)
+    later.find_needs()
+    later.take_kept(mut kept_again)
+    assert !later.has_hour() && later.next_hour() is .Some(.Hour { before: went_along, .. }) && went_along is .Some(held) && held.view().of.hour == 50
+}
+test "a window takes no hour that was read for another kind, and none that has none" {
+    let kept = KeptHours { hours: [hour_read(.Design { is_scripted: false }, 50)] }
+    let g = an_organisation()
+    g.find_needs()
+    g.take_kept(mut kept)
+    assert !g.has_hour() && kept.hours.len() == 1
+    let lost = an_organisation()
+    lost.find_needs()
+    let _ = lost.next_hour()
+    lost.take_hour(GameHour.nothing(HourAsked { hour: 50, what: .Organisation(.Traits) }, "outside the recorded hours"))
+    assert lost.give_hours().hours.is_empty()
+}
+test "a window on the screen that goes on with the time is written there and not tried out beside the frames" {
+    let g = an_organisation()
+    g.find_needs()
+    assert g.next_hour() is .Some(.Hour { is_shown, .. }) && !is_shown
+    g.take_hour(hour_read(.Organisation(.Traits), 50))
+    g.is_whole = true
+    g.current = .Some((g.state.changes, 50))
+    g.state.hour = 51
+    g.find_needs()
+    assert g.next_hour() is .Some(.Hour { is_shown: goes_on, .. }) && goes_on
+}
+test "a window that a newer one replaces reads nothing more" {
+    let g = an_organisation()
+    g.is_replaced = true
+    g.find_needs()
+    assert !g.wants_kept() && g.at_target() && g.next_hour() is .None
+    g.is_replaced = false
+    assert g.next_hour() is .Some(_)
+}
+test "an event needs none of the files, and each other window only its own" {
+    assert needs_of(.None) == (Vec<FilePart>.new(), Vec<script.effects.Source>.new())
+    let (of_design, for_design) = needs_of(.Some(HourAsked { hour: 1, what: .Design { is_scripted: false } }))
+    let (of_organisation, _) = needs_of(.Some(HourAsked { hour: 1, what: .Organisation(.Traits) }))
+    let (of_division, for_division) = needs_of(.Some(HourAsked { hour: 1, what: .Division { is_scripted: false } }))
+    assert !of_design.contains(.Divisions) && of_organisation == [.Traits] && of_division.contains(.Divisions) && !of_division.contains(.Traits)
+    // The doctrines of a design come with the campaign's.
+    assert !for_design.contains(.Doctrines) && for_division.contains(.Doctrines)
+}
+test "what the task beside the frames has written is shown and not written again, unless the user has gone on meanwhile" {
+    let g = an_organisation()
+    g.find_needs()
+    let _ = g.next_hour()
+    g.take_hour(hour_read(.Organisation(.Traits), 50))
+    let of: Option<HourAsked> = .Some(g.hours[0].of)
+    let written: Draft = Draft { of, events: [], organisations: [map.windows.organisation.OrganisationWindow.new()], designers: [], divisions: [], whole: .Some((g.state.changes, g.scale)) }
+    g.take_draft(move written)
+    assert g.organisations.len() == 1 && g.is_drafted()
+    // Of another hour it is no window of this one.
+    let other = Draft { of: .Some(HourAsked { hour: 49, what: .Organisation(.Traits) }), events: [], organisations: [], designers: [], divisions: [], whole: .None }
+    g.take_draft(move other)
+    assert g.organisations.len() == 1 && g.is_drafted()
+}
+test "a drafted window is not taken for that of an earlier hour at which its organisation is not recorded" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.new()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let window = map.windows.organisation.OrganisationWindow.new()
+        window.form.begin(given, "Popup", map.windows.host.WindowView {})
+        assert Pens.new().finish_organisation(mut window.form, given)? == .New
+        let g = an_organisation()
+        g.find_needs()
+        let _ = g.next_hour()
+        g.take_hour(hour_read(.Organisation(.Traits), 50))
+        let whole: Option<(u64, f32)> = .Some((g.state.changes, g.scale))
+        g.take_draft(Draft { of: .Some(g.hours[0].of), events: [], organisations: [move window], designers: [], divisions: [], whole })
+        assert g.composition() is .Some(_) && g.is_drafted()
+        // The time went back before the draft was shown.
+        g.state.hour = 49
+        g.find_needs()
+        assert !g.has_hour() && hour_of(g.next_hour()) == .Some((49i32, 0u64))
+        let of = HourAsked { hour: 49, what: .Organisation(.Traits) }
+        g.take_hour(GameHour.nothing(of, "not recorded"))
+        g.take_draft(Draft { of: .Some(of), events: [], organisations: [], designers: [], divisions: [], whole: .None })
+        assert g.composition() is .Some(_) && g.has_hour() && first_reason(g) == "not recorded"
+        assert !g.is_drafted()
     }
 }

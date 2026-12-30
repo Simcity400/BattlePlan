@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "blood"))
 
 import asks
 
-SCHEMA = "pkg/agent/schema-v3.json"
+SCHEMA = "pkg/agent/schema-v4.json"
 VIEWS = "e2e/views.txt"
 LIST = "e2e/tests.txt"
 FATES = ("path", "script", "unit", "dropped")

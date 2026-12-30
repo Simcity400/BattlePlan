@@ -82,8 +82,9 @@ priv const REGISTER_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .NavalMissionLedgers, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "mission" }
     record.derive.Reads { table: .TaskForceCounterInputs, columns: "engagement_rule name" }
 ]
-priv const ESCORT_READS: [record.derive.Reads; 3] = [
-    FEATURE_READS, record.derive.Reads { table: .Fleets, columns: "name" }, record.derive.Reads { table: .NavalPatrolMissionInputs, columns: "mission_owner" }
+/// `gather` looks up where the fleets are at home.
+priv const ESCORT_READS: [record.derive.Reads; 4] = [
+    FEATURE_READS, record.derive.Reads { table: .Fleets, columns: "home_base name" }, record.derive.Reads { table: .NavalBases, columns: "" }, record.derive.Reads { table: .NavalPatrolMissionInputs, columns: "mission_owner" }
 ]
 priv const PRIDE_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryCounterInputs, columns: "pride_of_the_fleet pride_name" }, record.derive.Reads { table: .Ships, columns: "task_force" }

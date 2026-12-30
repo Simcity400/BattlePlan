@@ -9,6 +9,78 @@ priv fn judged_derived(table: record.tables.Table, other: [record.tables.Table])
     if from == "" { .Wrong("derived from the same rows") } else { .Open("need the result for each input from $from") }
 }
 
+/// None means the stored rows agree. A quiet last hour can have no gains, but a fresh
+/// recording still has to list the whole roster, even when both gain tables are empty.
+priv fn shared_derivation(
+    table: record.tables.Table, ending: record.hour.TableRows, starting: record.hour.TableRows,
+    before: [Option<record.hour.TableRows>], here: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    there: [Result<record.hour.TableRows, record.hour.TableRefused>], hour: i32
+) -> Option<Verdict> fails { record.Invalid } {
+    if table != .LeaderTraitGains && same_table(ending, starting) { return .None }
+    let other: Vec<record.tables.Table> = [source for source in sources(table) if differs(here, there, source)]
+    if !other.is_empty() { return .Some(judged_derived(table, other)) }
+    if table == .LeaderTraitGains {
+        let traits = record.tables.Table.UnitLeaderTraits.id().to_u64()
+        let leaders = record.tables.Table.UnitLeaders.id().to_u64()
+        if here[traits] is .Ok(now) && before[traits] is .Some(previous) && before[leaders] is .Some(prior) {
+            return .Some(trait_gains(ending, starting, now, previous, prior, hour)?)
+        }
+        return .Some(.Open("the starting roster needs the prior hour of leaders and their traits"))
+    }
+    if table == .GroupSpans && same_group_facts(ending, starting)? {
+        return .Some(.Right("the same group facts and ordinals have different recording epochs"))
+    }
+    .Some(judged_derived(table, other))
+}
+
+/// The epoch is assigned as a fact first appears. The two starts give the same fact different epochs.
+/// Its kind, group, value and ordinal must still agree. Keys are ordered with epoch last.
+priv fn same_group_facts(a: record.hour.TableRows, b: record.hour.TableRows) -> bool fails { record.Invalid } {
+    if a.rows.len() != b.rows.len() { return false }
+    let cells = record.rows.Cells.new()
+    let old_epochs: Set<u32> = Set.new()
+    let new_epochs: Set<u32> = Set.new()
+    for at in 0..a.rows.len() {
+        let left: record.tables.derived.GroupSpanRow = a.typed(a.rows[at].to_u64(), mut cells)?
+        let right: record.tables.derived.GroupSpanRow = b.typed(b.rows[at].to_u64(), mut cells)?
+        if !old_epochs.insert(left.epoch) || !new_epochs.insert(right.epoch) { return false }
+        left.epoch = right.epoch
+        if left != right { return false }
+    }
+    true
+}
+
+/// A fresh recording lists each trait once as held before the first hour. The ending recording
+/// lists only new traits at that hour. Match both lists against the rosters on either side of the change.
+priv fn trait_gains(ending: record.hour.TableRows, starting: record.hour.TableRows, traits: record.hour.TableRows, prior: record.hour.TableRows, leaders_before: record.hour.TableRows, hour: i32) -> Verdict fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let before: Set<(u64, u32)> = Set.new()
+    for place in prior.rows {
+        let row: record.tables.domains.intelligence.UnitLeaderTraitRow = prior.typed(place.to_u64(), mut cells)?
+        let _ = before.insert((row.leader_reference, row.token_id.to_u32()))
+    }
+    let seen: Set<(u64, u32)> = Set.new()
+    let added: u64 = 0
+    for place in traits.rows {
+        let row: record.tables.domains.intelligence.UnitLeaderTraitRow = traits.typed(place.to_u64(), mut cells)?
+        let identity = (row.leader_reference, row.token_id.to_u32())
+        if !seen.insert(identity) { continue }
+        let key = record.file.Key { high: identity.0, low: hour.to_u32().to_u64() << 32 | identity.1.to_u64() }
+        let .Some(start) = starting.row_of(key) else { return .Wrong("a starting trait is absent from the initial roster") }
+        let first: record.tables.derived.LeaderTraitGainRow = starting.typed(start, mut cells)?
+        if first.class != record.tables.derived.LeaderTraitGainRow.HELD_BEFORE || first.spelling != row.token { return .Wrong("wrong initial trait class or spelling") }
+        if before.contains(identity) { continue }
+        added += 1
+        let .Some(end) = ending.row_of(key) else { return .Wrong("a newly observed trait is absent in the ending hour") }
+        let gain: record.tables.derived.LeaderTraitGainRow = ending.typed(end, mut cells)?
+        let held = leaders_before.row_of(record.file.Key { high: 0, low: identity.0 }).is_some()
+        let expected = if held { record.tables.derived.LeaderTraitGainRow.GAINED } else { record.tables.derived.LeaderTraitGainRow.FIRST_OBSERVED }
+        if gain.class != expected || gain.spelling != row.token { return .Wrong("wrong ending trait class or spelling") }
+    }
+    if starting.rows.len() != seen.len() || ending.rows.len() != added { return .Wrong("unexpected traits in the initial roster or ending gains") }
+    .Right("the initial roster holds ${seen.len()} traits, $added newly seen in the ending hour")
+}
+
 /// What a table tells of the time since its own recording began.
 priv fn since_begun(table: record.tables.Table) -> Option<str> {
     match table {

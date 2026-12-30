@@ -40,6 +40,7 @@ pub fn fraction(progress: settings.export.Progress) -> Option<f32> {
 pub fn progress_text(progress: settings.export.Progress) -> (str, str) {
     let phase: str = match progress.phase {
         .Preparing => "Preparing"
+        .Comparing => return ("Comparing Game Files", "")
         .Rendering => "Rendering"
         .Finalising => "Finishing"
     }

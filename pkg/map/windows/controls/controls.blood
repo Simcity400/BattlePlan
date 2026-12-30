@@ -7,8 +7,8 @@
 /// let answer = own.pointer(given, art, pointer)                                   // before the camera moves: the small map drags it
 /// let fresh = own.present(given, now, mut walk)                                   // lays out what differs
 /// let below = own.paint(.BelowWindow, view_, 0, stack, art, mut batch)            // the bar and the small map, and the panes under the open window
-/// window.paint(view_, below, art, mut batch)                                      // M19's
-/// let all = own.paint(.AboveWindow, view_, below + window_places, stack, art, mut batch)
+/// let above = window.paint_above(view_, below, art, mut batch)
+/// let all = own.paint(.AboveWindow, view_, above, stack, art, mut batch)
 /// for click in own.clicks().to_vec() { match own.press(given, click.control, click.is_secondary) { .Mode(mode) => .., .. } }     // among all clicks of the picture, by `order`
 /// ```
 namespace map.windows.controls
@@ -20,7 +20,7 @@ pub struct Controls {
 }
 
 pub fn Controls.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut _notes: Vec<str>) -> Controls needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
-    Controls { slide: (try SlideRules.read(given.basis.rules)).map_err({ move failure => failure.why }) }
+    Controls { slide: (try SlideRules.read(given.basis.drawing_rules())).map_err({ move failure => failure.why }) }
 }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
@@ -58,6 +58,31 @@ priv fn want_windows(basis: map.world.Basis, names: [str], pictures: [str], text
 pub fn want_sprites(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { want_windows(basis, [BAR_WINDOW, SMALL_MAP_WINDOW], SMALL_STRIPS, "", mut out) }
 /// The rest, for `Sprites.read_asked` after the first picture: the lists of modes, the search, the question.
 pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { want_windows(basis, [ALL_MODES_WINDOW, ASSIGN_WINDOW, MODE_ROW, FIND_WINDOW, FIND_ROW, QUESTION_WINDOW], [], town_icon(1), mut out) }
+
+/// Sprites ask for themselves when drawn. Fonts and texture files must be named explicitly, including those of the rows that the window waits for.
+priv fn Board.want_files(mut board: Board, world: map.world.World, art: map.gui.sprites.Art, mut out: map.gui.sprites.Wanted) {
+    if board.has_files { return }
+    let name = board.window.name()
+    let assets = map.gui.files.Assets.new()
+    let _ = assets.add_window(world.interface(), world.basis().texts, name)
+    if name == ASSIGN_WINDOW || name == ALL_MODES_WINDOW { let _ = assets.add_window(world.interface(), world.basis().texts, MODE_ROW) }
+    if name == FIND_WINDOW { let _ = assets.add_window(world.interface(), world.basis().texts, FIND_ROW) }
+    let map.gui.files.Assets { fonts, textures, .. } = move assets
+    let files = map.gui.sprites.Wanted { fonts, textures, ..map.gui.sprites.Wanted.nothing() }
+    board.has_files = art.has_all(files, world.interface().registry)
+    if !board.has_files { out.join(files) }
+}
+
+/// Only open controls need their files. A cancelled read leaves them wanted until they arrive.
+pub fn ControlsView.want_files(mut own: ControlsView, mut question: Confirmation, world: map.world.World, art: map.gui.sprites.Art, mut out: map.gui.sprites.Wanted) {
+    if !own.is_hidden {
+        for board in mut own.bar.root { board.want_files(world, art, mut out) }
+        for board in mut own.small.board { board.want_files(world, art, mut out) }
+    }
+    if own.is_open(.Modes) { for board in mut own.bar.modes { board.want_files(world, art, mut out) } }
+    if own.is_open(.Find) { for board in mut own.find.board { board.want_files(world, art, mut out) } }
+    if question.is_open() { for board in mut question.board { board.want_files(world, art, mut out) } }
+}
 
 // Map modes on the bar.
 

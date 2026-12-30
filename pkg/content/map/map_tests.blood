@@ -75,6 +75,20 @@ test "buildings and weather keep to C's numbers and leave out lines of another l
     assert buildings.len() == 2 && buildings[0].kind == "fort" && buildings[0].x == 4.5 && buildings[0].adjacent_sea == 6
     assert buildings[1].state == 2 && buildings[1].x == 0.5 && buildings[1].y == -10.0 && buildings[1].z == 0.0 && buildings[1].adjacent_sea == std.u32.MAX
     assert failed(try content.map.positions.parse_buildings("1;fort;4;inf;12;0.5;6")) == "Invalid: buildings.txt line 1 has a non-finite y: \"inf\""
+    // Many threads read the same buildings, keep them, and name the same line on failure.
+    let many: str = ""
+    for at in 0..12_000 { many.push("${at % 500 + 1};air_base;4.5;11.0;12.25;0.5;${at % 7}\n") }
+    let parallel = provide { std.tasks.PoolTasks } { content.map.positions.parse_buildings_beside(std.bytes.of_str(many))? }
+    assert parallel == content.map.positions.parse_buildings(std.bytes.of_str(many))?
+    let kept = content.kept.kept_bytes(buildings)
+    assert content.kept.kept_value<Vec<content.map.positions.BuildingPosition>>(kept)? == buildings
+    many.push("1;fort;4;inf;12;0.5;6\n")
+    assert failed(provide { std.tasks.PoolTasks } { try content.map.positions.parse_buildings_beside(std.bytes.of_str(many)) }) == "Invalid: buildings.txt line 12001 has a non-finite y: \"inf\""
+    // A blank seventh field right before a share boundary still reads the next line's leading number as serial strtol does.
+    let boundary: Vec<u8> = Vec.filled(262_144, ' ')
+    for byte in std.bytes.of_str("1;fort;1;2;3;4;\n77;fort;1;2;3;4;5\n") { boundary.push(byte) }
+    let crossing = provide { std.tasks.PoolTasks } { content.map.positions.parse_buildings_beside(boundary)? }
+    assert crossing == content.map.positions.parse_buildings(boundary)? && crossing[0].adjacent_sea == 77
     let (places, skipped) = content.map.positions.parse_weather_positions("1;2;3;4; SMALLER\r\n1;2;3;4\n\n9;2;3;4;large\n8;2;3;4;small")
     assert places.len() == 3 && places[0].small && !places[1].small && places[2].small && places[1].line == 4 && places[1].r#region == 9 && skipped == [(2, 4)]
 }

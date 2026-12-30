@@ -41,8 +41,7 @@
   ["app", "map", "--mode", "diplomacy", "--timeout", "120"],
   {"keep": "diplomacy", "against": "default"},
   ["app", "hover", "map:2960,1540"],
-  ["app", "wait", "--seconds", "1"],
-  {"keep": "diplomacy-card"},
+  {"keep": "diplomacy-card", "still": true},
   ["app", "hover", "at:20,1000"],
   ["app", "wait", "--seconds", "1"]
  ]

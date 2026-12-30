@@ -1,4 +1,4 @@
-/// Somebody asks for the end at many moments: nothing of the work may be left, and the old recording stands byte for byte.
+/// Somebody asks for the end at many moments: the old recording stands byte for byte, and behind it nothing but revisions that are whole.
 namespace parity_spain
 
 /// Stops the pass at evenly spaced moments while it completes a fresh copy of `marked`.
@@ -26,7 +26,12 @@ fn measure_stops(marked: str, work: str, first: u64, end: u64, count: u64, optio
         if file_count(work)? != files { fail Failed { message: "the pass, stop $i left something behind" } }
         match outcome {
             .Stopped => {
-                if bytes_of(path)? != whole { fail Failed { message: "the pass, stop $i: the old file is another one" } }
+                let now = bytes_of(path)?
+                if now.len() < whole.len() || now.view_of()[..whole.len()] != whole.view_of() { fail Failed { message: "the pass, stop $i: the old file is another one" } }
+                let left = record.file.Container.open(path, .Today) catch { why => fail Failed { message: "the pass, stop $i: ${why.text()}" } }
+                let is_whole = left.length == now.len() && left.damaged_roots == 0
+                left.close()
+                if !is_whole { fail Failed { message: "the pass, stop $i left bytes that belong to nothing" } }
                 late.push(waited)
             }
             // The findings were in it already: they stay, and the packing is given up. When it was never asked, it came to its end.

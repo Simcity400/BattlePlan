@@ -134,7 +134,7 @@ priv const STATICS: [str; 15] = [
 pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
     // Which DLC there are is asked of all files at once: inside of the piece it would hold for none that changes.
     let dlc = layers.recorded_only().dlc_names()?
-    let own = layers.kept(KEPT, form_of("1", dlc), { stack => try Read.made(stack, rules, dlc) })?
+    let own = layers.kept_where_sure(DOUBTED, KEPT, form_of("1", dlc), [], { stack => try Read.made(stack, rules, dlc) })?
     let Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready } = move own
     Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, dlc, digest: digest_of(layers) }
 }
@@ -158,6 +158,8 @@ fn form_of(form: str, dlc: std.BTreeSet<str>) -> str { "$form ${std.text.join([g
 fn Content.form(own: Content, form: str) -> str { form_of(form, own.dlc) }
 /// The piece of the cache folder that `Content.read` makes, for what is made of it.
 pub const KEPT: str = "simulator"
+/// The folders of which `Read.made` asks whether they are the campaign's: of the static modifiers, of the leaders' traits and skills, and of the groups of equipment.
+pub const DOUBTED: [str; 3] = ["common/modifiers", "common/unit_leader", "common/equipment_groups"]
 priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>) -> Read needs { content.Reading, lua.Native } fails { content.Failure } {
     // What a history or a recording is held against never comes from a visual mod.
     let recorded = layers.recorded_only()

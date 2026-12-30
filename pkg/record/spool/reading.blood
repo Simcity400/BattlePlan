@@ -1,0 +1,128 @@
+/// Reads the files of a spool piece by piece. One may have grown through a whole session, so none of them is held whole.
+namespace record.spool
+
+/// What a segment says of its hours by the heads of its frames alone, whose rows nobody looked at.
+pub struct Glance {
+    /// Branch, first and last hour of each stretch, in the order of the file.
+    pub hours: Vec<(u64, i32, i32)>
+    /// Each branch with every load that its hours were told to follow, and with none where an hour was told without.
+    pub loads: Vec<(u64, Option<i64>)>
+    /// The load that was told last, also of an hour that didn't come any more.
+    pub last_load: Option<i64>
+    /// Whether its records reach to the end of the file. One that was cut off there, or damaged, tells of no hour behind that.
+    pub is_whole: bool
+    /// Whether it only was cut off: its last record goes on behind the file's end, so nothing stands behind that.
+    pub is_cut: bool
+}
+
+priv const PIECE: u64 = 65_536
+/// The kind of a frame, and its branch and its hour with what stands behind them.
+priv const FRAME_START: u64 = 15
+/// As much of a record as is looked at: all of one that tells which load an hour follows.
+priv const LOOKED_AT: u64 = 30
+
+pub fn glance(path: str) -> Glance needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    let done = try glance_in(file)
+    std.sys.Fs.close_quiet(move file)
+    (move done)?
+}
+
+priv fn glance_in(file: std.os.Fd) -> Glance needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seen = Glance { hours: [], loads: [], last_load: .None, is_whole: true, is_cut: false }
+    let told: Option<(i32, Option<i64>)> = .None
+    let size = std.sys.Fs.size(file)?
+    let piece = std.bytes.Bytes.new()
+    let (base, at): (u64, u64) = (0, 0)
+    while at < size {
+        let wanted = std.num.min(size - at, HEADER_BYTES + LOOKED_AT)
+        if at < base || at + wanted > base + piece.len() {
+            read_whole(file, at, std.num.min(size - at, PIECE), mut piece)?
+            base = at
+        }
+        let bytes = piece.view_of()[at - base..]
+        let .Ok(place) = try place_of(bytes[..std.num.min(bytes.len(), HEADER_BYTES)], at, size - at) else {
+            seen.is_whole = false
+            seen.is_cut = is_cut_off(bytes, size - at)
+            break
+        }
+        let body = bytes[HEADER_BYTES..HEADER_BYTES + std.num.min(place.length, bytes.len() - HEADER_BYTES)]
+        if body.len() >= FRAME_START && body[0] == FRAME {
+            let .Ok(head) = try record.frame.FrameHead.read(body[1..]) else {
+                seen.is_whole = false
+                break
+            }
+            seen.add(head, if told is .Some((hour, load)) && hour == head.hour { load } else { .None })
+            told = .None
+        } else if body.len() == place.length && (try read_body(body)) is .Ok(.Control(.ClockWitness { hour, load_signal, .. })) {
+            told = .Some((hour, load_signal))
+            seen.last_load = load_signal
+        }
+        at += HEADER_BYTES + place.length
+    }
+    seen
+}
+
+/// Whether the record whose envelope couldn't be taken is one that the file only ends in.
+priv fn is_cut_off(bytes: [u8], left: u64) -> bool {
+    if left < HEADER_BYTES { return true }
+    bytes.starts_with(MAGIC) && bytes.len() >= HEADER_BYTES && std.bytes.load_u16_le(bytes, 4) == ROW_FORMAT && std.bytes.load_u32_le(bytes, 6).to_u64() > left - HEADER_BYTES
+}
+
+priv fn Glance.add(mut seen: Glance, head: record.frame.FrameHead, load: Option<i64>) {
+    if !seen.loads.contains((head.branch, load)) { seen.loads.push((head.branch, load)) }
+    let count = seen.hours.len()
+    if count > 0 && seen.hours[count - 1].0 == head.branch && seen.hours[count - 1].2.to_i64() + 1 == head.hour.to_i64() { seen.hours[count - 1].2 = head.hour } else { seen.hours.push((head.branch, head.hour, head.hour)) }
+}
+
+/// Fewer bytes only where the file ends meanwhile.
+priv fn read_whole(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    while into.len() < count { if std.sys.Fs.read_at(file, at + into.len(), count - into.len(), mut into)? == 0 { return } }
+}
+
+/// The records of a segment one after the other, with every table of the frame that was read last.
+pub linear struct SegmentReader {
+    file: std.os.Fd
+    size: u64
+    at: u64
+    state: SegmentState
+    decoder: record.frame.FrameDecoder
+    body: std.bytes.Bytes
+    is_over: bool
+}
+
+pub fn SegmentReader.open(path: str) -> SegmentReader needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    let size = try std.sys.Fs.size(file)
+    match size {
+        .Ok(bytes) => SegmentReader { file: move file, size: bytes, at: 0, state: SegmentState.new(), decoder: record.frame.FrameDecoder.new(.None), body: std.bytes.Bytes.new(), is_over: false }
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move file)
+            fail why
+        }
+    }
+}
+
+pub fn SegmentReader.close(move reader: SegmentReader) needs { std.sys.Fs } {
+    let SegmentReader { file, .. } = move reader
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// The tables as they stand in the last frame.
+pub fn SegmentReader.tables(reader: SegmentReader) -> view record.frame.FrameDecoder from { reader } { reader.decoder }
+
+/// Nothing at the segment's end, and nothing from where it is cut off or damaged on.
+pub fn SegmentReader.next(mut reader: SegmentReader) -> Option<Found> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if reader.is_over || reader.at >= reader.size { return .None }
+    // Until this one is read whole.
+    reader.is_over = true
+    read_whole(reader.file, reader.at, HEADER_BYTES, mut reader.body)?
+    let .Ok(place) = try place_of(reader.body.view_of(), reader.at, reader.size - reader.at) else { return .None }
+    read_whole(reader.file, reader.at + HEADER_BYTES, place.length, mut reader.body)?
+    if reader.body.len() < place.length { return .None }
+    let .Ok(found) = try take_found(place, reader.body.view_of(), mut reader.state, mut reader.decoder) else { return .None }
+    reader.at += HEADER_BYTES + place.length
+    reader.is_over = false
+    .Some(found)
+}

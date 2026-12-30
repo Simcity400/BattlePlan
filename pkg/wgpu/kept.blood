@@ -16,8 +16,8 @@ pub linear struct Kept {
     priv is_kept: bool
 }
 
-/// The same as `finish`, for commands that will be sent more than once. Those that draw into a window's picture, that read back
-/// queries or, with Direct3D 12, that draw as a buffer says can be sent once all the same.
+/// The same as `finish`, for commands that will be sent more than once. Commands that draw into a window's picture or
+/// read back queries can be sent once.
 pub fn Encoder.finish_to_keep(move encoder: Encoder) -> Kept needs { Gpu } fails { CardFault } {
     let Encoder { device, queue, raw, room } = move encoder
     let is_kept: u32 = 0

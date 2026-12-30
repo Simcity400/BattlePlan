@@ -74,10 +74,8 @@ pub struct RaidIcons {
     pub counts: RaidCounts
     /// Whether something is not told yet: the offers of this hour, or what `RaidMemory` has to say of a recorded raid. The report says which.
     pub waits: bool
-    /// Whether the recorded raids of the hour are worked out, whatever becomes of the offers. Not while it `lags`.
+    /// Whether the recorded raids of the hour are worked out, whatever becomes of the offers.
     pub is_known: bool
-    /// Whether the raids are those of an hour before (`LayerGiven.raids_at`), because nobody knows this one's yet.
-    pub lags: bool = false
     /// By reason how often something could not be told of an icon.
     pub reasons: std.BTreeMap<str, u64>
     /// The same of arrows, why there is none at all, and why a raid that is under way has no unit.
@@ -124,18 +122,18 @@ pub fn RaidIcons.wants(mut wanted: map.hour.Wanted) { wanted.add_reads(map.units
 pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     out.clear()
     let raids = given.world.raids()?
+    // Without the registry neither recorded raid types nor offers can be resolved.
+    if raids.catalog.withheld is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
     let ours = given.viewer()?.ours
-    let .Some(now) = given.hour.unnoted() else { return }
-    let at: Option<record.file.RunHour> = if given.raid_memory() is .Some(memory) { memory.shown_at(now, given.raids_at) } else { .None }
-    let known: Option<view RunRaids> = if given.raid_memory() is .Some(memory) && at is .Some(own) { memory.run_at(own) } else { .None }
-    let (.Some(memory), .Some(run), .Some(at)) = (given.raid_memory(), known, at) else {
-        // Nobody has worked this hour out yet.
+    let .Some(at) = given.hour.unnoted() else { return }
+    let known: Option<view RunRaids> = if given.raid_memory() is .Some(memory) { memory.run_at(at) } else { .None }
+    let (.Some(memory), .Some(run)) = (given.raid_memory(), known) else {
+        // A raid at another hour may already have ended or have a different target.
         out.waits = true
-        given.hour.holds_between(now.hour, now.hour)
+        given.hour.holds_between(at.hour, at.hour)
         return
     }
-    out.is_known = at == now
-    out.lags = !out.is_known
+    out.is_known = true
     let around = Stretch { first: run.first, last: run.last }
     let fault = run.fault_at(at.hour, mut around)
     for place in 0..run.raids.len() {
@@ -151,12 +149,10 @@ pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) nee
         if offers is .Some(made) { out.put_offers(raids, made) }
     }
     out.put_arrows(given, raids, memory, run, fault, at.hour, mut around)
-    if out.lags { given.hour.holds_between(now.hour, now.hour) } else { given.hour.holds_between(around.first, around.last) }
+    given.hour.holds_between(around.first, around.last)
 }
-/// Whether the icons aren't all those of the hour: some are still to come, or an hour before stands in for it.
-pub fn RaidIcons.is_owed(made: RaidIcons) -> bool { made.waits || made.lags }
-/// The hour whose raids are shown: this one, or the last one before it that is known.
-fn RaidMemory.shown_at(memory: RaidMemory, now: record.file.RunHour, before: Option<record.file.RunHour>) -> Option<record.file.RunHour> { if memory.knows(now) { .Some(now) } else if before is .Some(own) && memory.knows(own) { before } else { .None } }
+/// Whether any icons of the hour are still to come.
+pub fn RaidIcons.is_owed(made: RaidIcons) -> bool { made.waits }
 
 priv fn RaidIcons.clear(mut out: RaidIcons) {
     out.icons.clear()
@@ -166,7 +162,6 @@ priv fn RaidIcons.clear(mut out: RaidIcons) {
     out.counts = RaidCounts.default()
     out.waits = false
     out.is_known = false
-    out.lags = false
     out.begun = 0
     out.launched = 0
     if !out.reasons.is_empty() { out.reasons = std.BTreeMap.new() }
@@ -390,9 +385,7 @@ pub fn RaidIcons.notes(made: RaidIcons, hour: map.hour.Hour) -> map.layers.run.N
 /// warnings of the picture. Never in a frame.
 pub fn RaidIcons.warnings(made: RaidIcons) -> Vec<str> {
     let out: Vec<str> = []
-    if made.lags {
-        out.push("Raid icons for this hour are still being built; those of an hour before are drawn.")
-    } else if made.is_known && made.waits {
+    if made.is_known && made.waits {
         out.push("The raids that could be started at this hour are still being worked out; those under way are drawn.")
     } else if made.waits { out.push("Raid icons for this hour and viewing country are still being built; none are drawn yet.") }
     let own = made.counts

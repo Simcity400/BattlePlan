@@ -1,0 +1,467 @@
+/// What the recording costs whoever opens a page of some datasets, and whoever jumps to other hours with it: the maker of the app (`campaign.making`) and the board of a page, with no game's files, no names of countries and nothing drawn.
+/// Small enough to be built with optimisation anywhere, so two states of the source can be held against each other.
+///
+///     RECORDING SLOT STEPS DATASET[,DATASET ..]        datasets by their names, each about the country of the slot; `seed:N:COUNT`: so many of all, drawn from N
+///
+///     LOOK|threads|datasets|ms until the first is ready|ms until all are|ms until nobody does anything|processor ms|processor ms until all are ready
+///     DID|who|what|from ms|to ms                       with `BATTLEPLAN_FALL`: the waterfall behind it
+///     READY|ms|dataset                                 the same
+///     TURN|first|ms|processor ms|rows
+///     JUMP|hours further|steps|ms in the middle|nine of ten|longest|processor ms of all|turns
+///     SAYS|what is told|rows|digest                   every row, page and history at four hours, for two states of the source to be held against each other
+///     CELL|what is told|hour|figures without the place of the row, or a span                   with `BATTLEPLAN_CELLS`; `BATTLEPLAN_WHOLE`: everything is made for everybody, as for a page that asks no country
+///     WIDGETS|datasets with rows|that stand on the board|rows of them all        only these jump: pages of logs, histories and charts are not asked there
+///     NEWEST|dataset|whose|hour|processor ms until its first page stands|rows of it that are looked at|rows that the whole log has there otherwise|of how many the whole log has|by its newest rows alone       with `newest` for the datasets: the first page of the battles at sea as a page of the app gets it, against that of the whole log. The end is 1 when one differs, or when none was told by the newest rows
+/// A jump goes 24 hours on, then half a year back and forth. Every answer of the last one is held against a board that never stood anywhere else: `SAME|answers|differ`, and the end is 1 when one does.
+namespace parity_wave_cost
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+/// What the maker works with.
+bundle Behind = { record.file.Reading, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, sys.process.Native, sys.heap.Native }
+bundle Asks = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() != 4 { fail failed("RECORDING SLOT STEPS DATASETS") }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 } { costs(args[0], number(args[1])?.to_u32(), number(args[2])?, args[3])? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+priv fn number(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail failed("$word is no number") } }
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+
+priv fn chosen(said: str) -> Vec<facts.all.Dataset> fails { Failed } {
+    let all: Vec<facts.all.Dataset> = [own for own in facts.all.every_dataset() if own != .WeatherTemperature]
+    let own: Vec<facts.all.Dataset> = []
+    if said.starts_with("seed:") {
+        let words: Vec<str> = [word.clone() for word in said.split(":")]
+        if words.len() != 3 { fail failed("seed:N:COUNT") }
+        let random = std.rand.seeded(number(words[1])?)
+        for _ in 0..number(words[2])? { let one = all[random.below(all.len())]; if !own.contains(one) { own.push(one) } }
+        return own
+    }
+    for name in said.split(",") {
+        let .Some(at) = all.find_index({ held => held.descriptor().name == name }) else { fail failed("no dataset $name") }
+        own.push(all[at])
+    }
+    own
+}
+/// The column by which a log is asked for a country.
+priv fn country_of(dataset: facts.all.Dataset) -> Option<u8> {
+    match dataset {
+        .EventChoices => .Some(6)
+        .Decisions => .Some(8)
+        .Feed | .FeedMoments => .Some(7)
+        .ConstructionLog => .Some(facts.production.PROJECT_COUNTRY)
+        .DivisionLog => .Some(facts.land.DIVISION_LOG_COUNTRY)
+        .MarketLedger => .Some(facts.economy.DEAL_COUNTRY)
+        .PeaceLog => .Some(facts.diplomacy.PEACE_COUNTRY)
+        .Politics(.GovernmentChanges) => .Some(facts.politics.GOVERNMENT_COUNTRY)
+        _ => .None
+    }
+}
+priv fn questions_of(datasets: [facts.all.Dataset], slot: u32) -> Vec<facts.all.Questions> {
+    let all: Vec<facts.all.Questions> = []
+    for dataset in datasets {
+        match dataset.descriptor().shape {
+            .Table | .Countries { .. } => all.push(facts.all.Questions { rows: [facts.all.Question { dataset, which: facts.kit.Which.countries([slot]) }] })
+            .Log => if country_of(dataset) is .Some(column) {
+                let moments: Option<u32> = if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None }
+                all.push(facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { offset: 0, limit: 30, filter: .Some(facts.kit.Filter.of_countries(column, [slot.to_u64()])), moments } }] })
+            }
+            .History => all.push(facts.all.Questions { spans: [facts.all.SpansQuestion { dataset, which: facts.kit.Which.countries([slot]) }] })
+            .Series => {}
+        }
+    }
+    all
+}
+
+priv fn costs(path: str, slot: u32, steps: u64, said: str) needs { Asks } fails { Failed } {
+    if said == "live" {
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+        defer own.close()
+        let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+        own.show_line(line)
+        let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+        defer hand.close()
+        provide { campaign.making.NothingRead } { live_and_copies(mut own, hand.recording, line, slot)? }
+        return
+    }
+    if said == "newest" { return newest_told(path, slot, steps)? }
+    let datasets = chosen(said)?
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+    own.show_line(line)
+    let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer hand.close()
+    let questions = questions_of(datasets, slot)
+    provide { campaign.making.NothingRead } {
+        looked(mut own, hand.recording, line, datasets, questions)?
+        let last = own.lines[line].through()
+        tell_all(own, line, questions)?
+        jumped(own, line, last - 24 * (steps.to_i32() + 1), steps, questions)?
+    }
+}
+
+/// The rows of a page from the newest on, as they are told, without how many there are in all.
+priv fn from_newest(page: facts.kit.Page, count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..std.num.min(count, page.rows.len()) { out.push("${page.total - page.rows[at].position} ${page.rows[at].born} ${without_place(figures(page.answer, page.rows[at].first.to_u64()))}") }
+    out
+}
+/// `of_eighths`: the hour lies so many eighths of the campaign before its end; from 8 on several hours and also everybody's battles.
+priv fn newest_told(path: str, slot: u32, of_eighths: u64) needs { Asks } fails { Failed } {
+    let (differ, told): (u64, u64) = (0, 0)
+    let (dataset, column) = (facts.all.Dataset.Naval(.BattlesLog), facts.naval.BATTLES_COUNTRY)
+    {
+        for is_of_one in [true, false] {
+            if !is_of_one && of_eighths < 8 { continue }
+            for part in [0i32, 1, 3] {
+                if of_eighths < 8 && part != of_eighths.to_i32() { continue }
+                let filter: Option<facts.kit.Filter> = if is_of_one { .Some(facts.kit.Filter.of_fighters(column, [slot.to_u64()])) } else { .None }
+                let (questions, stop) = (facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256, filter } }] }, record.write.Stop.new())
+                let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stop) catch { why => fail failed(why.text()) }
+                defer own.close()
+                let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+                own.show_line(line)
+                let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+                let hour = last - (last - first) / 8 * part
+                let cpu = sys.process.process_ns()
+                provide { campaign.making.NothingRead } {
+                    own.begins_at(line, hour)
+                    own.want([dataset], [])
+                    let _ = own.want_newest(own.newest_asked(line, questions))
+                    let _ = own.want_parts(own.parts_asked(line, questions))
+                    let (missing, given) = (own.missing(), facts.all.Answers.nothing())
+                    let (early, spent): (Option<Vec<str>>, u64) = (.None, 0)
+                    loop {
+                        let made = campaign.open.make(own.recording, mut missing, stop) catch { why => fail failed("not made: ${why.text()}") }
+                        let .Some(piece) = move made else { break }
+                        say("PIECE|${ms(sys.process.process_ns() - cpu)}|${piece.told()}")?
+                        let _ = own.take(move piece)
+                        if early is .Some(_) { continue }
+                        own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) }
+                        if given.pages[0].is_awaited || given.pages[0].page.rows.is_empty() { continue }
+                        spent = sys.process.process_ns() - cpu
+                        early = .Some(from_newest(given.pages[0].page, 40))
+                        if given.pages[0].by_newest { told += 1 }
+                        say("FIRST|${given.pages[0].page.total}|${given.pages[0].by_newest}|${given.pages[0].page.bounded}")?
+                    }
+                    own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) }
+                    let whole = from_newest(given.pages[0].page, 40)
+                    let seen = early ?? []
+                    let wrong: u64 = if seen.len() == whole.len() { 0 } else { 1 }
+                    for at in 0..std.num.min(seen.len(), whole.len()) { if seen[at] != whole[at] { wrong += 1; if wrong < 3 { say("OTHER|${seen[at]}|${whole[at]}")? } } }
+                    differ += wrong
+                    say("NEWEST|${dataset.descriptor().name}|${if is_of_one { "one" } else { "all" }}|$hour|${ms(spent)}|${seen.len()}|$wrong|${given.pages[0].page.total}")?
+                }
+            }
+        }
+    }
+    if differ > 0 { fail failed("$differ rows are told otherwise by the newest rows") }
+    if told == 0 { fail failed("no page was told by the newest rows") }
+}
+
+/// As the app does it: what is wanted, what of it a part tells, and every piece taken in as it comes.
+priv fn looked(mut own: campaign.open.Campaign, on: record.file.Recording, line: u64, datasets: [facts.all.Dataset], questions: [facts.all.Questions]) needs { Asks, facts.kit.Content } fails { Failed } {
+    let (all, _) = facts.all.joined(questions)
+    let (work, told, stop) = (std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<campaign.making.Told>(), record.write.Stop.new())
+    let (clock, cpu) = (std.time.Timer.start(), sys.process.process_ns())
+    let setting = campaign.making.Setting { watch: .Some(clock) }
+    let (ready, pieces, trouble): (Vec<Option<u64>>, Vec<str>, Option<str>) = (Vec.filled(datasets.len(), .None), [], .None)
+    own.want(datasets, [])
+    let _ = own.want_newest([])
+    let parts: Vec<campaign.open.PartAsk> = if std.sys.Env.var("BATTLEPLAN_WHOLE") is .Some(_) { [] } else { own.parts_asked(line, all) }
+    let _ = own.want_parts(parts)
+    let missing = own.missing()
+        let (place, rests, all_spent): (campaign.open.Known, u64, u64) = (own.known(), 0, 0)
+    scope {
+        let making = fork { make(on, place, stop, work, setting, told) }
+        campaign.making.send(work, campaign.making.Work.make(own.known(), move missing))
+        loop {
+            let .Ok(news) = (try told.recv()) else { break }
+            match move news {
+                .Made(made) => {
+                    let _ = own.take(move made)
+                    for at in 0..datasets.len() {
+                        if ready[at] is .Some(_) { continue }
+                        let is_told = own.is_made(datasets[at]) || (parts.any({ part => part.dataset == datasets[at] }) && parts.all({ part => part.dataset != datasets[at] || own.is_told_in_part(part) }))
+                        if is_told { ready[at] = .Some(clock.elapsed_ns()); all_spent = sys.process.process_ns() - cpu }
+                    }
+                }
+                .Did { who, what, from, to } => pieces.push("DID|$who|$what|${ms(from)}|${ms(to)}")
+                .CouldNot(why) => { trouble = .Some(why.text()); break }
+                // One that has heard nothing yet has nothing to do either.
+                .Settled { asked } => if asked > 0 { rests = clock.elapsed_ns(); break }
+                .MadeInPart(_) | .Drew { .. } => {}
+            }
+        }
+        campaign.making.send(work, campaign.making.Work.stop())
+        std.tasks.Task.join_ok(move making)
+    }
+    work.close_drain { move left => left.discard() }
+    told.release()
+    let spent = sys.process.process_ns() - cpu
+    if trouble is .Some(why) { fail failed(why) }
+    let (first, last): (u64, u64) = (std.u64.MAX, 0)
+    let never: Vec<str> = []
+    for at in 0..datasets.len() { if ready[at] is .Some(when) { first = std.num.min(first, when); last = std.num.max(last, when) } else { never.push(datasets[at].descriptor().name.clone()) } }
+    if std.sys.Env.var("BATTLEPLAN_FALL") is .Some(_) {
+        for piece in pieces { say(piece)? }
+        for at in 0..datasets.len() { say("READY|${ms(ready[at] ?? 0)}|${datasets[at].descriptor().name}")? }
+    }
+    if !never.is_empty() { say("NEVER|${std.text.join(never, " ")}")? }
+    let mem = sys.process.memory()
+    say("PEAK|${mem.peak_private}|${mem.private}|${mem.working_set}")?
+    say("LOOK|${std.tasks.Tasks.width()}|${datasets.len()}|${ms(first)}|${ms(last)}|${ms(rests)}|${ms(spent)}|${ms(all_spent)}")?
+}
+priv fn make(on: record.file.Recording, place: campaign.open.Known, stop: record.write.Stop, work: std.sync.Channel<campaign.making.Work>, setting: campaign.making.Setting, told: std.sync.Channel<campaign.making.Told>) needs { Behind } {
+    let (names, missing) = (Vec.new_linear<campaign.making.Named>(), campaign.open.Missing.nothing(place))
+    let _ = campaign.making.make_all(on, mut missing, mut names, work, setting, stop, told)
+    for one in move names { one.close() }
+}
+
+priv fn figures(answer: facts.kit.Answer, row: u64) -> str {
+    let out: Vec<str> = ["${answer.keys[row].high}:${answer.keys[row].low}"]
+    for at in 0..answer.figures.len() {
+        if answer.is_nothing(at, row) { out.push("-"); continue }
+        out.push(match answer.figure(at, row) {
+            .Known(units) => "$units"
+            .Absent { gap, reason } => "${if gap == .NotRecorded { "unknown" } else { "none" }}: ${reason.text()}"
+        })
+    }
+    std.text.join(out, ";")
+}
+priv fn mixed(digest: u64, words: str) -> u64 {
+    let own = digest
+    for byte in std.bytes.of_str(words) { own = (own ^ byte.to_u64()) & 0xff_ffff_ffff; own = (own * 1_099_511) & 0xff_ffff_ffff }
+    own
+}
+priv fn why(missing: Option<value.missing.Missing>) -> str { if missing is .Some(own) { own.why.clone() } else { "whole" } }
+priv fn tell_all(own: campaign.open.Campaign, line: u64, questions: [facts.all.Questions]) needs { Asks, facts.kit.Content } fails { Failed } {
+    let with_cells = std.sys.Env.var("BATTLEPLAN_CELLS") is .Some(_)
+    for asked in questions {
+        let name = asked.datasets()[0].descriptor().name.clone()
+        tell_one(own, line, asked, name)?
+        if with_cells { tell_cells(own, line, asked, name)? }
+    }
+}
+priv fn tell_one(own: campaign.open.Campaign, line: u64, asked: facts.all.Questions, name: str) needs { Asks, facts.kit.Content } fails { Failed } {
+    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    let given = facts.all.Answers.nothing()
+    let (rows, digest): (u64, u64) = (0, 7)
+    let hours: [i32; 4] = [last, first + (last - first) / 7 * 6 + 5, first + (last - first) / 2 + 11, first + (last - first) / 9]
+    for part in hours {
+        own.answers(line, part, asked, mut given) catch { why => { digest = mixed(digest, why.text()); continue } }
+        for one in given.of { digest = mixed(digest, why(one.answer.missing)); for row in 0..one.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.answer, row)) } }
+        for one in given.pages { digest = mixed(digest, "${one.page.total} ${why(one.page.answer.missing)}"); for row in 0..one.page.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.page.answer, row)) } }
+        for one in given.spans { digest = mixed(digest, "${one.spans.spans.len()} ${one.spans.gaps.len()} ${why(one.missing)}"); for span in one.spans.spans { digest = mixed(digest, "${span.key} ${span.id} ${span.start} ${span.end ?? -1} ${span.held_before} ${span.unseen}") }; rows += one.spans.spans.len() }
+    }
+    say("SAYS|$name|$rows|$digest")?
+}
+
+/// The same once more, a line for each row and each span, for whoever wants to know what differs. The place of a row in its log (the lower half of `RowKey.high`) is another one in the log of one country than in that of everybody.
+priv fn tell_cells(own: campaign.open.Campaign, line: u64, asked: facts.all.Questions, name: str) needs { Asks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    for hour in [last, first + (last - first) / 2 + 11] {
+        if (try own.answers(line, hour, asked, mut given)) is .Err(refused) { say("CELL|$name|$hour|${refused.text()}")?; continue }
+        for one in given.of { for row in 0..one.answer.keys.len() { say("CELL|$name|$hour|${one.answer.keys[row].low}|${without_place(figures(one.answer, row))}")? } }
+        for one in given.pages {
+            say("CELL|$name|$hour|total ${one.page.total} ${why(one.page.answer.missing)}")?
+            for row in 0..one.page.answer.keys.len() { say("CELL|$name|$hour|run ${one.page.answer.keys[row].high >> 32}|${one.page.answer.keys[row].low}|${without_place(figures(one.page.answer, row))}")? }
+        }
+        for one in given.spans { for span in one.spans.spans { say("CELL|$name|$hour|${span.key}|${span.lane}|${span.id} ${span.start} ${span.end ?? -1} ${span.held_before} ${span.unseen}")? } }
+    }
+}
+priv fn without_place(row: str) -> str {
+    let said: Vec<str> = [word.clone() for word in row.split(";")]
+    std.text.join([said[at].clone() for at in 1..said.len()], ";")
+}
+
+priv fn board_of(questions: [facts.all.Questions]) -> campaign.open.Board {
+    let board = campaign.open.Board.nothing()
+    let asks: Vec<campaign.open.WidgetAsk> = [campaign.open.WidgetAsk { key: at + 1, time: .Follow, questions: questions[at].clone() } for at in 0..questions.len() if !questions[at].rows.is_empty()]
+    board.ask(asks)
+    board.lines_beside()
+    board
+}
+/// So many turns until every widget has the hour.
+priv fn turn(own: campaign.open.Campaign, line: u64, hour: i32, jumps: u64, mut board: campaign.open.Board) -> u64 needs { Asks, facts.kit.Content } fails { Failed } {
+    let turns: u64 = 0
+    loop {
+        turns += 1
+        let _ = own.turn_in_time(line, campaign.open.PageHour { hour, jumps }, std.time.Timer.start(), mut board)
+        if !board.is_behind() { return turns }
+        if turns > 1_000 { fail failed("the board is still behind after $turns turns") }
+    }
+}
+priv fn jumped(own: campaign.open.Campaign, line: u64, from: i32, steps: u64, questions: [facts.all.Questions]) needs { Asks, facts.kit.Content } fails { Failed } {
+    let board = board_of(questions)
+    let (clock, cpu) = (std.time.Timer.start(), sys.process.process_ns())
+    turn(own, line, from, 1, mut board)?
+    if !board.waiting().is_empty() { fail failed("${board.waiting().len()} widgets wait although all is made") }
+    let rows: u64 = 0
+    for given in board.given.of { rows += given.answer.keys.len() }
+    say("WIDGETS|${[1u8 for own in questions if !own.rows.is_empty()].len()}|${board.given.of.len()}|$rows")?
+    say("TURN|first|${ms(clock.elapsed_ns())}|${ms(sys.process.process_ns() - cpu)}|$rows")?
+    let with_names = std.sys.Env.var("BATTLEPLAN_NAMES") is .Some(_)
+    let hour = from
+    for (further, count) in [(24i32, steps), (-4_380, std.num.min(steps, 12))] {
+        let (times, turns, before): (Vec<u64>, u64, u64) = ([], 0, sys.process.process_ns())
+        let (name_times, name_cpu, rows_named, named_cells): (Vec<u64>, u64, u64, u64) = ([], 0, 0, 0)
+        for step in 0..count {
+            // Back and forth, so that no step leaves the campaign.
+            hour += if further > 0 || step % 2 == 0 { further } else { -further }
+            let since = std.time.Timer.start()
+            turns += turn(own, line, hour, 2 + step, mut board)?
+            times.push(since.elapsed_ns())
+            if with_names {
+                let (ns_start, cpu_start) = (std.time.Timer.start(), sys.process.process_ns())
+                for at in 0..board.given.of.len() {
+                    let take = std.num.min(board.given.of[at].answer.keys.len(), 30)
+                    if take == 0 { continue }
+                    let picked: Vec<u32> = [row.to_u32() for row in 0..take]
+                    let got = own.names(line, mut board.given, at, picked) catch { why => fail failed(why.text()) }
+                    for col in got.texts { for cell in col { if cell is .Some(_) { named_cells += 1 } } }
+                    rows_named += take
+                }
+                name_times.push(ns_start.elapsed_ns())
+                name_cpu += sys.process.process_ns() - cpu_start
+            }
+        }
+        let spent = sys.process.process_ns() - before
+        let fig_cpu = if spent >= name_cpu { spent - name_cpu } else { 0 }
+        times.sort_u64()
+        if !times.is_empty() { say("JUMP|$further|$count|${ms(times[times.len() / 2])}|${ms(times[times.len() * 9 / 10])}|${ms(times[times.len() - 1])}|${ms(fig_cpu)}|$turns")? }
+        if with_names && !name_times.is_empty() {
+            name_times.sort_u64()
+            say("JUMP_NAMES|$further|$count|${ms(name_times[name_times.len() / 2])}|${ms(name_times[name_times.len() * 9 / 10])}|${ms(name_times[name_times.len() - 1])}|${ms(name_cpu)}|$rows_named|$named_cells")?
+        }
+    }
+    let alone = board_of(questions)
+    turn(own, line, hour, 1, mut alone)?
+    let differ: Vec<str> = []
+    if board.given.of.len() != alone.given.of.len() || !board.waiting().is_empty() || !alone.waiting().is_empty() { fail failed("the boards are not of one page") }
+    for at in 0..board.given.of.len() {
+        let same = {
+            let (one, other): (view facts.kit.Answer, view facts.kit.Answer) = (board.given.of[at].answer, alone.given.of[at].answer)
+            let ok = one.keys == other.keys && one.missing == other.missing && one.at == other.at && one.figures.len() == other.figures.len()
+            if ok { for row in 0..one.keys.len() { for column in 0..one.figures.len() { if one.figure(column, row) != other.figure(column, row) { ok = false } } } }
+            ok
+        }
+        if same && with_names {
+            let take = std.num.min(board.given.of[at].answer.keys.len(), 30)
+            if take > 0 {
+                let picked: Vec<u32> = [row.to_u32() for row in 0..take]
+                let got_b = own.names(line, mut board.given, at, picked) catch { why => fail failed(why.text()) }
+                let got_a = own.names(line, mut alone.given, at, picked) catch { why => fail failed(why.text()) }
+                if got_b.texts != got_a.texts || got_b.lists != got_a.lists { same = false }
+            }
+        }
+        if !same { differ.push(board.given.of[at].dataset.descriptor().name.clone()) }
+    }
+    say("SAME|${board.given.of.len()}|${differ.len()}|${std.text.join(differ, " ")}")?
+    let mem = sys.process.memory()
+    say("PEAK_JUMPS|${mem.peak_private}|${mem.private}|${mem.working_set}")?
+    if !differ.is_empty() { fail failed("a jump told something else than a look") }
+}
+
+priv fn draw_chart_job(mut job: campaign.open.LinesJob, on: record.file.Recording, stop: record.write.Stop) -> Vec<campaign.open.DrawnLines> needs { Asks, facts.kit.Content } fails { Failed } {
+    let (state, ch) = (job.of_state(), std.sync.Channel.unbounded<facts.all.DrawnChart>())
+    job.draw(on, stop, ch) catch { why => { ch.release(); fail failed(why.text()) } }
+    let out: Vec<campaign.open.DrawnLines> = []
+    while move ch.try_recv() is .Ok(chart) { out.push(campaign.open.DrawnLines.of(state, move chart)) }
+    ch.release()
+    out
+}
+
+priv fn live_and_copies(mut own: campaign.open.Campaign, on: record.file.Recording, line: u64, slot: u32) needs { Asks, facts.kit.Content } fails { Failed } {
+    let sets: [str; 3] = [
+        "world.factories,production.lines,production.stockpile,politics.power-spending"
+        "world.factories,production.lines,production.stockpile,politics.power-spending,land.division-equipment,land.leaders"
+        "land.leaders,production.stockpile,world.factories"
+    ]
+    let all_ds = chosen(sets[1])?
+    let qs_all = questions_of(all_ds, slot)
+    looked(mut own, on, line, all_ds, qs_all)?
+    let (first, last): (i64, i64) = (own.lines[line].stretches[0].first.to_i64(), own.lines[line].through().to_i64())
+    let span = std.num.max(last - first, 0)
+    let hours: [i32; 3] = [(first + span / 3).to_i32(), (first + span * 2 / 3).to_i32(), std.num.max(first, last - 48).to_i32()]
+    let board = board_of(questions_of(chosen(sets[0])?, slot))
+    let (live_diffs, live_checked): (u64, u64) = (0, 0)
+    for step in 0u64..3 {
+        let qs = questions_of(chosen(sets[step])?, slot)
+        let asks: Vec<campaign.open.WidgetAsk> = [campaign.open.WidgetAsk { key: at + 1, time: .Follow, questions: qs[at].clone() } for at in 0..qs.len() if !qs[at].rows.is_empty()]
+        board.ask(asks)
+        let _ = turn(own, line, hours[step], 1 + step, mut board)?
+        let alone = board_of(qs)
+        let _ = turn(own, line, hours[step], 1, mut alone)?
+        if board.given.of.len() != alone.given.of.len() { live_diffs += 1 } else {
+            for ask in asks {
+                live_checked += 1
+                let (.Some(bp), .Some(ap)) = (board.place(ask.key), alone.place(ask.key)) else { live_diffs += 1; continue }
+                if bp.rows.len() != ap.rows.len() || bp.rows.is_empty() { live_diffs += 1; continue }
+                let (ba, aa): (view facts.all.Given, view facts.all.Given) = (board.given.of[bp.rows[0]], alone.given.of[ap.rows[0]])
+                let (one, other): (view facts.kit.Answer, view facts.kit.Answer) = (ba.answer, aa.answer)
+                let ok = ba.dataset == aa.dataset && one.keys == other.keys && one.missing == other.missing && one.at == other.at && one.figures.len() == other.figures.len()
+                if ok { for row in 0..one.keys.len() { for col in 0..one.figures.len() { if one.figure(col, row) != other.figure(col, row) { ok = false } } } }
+                if !ok { live_diffs += 1 }
+            }
+        }
+    }
+    say("LIVE|$live_checked|$live_diffs")?
+    let (h1, h2, h3) = (hours[0], hours[1], hours[2])
+    // Two copies of one chart at different hours: widget 1 pinned at h1, widget 2 follows and jumps to h2 mid-job, with a real turn in between, then a later jump of only widget 2 to h3.
+    let stop = record.write.Stop.new()
+    let stock: facts.all.Dataset = .EquipmentStockpile
+    let cboard = campaign.open.Board.nothing()
+    cboard.lines_beside()
+    let cq = facts.all.LinesQuestion { dataset: stock, reach: facts.kit.Reach { across: 256 } }
+    let w1 = campaign.open.WidgetAsk { key: 1, time: .Pin(h1), questions: facts.all.Questions { lines: [cq.clone()] } }
+    let w2 = campaign.open.WidgetAsk { key: 2, time: .Follow, questions: facts.all.Questions { lines: [cq.clone()] } }
+    cboard.ask([w1, w2])
+    let (clock, cpu) = (std.time.Timer.start(), sys.process.process_ns())
+    let _ = own.turn(line, campaign.open.PageHour { hour: h1, jumps: 1 }, mut cboard)
+    let (jobs, turns): (u64, u64) = (0, 1)
+    if move cboard.lines_job(own) is .Some(first_job) {
+        jobs += 1
+        let job = first_job
+        let _ = own.turn(line, campaign.open.PageHour { hour: h2, jumps: 2 }, mut cboard)
+        turns += 1
+        for drawn in move draw_chart_job(mut job, on, stop)? { let _ = cboard.take_lines(own, move drawn) }
+        let _ = own.turn(line, campaign.open.PageHour { hour: h2, jumps: 2 }, mut cboard)
+        turns += 1
+    }
+    while !cboard.waiting().is_empty() && turns < 20 {
+        if move cboard.lines_job(own) is .Some(more) {
+            jobs += 1
+            let job = more
+            for drawn in move draw_chart_job(mut job, on, stop)? { let _ = cboard.take_lines(own, move drawn) }
+        }
+        let _ = own.turn(line, campaign.open.PageHour { hour: h2, jumps: 2 }, mut cboard)
+        turns += 1
+    }
+    let _ = own.turn(line, campaign.open.PageHour { hour: h3, jumps: 3 }, mut cboard)
+    turns += 1
+    while !cboard.waiting().is_empty() && turns < 30 {
+        if move cboard.lines_job(own) is .Some(more) {
+            jobs += 1
+            let job = more
+            for drawn in move draw_chart_job(mut job, on, stop)? { let _ = cboard.take_lines(own, move drawn) }
+        }
+        let _ = own.turn(line, campaign.open.PageHour { hour: h3, jumps: 3 }, mut cboard)
+        turns += 1
+    }
+    let (wall, spent) = (clock.elapsed_ns(), sys.process.process_ns() - cpu)
+    let (c_same, c_waiting): (u64, u64) = (if cboard.given.charts.len() == 2 && cboard.given.charts[0].lines.hour == h1 && cboard.given.charts[1].lines.hour == h3 { 1 } else { 0 }, cboard.waiting().len())
+    say("COPIES|jobs=$jobs|turns=$turns|waiting=$c_waiting|same=$c_same|ms=${ms(wall)}|cpu=${ms(spent)}")?
+    let mem = sys.process.memory()
+    say("PEAK_JUMPS|${mem.peak_private}|${mem.private}|${mem.working_set}")?
+    if live_diffs > 0 || c_waiting > 0 || c_same == 0 { fail failed("live_diffs=$live_diffs waiting=$c_waiting same=$c_same") }
+}

@@ -631,6 +631,7 @@ priv fn apart(one: [u64], other: [u64]) -> Vec<u64> {
     own
 }
 impl facts.sweep.Drawing for ConvoysDrawing {
+    fn is_plain(_drawing: ConvoysDrawing) -> bool { true }
     fn looks_at(_drawing: ConvoysDrawing) -> Vec<facts.kit.Field> { convoys_reads() }
     fn put_lines(mut drawing: ConvoysDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let efficiency: view facts.kit.TableAt = past.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY)
@@ -855,7 +856,6 @@ pub fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { 
             let name = facts.kit.text_defined(held.name_key)
             let unread: Option<str> = match name {
                 .Known(_) => .None
-                .Part { reason, .. } => .Some(reason.text().to_owned())
                 .Absent { reason, .. } => .Some(reason.text().to_owned())
             }
             if unread is .Some(why) { unnamed_region(area, why) } else { name }
@@ -865,7 +865,7 @@ pub fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { 
 /// `Region 12`, with the reason why that is all that can be said. Views use it for regions that somebody chose and no row names.
 pub fn unnamed_region(number: u32, why: str) -> value.Value<value.Text> {
     let reason = value.Reason.of(why)
-    if (try value.Text.of("Region $number")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    if (try value.Text.of("Region $number")) is .Ok(text) { .Known(text) } else { value.not_recorded(reason) }
 }
 pub const NOT_A_REGION: str = "This strategic region is not in the recording's game content"
 pub const NOT_A_SEA_REGION: str = "This sea region is not in the recording's game content"

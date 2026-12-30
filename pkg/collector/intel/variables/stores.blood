@@ -82,7 +82,7 @@ priv struct Touches { writes: Vec<u64>, names: Vec<u64>, has_writes: bool, has_n
 priv fn Touches.wrote(touches: Touches, store: u64) -> bool { !touches.has_writes || (try touches.writes.binary_search(store)).is_ok() }
 priv fn Touches.renamed(touches: Touches, store: u64) -> bool { !touches.has_writes || !touches.has_names || (try touches.names.binary_search(store)).is_ok() }
 
-/// False when a thread that helped has trapped.
+/// False when there was no memory for the jobs.
 fn Variables.walk(mut variables: Variables, at: collector.projection.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     variables.failure = .None
     variables.news = News.none()
@@ -166,7 +166,7 @@ priv fn Variables.give_back(mut variables: Variables, move wanted: Vec<Wanted>) 
         variables.stores[place.to_u64()].rows = move before
     }
 }
-/// `.None` when a thread that helped has trapped, `.Some(false)` when a store can't be read. Then its reason is the failure, unless all scopes are gone through after it.
+/// `.None` when there was no memory for the jobs, `.Some(false)` when a store can't be read. Then its reason is the failure, unless all scopes are gone through after it.
 priv fn Variables.read(mut variables: Variables, move wanted: Vec<Wanted>) -> Option<bool> needs { collector.core.Reading, collector.workers.Crews } {
     let read = read_stores(move wanted)
     let .Some(got) = move read else { return .None }

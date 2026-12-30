@@ -199,7 +199,7 @@ struct WorldPlace {
 fn unknown_place(why: str) -> WorldPlace { WorldPlace { tag: "", faction_tags: [], continent: .Ok(.None), fault: why.clone() } }
 
 /// The same for the country at a slot (Rust: `Prepared::read` with `context`).
-fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: content.graphics.equipment_graphics.context.Content, slot: u32, mut room: Vec<u8>) -> WorldPlace fails { map.hour.Withheld } {
+fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, slot: u32, mut room: Vec<u8>) -> WorldPlace fails { map.hour.Withheld } {
     let (countries, politics) = (hour.whole(.Countries)?, hour.whole(.Politics)?)
     let .Some(country) = country_row(countries, viewer, slot)? else { return unknown_place("country slot $slot is absent") }
     let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return unknown_place("country ${countries.key(country).low} tag is not UTF-8") }
@@ -235,7 +235,7 @@ priv fn faction_of(hour: map.hour.Hour, viewer: map.reads.Viewer, countries: map
     .Ok(out)
 }
 
-priv fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents: content.graphics.equipment_graphics.context.Content, capital: i64, mut room: Vec<u8>) -> Result<Option<str>, str> fails { map.hour.Withheld } {
+fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, capital: i64, mut room: Vec<u8>) -> Result<Option<str>, str> fails { map.hour.Withheld } {
     let .Some(row) = states.find(number_key(capital.to_u64())) else { return .Ok(.None) }
     let cells = states.numbers(CONTINENT)?
     match cells.state(row) {
@@ -250,7 +250,10 @@ priv fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, contin
             .Ok(.Some(std.text.ascii_lower_str(name)))
         }
         .Missing => .Err("capital state $capital continent capture unavailable")
-        .Unrecorded | .Absent => match (try continents.state_continent(capital.to_u32())) { .Ok(name) => .Ok(name), .Err(refused) => .Err(refused.why.clone()) }
+        .Unrecorded | .Absent => match continents {
+            .Ok(known) => match (try known.state_continent(capital.to_u32())) { .Ok(name) => .Ok(name), .Err(refused) => .Err(refused.why.clone()) }
+            .Err(failure) => .Err(failure.why.clone())
+        }
     }
 }
 

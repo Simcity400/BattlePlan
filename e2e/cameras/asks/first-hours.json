@@ -10,7 +10,7 @@
     "expected = read_json(repository + '/e2e/map-modes/asks/kept/made-up-world.json').layers",
     "complete = lambda report, hour: report.loaded and not report.shown.stale and report.shown.hour.hour == report.layersHour == report.counters.hour == hour",
     "evidence = lambda report: [report.shown, report.counters, report.province, [(layer.name, layer.hour, layer.refused) for layer in report.layers]]"]},
-  {"for": "trial", "in": [["campaign", "1280x720", 60818500, 60820000], ["tail", "960x540", 60787192, 60787215]], "do": [
+  {"for": "trial", "in": [["campaign", "1280x720", 60818500, 60820000], ["tail", "960x540", 60787215, 60787238]], "do": [
     {"fresh": "$(trial[0])"},
     {"settings": "$(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', False))"},
     {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
@@ -26,15 +26,16 @@
       {"for": "jump", "in": [1], "when": "$(turn > 0)", "do": [
         [["app", "playback", "--seek", "$(hour)", "--no-settle"]],
         [["app", "map", "--move", "2850,1560,$(height)", "--timeout", "60"]]]},
-      [["app", "map", "--report", "--shot", "--timeout", "60"],
-        "seen = it.report",
+      {"until": ["app", "map", "--report", "--shot", "--timeout", "60"], "between": ["app", "wait", "--seconds", "1"],
+       "so": ["seen = it.report", "not seen.waiting"]},
+      {"check": [
         "complete(seen, hour) and seen.shown.branch == branch and not seen.waiting",
         "[layer.name for layer in seen.layers] == expected",
         "one(seen.layers, name='political').hour == hour",
         "all(layer.hour in (None, hour) for layer in seen.layers)",
         "all(layer.ready or layer.refused or seen.warnings for layer in seen.layers)",
         "seen.refused is None and seen.layersRefused is None",
-        "size_of(it.shot.path) == [int(side) for side in trial[1].split('x')]"],
+        "size_of(it.shot.path) == [int(side) for side in trial[1].split('x')]"]},
       [["app", "playback"], "it.playhead.hour == hour"],
       {"for": "first", "in": [1], "when": "$(turn == 0)", "do": [{"check": ["cold = evidence(seen)"]}]},
       {"for": "last", "in": [1], "when": "$(turn == 5)", "do": [{"check": ["evidence(seen) == cold"]}]}]},

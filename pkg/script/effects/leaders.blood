@@ -55,12 +55,12 @@ priv fn Telling.party_leader(telling: Telling, mut w: Work, country: u32, ideolo
     if rows[at].ordinal != 0 { fail refused("party leaders lacks first native vector entry") }
     .Some(rows[at])
 }
-fn Telling.ruling_leader(telling: Telling, mut w: Work, country: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.ruling_leader(telling: Telling, mut w: Work, country: u32) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
     let .Some(leader) = telling.party_leader(mut w, country, .None)? else { return .None }
     let .Some(id) = leader.character else { return .None }
     if telling.character_row(mut w, id)? is .Some(own) { .Some(own) } else { fail refused("party leaders references missing character $id") }
 }
-fn Telling.leader_display_name(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+fn Telling.leader_display_name(telling: Telling, mut w: Work, character: script.triggers.CharacterRow, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if character.name.is_empty() { telling.localised(mut w, character.token, [], scopes, false)? } else { telling.character_name(character)? }
 }
 

@@ -27,7 +27,6 @@ struct OccupationControls { text: map.gui.files.Spot, grid: map.gui.files.Spot, 
 
 priv const OCCUPATION_ALIGNMENT: u8 = 0x12
 priv const BADGE_GRID: str = "modifier_grid_list"
-priv const LONGEST_TICK: f32 = 0.1f32
 
 fn OccupationWindows.new() -> OccupationWindows {
     OccupationWindows { pool: map.gui.sprites.PoolView.new(), icons: [], owners: [], ordinals: [], items: [], badge: [], controls: .Err(""), viewport: [0, 0], version: 0, is_empty: true, last: .None, is_running: false, order: [], pen: map.gui.files.Walk.new() }
@@ -222,10 +221,8 @@ priv fn line_up(mut item: ItemWindows, holder: map.gui.files.Holder, badge: map.
 /// Lets time pass in the badges, whose pictures may move.
 priv fn OccupationWindows.tick_badges(mut own: OccupationWindows, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(time) = now.time else { return }
-    let dt = if own.last is .Some(before) { (time - before).clamp(0.0f32, LONGEST_TICK) } else { 0.0f32 }
-    own.last = .Some(time)
+    let tick = map.gui.files.Tick.since(mut own.last, time)
     if own.badge.is_empty() { return }
-    let tick = map.gui.files.Tick { time, dt }
     for item in mut own.items {
         for at in 0..item.entries.len() {
             if !item.entries[at].idle(own.badge[0]) { item.entries[at].tick(now.given, own.badge[0], tick, mut own.pen) }

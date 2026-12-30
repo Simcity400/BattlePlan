@@ -97,6 +97,7 @@ void sys_heap_return_kept(void) {
     release(gone[1]);
     HEAP_OPTIMIZE_RESOURCES_INFORMATION all = {.Version = HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION};
     HeapSetInformation(GetProcessHeap(), HeapOptimizeResources, &all, sizeof all);
+    HeapCompact(GetProcessHeap(), 0);
 }
 
 typedef struct Summary { DWORD cb; SIZE_T allocated, committed, reserved, most; } Summary;

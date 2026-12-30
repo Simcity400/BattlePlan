@@ -99,6 +99,7 @@ pub fn Leaders.load(layers: content.layers.Layers, names: content.script.key_nam
     }
     // A trait that another file says today keeps its word, and nothing else of it is told.
     let doubts = layers.name_doubts().catalogue(["common/unit_leader"])
+    leaders.skills.check_tables(doubts)
     for at in 0..leaders.traits.entries.len() {
         let known = try doubts.key(leaders.traits.entries[at].effects.name)
         if known is .Err(refused) {

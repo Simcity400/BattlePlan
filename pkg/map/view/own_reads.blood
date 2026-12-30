@@ -7,6 +7,7 @@ namespace map.view
 struct OwnFor {
     mode: map.modes.MapMode
     has_units: bool
+    has_guns: bool
     /// Whether lines of planes are made: for the air mode, or in any other for the report alone.
     makes_flights: bool
     has_wings: bool
@@ -15,15 +16,18 @@ struct OwnFor {
     /// Whether a pointer rests on an air base, or on task forces.
     points_at_base: bool
     points_at_forces: bool
+    points_at_radar: bool = false
 }
 
 fn OwnFor.of(options: map.layers.run.MapOptions, marked: Marked) -> OwnFor {
     let is_air = options.mode.is(.StrategicAir)
     let makes_flights = is_air || options.report
     OwnFor {
+        has_guns: !marked.pointed_guns.is_empty() || marked.units.any({ unit => unit is .RailwayGun(_) })
         mode: options.mode.clone(), has_units: !marked.units.is_empty(), makes_flights, has_wings: makes_flights && !marked.wings.is_empty()
         has_fleets: options.mode.is(.StrategicNavy) && (!marked.fleets.is_empty() || marked.units.any({ unit => unit is .TaskForce(_) }))
         points_at_base: is_air && marked.pointed_base is .Some(_), points_at_forces: is_air && !marked.pointed_forces.is_empty()
+        points_at_radar: (is_air || options.mode.is(.StrategicNavy)) && marked.pointed_radar is .Some(_)
     }
 }
 
@@ -52,7 +56,8 @@ fn OwnFor.reads(own: OwnFor, version: u64) -> OwnReads {
     let out = OwnReads { version, ..OwnReads.nothing() }
     let is_air = own.mode.is(.StrategicAir)
     // Stripes lie on the ground, so they go with the first half of a picture.
-    map.modes.Stripes.wants(own.mode, (is_air && own.has_wings) || own.has_fleets, mut out.front)
+    map.modes.Stripes.wants(own.mode, (is_air && own.has_wings) || own.has_fleets, mut out.front, own.points_at_radar)
+    if own.has_guns { for column in GUN_READS { out.front.number(column) } }
     out.beside.number(CLOCK_SPEED)
     map.names.events_wanted(mut out.beside)
     if own.has_units { for column in map.cards.way_columns() { out.beside.add(column) } }

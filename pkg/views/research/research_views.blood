@@ -31,7 +31,7 @@ pub fn ResearchView.ask(view: ResearchView, options: views.shared.Options, on: v
             let _ = asks.spans_of_country(.ResearchHistory, options, on)
             let _ = asks.rows_of_country(.ResearchSlots, options, on)
             let _ = asks.rows(.ResearchFolders)
-            let _ = asks.rows_of_country(.Technologies, options, on)
+            let _ = asks.names_for_country(.Technologies, options, on)
         }
         .Doctrine => {
             let _ = asks.rows_of_country(.Doctrine, options, on)

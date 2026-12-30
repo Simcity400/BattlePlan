@@ -85,11 +85,22 @@ priv fn Helper.how_it_ended(mut helper: Helper) -> str {
     }
 }
 
-/// Lets it end by itself: its input is closed, and it has nothing left to do.
-fn Helper.close(move helper: Helper) needs { System } {
-    let Helper { child, .. } = move helper
-    child.close_stdin()
-    let ended = try child.wait_within(60 * SECOND)
+/// Lets it end by itself: its input is closed, and any log lines still waiting in its output are drained before it ends.
+fn Helper.close(move helper: Helper) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    helper.child.close_stdin()
+    let until = std.sys.Clock.now().saturating_add(60 * SECOND)
+    loop {
+        let left = until.saturating_sub(std.sys.Clock.now())
+        if left == 0 { break }
+        if helper.hear(std.num.min(left, SECOND)) is .Gone(_) { break }
+    }
+    let Helper { child, came, .. } = move helper
+    while take_line(mut came) is .Some(line) { if news_in(line) is .None { say(line) } }
+    if !came.is_empty() {
+        let rest = std.text.from_utf8_lossy(came.view_of())
+        if news_in(rest) is .None { say(rest) }
+    }
+    let ended = try child.wait_within(5 * SECOND)
     if ended is .Ok(.Some(_)) { let _ = try child.close_exit() } else { child.abort() }
 }
 /// Ends it at once. Only while it writes nothing that would have to be cleared away.
@@ -105,7 +116,7 @@ fn one_helper(move helper: Helper) -> Vec<Helper> {
     held.push_linear(move helper)
     held
 }
-fn close_helpers(move held: Vec<Helper>) needs { System } { held.drain_with({ move helper => helper.close() }) }
+fn close_helpers(move held: Vec<Helper>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } { held.drain_with({ move helper => helper.close() }) }
 
 /// One order in a helper of its own, for what is done now and then. What it says before its answer goes to `heard`; false there ends it.
 fn ask_once(order: Order) -> News needs { System } fails { publish.Failed } {

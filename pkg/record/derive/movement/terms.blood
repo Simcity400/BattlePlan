@@ -102,14 +102,14 @@ pub fn HourTerms.read(frame: record.derive.Frame, names: record.derive.modifiers
     let air = try air_readable(frame, links)
     HourTerms {
         frame, links, numbers: try numbers_of(frame), wars, layout: try layout_of(frame, names), features: record.derive.modifiers.features_of(frame), air, defines: try defines_of(frame)
-        provinces: try provinces_of(frame), infrastructure: try frame.column(.States, "movement_infrastructure"), modifiers: try definitions_of(frame), snow: try snow_of(frame), ceiling: try ceiling_of(frame)
-        rivers: try frame.loose_column(.RiverRelations, "entry"), transports: try frame.loose_column(.DivisionTransportSpeeds, "speed"), unit_speeds: try frame.loose_column(.CountryUnitSpeedEntries, "entry")
-        railways: try frame.loose_column(.States, "railway_infrastructure"), resting: try frame.column(.RailCooldowns, "cooldown_ticks"), stations: try frame.loose_column(.RailCooldowns, "building"), rails: try frame.column(.RailEdges, "level")
+        provinces: try provinces_of(frame), infrastructure: try frame.sought_column(.States, "movement_infrastructure"), modifiers: try definitions_of(frame), snow: try snow_of(frame), ceiling: try ceiling_of(frame)
+        rivers: try frame.sought_loose_column(.RiverRelations, "entry"), transports: try frame.sought_loose_column(.DivisionTransportSpeeds, "speed"), unit_speeds: try frame.sought_loose_column(.CountryUnitSpeedEntries, "entry")
+        railways: try frame.sought_loose_column(.States, "railway_infrastructure"), resting: try frame.sought_column(.RailCooldowns, "cooldown_ticks"), stations: try frame.sought_loose_column(.RailCooldowns, "building"), rails: try frame.sought_column(.RailEdges, "level")
     }
 }
-priv fn provinces_of(frame: record.derive.Frame) -> Provinces from { frame } fails { record.Invalid } { Provinces { state: frame.column(.Provinces, "state")?, controller: frame.column(.Provinces, "controller")?, fort: frame.column(.Provinces, "fort_positive")? } }
+priv fn provinces_of(frame: record.derive.Frame) -> Provinces from { frame } fails { record.Invalid } { Provinces { state: frame.sought_column(.Provinces, "state")?, controller: frame.sought_column(.Provinces, "controller")?, fort: frame.sought_column(.Provinces, "fort_positive")? } }
 priv fn definitions_of(frame: record.derive.Frame) -> Definitions from { frame } fails { record.Invalid } { Definitions { flags: frame.column(.ModifierDefinitions, "flags")?, selector: frame.column(.ModifierDefinitions, "feature_selector")?, eligibility: frame.column(.ModifierDefinitions, "eligibility")? } }
-priv fn snow_of(frame: record.derive.Frame) -> Snow from { frame } fails { record.Invalid } { Snow { fallen: frame.column(.WeatherProvinces, "snow")?, permanent: frame.column(.WeatherProvinces, "permanent_snow")? } }
+priv fn snow_of(frame: record.derive.Frame) -> Snow from { frame } fails { record.Invalid } { Snow { fallen: frame.sought_column(.WeatherProvinces, "snow")?, permanent: frame.sought_column(.WeatherProvinces, "permanent_snow")? } }
 priv fn ceiling_of(frame: record.derive.Frame) -> i64 fails { record.Invalid } {
     let most = frame.column(.WeatherRegions, "max_snow")?
     if most.len() == 0 { fail record.Invalid { why: "WeatherRegions holds no snow ceiling" } }
@@ -155,7 +155,7 @@ priv fn HourTerms.slot(hour: HourTerms, raw: u32) -> u32 fails { record.Invalid 
 
 priv fn HourTerms.province(hour: HourTerms, id: u32) -> Province fails { record.Invalid } {
     let columns: view Provinces = record.derive.kept(hour.provinces)?
-    let .Some(at) = columns.state.find(id.to_u64()) else { fail record.Invalid { why: "Provinces has no row for province $id" } }
+    let .Some(at) = columns.state.find_told(id.to_u64())? else { fail record.Invalid { why: "Provinces has no row for province $id" } }
     Province { state: columns.state.number(at).to_u32(), controller: columns.controller.number(at).to_u32(), has_fort: columns.fort.number(at) != 0 }
 }
 priv fn HourTerms.status(hour: HourTerms, division: u64) -> record.tables.domains.land.DivisionStatusRow fails { record.Invalid } {
@@ -176,7 +176,7 @@ pub fn HourTerms.infrastructure(hour: HourTerms, province: u32) -> i64 fails { r
 priv fn HourTerms.infrastructure_in(hour: HourTerms, state: u32) -> i64 fails { record.Invalid } {
     if state == 0 { return 0 }
     let column: view record.derive.Column = record.derive.kept(hour.infrastructure)?
-    let .Some(at) = column.find(state.to_u64()) else { fail record.Invalid { why: "States has no row for state $state" } }
+    let .Some(at) = column.find_told(state.to_u64())? else { fail record.Invalid { why: "States has no row for state $state" } }
     column.number(at)
 }
 priv fn HourTerms.effective(hour: HourTerms, key: u32, raw: Option<i64>) -> i64 fails { record.Invalid } {
@@ -242,7 +242,7 @@ priv fn HourTerms.special_share<U: SubUnits>(hour: HourTerms, division: record.t
 }
 priv fn HourTerms.transport_speed(hour: HourTerms, owner: u32, area: u32) -> i64 fails { record.Invalid } {
     let speeds: view record.derive.LooseColumn = record.derive.kept(hour.transports)?
-    let .Some(at) = speeds.find(owner.to_u64() << 32 | area.to_u64()) else { fail record.Invalid { why: TRANSPORT_NOT_RECORDED } }
+    let .Some(at) = speeds.find_told(record.file.Key { high: 0, low: owner.to_u64() << 32 | area.to_u64() })? else { fail record.Invalid { why: TRANSPORT_NOT_RECORDED } }
     known(speeds.optional(at)?, "the owner's transport speed was refused when recorded")?
 }
 /// What the state of a division's place adds, for all speed and for attacks.
@@ -270,7 +270,7 @@ priv fn HourTerms.unit_speed(hour: HourTerms, division: record.tables.domains.la
     let sum: i64 = 0
     for key in keys {
         let entries: view record.derive.LooseColumn = record.derive.kept(hour.unit_speeds)?
-        let .Some(at) = entries.find(owner_of(division).to_u64() << 32 | key.to_u64()) else { fail record.Invalid { why: "CountryUnitSpeedEntries has no row for the owner's sub-unit speed key" } }
+        let .Some(at) = entries.find_told(record.file.Key { high: 0, low: owner_of(division).to_u64() << 32 | key.to_u64() })? else { fail record.Invalid { why: "CountryUnitSpeedEntries has no row for the owner's sub-unit speed key" } }
         let .Some(entry) = entries.nested<Option<Option<i64>>>(at)? else { fail record.Invalid { why: "the owner's sub-unit speed entry was refused when recorded" } }
         sum = sum.wrapping_add(hour.effective(key, entry)?)
     }
@@ -290,18 +290,18 @@ priv fn HourTerms.rail_speed(hour: HourTerms, from_: u32, to: u32, rail: RailDef
     let infrastructure: i64 = 0
     if state != 0 {
         let railways: view record.derive.LooseColumn = record.derive.kept(hour.railways)?
-        let .Some(at) = railways.find(state.to_u64()) else { fail record.Invalid { why: "States has no row for state $state" } }
+        let .Some(at) = railways.find_told(record.file.Key { high: 0, low: state.to_u64() })? else { fail record.Invalid { why: "States has no row for state $state" } }
         let .Some(own) = railways.recorded(at)?.require("States.railway_infrastructure")?.to_owned() else { fail record.Invalid { why: "state $state's railway infrastructure was refused when recorded" } }
         infrastructure = own
     }
     let percentage: i64 = 0
     let resting: view record.derive.Column = record.derive.kept(hour.resting)?
-    if resting.find(from_.to_u64()) is .Some(at) {
+    if resting.find_told(from_.to_u64())? is .Some(at) {
         let ticks = resting.number(at).to_i32()
         let edge: Option<i32> = .None
         if ticks <= 0 {
             let rails: view record.derive.Column = record.derive.kept(hour.rails)?
-            if rails.find(from_.to_u64() << 32 | to.to_u64()) is .Some(place) { edge = .Some(rails.number(place).to_i32()) }
+            if rails.find_told(from_.to_u64() << 32 | to.to_u64())? is .Some(place) { edge = .Some(rails.number(place).to_i32()) }
         }
         let health: Option<game.values.railways.RailwayBuildingState> = .None
         if edge.is_some() {
@@ -314,7 +314,7 @@ priv fn HourTerms.rail_speed(hour: HourTerms, from_: u32, to: u32, rail: RailDef
 }
 priv fn HourTerms.has_snow(hour: HourTerms, province: u32) -> bool fails { record.Invalid } {
     let columns: view Snow = record.derive.kept(hour.snow)?
-    let .Some(at) = columns.fallen.find(province.to_u64()) else { return false }
+    let .Some(at) = columns.fallen.find_told(province.to_u64())? else { return false }
     snow_lies(columns.fallen.number(at), columns.permanent.number(at), record.derive.settled(hour.ceiling)?)
 }
 /// Whether snow counts in a province. There is never more of it than `ceiling`.
@@ -541,7 +541,7 @@ priv fn HourTerms.foot_edge<G: Geography>(hour: HourTerms, foot: FootTerms, map:
     let there = hour.province(to)?
     if crossing >= 1 && crossing <= 3 {
         let rivers: view record.derive.LooseColumn = record.derive.kept(hour.rivers)?
-        let .Some(at) = rivers.find(foot.owner.to_u64() << 32 | there.controller.to_u64()) else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
+        let .Some(at) = rivers.find_told(record.file.Key { high: 0, low: foot.owner.to_u64() << 32 | there.controller.to_u64() })? else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
         let .Some(entry) = rivers.nested<Option<Option<i64>>>(at)? else { fail record.Invalid { why: "the owner's relation river crossing factor was refused when recorded" } }
         let combined = foot.river_leader.wrapping_add(hour.effective(game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST, entry)?)
         ground.river = .Some(game.values.movement.River { combined, adjustment: scalar(foot, 1)?, river: if crossing == 2 { rules.river_crossing_two } else if crossing == 3 { rules.river_crossing_three } else { 0 } })

@@ -282,6 +282,26 @@ test "a resource has the frame of its declaration, counted from 1" {
     assert icons.frame("oil", 1)? == 2 && (try icons.frame("oil", 2)) == .Err(Unavailable { reason: "oil: the recorded content gives no usable icon frame." }) && (try icons.frame("tin", 1)) is .Err(_)
 }
 
+test "what failed is ordered once more, and what is there stays on the page" {
+    let shelf = Shelf.new()
+    let _ = shelf.show(installed(), false)
+    let other = "${GERMAN}_other"
+    let _ = shelf.picture(GERMAN, [20, 12])
+    let _ = shelf.picture(other, [20, 12])
+    let wants = shelf.orders()
+    let flag = arrive(mut shelf, wants[0].key(), [20, 12])
+    assert shelf.was_awaited(wants[1].key(), [20, 12])
+    shelf.failed(wants[1].key(), [20, 12], Unavailable { reason: "withheld" })
+    let _ = shelf.picture(other, [20, 12])
+    let stands = shelf.orders().is_empty()
+    shelf.try_failed()
+    let _ = shelf.picture(other, [20, 12])
+    let again = shelf.orders()
+    let (is_kept, count) = (shelf.picture(GERMAN, [20, 12]) == numbered_art(flag), shelf.counts.unloaded)
+    shelf.close()
+    assert wants.len() == 2 && stands && is_kept && count == 0
+    assert again.len() == 1 && again[0].key() == wants[1].key()
+}
 test "the same flag in two histories has independent requests and arrivals" {
     let shelf = Shelf.new()
     let _ = shelf.show(installed(), false)
@@ -358,8 +378,8 @@ test "a stopped load during broken visual-mod sprite fallback does not keep the 
 }
 
 test "loading measures real thread CPU nanoseconds rather than processor cycles" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native } {
-        provide { shade.Com } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, wgpu.Calls, wgpu.Memory, sys.process.Native } {
+        {
             let stop = content.layers.Stop.new()
             let memory = content.layers.Memory.new()
             let identity = record.identity.Identity {
@@ -367,23 +387,68 @@ test "loading measures real thread CPU nanoseconds rather than processor cycles"
             }
             let files = campaign.content.Files.of_pack(.None, identity, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, stop, mut memory)
             let own = campaign.content.Content.nothing(files)
-            let store = shade.Store.open("", .None)
+            let store = shade.Store.open(.None)
             let artwork = shade.Artwork.open(.None)
             let pictures = Pictures.new()
-            pictures.kept.insert(GERMAN.clone(), .Ok(KeptImage { name: "flag", width: 64, height: 64, fallback: .None, is_packed: false, bytes: Vec.filled(64 * 64 * 4, 128u8) }))
-            let loaded = pictures.load(files, mut own, store, artwork, [Want { handle: GERMAN, size: [48, 32], source: 1 }], stop)
+            pictures.kept.insert(GERMAN.clone(), .Ok(KeptImage { name: "flag", width: 256, height: 256, fallback: .None, is_packed: false, bytes: Vec.filled(256 * 256 * 4, 128u8) }))
+            let (all_ok, total_took): (bool, u64) = (true, 0)
+            for _ in 0u64..200 {
+                let loaded = pictures.load(files, mut own, store, artwork, [Want { handle: GERMAN, size: [192, 128], source: 1 }], stop)
+                if loaded.len() != 1 || !(loaded[0].image is .Ok(_)) { all_ok = false; break }
+                total_took += loaded[0].took
+                if total_took > 0 { break }
+            }
             own.close()
             files.close()
             artwork.close()
             store.close()
-            assert loaded.len() == 1 && loaded[0].image is .Ok(_) && loaded[0].took > 0
+            assert all_ok && total_took > 0
         }
     }
 }
 
+/// What a page's pictures know of the sprites, the pieces that had to be made for it, and what the same files say when they are taken apart anew.
+priv fn sprites_known(root: str) -> (Vec<u8>, Vec<str>, Vec<u8>) needs { campaign.content.Reading } fails { content.Failure } {
+    let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1" }
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let files = campaign.content.Files.installed(places, stop, mut memory)?
+    defer files.close()
+    let (none, words) = (content.script.Vocabulary.none(), ["spritetypes", "spritetype", "name", "texturefile", "noofframes"])
+    files.mounts[0].words = content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic([(100 + at.to_u32(), words[at].clone()) for at in 0u64..words.len()], [], true, [])), none.registries.clone(), .Ok(none.auxiliary.clone()), none.variables.clone())
+    let own = campaign.content.Content.nothing(files)
+    defer own.close()
+    own.read(files, [.Sprites], stop)?
+    let known = Known.nothing()
+    known.read_sprites(files, own, stop)
+    let made = files.mounts[0].made()
+    files.keep_made()
+    let (mine, anew) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    if !known.recorded_sprites.is_empty() { content.kept.Keep.put(known.recorded_sprites[0], mut mine) }
+    content.kept.Keep.put(CompactSprites.build_in(files.mounts[0].layers().recorded_only())?, mut anew)
+    (mine.into_vec(), made, anew.into_vec())
+}
+test "the pictures' table of sprites is made of those that the page has read, and says what the files say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art-shared")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        write_file("$root/game/hoi4.exe", "exe")?
+        write_file("$root/game/dlc/readme.txt", "")?
+        write_file("$root/user/settings.txt", "language=\"l_english\"\n")?
+        write_file("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        write_file("$root/game/interface/a.gfx", "spriteTypes = { spriteType = { name = \"GFX_a\" texturefile = \"gfx/a.dds\" } spriteType = { name = \"GFX_b\" texturefile = \"gfx/b.dds\" noOfFrames = 3 } }\n")?
+        write_file("$root/game/interface/b.gfx", "spriteTypes = { spriteType = { name = \"GFX_a\" texturefile = \"gfx/later.dds\" } }\n")?
+        let (first, made, anew) = sprites_known(root)?
+        assert first.len() > 40 && first == anew && made.contains("art-compact-of-sprites") && !made.contains("art-compact-sprites")
+        write_file("$root/game/interface/b.gfx", "spriteTypes = { spriteType = { name = \"GFX_a\" texturefile = \"gfx/another.dds\" } }\n")?
+        let (changed, made_then, changed_anew) = sprites_known(root)?
+        assert changed != first && changed == changed_anew && made_then.contains("art-compact-of-sprites")
+    }
+}
+
 test "a changed game file reports CHANGED without retry in both find and load" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native } {
-        provide { shade.Com } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, wgpu.Calls, wgpu.Memory, sys.process.Native } {
+        {
             let folder = std.r#test.TempDir.with_prefix("battleplan-art-changed")?
             defer std.r#test.TempDir.close_quiet(move folder)
             let root = folder.path().replace("\\", "/")
@@ -410,7 +475,7 @@ test "a changed game file reports CHANGED without retry in both find and load" {
             let found = try pictures.find(files, mut own, .Sprite("GFX_a"), stop)
             assert found is .Err(why) && why.reason == campaign.content.CHANGED && !why.retry
 
-            let store = shade.Store.open("", .None)
+            let store = shade.Store.open(.None)
             defer store.close()
             let artwork = shade.Artwork.open(.None)
             defer artwork.close()

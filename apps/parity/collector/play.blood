@@ -5,6 +5,8 @@ extern service Ground {
     /// The next events come from this thread, with these registers at the hook.
     fn calls(thread: u32, registers: [u64]) = "cp_calls"
     fn events() -> u64 = "cp_events"
+    /// The number that the world has from now on, for what is told and for whoever asks.
+    fn world(number: u64) = "cp_world"
     fn take(mut out: [collector.core.Event]) -> u64 = "cp_take"
     fn lay(address: u64, changes: [u8], poison: u32, is_late: u32) -> u32 = "cp_lay"
     fn put(address: u64, value: u64) -> u32 = "cp_put"
@@ -27,6 +29,8 @@ extern service Ground {
     fn phase(now: u32) = "cp_phase"
     fn look_end(mut out: [u32]) -> u64 = "cp_look_end"
     fn cycles() -> u64 = "cp_cycles"
+    /// Bytes of the computer's memory that this program holds.
+    fn memory() -> u64 = "cp_memory"
 }
 
 priv struct Moment { call: u64, is_after: bool }

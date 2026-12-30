@@ -8,7 +8,7 @@
 namespace parity_map_windows
 
 fn film(bench: Bench, on: record.file.Recording, mut card: wgpu.Card) needs { All } fails { Broken } {
-    if bench.args.len() < 13 { fail Broken { why: "usage: .. HOUR film WIDTH HEIGHT CAMERA COUNTRY HOURS [MODE]" } }
+    if bench.args.len() < 12 { fail Broken { why: "usage: .. HOUR film WIDTH HEIGHT CAMERA COUNTRY HOURS [MODE]" } }
     let asked = scripted(bench)?
     let (parts, fault) = whole_map(bench, mut card)
     let ring = wgpu.Ring.new()
@@ -31,36 +31,36 @@ fn film_at(of: Scene, first: i32, hour: i32) -> map.input.MapNow {
 }
 
 priv fn filmed(bench: Bench, on: record.file.Recording, lent: Lent, facts: script.triggers.Facts, mut parts: map.world.Parts, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
-    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
-    let kind = bench.args[7]
+    let hour = (number_of(bench.args[5]) ?? 0).to_i32()
+    let kind = bench.args[6]
     let here: Vec<f32> = []
     if kind == "options" {
-        for part in bench.args[10].split(",") {
+        for part in bench.args[9].split(",") {
             here.push(content.parser.scan_f32(std.bytes.of_str(part)) ?? fail Broken { why: "bad camera coordinate" })
         }
         if here.len() != 3 { fail Broken { why: "supply the camera as X,Z,HEIGHT" } }
     }
-    let height = if kind == "options" { here[2] } else { (number_of(bench.args[10]) ?? 0).to_f32() }
+    let height = if kind == "options" { here[2] } else { (number_of(bench.args[9]) ?? 0).to_f32() }
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
     let (viewer, camera, keymap, kept) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual(), record.hour.Kept.nothing())
-    viewer.country = .Some(bench.args[11].clone())
-    if kind == "film" && bench.args.len() > 13 { viewer.map_mode = .Some(bench.args[13].clone()) }
+    viewer.country = .Some(bench.args[10].clone())
+    if kind == "film" && bench.args.len() > 12 { viewer.map_mode = .Some(bench.args[12].clone()) }
     let shown_with = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
-    let place = settings.map.Place { height, ..map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer, bench.screen, map.input.film_projection(.None)) }
+    let place = settings.map.Place { height, ..map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer) }
     if kind == "options" {
         place.x = here[0]
         place.z = here[1]
     }
     let options = map.input.options_of(viewer, shown_with, .Full, true, kind == "options")
-    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
     let (held, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, bench.basis.limits, own_reads, moment)
     while held.next() is .Some(step) {
         let news = held.read(on, step)
         if held.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }
     // Icons of raids need what scripts tell of them. How straits stand changes nothing here.
-    let last = if kind == "preview" || kind == "switch" { hour } else { hour + (number_of(bench.args[12]) ?? 0).to_i32() }
+    let last = if kind == "preview" || kind == "switch" { hour } else { hour + (number_of(bench.args[11]) ?? 0).to_i32() }
     for own in hour..=last {
         let .Ok(place_) = (try map.hour.Moment.of(line, own)) else { continue }
         let ask = map.view.PastAsk { world: .Some(parts.world(bench.basis)), facts: .Some(facts), countries: [], at: .Some(place_.at) }
@@ -75,7 +75,7 @@ priv fn filmed(bench: Bench, on: record.file.Recording, lent: Lent, facts: scrip
     let (lowest, highest) = (bench.basis.camera.raid_icons[0], if options.mode.is(.Raids) { bench.basis.camera.raid_icons_raid_mode } else { bench.basis.camera.raid_icons[1] })
     let eye = Eye.open(card, bench.screen) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     let done = if kind == "options" { try compare_options(of, [start], held, mut parts, mut eye, mut card, mut ring) } else if kind == "preview" { try every_preview(of, [start], held, mut parts, mut eye, mut card, mut ring) } else if kind == "switch" { try every_switch(of, held, mut parts, mut eye, mut card, mut ring) } else {
-        try every_hour(of, hour, hour + (number_of(bench.args[12]) ?? 0).to_i32(), lowest <= height && height <= highest, [start], held, mut parts, mut eye, mut card, mut ring)
+        try every_hour(of, hour, hour + (number_of(bench.args[11]) ?? 0).to_i32(), lowest <= height && height <= highest, [start], held, mut parts, mut eye, mut card, mut ring)
     }
     eye.close(mut ring)
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }

@@ -87,5 +87,5 @@ pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.spri
     for own in RESULT_SPRITES { names.push(own.clone()) }
     for own in MISSION_SPRITES { names.push(own.1.clone()) }
     for name in names { if interface.registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
-    interface.registry.for_each_visible_sprite_summary { name, _ => if std.bytes.starts_with(name, FACILITY_SPRITE) || std.bytes.starts_with(name, LOCATION_SPRITE) { let _ = wanted.sprites.insert(name.to_vec()) } }
+    interface.registry.for_each_name { name => if std.bytes.starts_with(name, FACILITY_SPRITE) || std.bytes.starts_with(name, LOCATION_SPRITE) { let _ = wanted.sprites.insert(name.to_vec()) } }
 }

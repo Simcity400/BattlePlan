@@ -93,7 +93,7 @@ priv fn army(read: Read, p: [str]) -> str {
     match (try script.texts.units.army_name(7, .NotRecorded, .Value(.Some(naming)), words, read.beside.lists())) { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
 }
 priv fn built(p: [str]) -> str {
-    let row: record.tables.domains.intelligence.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    let row: script.triggers.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(9))
     row.template_present = positive(p[1]).to_u8()
     row.template_tag = positive(p[2])
     row.template_file = std.bytes.of_str("common/characters/made.txt")

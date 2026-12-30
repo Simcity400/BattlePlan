@@ -3,7 +3,6 @@ namespace value
 
 priv fn figure(units: i64, scale: u8) -> value.number.Fixed { value.number.Fixed.from_i64(units, scale) ?? value.number.Fixed.ZERO }
 priv fn known(units: i64) -> Value<value.number.Fixed> { .Known(figure(units, 0)) }
-priv fn partly(units: i64, bound: Bound) -> Value<value.number.Fixed> { part(figure(units, 0), Reason.of("why"), bound) }
 priv fn lost(gap: Gap) -> Value<value.number.Fixed> { .Absent { gap, reason: Reason.of("lost") } }
 
 test "a reason is never blank" {
@@ -13,13 +12,11 @@ test "a reason is never blank" {
 }
 test "0 is a value and nothing is not" {
     assert known(0).kind() is .Zero && known(0).is_zero()
-    assert partly(0, .AtLeast).is_nothing() && !partly(0, .AtLeast).is_zero()
     assert !lost(.NotRecorded).is_nothing()
 }
-test "a sum with a missing part is a part itself" {
+test "a sum uses the recorded inputs and waits for pending ones" {
     assert sum([known(2), known(3)])? == known(5)
-    assert sum([known(2), lost(.NotRecorded)])? == part(figure(2, 0), Reason.of("lost"), .Partial)
-    assert sum([known(2), partly(3, .AtLeast)])? == partly(5, .AtLeast)
+    assert sum([known(2), lost(.NotRecorded)])? == known(2)
     assert sum([known(2), lost(.NotApplicable)])? == known(2)
     assert sum([known(2), lost(.Pending)])? == lost(.Pending)
     assert sum([lost(.NotApplicable), lost(.NotRecorded)])? == lost(.NotRecorded)
@@ -31,10 +28,8 @@ test "the largest of nothing is nothing" {
 }
 test "a share of nothing does not apply, of an unknown whole it is not recorded" {
     assert share(known(1), known(0))? == not_applicable(Reason.of("The total is zero."))
-    assert share(known(1), partly(0, .Partial))? == not_recorded(Reason.of("why"))
     let half = value.number.Ratio.of(figure(1, 0), figure(2, 0))? ?? value.number.Ratio.ZERO
-    assert share(partly(1, .AtLeast), known(2))? == part(half, Reason.of("why"), .AtLeast)
-    assert ratio(partly(1, .AtLeast), known(-2))? is .Part { bound: .Partial, .. }
+    assert share(known(1), known(2))? == .Known(half)
 }
 test "a missing value is last in both directions" {
     assert known(1).compare(lost(.NotRecorded), .Ascending) is .Less

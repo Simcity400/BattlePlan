@@ -28,6 +28,7 @@ pub fn forget_group(mut world: collector.capture.sampling.World) {
     world.doctrines.forget()
     world.events.forget()
     world.factories.forget()
+    world.building_inputs.forget()
     world.ledgers.forget()
     world.combats.forget()
     world.forces.forget()

@@ -1,7 +1,7 @@
 namespace map.view
 
 test "what glides goes evenly, reaches the hour that stands in a pause, and never goes back" {
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     for speed in [15u32, 24, 60, 168] {
@@ -44,7 +44,7 @@ test "what glides goes evenly, reaches the hour that stands in a pause, and neve
 }
 
 test "whoever slows the time down sees units go on and catch up, and none leaps" {
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     // Where in its hour the clock is when the speed changes decides how far a unit would leap, so it changes in five pictures behind each other.
@@ -74,8 +74,40 @@ test "whoever slows the time down sees units go on and catch up, and none leaps"
     } }
 }
 
+test "the same division and its counter cross fifteen hours a second together and settle at pause" {
+    provide { sys.maths.C } {
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let turn = turn_of(options_of("default"), .Jumps, camera_at(2816.0f32, 80.0f32), nobody)
+        let (held, glides, shown) = (GlideHead {}, map.reads.routes.Glides.new(), map.units.UnitsShown.new())
+        let unit = map.base.Unit.Division(1)
+        let (ticks, last) = (6000u32, 100.0f32)
+        for picture in 0..210u32 {
+            let speed: u32 = if picture < 60 { 14 } else if picture < 120 { 15 } else if picture < 180 { 24 } else { 0 }
+            ticks += speed
+            let hour = (ticks / 60).to_i32()
+            let pace: Pace = if speed == 0 { .Stands } else { .Runs(speed.to_f64()) }
+            let now = ViewTurn { pace, hour, fraction: (ticks % 60).to_f32() / 60.0f32, ..turn }
+            let head = held.take(now, 1.0f32 / 60.0f32)
+            glides.begin(map.reads.routes.GlideFrame { time: picture.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: picture == 0 })
+            // The recorded route advances one map unit per hour.
+            let place = [hour.to_f32(), 0.0f32, 0.0f32]
+            if !glides.knows(unit, hour) {
+                glides.follow(unit, hour, hour.to_u32(), 0, .None, place, .None, .None, 4096.0)
+                shown.take([], [map.units.UnitPlace { unit, position: map.reads.routes.Position.still(place), rotation: 0.0, scale: 1.0 }], [], .None, false)
+            }
+            shown.glide(mut glides)
+            let figure = if shown.glide_of(unit) is .Some(moved) { moved.at } else { place }
+            let .Some(spot) = glides.spot(unit, true) else { assert false; return }
+            assert figure == spot.counter && figure[0] >= last
+            if picture >= 60 { assert figure[0] - last <= 0.401f32 }
+            last = figure[0]
+        }
+        assert last == 153.0f32
+    }
+}
+
 test "construction follows the moving clock and is whole with reduced motion" {
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = turn_of(options, .Runs(24.0), camera_at(2816.0f32, 90.0f32), nobody)
     let given = map.buildings.FiguresGiven { camera: turn.camera, size: [800, 600], time: turn.clocks.ambient, copies: [], is_on: true, jumps: false }
@@ -91,7 +123,7 @@ priv fn bare_view(camera: map.base.Camera) -> View {
     let quality = map.ground.Quality { samples: 1, high_shaders: false, reflections: false }
     View {
         slot: HourSlot.new(map.hour.History.nothing()), next: NextLane.new(), camera, shape: ViewShape { size: WINDOW, full_resolution: true, quality }
-        targets: Vec.new_linear<Targets>(), next_targets: Vec.new_linear<Targets>(), small: Vec.new_linear<Targets>(), passes: PassSet.nothing(quality), next_passes: Vec.new_linear<PassSet>()
+        targets: Vec.new_linear<Targets>(), next_targets: Vec.new_linear<Targets>(), passes: PassSet.nothing(quality), next_passes: Vec.new_linear<PassSet>()
         figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing(), passed: PassedHours.new(), texts: map.names.FloatingTexts.new()
         glides: map.reads.routes.Glides.new(), scripts: ScriptsHeld.new(), speeds: .None, lamps: []
         ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
@@ -103,12 +135,12 @@ priv fn fade_now(turn: ViewTurn, times: Times) -> PictureNow {
     PictureNow {
         rail_alpha: 1.0f32,
         times, moved: times, shows: Shows.of(turn), light: DayNight.at(turn.hour), light_moves: false, interface: true
-        casts: false, receives: false, shadows: .None, is_halved: false, shows_radar: false, names: .All, later: false, is_step: false
+        casts: false, receives: false, shadows: .None, is_halved: false, shows_radar: false, names: .All, is_step: false
     }
 }
 
 test "a playing map goes on hour by hour with the mode before, as long as the columns of another one are still to come" {
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let (options, chosen) = (options_of("default"), options_of("strategic_air"))
     let view_ = bare_view(camera_at(2816.0f32, 90.0f32))
     let history = map.hour.History.nothing()
@@ -120,7 +152,7 @@ test "a playing map goes on hour by hour with the mode before, as long as the co
     let own = OwnFor.of(chosen, nobody)
     let reads = own.reads(2)
     view_.coming = [Coming {
-        options: chosen, own, reads, room: map.hour.Wanted.nothing(), columns: map.hour.HourColumns.of(history, map.hour.Wanted.nothing()), news: map.hour.Chosen.nothing(), all: map.hour.Chosen.nothing(), names: map.layers.run.Layers.nothing()
+        options: chosen, own, reads, room: map.hour.Wanted.nothing(), columns: map.hour.HourColumns.of(history, map.hour.Wanted.nothing()), all: map.hour.Chosen.nothing(), names: map.layers.run.Layers.nothing()
     }]
     assert !view_.goes_ahead()
     for pace in [Pace.Runs(24.0), .Runs(1_440.0)] {
@@ -139,7 +171,7 @@ test "a playing map goes on hour by hour with the mode before, as long as the co
 }
 
 test "country names and railways keep their layers while fading in a film and snap on start or rewind" {
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let rules = map.base.MapDefines { railway_cutoff_speed: 3.0f32, ..CAMERA_RULES }
     let low = map.base.Placement.over([2816.0f32, 1024.0f32], 200.0f32).on(WHOLE_MAP, rules)
@@ -151,7 +183,6 @@ test "country names and railways keep their layers while fading in a film and sn
     view_.before = .Some((STILL_CLOCKS, film))
     view_.names_fade = .Some(map.names.NamesFade { far: 0.5f32 })
     let _ = view_.figures.rail_fade.advance(low, STILL_CLOCKS.gliding, true)
-    let _ = view_.figures.train_fade.advance(low, STILL_CLOCKS.gliding, true)
 
     // In a continuing film, crossing below names cutoff or above railway cutoff still keeps those layers while they fade out.
     let step_clocks = Clocks { ambient: 10.25f32, gliding: 20.25f32 }
@@ -175,30 +206,30 @@ test "country names and railways keep their layers while fading in a film and sn
     let start_turn = ViewTurn { pace: .Film { hours_per_second: 24.0, starts: true }, ..film_low }
     let start_times = Times.of(start_turn, view_.before)
     view_.before = .Some((start_turn.clocks, start_turn.pace))
-    assert view_.fade_names(true, parts.bare(), fade_now(start_turn, start_times)) == map.names.NamesFade { far: 0.0f32 }
+    assert view_.fade_names(parts.bare(), fade_now(start_turn, start_times)) == map.names.NamesFade { far: 0.0f32 }
 
     view_.names_fade = .Some(map.names.NamesFade { far: 0.5f32 })
     view_.camera = high
     let back_turn = ViewTurn { clocks: Clocks { ambient: 9.0f32, gliding: 19.0f32 }, ..film_high }
     let back_times = Times.of(back_turn, view_.before)
     view_.before = .Some((back_turn.clocks, back_turn.pace))
-    assert view_.fade_names(true, parts.bare(), fade_now(back_turn, back_times)) == map.names.NamesFade { far: 1.0f32 }
+    assert view_.fade_names(parts.bare(), fade_now(back_turn, back_times)) == map.names.NamesFade { far: 1.0f32 }
 
     view_.camera = low
     let next_turn = ViewTurn { clocks: Clocks { ambient: 9.25f32, gliding: 19.25f32 }, ..film_low }
     let next_times = Times.of(next_turn, view_.before)
     view_.before = .Some((next_turn.clocks, next_turn.pace))
-    assert view_.fade_names(true, parts.bare(), fade_now(next_turn, next_times)) == map.names.NamesFade { far: 0.75f32 }
+    assert view_.fade_names(parts.bare(), fade_now(next_turn, next_times)) == map.names.NamesFade { far: 0.75f32 }
 
     // Railways and trains fade over 1/3 s at railway_cutoff_speed = 3.0 when crossing above railway_cutoff.
-    view_.figures.fade(low, Times.of(ViewTurn { pace: .Film { hours_per_second: 24.0, starts: true }, clocks: Clocks { ambient: 10.0f32, gliding: 10.0f32 }, ..film_low }, .None), false, false)
-    assert view_.figures.rail_fade.alpha == 1.0f32 && view_.figures.train_fade.alpha == 1.0f32
+    view_.figures.fade(low, Times.of(ViewTurn { pace: .Film { hours_per_second: 24.0, starts: true }, clocks: Clocks { ambient: 10.0f32, gliding: 10.0f32 }, ..film_low }, .None))
+    assert view_.figures.rail_fade.alpha == 1.0f32
     let mid_times = Times.of(ViewTurn { clocks: Clocks { ambient: 10.0f32 + 1.0f32 / 6.0f32, gliding: 10.0f32 + 1.0f32 / 6.0f32 }, ..film_high }, .Some((Clocks { ambient: 10.0f32, gliding: 10.0f32 }, film)))
-    view_.figures.fade(high, mid_times, false, false)
+    view_.figures.fade(high, mid_times)
     assert (view_.figures.rail_fade.alpha - 0.5f32).abs() < 0.001f32 && view_.figures.rail_fade.shows()
     let end_times = Times.of(ViewTurn { clocks: Clocks { ambient: 10.0f32 + 1.0f32 / 3.0f32, gliding: 10.0f32 + 1.0f32 / 3.0f32 }, ..film_high }, .Some((Clocks { ambient: 10.0f32 + 1.0f32 / 6.0f32, gliding: 10.0f32 + 1.0f32 / 6.0f32 }, film)))
-    view_.figures.fade(high, end_times, false, false)
-    assert view_.figures.rail_fade.alpha < 0.001f32 && !view_.figures.rail_fade.shows() && !view_.figures.train_fade.shows()
+    view_.figures.fade(high, end_times)
+    assert view_.figures.rail_fade.alpha < 0.001f32 && !view_.figures.rail_fade.shows()
 
     provide { wgpu.Calls, wgpu.Memory } {
         let ring = wgpu.Ring.new()

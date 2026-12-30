@@ -44,6 +44,11 @@ priv fn push_print(game: u64, mut print: Vec<u8>) needs { engine.memory.Memory }
     print.resize_u8(from + pointers.len() * 12, 0)
     if engine.memory.Memory.rows(pointers, COUNTRY_HEAD, 12, mut print[from..]) < pointers.len() { return refused(NO_CENSUS)? }
 }
+/// The country that a number leads to by the game's own links, also one that was given up for another number. `.None`: no country goes by it.
+priv fn World.country_of(world: World, number: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(slot) = engine.country.CountryReader.new(world.game)?.link(number)? else { return .None }
+    world.countries.find({ one => one.canonical_slot == slot })
+}
 priv fn World.manager(world: World) -> Option<u64> needs { engine.memory.Memory } {
     let manager = engine.memory.read<u64>(world.game.wrapping_add(engine.world.GameState.MARKET_MANAGER.offset))?
     if manager == 0 { .None } else { .Some(manager) }
@@ -60,7 +65,7 @@ fn Books.census(mut books: Books, world: World, number: u64, look: u32, mut with
     books.read_contracts(manager, number, look, mut withheld)
 }
 
-/// Looks for countries that are new or lie somewhere else now.
+/// Looks for countries that are new or lie somewhere else now, and lets go of those that are gone: a tag that stands for a civil war is given out anew under another number, and today's app keeps the old one's market beside the new one's.
 fn Books.discover(mut books: Books, world: World, number: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } fails { engine.memory.Refused } {
     if world.countries == books.roster { return }
     let manager = world.manager()
@@ -70,6 +75,9 @@ fn Books.discover(mut books: Books, world: World, number: u64, mut withheld: col
         let .Some(own) = manager else { return refused("market bootstrap manager unreadable")? }
         if books.countries.has(key) || books.pending.has(key) { let _ = books.pending.put(key, (country, own)) } else { books.seed(country, own, number, mut withheld) }
     }
+    let there: Set<u32> = Set.new()
+    for country in world.countries { let _ = there.insert(country.id) }
+    for old in std.mem.take(mut books.roster) { if !there.contains(old.id) { books.forget_country(old.id) } }
     books.roster = world.countries.clone()
 }
 
@@ -91,7 +99,6 @@ priv fn Books.read_country(mut books: Books, country: engine.memory.Country, man
     read_market(country, manager, engine.production.MarketLedgerDemand.ALL, mut row)?
     let key = country_key(country.id)
     let _ = books.countries.put(key, HeldCountry { identity: country, manager, since: number, row: move row })
-    let _ = books.strangers.remove(country.id)
     books.changed[COUNTRIES].push(key)
 }
 
@@ -136,12 +143,11 @@ priv fn Books.read_requests(mut books: Books, country: engine.memory.Country, ma
 }
 priv fn Books.read_request_in(mut books: Books, pointer: u64, number: u64) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let row = read_contract(pointer, 0)?
-    books.keep_contract(pointer, number, move row, 0, 0)
+    books.keep_contract(pointer, number, move row, .None, 0)
 }
-/// Puts a contract into the books, of which nothing was delivered yet.
-priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move row: record.tables.domains.economy.MarketContractTermsRow, cost: i64, look: u32) {
+priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move row: record.tables.domains.economy.MarketContractTermsRow, cost: Option<i64>, look: u32) {
     let key = contract_key(row.country, row.id, row.kind)
-    let _ = books.contracts.put(key, HeldContract { pointer, since: number, row: move row, delivered: record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }, cost, looked: look })
+    let _ = books.contracts.put(key, HeldContract { pointer, since: number, row: move row, cost, looked: look })
     books.changed[CONTRACTS].push(key)
 }
 
@@ -180,10 +186,13 @@ priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: 
         if books.contracts.has(key) { continue }
         let read = try withheld.reading(.MarketContractTerms, { =>
             let row = read_contract(pointer, 1)?
-            let (delivered, cost) = read_contract_total(pointer, row)?
-            let own = contract_key(row.country, row.id, 1)
+            let cost: Option<i64> = .None
+            let total = try read_contract_total(pointer, row)
+            if total is .Ok((delivered, price)) {
+                row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
+                cost = .Some(price)
+            } else { row.delivered = .Value(record.rows.Witnessed { value: .None }) }
             books.keep_contract(pointer, number, move row, cost, look)
-            if books.contracts.place(own) is .Some(at) { books.contracts.all[at].delivered = delivered }
         })
         if read is .Err(refusal) { books.refuse(CONTRACTS, refusal.why) }
     }
@@ -202,10 +211,8 @@ fn Books.capture(mut books: Books, world: World, number: u64, look: u32, variabl
         books.read_contract_marks(mut events)
         books.read_touched_variables(look, variables)
     })
-    withheld.reading(.CountryMarket, { => books.read_wanted() })
-    if !books.strangers.is_empty() && books.refusals[COUNTRIES].is_none() { books.refuse(COUNTRIES, NO_BOOTSTRAP) }
+    withheld.reading(.CountryMarket, { => books.read_wanted(world) })
 }
-priv const NO_BOOTSTRAP: str = "market marked country has no bootstrap"
 
 /// The countries that are to be read as a whole.
 priv fn Books.read_pending(mut books: Books, number: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
@@ -232,7 +239,7 @@ fn Books.admit(mut books: Books, number: u64, look: u32) needs { collector.core.
 priv fn Books.admit_one(mut books: Books, key: uint.U128, pointer: u64, kind: u8, number: u64, look: u32) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let row = read_contract(pointer, kind)?
     if contract_key(row.country, row.id, row.kind) != key { return refused("market admitted contract identity changed")? }
-    let cost = if kind == 1 { read_cost(pointer, row.price_levels)? } else { 0 }
+    let cost: Option<i64> = if kind == 1 { (try read_cost(pointer, row.price_levels)).ok() } else { .None }
     books.keep_contract(pointer, number, move row, cost, look)
 }
 
@@ -310,14 +317,21 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
     let .Some(at) = books.contracts.place(key) else { return refused("market marked contract not admitted")? }
     let pointer = marked.pointer
     let changed = "market marked contract identity changed"
-    if engine.memory.read<u64>(pointer.wrapping_add(engine.production.PurchaseContract.ID_TYPE.offset)) != .Some(books.contracts.all[at].row.id) { return refused(changed)? }
-    let .Some(table) = exe.sites.at(engine.production.PurchaseContract.VTABLE_RVA) else { return refused(changed)? }
-    if engine.memory.read<u64>(pointer) != .Some(table) { return refused(changed)? }
+    if !is_contract(pointer, books.contracts.all[at].row.id) { return refused(changed)? }
     if missing != 0 {
-        let (next, cost) = read_contract_total(pointer, books.contracts.all[at].row)?
-        increments(books.contracts.all[at].delivered.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
-        books.contracts.all[at].delivered = next
-        books.contracts.all[at].cost = cost
+        let total = try read_contract_total(pointer, books.contracts.all[at].row)
+        if total is .Ok((next, price)) {
+            if books.contracts.all[at].row.delivered is .Value(witness) && witness.value is .Some(before) {
+                increments(before.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
+            } else {
+                push_missing(marked.event, true, READ_PURCHASE_TOTAL, NO_BASELINE, mut events)
+            }
+            books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(next.clone()) })
+            books.contracts.all[at].cost = .Some(price)
+        } else {
+            books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .None })
+            push_missing(marked.event, true, READ_PURCHASE_TOTAL, NOT_READ, mut events)
+        }
         missing = 0
     }
     if marked.event.occurrence >= books.contracts.all[at].since {
@@ -327,11 +341,24 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
     books.changed[CONTRACTS].push(key)
 }
 
+priv fn is_contract(pointer: u64, id: u64) -> bool needs { engine.memory.Game } {
+    let .Some(table) = exe.sites.at(engine.production.PurchaseContract.VTABLE_RVA) else { return false }
+    engine.memory.read<u64>(pointer) == .Some(table) && engine.memory.read<u64>(pointer.wrapping_add(engine.production.PurchaseContract.ID_TYPE.offset)) == .Some(id)
+}
+
 /// The variables that a script has written. They are read again where nobody can say that they are as they were.
 priv fn Books.read_touched_variables(mut books: Books, look: u32, variables: collector.timing.Watch) needs { collector.core.Reading } {
     for at in 0..books.contracts.all.len() {
         if books.contracts.all[at].row.kind == 0 { continue }
         let pointer = books.contracts.all[at].pointer
+        if books.contracts.all[at].row.delivered == .Value(record.rows.Witnessed { value: .None }) && is_contract(pointer, books.contracts.all[at].row.id) {
+            let total = try read_contract_total(pointer, books.contracts.all[at].row)
+            if total is .Ok((delivered, price)) {
+                books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
+                books.contracts.all[at].cost = .Some(price)
+                books.changed[CONTRACTS].push(books.contracts.keys[at])
+            }
+        }
         if books.contracts.all[at].looked != look && !variables.is_same(variables_at(pointer), books.contracts.all[at].looked) {
             if (try books.read_contract_variables(at)) is .Err(refusal) {
                 books.refuse(CONTRACTS, refusal.why)
@@ -349,19 +376,30 @@ priv fn Books.read_contract_variables(mut books: Books, at: u64) needs { collect
     books.contracts.all[at].row.variable_state = read_seed(pointer)?
 }
 
-/// The parts of a country's market that a hook has named.
-priv fn Books.read_wanted(mut books: Books) needs { collector.core.Reading } {
+/// The parts of a country's market that a hook has named. The number may be one that the country has given up in this very hour: then it is looked up whose it is now, and one that nobody goes by any more has no market.
+priv fn Books.read_wanted(mut books: Books, world: World) needs { collector.core.Reading } {
     for key in books.wants.sorted() {
         let .Some(demand) = books.wants.take(key) else { continue }
-        if books.pending.has(key) { continue }
         let country = key.low_u64().to_u32()
-        let .Some(at) = books.countries.place(key) else {
-            books.refuse_country(country, NO_BOOTSTRAP)
+        if !books.countries.has(key) && !books.pending.has(key) {
+            match (try world.country_of(country)) {
+                .Ok(.Some(now)) => country = now.id
+                .Ok(.None) => continue
+                .Err(refusal) => {
+                    books.refuse_all_countries(refusal.why)
+                    continue
+                }
+            }
+        }
+        let own = country_key(country)
+        if books.pending.has(own) { continue }
+        let .Some(at) = books.countries.place(own) else {
+            books.refuse_all_countries("market marked country has no bootstrap")
             continue
         }
         let (identity, manager) = (books.countries.all[at].identity, books.countries.all[at].manager)
         match (try read_market(identity, manager, demand, mut books.countries.all[at].row)) {
-            .Ok(_) => books.changed[COUNTRIES].push(key)
+            .Ok(_) => books.changed[COUNTRIES].push(own)
             .Err(refusal) => books.refuse_country(country, refusal.why)
         }
     }

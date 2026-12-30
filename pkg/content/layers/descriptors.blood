@@ -318,7 +318,9 @@ priv fn mount_order(mut mods: Vec<Enabled>, mut shared: Vec<SharedName>) {
     let needs_of: Vec<Vec<u64>> = []
     for names in wanted {
         let places: Vec<u64> = []
-        for name in names { for index in by_name.get_cloned(name) ?? [] { places.push(index) } }
+        for name in names {
+            if by_name.get_view(name) is .Some(indices) { places.append_copy(indices) }
+        }
         needs_of.push(places)
     }
     let cut: Vec<bool> = std.Vec.filled(count, false)

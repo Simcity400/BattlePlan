@@ -43,6 +43,7 @@ static void notes(Place rehearsed) {
     uint64_t orders = calls_of(r.status(), "orders"), only_noted = calls_of(r.status(), "orders", "noted_calls");
     printf("NOTE %llu notes on the short way, %llu by the C frame, %llu words that couldn't be read, %llu pieces of memory for them\n", t.by_short, t.by_long, t.faults, t.chunks);
     if (rehearsed == AT_LONG_WAY) check(!t.by_short && t.by_long > 1000, "each note was written by the C frame: %llu", t.by_long);
+    else if (rehearsed == AT_COARSE_CLOCK) check(t.by_short > 1500 && t.by_long > 1000, "without an even clock what is told is noted by the C frame alone: %llu on the short way, %llu by the frame", t.by_short, t.by_long);
     else check(t.by_short > 1500 && t.by_long > 1000 && t.faults > 20, "in a batch notes are written on the short way (%llu), elsewhere by the C frame (%llu), and a word that isn't there costs nobody anything (%llu)", t.by_short, t.by_long, t.faults);
     check(only_noted >= t.by_short && only_noted <= t.by_short + 100, "the family says how many of its calls only wrote a note: %llu", only_noted);
     check((t.near_slot != 0) == (rehearsed != AT_NO_SLOT), "the cursor lies %s", rehearsed == AT_NO_SLOT ? "among the DLL's own thread variables" : "in the thread's own block");
@@ -217,6 +218,39 @@ static void held_up() {
     check_game();
 }
 
+static void passed_by() {
+    constexpr uint32_t WRITER = 5;
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { quiet_hour([] { strike(0, truth.struck[0] + 1); }); r.settle(); }
+    std::atomic<bool> there{false}, go{false};
+    std::function<void()> sleeps = [&] { there = true; while (!go) Sleep(1); };
+    std::thread writer([&] {
+        for (int i = 0; i < 2; i++) { strike(WRITER, truth.struck[WRITER] + 1); decree(WRITER); }
+        stock_does = &sleeps;
+        set_stock(3, 1, 0);
+    });
+    while (!there) Sleep(0);
+    quiet_hour();
+    quiet_hour();
+    go = true;
+    writer.join();
+    r.settle();
+    for (int i = 0; i < 3; i++) { quiet_hour(); r.settle(); }
+    leaves(r);
+    Session s = read_recording(r.replay).sessions.at(0);
+    size_t half_done = 0;
+    std::string order;
+    for (auto &f : s.frames) {
+        half_done += f.halfway;
+        for (auto &e : f.events) if ((e.hook == STRIKE || e.hook == DECREE) && (uint32_t)e.fields[0] == WRITER) order += (e.hook == STRIKE ? "s" : "d") + std::to_string(e.fields[1]);
+    }
+    check(half_done == 1 && s.lost == 0, "the hour was read past a writer that sleeps, and says so: %zu, %llu lost", half_done, s.lost);
+    check(order == "s1d1s2d2", "what he told himself stands in its place among his notes: %s", order.c_str());
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
 static void helps() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -333,5 +367,5 @@ static void own_store() {
     check_game();
 }
 
-const std::vector<Scenario> noting_scenarios = {{L"own-store", own_store}, {L"busy-writer", busy_writer}, {L"notes", [] { notes(AT_BEFORE); }}, {L"notes-far", [] { notes(AT_NO_SLOT); }}, {L"notes-long", [] { notes(AT_LONG_WAY); }}, {L"notes-trap", trapped}, {L"notes-halfway", halfway},
-    {L"notes-worlds", worlds}, {L"notes-many", many}, {L"next-batch", next_batch}, {L"after-batch", after_batch}, {L"held-up", held_up}, {L"helps", helps}};
+const std::vector<Scenario> noting_scenarios = {{L"own-store", own_store}, {L"busy-writer", busy_writer}, {L"notes", [] { notes(AT_BEFORE); }}, {L"notes-far", [] { notes(AT_NO_SLOT); }}, {L"notes-coarse", [] { notes(AT_COARSE_CLOCK); }}, {L"notes-long", [] { notes(AT_LONG_WAY); }}, {L"notes-trap", trapped}, {L"notes-halfway", halfway},
+    {L"notes-passed", passed_by}, {L"notes-worlds", worlds}, {L"notes-many", many}, {L"next-batch", next_batch}, {L"after-batch", after_batch}, {L"held-up", held_up}, {L"helps", helps}};

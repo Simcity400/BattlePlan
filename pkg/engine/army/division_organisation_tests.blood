@@ -46,7 +46,8 @@ fn march(scene: Scene, seed: DivisionSeed) -> (Option<Option<[i64; 2]>>, u64) {
         let part = StatusPart.new()
         part.rows.push(StatusRow { division: seed.division, maximum_organisation: 1_000_000, ..blank_row() })
         let seeds: Vec<DivisionSeed> = [seed.clone()]
-        read_movement_organisation(WORLD, seeds, [], mut part)
+        let reader = OrganisationReader.new()
+        read_movement_organisation(WORLD, seeds, [], mut part, mut reader.memo)
         (part.rows[0].movement_organisation, part.organisation_refused)
     }
 }

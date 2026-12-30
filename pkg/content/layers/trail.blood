@@ -73,11 +73,46 @@ fn Trail.close(move trail: Trail) -> (Vec<Asked>, Vec<u32>) {
     hashes.sort()
     (asked, hashes)
 }
-/// Takes in the words of a script that this reader was given. Whether the game knows a word can only matter for one that is there.
+/// Takes in the words of a script that this reader was given. Whether the game knows a word can only matter for one that is there. At a first opening somebody waits for the readers,
+/// and nobody for the words: `Mount.settle_deferred` looks for them when all is shown.
 fn Layers.saw(layers: Layers, path: [u8], bytes: [u8]) {
     let .Some(trail) = layers.trail else { return }
+    if !has_words(path) || layers.mount.is_deferred() { return }
+    let found = hashes_in(bytes)
+    trail.held.with { mut held => for word in found { let _ = held.words.insert(word) } }
+}
+priv fn has_words(path: [u8]) -> bool {
     let lower = content.parser.lower(path)
-    for ending in [".yml", ".bmp", ".csv", ".lua", ".dds", ".tga", ".anim", ".mesh"] { if std.bytes.ends_with(lower, ending) { return } }
+    for ending in [".yml", ".bmp", ".csv", ".lua", ".dds", ".tga", ".anim", ".mesh"] { if std.bytes.ends_with(lower, ending) { return false } }
+    true
+}
+/// The words of all files among these questions, rising, each once: for a reader whose files `saw` passed over. A file that was only looked for counts as read. None where no answer rests on words.
+/// `known`: those of the files that somebody asked for before. No answer if one of the files can't be read now: what was made of it may rest on a word that nobody has seen here, so it is not kept.
+fn Mount.words_of(mount: Mount, asked: [Asked], mut known: std.BTreeMap<Asked, Vec<u32>>) -> Option<Vec<u32>> needs { content.Reading } {
+    if !asked.any({ one => one.question is .Grammar }) { return .Some([]) }
+    let answering = mount.layers().for_load().answering()
+    let words: Set<u32> = Set.new()
+    for one in asked {
+        let .File(path) = one.question else { continue }
+        if !has_words(path) { continue }
+        if !known.contains(one) {
+            let found: Vec<u32> = []
+            if answering.file_asked(one) is .Some(hit) {
+                let read = try load(mount, mount.layers[hit.layer], hit)
+                let .Ok(bytes) = read else { return .None }
+                found = hashes_in(bytes)
+            }
+            known.insert(one.clone(), found)
+        }
+        if known.get_view(one) is .Some(own) { for word in own.view_of() { let _ = words.insert(word) } }
+    }
+    let rising: Vec<u32> = Vec.with_capacity(words.len())
+    words.for_each { word => rising.push(word) }
+    rising.sort()
+    .Some(rising)
+}
+/// By their hashes, some more than once.
+priv fn hashes_in(bytes: [u8]) -> Vec<u32> {
     let found: Vec<u32> = []
     // Most words come again soon: of those that share a place here the last one is known.
     let recent: [u32; 1024] = [0u32; 1024]
@@ -98,7 +133,7 @@ fn Layers.saw(layers: Layers, path: [u8], bytes: [u8]) {
     if length > 0 { found.push(hash) }
     // A place that nobody has taken yet looks like a word that hashes to 0.
     found.push(0)
-    trail.held.with { mut held => for word in found { let _ = held.words.insert(word) } }
+    found
 }
 priv const WORD_START: u32 = 0x811c9dc5
 @inline
@@ -213,30 +248,96 @@ fn Layers.live_stamps(layers: Layers, asked: [Asked]) -> Vec<Live> needs { conte
         if to - from >= ASKED_BY_FOLDER && own.digested is .Some(_) { folders.push((from, to)) } else { for at in from..to { single.push(at) } }
         from = to
     }
-    let same = std.tasks.par_map_dynamic(folders, 1) { group => layers.mount.layers[files[group.0].1].has_same_folder(files[group.0].2) }
+    let same_by_group: Vec<bool> = Vec.filled(folders.len(), false)
+    let group_ids: Vec<Option<(u64, u64)>> = [
+        if layers.mount.layers[files[group.0].1].folder_index(files[group.0].2) is .Some(folder_at) { .Some((files[group.0].1, folder_at)) } else { .None }
+        for group in folders
+    ]
+    let missing_folders: Vec<(u64, u64)> = []
+    layers.mount.pieces.held.with { mut held =>
+        for at in 0..group_ids.len() {
+            if group_ids[at] is .Some(key) {
+                if held.folder_same.get_cloned(key) is .Some(known) { same_by_group[at] = known } else { missing_folders.push(key) }
+            }
+        }
+    }
+    if !missing_folders.is_empty() {
+        missing_folders.sort()
+        missing_folders.dedup()
+        let batches: Vec<(u64, u64)> = []
+        let start: u64 = 0
+        while start < missing_folders.len() {
+            let stop = std.num.min(start + 8, missing_folders.len())
+            batches.push((start, stop))
+            start = stop
+        }
+        let checked = std.tasks.par_map_dynamic(batches, 1) { span =>
+            let rows: Vec<u8> = []
+            let found: Vec<bool> = Vec.with_capacity(span.1 - span.0)
+            for at in span.0..span.1 {
+                let (layer_idx, folder_idx) = missing_folders[at]
+                let walked: view WalkedFolder = layers.mount.layers[layer_idx].inventory.folders[folder_idx]
+                found.push(walked.glanced != NO_GLANCE && sys.files.glance_into(walked.path, walked.volume, mut rows) == .Some(walked.glanced))
+            }
+            found
+        }
+        layers.mount.pieces.held.with { mut held =>
+            let flat: u64 = 0
+            for batch in move checked {
+                for is_same in batch {
+                    held.folder_same.insert(missing_folders[flat], is_same)
+                    flat += 1
+                }
+            }
+            for at in 0..group_ids.len() {
+                if group_ids[at] is .Some(key) { same_by_group[at] = held.folder_same.get_cloned(key) ?? false }
+            }
+        }
+    }
     for at in 0..folders.len() {
         for place in folders[at].0..folders[at].1 {
             let (question, layer, member) = files[place]
             let own: view Inventory = layers.mount.layers[layer].inventory
-            if same[at] && !own.several.contains(member) { out[question] = .Told(own.members[member].stamp) } else { single.push(place) }
+            if same_by_group[at] && !own.several.contains(member) { out[question] = .Told(own.members[member].stamp) } else { single.push(place) }
         }
     }
-    let stamps = std.tasks.par_map_dynamic(single, 8) { place => live_stamp(layers.mount.layers[files[place].1], files[place].2) }
-    for at in 0..single.len() { out[files[single[at]].0] = .Told(stamps[at]) }
+    let missing_files: Vec<(u64, u64)> = []
+    let unresolved: Vec<u64> = []
+    layers.mount.pieces.held.with { mut held =>
+        for place in single {
+            let (question, layer, member) = files[place]
+            if held.live_stamps.get_cloned((layer, member)) is .Some(known) {
+                out[question] = .Told(known)
+            } else {
+                missing_files.push((layer, member))
+                unresolved.push(place)
+            }
+        }
+    }
+    if !missing_files.is_empty() {
+        missing_files.sort()
+        missing_files.dedup()
+        let stamps = std.tasks.par_map_dynamic(missing_files, 8) { key => live_stamp(layers.mount.layers[key.0], key.1) }
+        layers.mount.pieces.held.with { mut held =>
+            for at in 0..missing_files.len() { held.live_stamps.insert(missing_files[at], stamps[at]) }
+            for place in unresolved {
+                let (question, layer, member) = files[place]
+                out[question] = .Told(held.live_stamps.get_cloned((layer, member)) ?? .None)
+            }
+        }
+    }
     out
 }
 priv fn live_stamp(layer: Layer, member: u64) -> Option<FileStamp> needs { std.sys.Fs } {
     let .Ok(name) = try text_of(layer.inventory.path(member)) else { return .None }
     (try stamp_of(joined(layer.path(), name))).ok()
 }
-/// Whether the folder of this file tells of all that it holds what it told when it was walked.
-priv fn Layer.has_same_folder(layer: Layer, member: u64) -> bool needs { content.Reading } {
-    let .Ok(below) = try text_of(folder_part(layer.inventory.path(member))) else { return false }
+/// The index of this file's folder in the layer's walked folder table.
+priv fn Layer.folder_index(layer: Layer, member: u64) -> Option<u64> {
+    let .Ok(below) = try text_of(folder_part(layer.inventory.path(member))) else { return .None }
     let place = layer.path()
     for part in below.split("/") { place = joined(place, part) }
-    let .Some(at) = layer.inventory.folders.find_index({ one => one.path == place }) else { return false }
-    let walked: view WalkedFolder = layer.inventory.folders[at]
-    walked.glanced != NO_GLANCE && sys.files.glance(walked.path, walked.volume) == .Some(walked.glanced)
+    layer.inventory.folders.find_index({ one => one.path == place })
 }
 
 /// Answers questions, many one after the other.

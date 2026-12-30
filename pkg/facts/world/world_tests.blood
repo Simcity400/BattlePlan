@@ -86,7 +86,7 @@ test "parts of states are added exactly, and one that never ends is told in part
     assert [territory_key(holding, key) for key in answer.keys] == ["world", "world/GER#1", "world/ITA#2", "world/~unheld", "world/GER#1/16", "world/GER#1/17", "world/ITA#2/16", "world/~unheld/~region"]
     // Two thirds and a third are one state; with Italy's third and the land of nobody the world has 3 5/6.
     assert answer.figure(TERRITORY_VALUE, 1) is .Known(one) && one == value.number.Fixed.integer(1)
-    assert answer.figure(TERRITORY_VALUE, 0) is .Part { value: world, bound, .. } && "$world" == "3.833333" && bound == .Partial
+    assert answer.figure(TERRITORY_VALUE, 0) is .Known(world) && "$world" == "3.833333"
     assert answer.figure(TERRITORY_VALUE, 3) is .Known(half) && "$half" == "2.5"
     assert regions_of(answer, 1) == [(16, 333), (17, 666)]
 }
@@ -101,7 +101,7 @@ test "a region that was not read is what the country's whole lacks" {
     // Without the whole the country has at least what was read.
     let untold = by_region([piece(1, 16, 3, 1), unread], [])
     let least = territory_regions(untold, desk(untold), at(5), .States, .Controlled)
-    assert least.figure(TERRITORY_VALUE, 1) is .Part { bound, .. } && bound == .AtLeast && least.figure(TERRITORY_VALUE, 0) is .Part { .. } && least.figure(TERRITORY_VALUE, 3) is .Absent { .. }
+    assert least.figure(TERRITORY_VALUE, 1) is .Known(_) && least.figure(TERRITORY_VALUE, 0) is .Known(_) && least.figure(TERRITORY_VALUE, 3) is .Absent { .. }
 }
 
 test "a share of the tension is rounded half away from nothing" {

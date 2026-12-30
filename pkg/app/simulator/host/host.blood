@@ -241,11 +241,12 @@ pub enum Step {
 }
 
 /// What nobody needs any more. A lab holds all of the game's ships, so giving it back takes longer than a turn has: `Errands.throw_away(.Simulator(gone))`.
-pub linear struct Gone { benches: Vec<KeptBench>, reports: Vec<KeptReport>, centres: Vec<KeptCentres> }
-fn Gone.nothing() -> Gone { Gone { benches: Vec.new_linear(), reports: Vec.new_linear(), centres: [] } }
-pub fn Gone.is_empty(gone: Gone) -> bool { gone.benches.is_empty() && gone.reports.is_empty() && gone.centres.is_empty() }
+pub linear struct Gone { benches: Vec<KeptBench>, reports: Vec<KeptReport>, centres: Vec<KeptCentres>, stages: Vec<Staging> }
+fn Gone.nothing() -> Gone { Gone { benches: Vec.new_linear(), reports: Vec.new_linear(), centres: [], stages: Vec.new_linear() } }
+pub fn Gone.is_empty(gone: Gone) -> bool { gone.benches.is_empty() && gone.reports.is_empty() && gone.centres.is_empty() && gone.stages.is_empty() }
 pub fn Gone.release(move gone: Gone) {
-    let Gone { benches, reports, .. } = move gone
+    let Gone { benches, reports, stages, .. } = move gone
+    for one in move stages { one.release() }
     for one in move benches { one.release() }
     for one in move reports { one.release() }
 }
@@ -376,6 +377,10 @@ fn Host.keep(host: Host, move kept: Kept, report: u64) -> Gone {
             for one in move before { gone.benches.push_linear(move one) }
             // Those of the lab before it.
             gone.centres = host.centres.with { mut all => std.mem.take(mut all) }
+            // Pictures go into the cache before the window checks the scene. A handle
+            // from the old files may name a different picture in the new ones.
+            let pending = host.stages.with { mut all => std.mem.replace(mut all, Vec.new_linear<Staging>()) }
+            for one in move pending { gone.stages.push_linear(move one) }
         }
         .Keys(own) => {
             let next: Vec<KeptKeys> = [own]

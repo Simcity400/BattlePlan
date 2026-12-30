@@ -99,6 +99,6 @@ priv const MEMBER_DIPLOMACY: DiplomacyWords = DiplomacyWords {
     owner_unreadable: "country diplomacy owner differs from country"
     owner: "country diplomacy owner differs from country"
 }
-priv fn faction_of(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn faction_of(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     diplomacy_of(country, MEMBER_DIPLOMACY)?.expect(engine.parts.DiplomacyStatus.FACTION, "country faction pointer unreadable")?
 }

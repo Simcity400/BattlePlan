@@ -239,44 +239,57 @@ priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
     out
 }
 
-/// Reads a file into the database: the notes, and why the rest of the file is not known, if so.
-priv fn Database.apply(mut database: Database, words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> (Vec<content.parser.Diagnostic>, Option<str>) {
+/// What a file declares: its groups in their order, the keys that nobody can know behind a place where it cannot be read, the notes, and why the rest of the file is not known, if so.
+priv struct FileRead { groups: Vec<(Vec<u8>, Group)>, lost: std.BTreeSet<Vec<u8>>, notes: Vec<content.parser.Diagnostic>, refusal: Option<str> }
+priv fn FileRead.of(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> FileRead {
     let read = content.script.native.read(words, bytes, .SkipMark, .File(Node.Top), .Some(names), { node, field => shape(node, field) })
     let notes = [content.parser.Diagnostic { kind: misread.kind, text: misread.text() } for misread in read.misreads]
     let complete = read.items.len().saturating_sub(if read.unsettled is .Some(_) { 1 } else { 0 })
+    let groups: Vec<(Vec<u8>, Group)> = Vec.with_capacity(complete)
     for at in 0..complete {
         let key = key_of(read.items[at])
         let none: Vec<content.parser.Item> = []
         let group = if read.items[at].value.items() is .Some(fields) { read_group(key, fields, mut notes) } else { read_group(key, none, mut notes) }
-        database.declare(key, group)
+        groups.push((key, group))
     }
-    let .Some(cause) = read.unsettled else { return (notes, .None) }
     // Every word from there on may be the name of a group.
     let lost: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for token in content.script.native.lex(bytes, .SkipMark).tokens {
+    let .Some(cause) = read.unsettled else { return FileRead { groups, lost, notes, refusal: .None } }
+    for token in content.script.native.lex(bytes, .SkipMark).tokens() {
         if token.line < cause.line || token.kind == .End && ends_file(token.text) { continue }
         let _ = lost.insert(content.parser.lower(content.parser.c_string(token.text)))
     }
     if read.items.len() > 0 { let _ = lost.insert(content.parser.lower(key_of(read.items[read.items.len() - 1]))) }
     let shown: Vec<str> = []
-    lost.for_each { name =>
-        shown.push(content.escape_ascii(name))
-        let _ = database.refused.insert(name.clone())
-    }
-    (notes, .Some("${cause.text()}; the rest of the file is unknown, so the group being read and every group a token of that rest could name are refused (${shown.len()}): ${std.text.join(shown, ", ")}"))
+    lost.for_each { name => shown.push(content.escape_ascii(name)) }
+    let why = "${cause.text()}; the rest of the file is unknown, so the group being read and every group a token of that rest could name are refused (${shown.len()}): ${std.text.join(shown, ", ")}"
+    FileRead { groups, lost, notes, refusal: .Some(why) }
+}
+/// Puts a file into the database, behind those that the game reads before it: the notes, and why the rest of the file is not known, if so.
+priv fn Database.take(mut database: Database, move file: FileRead) -> (Vec<content.parser.Diagnostic>, Option<str>) {
+    let FileRead { groups, lost, notes, refusal } = move file
+    for (key, group) in move groups { database.declare(key, move group) }
+    lost.for_each { name => let _ = database.refused.insert(name.clone()) }
+    (notes, refusal)
 }
 priv fn ends_file(text: [u8]) -> bool { text.is_empty() || text.len() == 1 && text[0] is '?' | '!' | '#' | ';' }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { read_directories(layers, DIRECTORIES, names)? }
+priv fn file_of(layers: content.layers.Layers, file: [u8], names: content.script.key_names.KeyNames) -> FileRead needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(file)?
+    FileRead.of(layers.words(), bytes, names)
+}
 pub fn read_directories(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> (Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let files: Vec<Vec<u8>> = []
     for directory in directories { for file in content.layers.script_files(layers, directory, ".txt")? { files.push(file.clone()) } }
     let database = Database.new()
     let warnings: Vec<content.parser.Diagnostic> = []
-    for file in files {
-        let path = std.text.from_utf8_lossy(file)
-        let bytes = layers.read(file)?
-        let (notes, refusal) = database.apply(layers.words(), bytes, names)
+    let read = std.tasks.par_map_dynamic(files, 1) { file => try file_of(layers, file, names) }
+    let at: u64 = 0
+    for one in move read {
+        let path = std.text.from_utf8_lossy(files[at])
+        at += 1
+        let (notes, refusal) = database.take((move one)?)
         for own in notes { note(mut warnings, own.kind, "Name groups in $path: ${own.text}.") }
         if refusal is .Some(why) { note(mut warnings, .Unsettled, "Name groups refused in $path: $why") }
     }

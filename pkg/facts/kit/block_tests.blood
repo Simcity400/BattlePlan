@@ -4,7 +4,7 @@ fn below(mut state: u64, count: u64) -> u64 {
     state = (state * 48_271 + 11) % 2_147_483_647
     state % count
 }
-/// A few hours that hold a figure, an incomplete one, none or no line, as one whole step.
+/// A few hours that hold a figure, none or no line, as one whole step.
 priv fn made_step(mut state: u64, low: i64, spread: u64) -> (Sum, u32) {
     let (sum, why) = (Sum.EMPTY, NO_REASON)
     for _ in 0..below(mut state, 4) {
@@ -12,7 +12,6 @@ priv fn made_step(mut state: u64, low: i64, spread: u64) -> (Sum, u32) {
         let reading: Reading = match below(mut state, 8) {
             0 => .Absent
             1 => .Missing(3)
-            2 => .AtLeast { units, why: 4 }
             _ => .Value(units)
         }
         if reading is .Missing(own) { why = own }
@@ -53,8 +52,28 @@ test "a packed block gives back every step of every line, however far its figure
         for step in 0..64u64 {
             let (sum, why) = block.step(line, step)
             assert sum == put[line][step].0
-            if sum.flags & (value.series.PARTIAL | value.series.MISSING) != 0 { assert why == put[line][step].1 }
+            if sum.flags & value.series.MISSING != 0 { assert why == put[line][step].1 }
             assert block.shows_any(line, step, step + 1) == !sum.is_empty()
+        }
+    }
+}
+
+test "a block with some of its lines says of each what the whole one says, and has none of the others" {
+    let state: u64 = 5
+    let block = Block.new(2, 4, 128, 60, [LightFrom { hour: 2_048, light: .Lit }])
+    for key in 0..60u64 {
+        let (low, spread): (i64, u64) = match key % 5 { 0 => (7, 1), 1 => (-5, 9), 2 => (90, 40_000), 3 => (0, 4_000_000_000), _ => (0, 9_000_000_000_000) }
+        let steps: Vec<(Sum, u32)> = [made_step(mut state, low, spread) for _ in 0..60u64]
+        let (sums, whys): (Vec<Sum>, Vec<u32>) = ([step.0 for step in steps], [step.1 for step in steps])
+        block.add(key * 2, sums, whys)
+        if key % 7 == 0 { block.add_even(key * 2 + 1, Sum.held(.Missing(3)), 3) }
+    }
+    for (every, first) in [(1u64, 0u64), (3, 0), (3, 2), (11, 5), (500, 499)] {
+        let some = block.only({ key => key % every == first })
+        assert some.keys == [key for key in block.keys if key % every == first] && some.lights == block.lights && some.at == 2 && some.shift == 4 && some.first == 128 && some.steps == 60
+        for line in 0..some.keys.len() {
+            let .Some(own) = block.line(some.keys[line]) else { assert false; return }
+            for step in 0..60u64 { assert some.step(line, step) == block.step(own, step) }
         }
     }
 }

@@ -37,17 +37,15 @@ priv const MAPICONS_GUI: str = "interface/mapicons.gui"
 
 pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { LandCounters.read(given.basis, mut notes)? }
 
+/// Counter unit-type atlas and resolved HQ portraits, kept together across openings so warm starts skip `of_registry`, texture decodes and character parsing.
+@derive(Eq, content.kept.Keep)
+struct LandArt { types: map.base.TypeAtlasRead, portraits: PortraitsGround }
+
 priv enum CountersPiece { Types(content.graphics.gfx.SpriteSet, map.base.TypeAtlasRead), Authored(Result<AuthoredPictures, content.Failure>) }
-/// The same for whoever has no card.
-fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure } {
-    let mounted = basis.layers()
-    let layers = basis.interface.stack(mounted)
-    let defines = CounterDefines.read(basis.rules_for(layers))?
-    let layouts = Layouts.read(basis.interface.guis())
-    layouts.tell(basis.interface.registry, mut notes)
+priv fn read_land_art(basis: map.world.Basis, layers: content.layers.Layers, use_held_authored: bool) -> LandArt needs { map.world.Loading } fails { content.Failure } {
     // Neither needs the other, and each takes a quarter of a second at a first opening.
     let pieces: Vec<CountersPiece> = std.tasks.par_map_dynamic([false, true], 1) { is_authored =>
-        if is_authored { return .Authored(try AuthoredPictures.read(basis, layers)) }
+        if is_authored { return .Authored(if use_held_authored { try AuthoredPictures.held(basis) } else { try AuthoredPictures.of(layers, basis.names.names) }) }
         let sprites = content.graphics.gfx.of_registry(layers, basis.interface.registry)
         let types = map.base.TypeAtlas.read(layers, sprites, basis.decode)
         .Types(sprites, types)
@@ -60,10 +58,24 @@ fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounter
         }
     }
     let (sprites, types) = drawn.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the counters were not read") }
+    let authored = people.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the characters were not read") }
+    LandArt { types, portraits: PortraitsGround.of((move authored)?, sprites) }
+}
+/// The same for whoever has no card.
+fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure } {
+    let mounted = basis.layers()
+    let layers = basis.interface.stack(mounted)
+    let defines = CounterDefines.read(basis.rules_for(layers))?
+    let layouts = Layouts.read(basis.interface.guis())
+    layouts.tell(basis.interface.registry, mut notes)
+    let LandArt { types, portraits: ground } = if layers.shows_visual_mods() {
+        read_land_art(basis, layers, true)?
+    } else {
+        layers.kept_after("land-counters-art", "1 ${basis.decode.force_pow2_textures}", ["names", "sprites"], { stack => try read_land_art(basis, stack, false) })?
+    }
     let map.base.TypeAtlasRead { atlas, picture, warnings } = types
     for line in warnings { notes.push(line.clone()) }
-    let authored = people.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the characters were not read") }
-    let portraits = Portraits.of((move authored)?, sprites, mut notes)
+    let portraits = Portraits.from_ground(move ground, mut notes)
     let abilities = content.units.abilities.AbilitySprites.default()
     // Without a row for them no counter shows any.
     if layouts.abilities is .Some(_) {
@@ -112,9 +124,9 @@ pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.spri
         ground = button.sprite.clone()
         ground.push_str("_")
     }
-    interface.registry.names().for_each { name =>
+    interface.registry.for_each_name { name =>
         let is_ability = std.bytes.starts_with(name, b"GFX_ability_") && std.bytes.ends_with(name, b"_animated")
-        if is_ability || !ground.is_empty() && std.bytes.starts_with(name, ground) { let _ = wanted.sprites.insert(name.clone()) }
+        if is_ability || !ground.is_empty() && std.bytes.starts_with(name, ground) { let _ = wanted.sprites.insert(name.to_vec()) }
     }
 }
 

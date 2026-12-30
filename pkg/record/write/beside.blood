@@ -70,7 +70,7 @@ priv fn in_order(move shares: Vec<Vec<Result<Pressed, NotWritten>>>) -> Vec<Pres
 /// Roughly how many raw bytes go into a section.
 fn Work.length(work: Work) -> u64 {
     match work {
-        .Repack(extent) => extent.raw.to_u64()
+        .Repack(extent) | .Linked { extent, .. } => extent.raw.to_u64()
         .Unpack(section) => section.extent.raw.to_u64()
         .Join { stretch, .. } => stretch.length()
         .Bundle(stretches) => {

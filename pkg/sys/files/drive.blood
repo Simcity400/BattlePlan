@@ -48,7 +48,7 @@ pub fn Drive.root(drive: Drive) -> str { if std.os.target() is .Windows { "${dri
 pub fn unanswered(path: str) -> std.sys.IoError { std.sys.io(.TimedOut, path) }
 
 @derive(Copy, Eq)
-priv enum Stage { Asked, GivenUp, Done }
+priv enum Stage { Asked, GivenUp, Done(bool) }
 /// The thread's side of a question.
 pub linear struct Turn { priv drive: str, priv stage: Shared<Mutex<Stage>> }
 /// The thread is through with it, whether somebody still waits or not. `is_told`: the drive had an answer, if only that something is not there.
@@ -56,12 +56,11 @@ pub fn Turn.end(move turn: Turn, is_told: bool) needs { Native } {
     let Turn { drive, stage } = move turn
     let is_late = Shared.with_mutex(stage) { mut now =>
         let was = now
-        now = .Done
+        now = .Done(is_told)
         was == .GivenUp
     }
     Shared.release_mutex(move stage)
-    if is_late { let _ = Native.hanging(drive, -1) }
-    if is_told { Native.answers(drive) }
+    if is_late { let _ = Native.hanging(drive, if is_told { -2 } else { -1 }) } else if is_told { Native.answers(drive) }
 }
 /// Whether a call got an answer from the drive, and no fault of the way there.
 pub fn is_told<T: ?Discard>(got: Result<T, std.sys.IoError>) -> bool { match got { .Ok(_) => true, .Err(why) => why.kind is .NotFound | .Denied | .NotDir | .IsDir } }
@@ -79,12 +78,10 @@ pub fn answer_of<T: std.Portable + ?Discard>(drive: Drive, path: str, wait_ns: u
     if is_sent && got is .None {
         // Counted before it is said, so the thread never takes off what is not there yet.
         let _ = Native.hanging(drive.name, 1)
-        let is_done = Shared.with_mutex(stage) { mut now =>
-            let was = now
-            if was != .Done { now = .GivenUp }
-            was == .Done
+        let done: Option<bool> = Shared.with_mutex(stage) { mut now =>
+            if now is .Done(told) { .Some(told) } else { now = .GivenUp; .None }
         }
-        if is_done { let _ = Native.hanging(drive.name, -1) }
+        if done is .Some(told) { let _ = Native.hanging(drive.name, if told { -2 } else { -1 }) }
     }
     Shared.release_mutex(move stage)
     replies.close_drain(unused)
@@ -125,23 +122,21 @@ fn ask(given: u64) -> u64 {
         match move std.hot.box_into_inner<Question>(given) {
             .Refusal { path, reply, turn } => {
                 let code = Native.refusal(path)
+                turn.end(code == 0)
                 let _ = reply.send(code)
                 reply.release()
-                turn.end(code == 0)
             }
             .Listing { path, reply, turn } => {
                 let found = try listing(path)
-                let told = is_told(found)
+                turn.end(is_told(found))
                 let _ = reply.send(move found)
                 reply.release()
-                turn.end(told)
             }
             .Name { path, own, reply, turn } => {
                 let found = try true_name(path, own)
-                let told = is_told(found)
+                turn.end(is_told(found))
                 let _ = reply.send(move found)
                 reply.release()
-                turn.end(told)
             }
         }
     }

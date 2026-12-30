@@ -138,6 +138,7 @@ priv fn add_world(mut all: collector.memory.Withheld, world: collector.capture.s
     all.add(world.definitions.withheld)
     all.add(world.doctrines.withheld)
     all.add(world.factories.withheld)
+    all.add(world.building_inputs.withheld)
     all.add(world.ledgers.withheld)
     all.add(world.combats.withheld)
     all.add(world.forces.withheld)

@@ -1,6 +1,9 @@
 namespace update.install
 
-priv const DEBIAN_PROGRAM: str = "/usr/lib/battleplan/battleplan"
+const DEBIAN_PROGRAM: str = "/usr/lib/battleplan/battleplan"
+priv const PKEXEC: str = "/usr/bin/pkexec"
+priv const DPKG_DEB: str = "/usr/bin/dpkg-deb"
+priv const APT: str = "/usr/bin/apt-get"
 /// What the AppImage's own starter puts into the environment.
 pub const STARTER_VARS: [str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]
 
@@ -12,7 +15,10 @@ pub fn linux_target(image: Option<str>, folder: Option<str>, program: str) -> Ta
         if !inside { return .Manual("BattlePlan’s program $program isn’t inside the AppImage it was started from, so it can’t update itself") }
         return match (try Image.at(image)) { .Ok(image) => .AppImage(image), .Err(update.Refused { why }) => .Manual(why.clone()) }
     }
-    if program == DEBIAN_PROGRAM { return .Debian }
+    if program == DEBIAN_PROGRAM {
+        for path in [PKEXEC, DPKG_DEB, APT] { if !(std.sys.Fs.exists(path) ?? false) { return .DebianByHand } }
+        return .Debian
+    }
     .Manual("BattlePlan isn’t running from an AppImage or from the Debian package, so it can’t update itself")
 }
 
@@ -49,16 +55,19 @@ priv fn first_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 /// Puts a new AppImage in the place of this one in one step, and answers its path. If anything is not as it was, nothing changes.
-pub fn Image.replace_with(image: Image, package: sys.blocks.Blocks) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+pub fn Image.replace_with(image: Image, package: sys.blocks.Blocks, version: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     let staged = image.stage(package)?
-    let done = try image.put(staged)
+    let done = try {
+        check_program(staged, version)?
+        image.put(staged)?
+    }
     if done.is_err() { let _ = try std.sys.Fs.remove(staged) }
     done?
     image.path.clone()
 }
 
 /// Writes the new file beside the old one, with the old one's rights and more for its owner.
-priv fn Image.stage(image: Image, package: sys.blocks.Blocks) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+fn Image.stage(image: Image, package: sys.blocks.Blocks) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     if package.len() == 0 || !is_type_2(package.piece(0)) { fail refuse("the downloaded file isn’t an x86-64 Type 2 AppImage") }
     let .Some(folder) = game.text.parent_path(image.path) else { fail refuse("the AppImage ${image.path} has no folder") }
     let (name, attempt): (str, u64) = (game.text.path_name(image.path), 0)
@@ -86,7 +95,7 @@ priv fn Image.fill(image: Image, file: std.os.Fd, package: sys.blocks.Blocks) ne
     std.os.sync(file) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be saved: ${sys.errors.text(code.to_u32())}") }
 }
 
-priv fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
+fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
     let path = image.path.clone()
     image.unchanged()?
     let file = std.os.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { code } => fail refuse("the AppImage $path can’t be opened: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
@@ -113,13 +122,66 @@ priv fn Image.unchanged(image: Image) needs { std.os.Libc, sys.errors.Native } f
 }
 priv fn Image.has_changed(image: Image) -> update.Refused { refuse("the AppImage ${image.path} changed since BattlePlan started; nothing was replaced") }
 
-/// Starts the new AppImage. The very last thing that the old one does.
-pub fn restart_into_update(path: str) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native } fails { update.Refused } {
+/// Keep the current installation until the staged program itself reports the signed version.
+fn check_program(path: str, version: str) needs { std.sys.Env, std.sys.Process, sys.errors.Native } fails { update.Refused } {
+    let command = fresh_command(path)
+    command.args = ["--version"]
+    let expected = "battleplan $version"
+    let answer = std.sys.run_bytes(command, expected.len() + 2) catch { error => fail refuse("The new BattlePlan couldn’t start. Your current version was kept. ${update.file_error(error)}") }
+    let ended = answer.status == .Code { code: 0 }
+    let said = std.text.from_utf8_lossy(answer.stdout)
+    if !ended || game.text.trim(said) != expected {
+        fail refuse("The downloaded program didn’t start as BattlePlan $version. Your current version was kept.")
+    }
+}
+
+priv fn deb_folder() -> str needs { std.sys.Env, std.os.Libc, sys.errors.Native } fails { update.Refused } {
+    let base = std.sys.temp_dir()
+    let attempt: u64 = 0
+    loop {
+        let path = sys.files.join(base, "battleplan-update-${std.os.current_pid()}-$attempt")
+        match (try std.os.mkdir(path, 0o700)) {
+            .Ok(_) => return path
+            .Err(std.os.Errno { code }) => if code != std.os.EEXIST { fail refuse("The private update folder couldn’t be created: ${sys.errors.text(code.to_u32())}") }
+        }
+        attempt += 1
+    }
+}
+
+fn install_deb(package: sys.blocks.Blocks, version: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.os.Libc, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+    let folder = deb_folder()?
+    let path = sys.files.join(folder, "battleplan.deb")
+    let done = try {
+        write_new(path, package) catch { error => fail refuse("The update couldn’t be saved: ${update.file_error(error)}") }
+        let unpack = std.sys.command(DPKG_DEB)
+        unpack.args = ["--extract", path.clone(), "$folder/unpacked"]
+        let extracted = std.sys.Process.run_status(unpack) catch { error => fail refuse("The package couldn’t be opened: ${update.file_error(error)}") }
+        let opened = extracted.status == .Code { code: 0 }
+        if !opened { fail refuse("The package couldn’t be opened. Your current version was kept.") }
+        check_program("$folder/unpacked$DEBIAN_PROGRAM", version)?
+        let install = std.sys.command(PKEXEC)
+        install.args = [APT.clone(), "--yes", "--no-remove", "--allow-downgrades", "install", path.clone()]
+        let answer = std.sys.Process.run_status(install) catch { error => fail refuse("The package manager couldn’t start: ${update.file_error(error)}") }
+        let installed = answer.status == .Code { code: 0 }
+        if !installed { fail refuse("The system didn’t install BattlePlan $version. Approve the update when prompted, or install the Debian package with apt.") }
+    }
+    let _ = try std.sys.Fs.remove_tree(folder)
+    done?
+}
+
+priv fn fresh_command(path: str) -> std.sys.Command needs { std.sys.Env } {
     let kept: Vec<str> = []
     for (name, value) in std.sys.Env.vars() { if !STARTER_VARS.any({ variable => variable == name }) { kept.push("$name=$value") } }
     let command = std.sys.command(path)
     command.env = .Some(kept)
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true }) catch { error => fail refuse("The new AppImage is in place at $path, but it couldn’t be started: ${update.file_error(error)}") }
+    command
+}
+
+/// Starts the new version. The very last thing that the old one does.
+pub fn restart_into_update(path: str, data: Option<str>) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native } fails { update.Refused } {
+    let command = fresh_command(path)
+    if data is .Some(folder) { command.args = ["--data", folder.clone()] }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true }) catch { error => fail refuse("BattlePlan was updated at $path, but it couldn’t be restarted: ${update.file_error(error)}") }
     // On Linux nothing holds the child back.
     if child.detach() is .Err(std.sys.IoDetachError { child, .. }) { child.abort() }
 }

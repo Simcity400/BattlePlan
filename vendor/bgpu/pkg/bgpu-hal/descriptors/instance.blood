@@ -40,8 +40,6 @@ pub struct Capabilities {
 /// An adapter, and all it takes to decide whether to use it.
 /// What only some back ends know of the adapters to look for.
 @derive(Copy) pub struct AdapterOptions {
-    /// For Direct3D 12, the adapter with this `LUID`: the low part, and the high one 32 bits above.
-    pub dx12_luid: Option<u64> = .None
 }
 
 pub struct ExposedAdapter {

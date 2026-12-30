@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -12,11 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 import yaml
 
@@ -179,7 +176,7 @@ class Runners(unittest.TestCase):
 
     def test_every_package_is_tested_on_exactly_one_runner(self):
         _, decisions, legs = self.planned(["pkg/core/a.blood"])
-        self.assertEqual([(leg["name"], leg["jobs"], leg["store"], leg["target"], leg["after_draft"]) for leg in legs],
+        self.assertEqual([(leg["name"], leg["jobs"], leg["group"], leg["target"], leg["after_draft"]) for leg in legs],
                          [("lint 1/1", "lint", "blood", "linux", False), ("test 1/2", "test", "blood", "linux", True), ("test 2/2", "test", "blood", "linux", True)])
         taken = [ci.share_of(decisions, [leg["jobs"]], leg["group"], leg["shard"]) for leg in legs[1:]]
         self.assertEqual([refused for _, refused in taken], [[], []])
@@ -196,16 +193,38 @@ class Runners(unittest.TestCase):
 
     def test_the_plan_is_written_for_the_workflow_and_a_draft_holds_the_tests_back(self):
         ctx, decisions, _ = self.planned(["pkg/core/a.blood", "src/a"])
-        hosted = {"BATTLEPLAN_BLOOD_LINUX_URL": "https://example.invalid/kit", "BATTLEPLAN_LINUX_DXC_URL": "https://example.invalid/dxc"}
-        for draft, tested, names, held, archives in ((False, False, ["lint 1/1", "test 1/2", "test 2/2", "all"], "false", hosted), (True, False, ["lint 1/1", "all"], "true", hosted), (False, True, [], "false", hosted),
-                                                     (False, False, ["all"], "false", {**hosted, "BATTLEPLAN_LINUX_DXC_URL": ""}), (False, False, ["all"], "false", dict.fromkeys(hosted, ""))):
+        for draft, tested, names, held in ((False, False, ["lint 1/1", "test 1/2", "test 2/2", "all"], "false"),
+                                            (True, False, ["lint 1/1", "all"], "true"), (False, True, [], "false")):
             with tempfile.TemporaryDirectory() as folder:
                 args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, tested=tested, github_output=Path(folder, "output"))
-                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), patch.dict(ci.os.environ, {**archives, "GITHUB_STEP_SUMMARY": str(Path(folder, "summary"))}), contextlib.redirect_stdout(io.StringIO()) as printed:
+                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
-                self.assertEqual(("::warning title=Blood was not compiled::" in printed.getvalue(), Path(folder, "summary").exists()), (not all(archives.values()),) * 2)
                 said = dict(line.split("=", 1) for line in Path(folder, "output").read_text(encoding="utf-8").splitlines())
             self.assertEqual(([leg["name"] for leg in json.loads(said["run"])], said["held"], said["base"]), (names, held, "base"))
+
+    def test_windows_builds_are_planned_once_and_start_execution_independently(self):
+        ctx, decisions, _ = self.planned(["pkg/core/a.blood"])
+        ctx.pipeline.groups["blood"]["target"] = "windows"
+        with tempfile.TemporaryDirectory() as folder:
+            args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False,
+                                      draft=False, tested=False, github_output=Path(folder, "output"))
+            with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ci.changes(args), 0)
+            output = dict(line.split("=", 1) for line in args.github_output.read_text(encoding="utf-8").splitlines())
+        self.assertEqual([leg["name"] for leg in json.loads(output["run"])], ["lint 1/1"])
+        self.assertEqual([leg["name"] for leg in json.loads(output["windows"])], ["test 1/2", "test 2/2"])
+
+    def test_windows_runs_the_staged_tests_once_without_a_second_build(self):
+        job = next(job for job in ci.load_pipeline(PIPELINE).jobs if job.name == "test")
+        programs = str(ci.check_support.workspace(ROOT) / "build" / "release")
+        for phase, expected in (("stage", ["python", "tools/blood.py", "test", "pkg/core", "--stage", programs]),
+                                ("execute", [sys.executable, "tools/blood/kit.py", "run-tests", "--stage", programs])):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                runner = ci.Runner(Path(folder), {"python": "python"}, phase=phase)
+                with patch.object(runner, "execute", side_effect=lambda command, log: log.touch() or 1) as called:
+                    outcome = runner.run(ci.Decision(job, "run", arguments=["pkg/core"]))
+                called.assert_called_once_with(expected, Path(folder) / "test.log")
+                self.assertEqual(outcome.state, "fail")
 
     def test_programs_are_built_first_and_a_job_whose_build_fails_does_not_run(self):
         text = PIPELINE + '[[job]]\nname = "ship"\ngroup = "blood"\ntier = "check"\ntoolchain = "blood"\npackage = "app"\nprograms = ["cli", "battleplan"]\ncommand = ["{programs}/battleplan-cli", "schema"]\n'
@@ -229,19 +248,18 @@ class Runners(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
-    def test_clean_runners_get_the_workflow_parser_and_only_the_app_needs_a_large_runner(self):
+    def test_the_compiler_runs_on_ubuntu_and_windows_executes_its_own_binaries(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         jobs = {job.name: job for job in pipeline.jobs}
         workflow_leg = ci.leg(pipeline, "linux", "workflow", [jobs["workflows"]])
         self.assertIn("tools/python-requirements.txt", workflow_leg["requirements"].split())
         for platform in ("linux", "windows"):
-            group = f"blood-{platform}"
-            with patch.dict(os.environ, {f"BATTLEPLAN_{platform.upper()}_BUILD_RUNNER": "large"}):
-                self.assertEqual(ci.leg(pipeline, group, "ship", [jobs[f"ship-{platform}"]])["runs_on"], "large")
-                self.assertEqual(ci.leg(pipeline, group, "check", [jobs[f"check-{platform}"]])["runs_on"], pipeline.groups[group]["runs-on"])
-                tests = ci.Decision(jobs[f"test-{platform}"], "run", arguments=["pkg/app", "pkg/game"])
-                legs = ci.matrix_legs(pipeline, [tests])
-                self.assertEqual([leg["runs_on"] for leg in legs], ["large", pipeline.groups[group]["runs-on"]])
+            for kind in ("check", "ship", "test"):
+                job = jobs[f"{kind}-{platform}"]
+                leg, = ci.matrix_legs(pipeline, [ci.Decision(job, "run", arguments=["pkg/app", "pkg/game"])])
+                self.assertEqual((leg["runs_on"], leg["target"]), ("ubuntu-24.04", platform))
+                self.assertEqual(leg["stage"], platform == "windows" and kind != "check")
+                self.assertEqual(bool(leg["artifact"]), leg["stage"])
         self.assertEqual(jobs["ship-linux"].programs, ("linux-app", "linux-cli"))
 
     def test_every_package_of_a_candidate_uses_the_same_release_profile(self):
@@ -250,10 +268,31 @@ class Repository(unittest.TestCase):
             env = {**candidate["env"], **candidate["jobs"][system]["env"]}
             self.assertEqual(env["PROFILE"], "release", system)
 
-    def test_editing_a_graphics_patch_alone_checks_the_windows_package_pin(self):
+    def test_lint_compares_each_complete_target_and_prints_warnings_even_on_success(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
-        job = next(job for job in pipeline.jobs if job.name == "packages")
-        self.assertTrue(ci.matcher(job.inputs)("libs/wgpu-native/wait-unlocked.patch"))
+        jobs = {job.name: job for job in pipeline.jobs}
+        with tempfile.TemporaryDirectory() as place:
+            log = Path(place) / "lint.log"
+            log.write_text("remaining warning", encoding="utf-8")
+            for name in ("lint", "lint-windows"):
+                job = jobs[name]
+                self.assertTrue(job.base)
+                self.assertEqual(job.command[-3:], ("lint", "--against", "{base}"))
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(ci.report([ci.Outcome(name, "pass", log=str(log))], name), 0)
+                self.assertIn("remaining warning", output.getvalue())
+
+    def test_lint_output_precedes_a_failed_check_so_the_verdict_stays_visible(self):
+        with tempfile.TemporaryDirectory() as place:
+            warnings = Path(place) / "lint.log"
+            errors = Path(place) / "check.log"
+            warnings.write_text("remaining warning", encoding="utf-8")
+            errors.write_text("incomplete compiler result", encoding="utf-8")
+            results = [ci.Outcome("check-linux", "fail", log=str(errors)), ci.Outcome("lint", "pass", log=str(warnings))]
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertNotEqual(ci.report(results, "linux"), 0)
+            text = output.getvalue()
+            self.assertLess(text.index("remaining warning"), text.index("incomplete compiler result"))
 
     def test_windows_checks_lint_and_exercises_the_built_program_with_both_tables(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
@@ -261,7 +300,7 @@ class Repository(unittest.TestCase):
         self.assertIn("lint-windows", jobs)
         self.assertIn("lint", jobs["lint-windows"].command)
         job = jobs["ship-windows"]
-        self.assertIn("asks", job.command)
+        self.assertIn("tools/blood/asks.py", job.command)
         self.assertIn("--program", job.command)
         for name in ("commands/help", "shell/undrawn-end"):
             self.assertIn(name, job.command)
@@ -284,7 +323,7 @@ class Repository(unittest.TestCase):
         self.assertIsNotNone(found)
         for job in pipeline.jobs:
             for path in (*job.inputs, *job.shared):
-                if "*" not in path and not path.endswith("schema-v1.json") and not path.endswith("schema-v3.json"):
+                if "*" not in path and not path.endswith("schema-v1.json") and not path.endswith("schema-v4.json"):
                     self.assertTrue((ROOT / path).exists(), f"{job.name}: {path}")
 
     def test_what_compiles_or_tests_is_left_to_ci(self):
@@ -293,26 +332,29 @@ class Repository(unittest.TestCase):
         self.assertTrue(here)
         self.assertEqual([job.name for job in here if ci.compiles(job) or re.search(r"(^|-)tests?($|-)", job.name)], [])
 
-    def test_the_cache_is_filled_for_every_store_and_kept_where_the_runners_look(self):
-        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
-        warm = workflow("blood-cache")["jobs"]["warm"]
-        stores = {row["store"]: row for row in warm["strategy"]["matrix"]["include"]}
-        self.assertEqual(set(stores), {ci.store_of(job) for job in pipeline.jobs} - {""})
-        for name, row in stores.items():
-            group = pipeline.groups[name]
-            self.assertEqual((row["target"], row["packages"]), (group["target"], group.get("packages", "build")))
-            self.assertIn(f"vars.BATTLEPLAN_{group['target'].upper()}_BUILD_RUNNER || '{group['runs-on']}'", row["runs_on"])
-        action = yaml.safe_load((ROOT / ".github" / "actions" / "blood" / "action.yml").read_text(encoding="utf-8"))
-        restored = next(step["with"] for step in action["runs"]["steps"] if step.get("if") == "inputs.store != ''")
-        saved = warm["steps"][-1]["with"]
-        self.assertEqual((saved["path"], saved["key"].replace("matrix.", "inputs.")), (restored["path"], restored["key"]))
-        self.assertTrue(restored["key"].startswith(restored["restore-keys"].strip()))
+    def test_the_same_windows_programs_go_from_the_builder_to_the_runner(self):
+        jobs = workflow()["jobs"]
+        self.assertEqual(jobs["windows"]["runs-on"], "windows-latest")
+        self.assertEqual(jobs["windows"]["strategy"]["matrix"]["include"], "${{ fromJSON(needs.changes.outputs.windows) }}")
+        self.assertEqual(jobs["windows"]["needs"], ["changes", "stage"])
+        self.assertEqual(jobs["stage"]["strategy"]["matrix"], jobs["windows"]["strategy"]["matrix"])
+        self.assertEqual(jobs["stage"]["steps"], jobs["run"]["steps"])
+        saved = next(step["with"] for step in jobs["stage"]["steps"] if step.get("if") == "matrix.stage")
+        taken = next(step["with"] for step in jobs["windows"]["steps"] if step.get("with", {}).get("path") == "build/release")
+        self.assertEqual((saved["path"], saved.get("name"), saved.get("key")), (taken["path"], taken.get("name"), taken.get("key")))
+        self.assertIn("matrix.artifact", str(saved))
+        steps = jobs["windows"]["steps"]
+        restored = next(i for i, step in enumerate(steps) if step.get("with") == taken)
+        self.assertEqual(steps[restored + 1], {"uses": "./.github/actions/windows-vulkan",
+                                               "with": {"program-folder": taken["path"]}})
+        self.assertIn("--phase execute", jobs["windows"]["steps"][-1]["run"])
+        self.assertFalse(any(step.get("uses") == "./.github/actions/blood" for step in jobs["windows"]["steps"]))
 
     def test_the_workflow_makes_each_runner_ready_with_what_the_plan_says(self):
         jobs = workflow()["jobs"]
-        self.assertEqual(set(jobs), {"changes", "run", "check", "nightly"})
+        self.assertEqual(set(jobs) - {"kit"}, {"changes", "run", "stage", "windows", "check", "nightly"})
         self.assertEqual((jobs["run"]["runs-on"], jobs["run"]["strategy"]["matrix"]["include"]), ("${{ matrix.runs_on }}", "${{ fromJSON(needs.changes.outputs.run) }}"))
-        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run"])
+        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run", "stage", "windows"])
         named = set(re.findall(r"matrix\.(\w+)", json.dumps(jobs["run"])))
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         self.assertEqual(named - set(ci.leg(pipeline, "linux", "x", pipeline.jobs[:1])), set())
@@ -326,11 +368,17 @@ class Repository(unittest.TestCase):
     def test_the_check_passes_only_when_every_planned_runner_did(self):
         script = workflow()["jobs"]["check"]["steps"][0]["run"]
 
-        def check(changes="success", held="false", run="skipped", runners="[]"):
-            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners), capture_output=True).returncode
+        def check(changes="success", held="false", run="skipped", runners="[]", stage="skipped", windows="skipped", programs="[]"):
+            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners, STAGE=stage, WINDOWS=windows, PROGRAMS=programs), capture_output=True).returncode
 
         planned = '[{"name":"x"}]'
         self.assertEqual([check(), check(run="success", runners=planned)], [0, 0])
+        self.assertEqual(check(run="success", runners=planned, stage="success", windows="success", programs=planned), 0)
+        self.assertEqual(check(stage="success", windows="success", programs=planned), 0)
+        self.assertNotEqual(check(stage="success"), 0)
+        for state in ("failure", "skipped", "cancelled"):
+            self.assertNotEqual(check(run="success", runners=planned, stage="success", windows=state, programs=planned), 0)
+            self.assertNotEqual(check(run="success", runners=planned, stage=state, windows="success", programs=planned), 0)
         for wrong in ({"run": "failure", "runners": planned}, {"run": "skipped", "runners": planned}, {"run": "success"}, {"runners": ""}, {"held": "true"}, {"changes": "failure"}):
             with self.subTest(wrong=wrong):
                 self.assertEqual(check(**wrong), 1)
@@ -383,71 +431,6 @@ class Repository(unittest.TestCase):
             self.assertEqual(len(Path(folder, "asked").read_text(encoding="utf-8").splitlines()), 1, "one question, however long the history is")
             for name, found in (("the run did not pass", outputs("push", green=parent)), ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
                 self.assertNotIn("tested", found, name)
-
-
-class Downloads(unittest.TestCase):
-    def test_offline_dxc_checks_the_archive_and_both_cached_windows_dlls(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            archive = root / "dxc.zip"
-            with zipfile.ZipFile(archive, "w") as files:
-                for name in ci.SHADER_COMPILER_FILES["windows"]:
-                    files.writestr(name, name)
-            data = archive.read_bytes()
-            pin = ci.Download("https://example.invalid/dxc.zip", ci.file_sha256(archive))
-            with patch.dict(ci.SHADER_COMPILER, windows=pin), patch.object(ci.check_support, "git_common_dir", return_value=root), \
-                    patch("urllib.request.urlopen", side_effect=AssertionError("network")):
-                def stage():
-                    return ci.stage_shader_compiler(root / "out", root / "log", "windows", folders=[root], offline=True)
-
-                archive.write_bytes(data + b"changed")
-                self.assertEqual(stage(), 1)
-                self.assertFalse((root / "out").exists())
-                archive.write_bytes(data)
-                self.assertEqual(stage(), 0)
-                dll, = (root / "blood/shader-compiler").glob("windows-*/dxil.dll")
-                dll.write_bytes(b"changed")
-                self.assertEqual(stage(), 0)
-                self.assertEqual(dll.read_bytes(), b"bin/x64/dxil.dll")
-
-    def test_a_download_is_tried_again_and_other_bytes_are_refused(self):
-        with tempfile.TemporaryDirectory() as folder:
-            pin = ci.Download("https://example.invalid", hashlib.sha256(b"dxc").hexdigest())
-            for failures, body, expected in ((3, b"dxc", 0), (4, b"dxc", 1), (0, b"other", 1)):
-                out = io.BytesIO()
-                with patch("urllib.request.urlopen", side_effect=[OSError("504")] * failures + [io.BytesIO(body)]), patch.object(ci.time, "sleep") as slept:
-                    self.assertEqual(ci.download_pinned("DXC", pin, Path(folder) / "archive", out), expected)
-                self.assertEqual(([call.args[0] for call in slept.call_args_list], b"mismatch" in out.getvalue()), ([2, 8, 30][:failures], body == b"other"))
-
-    def test_the_pinned_compiler_lies_beside_the_program_or_nothing_does(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root, zipped, tarred = Path(folder), io.BytesIO(), io.BytesIO()
-            with zipfile.ZipFile(zipped, "w") as files:
-                for name in ci.SHADER_COMPILER_FILES["windows"]:
-                    files.writestr(name, name)
-            member = ci.SHADER_COMPILER["linux"].member
-            with tarfile.open(fileobj=tarred, mode="w:gz") as files:
-                info = tarfile.TarInfo(member)
-                info.size = 3
-                files.addfile(info, io.BytesIO(b"lib"))
-            digest = lambda data: hashlib.sha256(data).hexdigest()
-            pins = {"windows": ci.Download("w", digest(zipped.getvalue())), "linux": ci.Download("l", digest(tarred.getvalue()), member, digest(b"lib"))}
-            answers = {"w": zipped.getvalue(), "l": tarred.getvalue()}
-            with patch.object(ci, "SHADER_COMPILER", pins), patch.object(ci.check_support, "git_common_dir", return_value=root), \
-                    patch("urllib.request.urlopen", side_effect=lambda address, timeout: io.BytesIO(answers[address])) as fetched:
-                for platform, names in (("windows", ["dxcompiler.dll", "dxil.dll"]), ("linux", ["libdxcompiler.so"])):
-                    for beside in ("one", "two"):
-                        self.assertEqual(ci.stage_shader_compiler(root / platform / beside, root / "log", platform), 0)
-                        self.assertEqual(sorted(path.name for path in (root / platform / beside).iterdir()), names)
-                self.assertEqual(fetched.call_count, 2, "once for all worktrees")
-                kept, = (root / "blood" / "shader-compiler").glob("linux-*/libdxcompiler.so")
-                kept.unlink()
-                kept.write_bytes(b"other")
-                self.assertEqual(ci.stage_shader_compiler(root / "three", root / "log", "linux"), 0)
-                self.assertEqual((root / "three" / "libdxcompiler.so").read_bytes(), b"lib")
-                pins["windows"] = ci.Download("l", pins["linux"].sha256)
-                self.assertEqual(ci.stage_shader_compiler(root / "four", root / "log", "windows"), 1)
-                self.assertIn(b"is missing bin/x64/dxcompiler.dll", (root / "log").read_bytes())
 
 
 if __name__ == "__main__":

@@ -3,11 +3,49 @@
 namespace sys.opened
 
 pub shareable extern service Native {
-    /// A reader asks only about writers. A would-be writer also needs write sharing on Windows.
-    fn busy(file: u64, writing: u32) -> u32 = "sys_opened_busy"
-    /// Marks an open file as ours to write, until it is closed. Not when another open file has that mark.
-    fn claim(file: u64) -> u32 = "sys_opened_claim"
-    fn path(file: u64, mut to: [u8]) -> u64 = "sys_opened_path"
+    @target(os = "windows") priv fn open_again(file: u64, access: u32, share: u32, flags: u32) -> u64 = "ReOpenFile"
+    @target(os = "windows") priv fn close(file: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") priv fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") priv fn lock(file: u64, how: u32, reserved: u32, bytes: u32, bytes_above: u32, mut place: Place) -> i32 = "LockFileEx"
+    @target(os = "windows") priv fn true_name(file: u64, mut into: [u16], how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os = "linux") priv fn mark(file: i32, how: i32) -> i32 fails { std.os.Errno } = "flock"
+    @target(os = "linux") priv fn link(@ptr path: [u8], mut into: [u8]) -> i64 = "readlink"
+}
+/// `OVERLAPPED`: where in a file.
+@repr(C) @derive(Copy)
+priv struct Place { state: u64 = 0, moved: u64 = 0, below: u32, above: u32, event: u64 = 0 }
+
+/// `FILE_SHARE_READ | FILE_SHARE_DELETE`.
+priv const SHARES_READING: u32 = 5
+priv const SHARING_VIOLATION: u32 = 32
+/// `LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY`.
+priv const ALONE_AT_ONCE: u32 = 3
+/// `LOCK_SH | LOCK_NB`, `LOCK_EX | LOCK_NB` and `LOCK_UN`.
+priv const SHARED_AT_ONCE: i32 = 5
+priv const MARK_ALONE_AT_ONCE: i32 = 6
+priv const LET_GO: i32 = 8
+
+/// A reader asks only about writers. A would-be writer also needs write sharing on Windows.
+priv fn is_busy(file: u64, writing: bool) -> bool needs { Native } {
+    if std.os.target() is .Windows {
+        let again = Native.open_again(file, 0x8000_0000 | (if writing { 0x4000_0000 } else { 0 }), SHARES_READING, 0)
+        if again == 0 || again == 0xffff_ffff_ffff_ffff { return Native.last_error() == SHARING_VIOLATION }
+        let _ = Native.close(again)
+        return false
+    }
+    let number = file.to_i32()
+    loop {
+        match (try Native.mark(number, SHARED_AT_ONCE)) {
+            .Ok(_) => { let _ = try Native.mark(number, LET_GO); return false }
+            .Err(error) => if error.code != std.os.EINTR { return error.code == std.os.EAGAIN }
+        }
+    }
+}
+/// Marks an open file as ours to write, until it is closed. Not when another open file has that mark.
+priv fn claim(file: u64) -> bool needs { Native } {
+    // One byte that no file reaches.
+    if std.os.target() is .Windows { return Native.lock(file, ALONE_AT_ONCE, 0, 1, 0, mut Place { below: 0xffff_0000, above: 0x7fff_ffff }) != 0 }
+    (try Native.mark(file.to_i32(), MARK_ALONE_AT_ONCE)) is .Ok(_)
 }
 
 priv const RECYCLE_BIN: str = "\u{24}Recycle.Bin"
@@ -41,7 +79,7 @@ pub fn write_alone(path: str, how: How) -> std.os.Fd needs { Native, std.sys.Fs 
     if how != .New && busy(path, true) { fail .Busy { path: path.clone() } }
     let file = std.sys.Fs.open(path, match how { .Existing => .ReadWrite, .New => .ReadWriteCreateNew, .Either => .ReadWriteCreate }) catch { error => fail .File(error) }
     // Whoever renamed or replaced it between the two steps may write it as well.
-    let is_ours = with_file(file, 0) { number => Native.claim(number).to_u64() } != 0
+    let is_ours = with_file(file, 0) { number => if claim(number) { 1 } else { 0 } } != 0
     if !is_ours || !is_at(file, path) {
         std.sys.Fs.close_quiet(move file)
         fail .Busy { path: path.clone() }
@@ -57,7 +95,7 @@ priv fn busy(path: str, writing: bool) -> bool needs { Native, std.sys.Fs } {
     let looked = try std.sys.Fs.open(path, .Read)
     match move looked {
         .Ok(file) => {
-            let is_busy = with_file(file, 0) { number => Native.busy(number, if writing { 1 } else { 0 }).to_u64() } != 0
+            let is_busy = with_file(file, 0) { number => if is_busy(number, writing) { 1 } else { 0 } } != 0
             std.sys.Fs.close_quiet(move file)
             is_busy
         }
@@ -87,12 +125,20 @@ fn with_file(file: std.os.Fd, missing: u64, use: u64 -> u64) -> u64 {
     if std.os.target() is .Windows { std.os.with_win32_handle(file.borrow()) { handle => use(handle) } ?? missing } else { use(file.borrow().raw_fd().to_u64()) }
 }
 
+priv fn windows_name(file: u64, mut into: [u16]) -> u64 needs { Native } { if std.os.target() is .Windows { Native.true_name(file, mut into, 0).to_u64() } else { 0 } }
+priv fn linux_name(file: u64, mut into: [u8]) -> u64 needs { Native } { if std.os.target() is .Linux { std.num.max(Native.link("/proc/self/fd/$file\u{0}", mut into), 0i64).to_u64() } else { 0 } }
+
 /// Where an open file is by now, if the system can tell.
 pub fn path_of(file: std.os.Fd) -> Option<str> needs { Native } {
-    // Windows' longest path has 32,767 units, and none of them takes more than three bytes.
+    if std.os.target() is .Windows {
+        // The longest path has 32,767 units.
+        let units: Vec<u16> = Vec.filled(32_768, 0)
+        let length = with_file(file, 0) { number => windows_name(number, mut units[..]) }
+        return if length == 0 || length >= units.len() { .None } else { .Some(sys.errors.narrow(units[..length])) }
+    }
     let room: Vec<u8> = Vec.filled(98_304, 0)
-    let length = with_file(file, 0) { number => Native.path(number, mut room[..]) }
-    if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(room[..length])) }
+    let length = with_file(file, 0) { number => linux_name(number, mut room[..]) }
+    if length == 0 || length >= room.len() { .None } else { .Some(std.text.from_utf8_lossy(room[..length])) }
 }
 
 /// Where a person finds the open file: under the name it has by now, or under the one it was `known` by. Nothing when it was deleted,

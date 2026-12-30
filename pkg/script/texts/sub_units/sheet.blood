@@ -2,12 +2,12 @@
 namespace script.texts.sub_units
 
 /// A field that could not be read, and why.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Refusal { pub field: str, pub why: str }
 /// What a support company gives the battalions of a category.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Grant { pub category: str, pub add: bool, pub words: Vec<(str, str)> }
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Sheet {
     /// Every other field with its value, in small letters.
     pub words: Vec<(str, str)>
@@ -32,7 +32,7 @@ pub fn Sheet.adjuster(sheet: Sheet, name: str) -> content.script.terrain.Terrain
 }
 priv fn Sheet.refuse(mut sheet: Sheet, field: str, move why: str) { sheet.refused.push(Refusal { field: field.clone(), why }) }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct SubUnit {
     pub key: str
     pub sprite: str

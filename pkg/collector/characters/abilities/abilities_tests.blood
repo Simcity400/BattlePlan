@@ -33,9 +33,11 @@ priv fn play(mut abilities: Abilities, hour: i32, made: collector.characters.Mad
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
         let times = collector.timing.TableTimes.new()
         let at = collector.characters.at_hour(GAME, hour, 1, false)
+        abilities.each_picture() { mut picture => picture.compare_by_reading() }
         abilities.walk(at, mut times)
         let told = abilities.tell(collector.projection.Stretch.from_hour(1, 0), at, mut times)
         abilities.settled()
+        abilities.each_picture() { mut picture => picture.settled() }
         assert times.take()[std.arena.Ordinal.index<record.tables.Table>(.ActiveAbilities)] > 0
         told
     }
@@ -71,7 +73,8 @@ test "one ability that can't be read costs the table its hour" {
         let at = collector.characters.at_hour(GAME, 4, 1, false)
         assert abilities.missed(collector.projection.Stretch.from_hour(1, 0), at, "gone") == .Unavailable("gone")
         assert play(mut abilities, 5, powers(), sites) is .Whole(_)
-        // A build that withholds what an ability is known by.
+        // A build that withholds what an ability is known by. No byte of the game says so, but a recording has only one build.
+        abilities.forget()
         let other = exe.sites.Synthetic { withheld: .Some(engine.land.Ability.VTABLE_RVA) }
         assert play(mut abilities, 6, powers(), other) is .Unavailable(_)
         let told = provide { exe.sites.Sites.Synthetic(other) } { abilities.withheld.told() }

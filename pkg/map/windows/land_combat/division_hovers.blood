@@ -84,8 +84,7 @@ fn Land.bind_division_hovers(land: Land, mut out: map.windows.land_combat.host.B
                 .Err(refusal) => map.windows.land_combat.texts.tally(mut omissions.counts, "default division hover: ${refusal.why}")
             }
             for part in SUMMARY_PARTS { out.entries[list][at].values.set_hover(part, summary, .None) }
-            let recorded: Option<view Vec<record.tables.domains.land.CombatModifierValue>> = .None
-            if (try battle.division_modifiers(side, unit)) is .Ok(found) { recorded = found }
+            let recorded = battle.division_modifiers(side, unit)
             if kit.bind_stats(mut out.entries[list][at].values, member, recorded, mut omissions) is .Some(line) { out.warnings.push(line) }
             kit.bind_pictures(mut out.entries[list][at].values, member, recorded, mut out.warnings, mut omissions)
         }
@@ -317,10 +316,6 @@ priv fn Land.tag_at(land: Land, slot: u32) -> str fails { content.Refused } {
 priv fn SideKit.bind_stats(kit: SideKit, mut values: map.windows.land_combat.host.Values, member: u64, recorded: Option<view Vec<record.tables.domains.land.CombatModifierValue>>, mut omissions: Omissions) -> Option<str> {
     let row = kit.battle.row(member)
     let place = "Land combat ${kit.battle.id} division ${row.division}"
-    let .Some(modifiers) = recorded else {
-        values.refuse_hovers(STAT_PARTS)
-        return .Some("$place: its LandCombatDivisionModifiers row is missing, so its combat-stat hovers are omitted and its first eight modifier-icon hovers show no breakdown.")
-    }
     let .Some(own) = kit.battle.values(member) else {
         values.refuse_hovers(STAT_PARTS)
         return .Some("$place: its stats are in neither its LandCombatDivisions row nor its division's rows, so its combat-stat hovers are omitted.")
@@ -335,26 +330,32 @@ priv fn SideKit.bind_stats(kit: SideKit, mut values: map.windows.land_combat.hos
     ]
     for at in 0u64..3 {
         let (part, key, base, scale) = stats[at]
-        let text = omissions.take(try kit.stat_text(key, base, scale, modifiers.view_of(), at < 2))
+        let text = omissions.take(try kit.stat_text(key, base, scale, recorded, at < 2))
         let later: Option<str> = if text is .Some(_) { omissions.take(try kit.land.words().say("${key}_DESC", [])) } else { .None }
         values.set_hover(part, text, later)
     }
     .None
 }
-priv fn SideKit.stat_text(kit: SideKit, key: str, base: i64, scale: i64, modifiers: [record.tables.domains.land.CombatModifierValue], attacks: bool) -> str fails { content.Refused } {
+priv fn SideKit.stat_text(kit: SideKit, key: str, base: i64, scale: i64, recorded: Option<view Vec<record.tables.domains.land.CombatModifierValue>>, attacks: bool) -> str fails { content.Refused } {
     let words = kit.land.words()
     let name = words.say(key, [])?
     let value = words.say("${key}_VALUE", [("VALUE", .Fixed5(map.windows.land_combat.texts.times(base, scale)))])?
     let head = words.say("COMBAT_STAT", [("STAT_NAME", .Text(name)), ("VALUE", .Text(value))])?
-    let text = "$head\n${words.say("BASE_VALUE", [("VALUE", .Fixed5(base))])?}\n${words.say("TOTAL_MODIFIER_IS", [("VALUE", .Fixed5(scale))])?}\n"
-    for own in modifiers {
-        let change = if attacks { own.value_a } else { own.value_b }
-        if change == 0 { continue }
-        let called = words.say(map.base.combat_word(own.id)?, [])?
-        text = "$text${words.say("SINGLE_COMBAT_VALUE", [("NAME", .Text(called)), ("VALUE1", .Fixed5(change))])?}\n"
+    let text = "$head\n${words.say("BASE_VALUE", [("VALUE", .Fixed5(base))])?}"
+    if recorded is .Some(modifiers) {
+        text = "$text\n${words.say("TOTAL_MODIFIER_IS", [("VALUE", .Fixed5(scale))])?}\n"
+        for own in modifiers.view_of() {
+            let change = if attacks { own.value_a } else { own.value_b }
+            if change == 0 { continue }
+            let called = words.say(map.base.combat_word(own.id)?, [])?
+            text = "$text${words.say("SINGLE_COMBAT_VALUE", [("NAME", .Text(called)), ("VALUE1", .Fixed5(change))])?}\n"
+        }
+    } else {
+        // The scale is recorded separately. The game's breakdown heading introduces a list.
+        text = "$text × ${game.values.fixed5.fixed5_percent(scale, 2, true)}\n"
     }
-    if !attacks { return text }
-    match kit.tactics { .Ok(lines) => "$text$lines", .Err(why) => fail content.Refused { why: "the current tactic's attack lines: $why" } }
+    if attacks && kit.tactics is .Ok(lines) { text = "$text$lines" }
+    text
 }
 
 // Reserves

@@ -29,6 +29,7 @@ static int cross(void (*house)(void *)) {
     }
     return differ;
 }
+double through_a_tap(int i) { return cross(i % 2 ? game_enter_full_house_odd : game_enter_full_house); }
 static __declspec(noinline) void fill_the_stack() { volatile uint64_t words[4096]; for (auto &word : words) word = 0x5a5a5a5a5a5a5a5a; }
 static bool has_wide() { return IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE); }
 
@@ -88,11 +89,12 @@ static void kinds_throw(FortWork how, const char *name) {
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
     int64_t before = game_world.forts[3].level;
-    bool caught = false;
+    Caught caught;
     size_t works = truth.works.size();
-    Commands commands{[&] { try { fort_mood = THROW; build(how, 3, 5); } catch (const Refused &) { caught = true; } }, 1};
+    Commands commands{[&] { catching(caught, [&] { fort_mood = THROW; build(how, 3, 5); }); }, 1};
     play_batch(&commands);
-    check(caught && game_world.forts[3].level == before + (how == DRILLED ? 5 : 10) && truth.works.size() == works, "the game catches its own exception, after the change");
+    check(caught.lost == 0, "behind the catch the game's registers hold what they held before it (%d of 28 words lost)", caught.lost);
+    check(caught.refused == 1 && game_world.forts[3].level == before + (how == DRILLED ? 5 : 10) && truth.works.size() == works, "the game catches its own exception, after the change");
     check(r.look().inside == 0, "the thread is in no hook any more");
     for (int i = 0; i < 5; i++) play_hour();
     check(r.wait_done(), "the collector finishes the recording by itself");
@@ -397,7 +399,7 @@ static uint32_t crc32(const uint8_t *bytes, size_t length) {
     for (size_t i = 0; i < length; i++) { crc ^= bytes[i]; for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320u : 0); }
     return ~crc;
 }
-static int witness_of(const Recorder &r, uint8_t *phase) {
+int witness_of(const Recorder &r, uint8_t *phase) {
     std::string w = r.file(L"collector-failure.bin");
     if (w.size() != 256 || w.compare(0, 8, std::string("H4OOM\0\0\0", 8)) || w[8] != 1 || w[9]) return -1;
     uint32_t sum;
@@ -909,16 +911,17 @@ static void trap_hour() {
     for (int i = 0; i < 49; i++) { play_hour(); r.settle(); }
     check(!r.has_stopped(), "49 hours are nothing special");
     int32_t before = game_world.hour;
-    for (int i = 0; i < 31; i++) play_hour();
-    check(r.wait_done(), "the 50th ends the recording, without being called off");
-    check(r.wait_gone(), "gone");
-    std::string status = r.status(), error = r.file(L"bin\\collector.error.txt");
-    check(has(error, "reading an hour") && has(error, "trap"), "the error says where: %s", error.c_str());
+    for (int i = 0; i < 31; i++) { play_hour(); r.settle(); }
+    r.settle_status(); r.settle_status();
+    std::string status = r.status();
+    check(!r.has_stopped() && has(status, "\"readings_broken\":1") && has(status, "\"error\":null"), "the 50th traps, and the recording goes on");
+    check(r.leave(), "called off, done and gone");
     check(original.same(), "the game has its own code back");
     Session s = read_recording(r.replay).sessions.at(0);
-    Verdict v = judge(s);
-    check(!s.frames.empty() && s.frames.back().hour <= before + 1 && s.stopped == 1, "no hour after it is recorded: %zu frames", v.frames);
-    check(v.torn + v.stale + v.broken_hours == 0 && s.hours == v.frames + s.lost, "each of %llu hours is a frame or counted as lost (%llu)", s.hours, s.lost);
+    Verdict v = judge(s, true);
+    check(s.lost == 1 && v.lost == 1 && s.frames.back().hour == game_world.hour && s.stopped == 0, "the 50th is the one hour that is missing: %zu frames, %llu lost", v.frames, s.lost);
+    check(std::none_of(s.frames.begin(), s.frames.end(), [&](const Frame &f) { return f.hour == before + 1; }), "and it is named");
+    check_session(s, v, 0);
     check_game();
 }
 
@@ -1110,10 +1113,178 @@ static void opens_first() {
     r.rehearse(AT_GATE, NOTHING, 0);
     check(wait_until([&] { return r.reached(AT_LOWERED) != 0; }), "it has read it, and is slow again");
     Look l = r.look();
-    check(!l.gate && l.reader_priority == THREAD_PRIORITY_NORMAL, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
+    check(!l.gate && l.reader_priority == THREAD_PRIORITY_LOWEST, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
     r.rehearse(AT_LOWERED, NOTHING, 0);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
+    check_game();
+}
+
+static void idle_calls() {
+    enum { CALLS = 5000, EACH = 100, ROOM = 60 };
+    static const uint64_t names[ROOM] = {1};
+    static Roll roll = {names, ROOM, 0}, torn = {names, 1, 2};
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_hour();
+    r.settle();
+    bool right = true;
+    for (int i = 0; i < CALLS; i++) { uint32_t before = roll.count, more = i % EACH == 0; right &= game_enroll(&roll, more) == (before + more) * 3ull && game_quote(i) == i * 7ull; }
+    game_enroll(&torn, 0);
+    play_hour();
+    r.settle();
+    check(right, "the game's function answers what it did without us");
+    check(r.leave(), "called off, done and gone");
+    uint64_t told = 0, grew = 0, unread = 0, wrong = 0, last = 0;
+    uint64_t quoted = 0, shut = 0;
+    auto recording = read_recording(r.replay);
+    for (auto &f : recording.sessions.at(0).frames) for (auto &e : f.events) {
+        if (e.hook == QUOTE) { quoted++; shut += e.fields[0] != 1 || e.fields[3] != 2 || e.fields[2] != e.fields[1] * 7; }
+        if (e.hook != ENROLL) continue;
+        told++;
+        if (!e.fields[0]) { unread++; continue; }
+        grew += e.fields[1] == e.fields[0] + 1;
+        wrong += (uint32_t)e.fields[0] != last || e.fields[0] >> 32 != 1 || e.fields[2] != (uint32_t)e.fields[1] * 3ull;
+        last = (uint32_t)e.fields[1];
+    }
+    check(grew == CALLS / EACH && !wrong, "each of the %d calls in which the list grew is told, with its length before and behind: %llu, %llu of them wrong", CALLS / EACH, grew, wrong);
+    check(unread == 1, "and so is the one whose list makes no sense: %llu", unread);
+    check(told == CALLS / EACH + 1, "nobody was asked about the other %d: %llu told in all", CALLS - CALLS / EACH, told);
+    check(quoted == CALLS / 2 && !shut, "what is asked for while the market is open is told, and nobody comes for the rest: %llu of %d, %llu while it was shut", quoted, CALLS, shut);
+    std::string status = r.status();
+    size_t at = status.find("\"hook_calls\":");
+    uint64_t counted = at == std::string::npos ? 0 : strtoull(status.c_str() + at + 13, nullptr, 10);
+    check(counted > CALLS + CALLS / 2 && counted < 2 * CALLS, "while it is shut the calls that only look go on without a frame of ours, so nobody counts them: %llu counted, and the game made more than %d", counted, 2 * CALLS);
+    check_left(r, nullptr);
+}
+
+static void name_anew(Country *country) {
+    static std::atomic<int> serial{0};
+    char name[40];
+    game_rename(country, name, (uint64_t)snprintf(name, sizeof name, "9/%d held up", ++serial));
+}
+static bool gives_way_again(Recorder &r) {
+    for (int i = 0; i < 40; i++) {
+        uint64_t before = r.look().gave_way;
+        play_hour();
+        r.settle();
+        if (r.look().gave_way > before) return true;
+    }
+    return false;
+}
+static void gives_way() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
+    uint64_t for_locks = r.look().raised_by_lock;
+    for (int i = 0; i < 20; i++) { play_hour(); r.settle(); }
+    for_locks = r.look().raised_by_lock - for_locks;
+    check(gives_way_again(r), "an hour that is told in time gives way");
+    check(for_locks == 0, "in twenty hours in which only our own threads wait for each other nobody is raised for that: %llu", for_locks);
+    r.rehearse(AT_LOCKED_TELL, WAIT, 1);
+    play_hour();
+    check(wait_until([&] { return r.reached(AT_LOCKED_TELL) != 0; }), "an hour is told, and the list of names is held for it");
+    Look before = r.look();
+    check(before.gave_way >= 6 && before.reader_priority == THREAD_PRIORITY_LOWEST, "the thread that tells gives way to the game: priority %lld", before.reader_priority);
+    check(before.spool_priority == THREAD_PRIORITY_LOWEST, "and so does the one that writes: priority %lld", before.spool_priority);
+    std::atomic<bool> renamed{false};
+    std::thread waiter([&] { name_anew(&game_world.countries[QUIET_ROW]); renamed = true; });
+    check(wait_until([&] { return r.look().raised_by_lock > before.raised_by_lock; }, 400) && !renamed, "whoever waits for a lock raises the one that holds it");
+    check(wait_until([&] { return r.look().reader_priority >= THREAD_PRIORITY_NORMAL; }, 400), "so it has its turn beside the game's threads");
+    r.rehearse(AT_LOCKED_TELL, NOTHING, 0);
+    waiter.join();
+    r.settle();
+
+    Look paused{};
+    for (int i = 0; i < 9; i++) {
+        gives_way_again(r);
+        r.rehearse(AT_TELL, WAIT, 1);
+        play_hour();
+        wait_until([&] { return r.reached(AT_TELL) != 0; });
+        paused = r.look();
+        if (paused.reader_priority == THREAD_PRIORITY_LOWEST) break;
+        r.rehearse(AT_TELL, NOTHING, 0);
+        r.settle();
+    }
+    check(paused.reader_priority == THREAD_PRIORITY_LOWEST, "another hour is told, below the game");
+    check(wait_until([&] { return r.look().raised_by_time > paused.raised_by_time && r.look().reader_priority >= THREAD_PRIORITY_NORMAL; }, 3000), "half a second later it is raised although no hour ends");
+    r.rehearse(AT_TELL, NOTHING, 0);
+    r.settle();
+
+    r.rehearse(AT_TELL, WAIT, 1);
+    play_hour();
+    check(wait_until([&] { return r.reached(AT_TELL) != 0; }), "a third one is told");
+    std::thread next([] { play_hour(); play_hour(); });
+    check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_HIGHEST; }, 400), "the next hour's end finds the one before not told yet, and the reader goes before everybody");
+    r.rehearse(AT_TELL, NOTHING, 0);
+    next.join();
+    r.settle();
+
+    r.rehearse(AT_WRITE, WAIT, 1);
+    play_hour();
+    check(wait_until([&] { return r.reached(AT_WRITE) != 0; }), "the disk is busy");
+    for (int i = 0; i < 12; i++) { play_hour(); wait_until([&] { return !r.look().telling && !r.look().unread; }, 1000); }
+    Look behind = r.look();
+    check(behind.hours_behind > 0 && behind.spool_priority == THREAD_PRIORITY_NORMAL, "the writer is behind and gives way no more: %llu hours, priority %lld", behind.hours_behind, behind.spool_priority);
+    r.rehearse(AT_WRITE, NOTHING, 0);
+    r.settle();
+    uint64_t still_behind = 0;
+    for (int i = 0; i < 40 && still_behind != r.look().hours_behind; i++) { still_behind = r.look().hours_behind; Sleep(20); play_hour(); r.settle(); }
+    gives_way_again(r);
+    r.rehearse(AT_TELL, WAIT, 1);
+    play_hour();
+    check(wait_until([&] { return r.reached(AT_TELL) != 0; }) && r.look().spool_priority == THREAD_PRIORITY_LOWEST, "once it has caught up it gives way again");
+    r.rehearse(AT_TELL, NOTHING, 0);
+    r.settle();
+
+    DWORD_PTR own = 0, all = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &own, &all);
+    DWORD_PTR first = own & (0 - own), two = first | ((own ^ first) & (0 - (own ^ first)));
+    SetProcessAffinityMask(GetCurrentProcess(), two);
+    std::atomic<bool> is_over{false};
+    std::vector<std::thread> busy;
+    for (int i = 0; i < 6; i++) busy.emplace_back([&] { while (!is_over) YieldProcessor(); });
+    std::thread names([&] { while (!is_over) { name_anew(&game_world.countries[3]); Sleep(1); } });
+    ULONGLONG longest = 0;
+    for (int i = 0; i < 40; i++) { ULONGLONG since = GetTickCount64(); play_hour(); longest = max(longest, GetTickCount64() - since); }
+    is_over = true;
+    for (auto &t : busy) t.join();
+    names.join();
+    SetProcessAffinityMask(GetCurrentProcess(), own);
+    check(longest < 2500, "on two processors that others fill no hour waits for a thread that gave way: the longest took %llu ms", longest);
+    Look last = r.look();
+    printf("INFO gave way %llu times; raised by the gate %llu, the next hour %llu, a lock %llu, time %llu\n", last.gave_way, last.raised_by_gate, last.raised_by_next_hour, last.raised_by_lock, last.raised_by_time);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check(s.lost == 0, "no hour is lost of %llu", s.hours);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
+static void gives_way_paused() {
+    Recorder r(dll, folder);
+    game_world.wants_loads = 1;
+    for (int i = 0; i < 3; i++) play_hour();
+    check(r.attach() && r.reads(), "ready, and the game is paused");
+    Commands idle{[] {}, 1};
+    auto is_raised = [&] { return r.look().gave_way > 0 && wait_until([&] { return r.look().spool_priority >= THREAD_PRIORITY_NORMAL; }, 3000); };
+    r.rehearse(AT_WRITE, WAIT, 1);
+    check(wait_until([&] { play_batch(&idle); return r.reached(AT_WRITE) != 0; }), "a paused game's first world is on its way to the file");
+    check(is_raised(), "half a second later the writer stands beside the game's threads");
+    printf("INFO its priority is %lld\n", r.look().spool_priority);
+    r.rehearse(AT_WRITTEN, WAIT, 2);
+    r.rehearse(AT_WRITE, NOTHING, 0);
+    play_hour();
+    check(wait_until([&] { return r.reached(AT_WRITTEN) != 0; }), "an hour's record is written, and the writer isn't done yet");
+    check(is_raised(), "so it does there, although no hour waits any more");
+    printf("INFO its priority is %lld\n", r.look().spool_priority);
+    r.rehearse(AT_WRITTEN, NOTHING, 0);
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check(s.frames.size() == 5 && s.frames[0].loaded && s.hours == 4 && s.lost == 0, "the world and the four hours behind it are there: %zu frames, %llu lost", s.frames.size(), s.lost);
     check_game();
 }
 
@@ -1237,7 +1408,7 @@ static void undone() {
         Recorder r(dll, folder);
         attach_undone(r, (void *)game_strike);
         check(r.wait_ready(), "ready although a page of the game didn't close behind a hook");
-        check(!stays_open && !catches && original.same(STRIKE) && has(r.status(), "\"family\":\"strikes\",\"site\":\"strike\",\"stage\":\"publication\""), "its family is taken out again and stays out by name, while a call was on its way through it");
+        check(!stays_open && !catches && original.same(STRIKE) && has(r.status(), "\"family\":\"strikes\",\"site\":\"strike, enroll, quote\",\"stage\":\"publication\""), "its family is taken out again and stays out by name, while a call was on its way through it");
         int64_t before = begun;
         ResumeThread(caught);
         check(wait_until([&] { return begun > before + 1000; }), "that call goes on, and all that come after it");
@@ -1425,7 +1596,7 @@ const std::vector<Scenario> more_scenarios = {
     {L"long-path", long_path},
     {L"cold", [] { cold(false); }}, {L"cold-unfelt", [] { cold(true); }},
     {L"times", times},
-    {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"still-inside", still_inside}, {L"undone", undone},
+    {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"idle-calls", idle_calls}, {L"gives-way", gives_way}, {L"gives-way-paused", gives_way_paused}, {L"still-inside", still_inside}, {L"undone", undone},
     {L"witness-hook", [] { witness_hour(false); }}, {L"witness-reading", [] { witness_hour(true); }}, {L"trap-standing", [] { trap_standing(false); }}, {L"trap-look", [] { trap_standing(true); }},
     {L"foreign", foreign}, {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},

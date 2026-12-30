@@ -66,13 +66,21 @@ priv enum Stand {
 }
 
 /// What the units tell of an hour, table by table. A table that nobody tells is `.NotRead`.
-pub struct Hour { pub head: Head, given: record.frame.HourGiven, priv mode: record.file.CaptureMode, priv stands: Vec<Stand> }
+pub struct Hour {
+    pub head: Head
+    given: record.frame.HourGiven
+    priv mode: record.file.CaptureMode
+    priv stands: Vec<Stand>
+    /// Tables that nobody was called for (`carry`), and those whose part was told on for some hours: the hour in which it told last itself, and the one that the recording has last.
+    priv carried: Vec<record.tables.Table>
+    priv moved: Vec<(record.tables.Table, i32, i32)>
+}
 
 pub fn Hour.new(move head: Head, mode: record.file.CaptureMode) -> Hour {
     let hour = head.hour
     let tables: Vec<record.frame.TableGiven> = Vec.from_fn(record.tables.TABLE_COUNT) { id => before_told(std.arena.Ordinal.of(id)) }
     let stands: Vec<Stand> = Vec.filled(record.tables.TABLE_COUNT, .Untold)
-    Hour { head, given: record.frame.HourGiven { branch: 0, hour, tables, metrics: record.frame.Metrics.none() }, mode, stands }
+    Hour { head, given: record.frame.HourGiven { branch: 0, hour, tables, metrics: record.frame.Metrics.none() }, mode, stands, carried: [], moved: [] }
 }
 /// What is worked out after the game is told by nobody here. The recording keeps these words for it, and they are Rust's.
 priv fn before_told(table: record.tables.Table) -> record.frame.TableGiven { if table.is_derived() { .Unavailable { reason: "table was not acquired" } } else { .NotRead } }
@@ -80,23 +88,56 @@ priv fn before_told(table: record.tables.Table) -> record.frame.TableGiven { if 
 /// Takes over what a unit tells of a table, without copying a row and without working anything out: the hour that `Same` and `Changed` stand on goes on as it
 /// is. `into` makes the table's case of the rows. Whoever tells a table that was told already makes it unavailable, by name. The clock is told `.Whole` in
 /// every hour, or `hand_over` has nothing to hand over.
+///
+/// A table that is carried is told by whoever carries it, and `.NotRead` of its part, which wasn't called, says nothing.
+///
+/// **Most of some 416 tables have no rows for an hour,** and each kind of row has a function of its own here. So whatever has none goes the one way that all share, or every hour would fetch the code of all of them.
+@inline
 pub fn Hour.tell<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table, move told: collector.projection.Told<R>, into: (move Vec<R>) -> record.tables.TableRows) {
+    if told is .Same { on } { return hour.tell_same(table, on) }
+    if told is .NotRead { return hour.tell_nothing(table) }
+    hour.tell_rows(table, move told, into)
+}
+fn Hour.tell_same(mut hour: Hour, table: record.tables.Table, on: i32) { if hour.is_first(table, .Looked) { hour.given.tables[std.arena.Ordinal.index(table)] = .Same { since: hour.hour_of(table, on) } } }
+fn Hour.tell_nothing(mut hour: Hour, table: record.tables.Table) { if !hour.carried.contains(table) && hour.is_first(table, .Passed) { hour.given.tables[std.arena.Ordinal.index(table)] = .NotRead } }
+/// False when somebody has told the table already: then it is unavailable.
+priv fn Hour.is_first(mut hour: Hour, table: record.tables.Table, stand: Stand) -> bool {
     let at = std.arena.Ordinal.index(table)
     if hour.stands[at] != .Untold {
         hour.refuse(table, "${table.name()}: two parts of the collector told this table in one hour")
-        return
+        return false
     }
-    hour.stands[at] = if told.is_looked_at() { .Looked } else { .Passed }
+    hour.stands[at] = stand
+    true
+}
+@cold
+fn Hour.tell_rows<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table, move told: collector.projection.Told<R>, into: (move Vec<R>) -> record.tables.TableRows) {
+    if !hour.is_first(table, .Looked) { return }
     let given: record.frame.TableGiven = match move told {
-        .Same { on } => .Same { since: on }
+        .Same { on } => .Same { since: hour.hour_of(table, on) }
         .NotRead => .NotRead
-        .Changed { on, rows, gone, kept } => .Changed { since: on, rows: into(move rows), gone, kept }
-        .ChangedCells { on, cells, gone } => .ChangedCells { since: on, cells, gone }
+        .Changed { on, rows, gone, kept } => .Changed { since: hour.hour_of(table, on), rows: into(move rows), gone, kept }
+        .ChangedCells { on, cells, gone } => .ChangedCells { since: hour.hour_of(table, on), cells, gone }
         .Whole(rows) => .Whole(into(move rows))
         .Partial { rows, missing } => .Truncated { rows: into(move rows), missing }
         .Unavailable(why) => .Unavailable { reason: why }
     }
-    hour.given.tables[at] = move given
+    hour.given.tables[std.arena.Ordinal.index(table)] = move given
+}
+
+/// Nobody was called for the table, because nothing that it is made of is another one: it was looked at, and is what it was in the hour `since`, the last that the recording has of it. Before any `tell`.
+pub fn Hour.carry(mut hour: Hour, table: record.tables.Table, since: i32) {
+    let at = std.arena.Ordinal.index(table)
+    assert hour.stands[at] == .Untold
+    hour.stands[at] = .Looked
+    hour.given.tables[at] = .Same { since }
+    hour.carried.push(table)
+}
+/// The part told the table last in the hour `own`, and it was carried up to `last` since: what it tells now stands on that one. Before its `tell`.
+pub fn Hour.stands_on(mut hour: Hour, table: record.tables.Table, own: i32, last: i32) { hour.moved.push((table, own, last)) }
+priv fn Hour.hour_of(hour: Hour, table: record.tables.Table, on: i32) -> i32 {
+    for (moved, own, last) in hour.moved { if moved == table && own == on { return last } }
+    on
 }
 
 /// From this hour on one column of every row says this number, also of those that nobody tells. Behind the table's `tell`; it counts only if the table was told as what it was or in part, for `Whole` has rows that say it themselves.

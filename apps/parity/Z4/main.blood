@@ -95,13 +95,18 @@ priv fn line_of(row: str) -> Option<Line> {
 priv const PASSED_BYTES: u64 = 5
 priv const WITHIN: str = "WITHIN("
 
+/// Only the generated banner comment at the top of joined hooks.def is ignored; any other comment (including a commented-out hook) is reported as unknown.
+priv fn is_banner_comment(row: str) -> bool {
+    row.starts_with("/* Written by ") && row.ends_with("*/")
+}
+
 /// Every line that has a site, and as they stand those whose form nobody here knows: a hook that nobody looks at must not go by in silence.
 priv fn lines_of(text: str) -> (Vec<Line>, Vec<str>) {
     let lines: Vec<Line> = []
     let unknown: Vec<str> = []
     for line in text.split("\n") {
         let row: str = "${game.text.trim(line)}"
-        if row == "" || row.starts_with("/*") || NO_SITE.any({ word => row.starts_with("$word(") }) { continue }
+        if row == "" || is_banner_comment(row) || NO_SITE.any({ word => row.starts_with("$word(") }) { continue }
         match line_of(row) {
             .Some(found) => lines.push(move found)
             .None => unknown.push(move row)
@@ -230,15 +235,16 @@ pub fn main() -> u8 {
             let arguments = std.os.args()
             let verb = if arguments.is_empty() { "" } else { arguments[0].clone() }
             let words: u64 = match verb {
-                "traced" | "pictured" | "journal" | "spool" | "recording" | "span" | "gaps" => 2
-                "players" | "world" | "compared" | "compared-today" => 4
+                "traced" | "pictured" | "journal" | "spool" | "recording" | "span" | "witnesses" | "gaps" => 2
+                "players" | "world" | "compared" | "compared-today" | "compared-gap" => 4
                 "history" => 6
                 "shared" => 7
+                "planted" => 8
                 "audit" | "sites" | "capitals" | "players-traced" | "players-recorded" => 3
                 _ => 0
             }
             if arguments.len() != words || words == 0 {
-                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players or world HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE, players-recorded RECORDING HOUR, journal FOLDER, spool FOLDER, recording RECORDING, pictured TRACE, compared OURS THEIRS HOUR, compared-today FIRST SECOND HOUR, span or gaps RECORDING, audit RECORDING all|HOURS, history RECORDING TABLE KEY FIRST THROUGH, or shared ENDING STARTING HOUR ENDING_KIND STARTING_KIND BEHIND, where BEHIND is what ending's status says of the commands behind its last hour, or unknown" }
+                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players or world HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE, players-recorded RECORDING HOUR, journal FOLDER, spool FOLDER, recording RECORDING, pictured TRACE, compared OURS THEIRS HOUR, compared-today FIRST SECOND HOUR, span or witnesses or gaps RECORDING, audit RECORDING all|HOURS, history RECORDING TABLE KEY FIRST THROUGH, or shared ENDING STARTING HOUR ENDING_KIND STARTING_KIND BEHIND, where BEHIND is what ending's status says of the commands behind its last hour, or unknown, or planted with the same and TABLE KEY COLUMN VALUE for a wrong value in starting" }
             }
             let why = ""
             match verb {
@@ -247,18 +253,20 @@ pub fn main() -> u8 {
                 "spool" => spools(arguments[1])?
                 "recording" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recorded_hours(arguments[1])? }
                 "span" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_span(arguments[1])? }
+                "witnesses" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_span(arguments[1], true)? }
                 "gaps" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_gaps(arguments[1])? }
                 "audit" => provide { std.tasks.PoolTasks, codec.zstd.Library } { audit(arguments[1], arguments[2])? }
                 "history" => provide { std.tasks.PoolTasks, codec.zstd.Library } { history(arguments[1], arguments[2], arguments[3], whole_number(arguments[4])?.to_i32(), whole_number(arguments[5])?.to_i32())? }
                 "pictured" => pictured(arguments[1])?
                 "players" | "world" => provide { Windows } { players_now(arguments[1], whole_number(arguments[2])?.to_u32(), whole_number(arguments[3])?, verb == "world")? }
                 "players-traced" => players_traced(arguments[1], arguments[2])?
-                "compared" => provide { std.tasks.PoolTasks, codec.zstd.Library } { if !compared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), false)? { why = "the two recordings differ" } }
-                "compared-today" => provide { std.tasks.PoolTasks, codec.zstd.Library } { if !compared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), true)? { why = "the two recordings differ" } }
-                "shared" => provide { std.tasks.PoolTasks, codec.zstd.Library } {
+                "compared" => provide { std.tasks.PoolTasks, codec.zstd.Library } { if !compared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), false, false)? { why = "the two recordings differ" } }
+                "compared-today" => provide { std.tasks.PoolTasks, codec.zstd.Library } { if !compared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), true, false)? { why = "the two recordings differ" } }
+                "compared-gap" => provide { std.tasks.PoolTasks, codec.zstd.Library } { if !compared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), false, true)? { why = "the two recordings differ" } }
+                "shared" | "planted" => provide { std.tasks.PoolTasks, codec.zstd.Library } {
                     let ending_is_today = parse_kind(arguments[4])?
                     let starting_is_today = parse_kind(arguments[5])?
-                    result = shared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), ending_is_today, starting_is_today, arguments[6])?
+                    result = shared(arguments[1], arguments[2], whole_number(arguments[3])?.to_i32(), ending_is_today, starting_is_today, arguments[6], if verb == "planted" { arguments[7] } else { "" })?
                 }
                 "sites" => {
                     let wrong = sites(arguments[1], arguments[2])?

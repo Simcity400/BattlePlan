@@ -155,29 +155,44 @@ struct InfrastructureKind {
 /// infrastructure or stripes that cannot be read cost that one mode and say so when it is painted; colours that every mode needs fail.
 pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { map.world.Loading } fails { content.Failure } {
     let layers = basis.layers()
-    let scripted = content.map.scripted_map_modes.read(layers)?
-    for refused in scripted.refusal_counts() { notes.push("Scripted map modes: ${refused.1} unread entries ${refused.0}") }
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let looks = match move layers.graphics_define("map modes", shown, basis.rules, { rules => try ModeLooks.load(rules) }) {
-        .Ok(own) => own
-        .Err(failure) => fail failure
-    }
-    let ideologies = content.names.ideologies.read(layers)?.0
-    let templates: Result<content.politics.faction_templates.Catalog, str> = match move (try content.politics.faction_templates.read(layers, basis.names.names)) {
-        .Ok(own) => .Ok(own)
-        .Err(failure) => .Err(failure.why.clone())
-    }
-    let areas = Areas.of(basis.provinces, basis.regions)
+    let ((scripted_read, looks_read), ((ideologies_read, templates), (categories_read, (stripes, (areas, ground))))) = map.world.beside(
+        { => map.world.beside({ => try content.map.scripted_map_modes.read(layers) }, { => layers.graphics_define("map modes", shown, basis.drawing_rules(), { rules => try ModeLooks.load(rules) }) }) }
+        { => map.world.beside(
+            { => map.world.beside(
+                { => try content.names.ideologies.read(layers) }
+                { =>
+                    let found: Result<content.politics.faction_templates.Catalog, str> = match move (try content.politics.faction_templates.read(layers, basis.names.names)) { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+                    found
+                }
+            ) }
+            { => map.world.beside(
+                { => try content.units.state_categories.read(layers, basis.names.names) }
+                { => map.world.beside(
+                    { => StripeRules.read(basis) }
+                    { =>
+                        let areas = Areas.of(basis.provinces, basis.regions)
+                        let ground = Ground.nothing()
+                        ground.follow(basis.provinces)
+                        (areas, ground)
+                    }
+                ) }
+            ) }
+        ) }
+    )
+    let scripted = (move scripted_read)?
+    for refused in scripted.refusal_counts() { notes.push("Scripted map modes: ${refused.1} unread entries ${refused.0}") }
+    let looks = (move looks_read)?
+    let ideologies = (move ideologies_read)?.0
+    let categories = categories_of((move categories_read)?)
     let terrain = terrain_of(basis, areas, looks)
     let sea = basis.camera.gradient_field.navy_neutral
-    let ground = Ground.nothing()
-    ground.follow(basis.provinces)
     Modes {
         ground
         open_sea: sea[0].to_u32() | sea[1].to_u32() << 8 | sea[2].to_u32() << 16
         scripted, opinion_thresholds: looks.opinions, configurable_slots: looks.configurable_slots
-        categories: categories_of(content.units.state_categories.read(layers, basis.names.names)?), ideologies: colors_of(ideologies)
-        infrastructure: infrastructure_of(basis.names), stripes: StripeRules.read(basis), templates, language: basis.language.clone(), terrain, areas, looks
+        categories, ideologies: colors_of(ideologies)
+        infrastructure: infrastructure_of(basis.names), stripes, templates, language: basis.language.clone(), terrain, areas, looks
     }
 }
 

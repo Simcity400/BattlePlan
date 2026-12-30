@@ -169,7 +169,9 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     campaign.wants.lacking = known.wants.lacking.clone()
     campaign.wants.line = known.wants.line
     campaign.wants.around = known.wants.around
+    campaign.wants.holds_playback = known.wants.holds_playback
     campaign.wants.shown = known.wants.shown.clone()
+    campaign.wants.seen = known.wants.seen.clone()
     campaign.wants.texts = known.wants.texts
     campaign.wants.before = known.wants.before.clone()
     campaign.wants.others = known.wants.others.clone()
@@ -223,7 +225,9 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     // The user may have gone to another page or history meanwhile.
     campaign.wants.line = old.wants.line
     campaign.wants.around = old.wants.around
+    campaign.wants.holds_playback = old.wants.holds_playback
     campaign.wants.shown = old.wants.shown.clone()
+    campaign.wants.seen = old.wants.seen.clone()
     campaign.wants.texts = old.wants.texts
     campaign.wants.before = old.wants.before.clone()
     campaign.wants.others = old.wants.others.clone()
@@ -231,6 +235,8 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.let_go_of_unwanted()
     campaign.count_anew()
     campaign.moves = std.num.max(campaign.moves, old.moves) + 1
+    campaign.landings = std.num.max(campaign.landings, old.landings) + 1
+    campaign.lines_landed = campaign.landings
     if campaign.state == old.state { campaign.taken = std.num.max(campaign.taken, old.taken) }
     old
 }
@@ -250,14 +256,17 @@ priv fn Campaign.take_findings(mut campaign: Campaign, mut old: Campaign, runs: 
         campaign.found[place].take_in(move own)
     }
     for own in old.swept { if runs.contains(own.0) && !campaign.swept.contains(own) { campaign.swept.push(own) } }
+    for own in move std.mem.replace(mut old.packed, []) {
+        if runs.contains(own.run) && !campaign.packed.any({ held => held.run == own.run && held.finding == own.finding }) { campaign.packed.push(move own) }
+    }
 }
 /// A dataset comes with everything it has or not at all.
 priv fn Campaign.take_brought(mut campaign: Campaign, mut old: Campaign, same: Alike) {
     if campaign.lines.is_empty() || old.lines.is_empty() { return }
+    // Lines that came the same way, and datasets sharing an entry, share a slot in `entries`.
+    let moved: Vec<(u64, u64)> = []
     for dataset in old.wants.every() {
-        if campaign.is_made(dataset) || !old.is_ready(dataset) || !same.keeps(dataset) { continue }
-        // Lines that came the same way share what they bring.
-        let moved: Vec<(u64, u64)> = []
+        if campaign.is_made(dataset) || !old.is_made(dataset) || old.unsure.contains(dataset) || !same.keeps(dataset) { continue }
         for line in 0..campaign.lines.len() {
             let id = campaign.lines[line].id
             for stretch in 0..campaign.lines[line].stretches.len() {
@@ -330,7 +339,7 @@ priv fn opened_at(known: Known, stop: record.write.Stop) -> record.file.Recordin
     if stop.is_asked() { fail NotStarted.Stopped }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let recording = record.file.Recording.open_until(known.path, known.revision, mut unpacker) catch { refused => fail NotStarted.of(NotOpened.File(refused)) }
+    let recording = record.file.Recording.open_until_runs(known.path, known.revision, mut unpacker) catch { refused => fail NotStarted.of(NotOpened.File(refused)) }
     recording.hold_epochs_of(known.pages)
     recording
 }
@@ -354,6 +363,7 @@ pub fn Campaign.apart(campaign: Campaign, line: Option<u64>, move hand: Hand) ->
     let own = Campaign.new(move recording, campaign.histories.clone(), campaign.lines.clone())
     own.found = campaign.found.clone()
     own.swept = campaign.swept.clone()
+    own.packed = campaign.packed.clone()
     own.entries = campaign.entries.clone()
     own.places = campaign.places.clone()
     own.histories_over = campaign.histories_over.clone()

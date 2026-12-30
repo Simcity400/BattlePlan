@@ -23,11 +23,11 @@ struct Session {
 struct Recording { std::vector<Session> sessions; bool whole = true; };
 Recording read_recording(const std::wstring &replay);
 
-struct Look { uint64_t inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; int64_t reader_priority; uint64_t reader_ran_on, telling, helped; };
-enum Place : uint32_t { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, AT_TELL, AT_WAITS, AT_NO_SLOT, AT_LONG_WAY, AT_PASS, AT_HELP, AT_TOLD, AT_WITNESS, AT_QUEUE, AT_SAID, AT_WRITER, AT_ASKED, AT_STACK, AT_PART, AT_JOB, PLACES };
-enum What : uint32_t { NOTHING, TRAP, WAIT, ALWAYS, BAD_POINTER, TOO_DEEP, DEEP_IN_THE_HEAP, SLOW, COMPUTES };
+struct Look { uint64_t inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; int64_t reader_priority; uint64_t reader_ran_on, telling, helped; int64_t spool_priority; uint64_t gave_way, raised_by_gate, raised_by_next_hour, raised_by_lock, raised_by_time, raised_by_end, hours_behind, hours_starved; };
+enum Place : uint32_t { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, AT_TELL, AT_WAITS, AT_NO_SLOT, AT_LONG_WAY, AT_PASS, AT_HELP, AT_TOLD, AT_WITNESS, AT_QUEUE, AT_SAID, AT_WRITER, AT_ASKED, AT_STACK, AT_PART, AT_JOB, AT_LOCKED_TELL, AT_OVER, AT_KEPT, AT_ERRAND, AT_DAILY, AT_INNER, AT_COARSE_CLOCK, PLACES };
+enum What : uint32_t { NOTHING, TRAP, WAIT, ALWAYS, BAD_POINTER, TOO_DEEP, DEEP_IN_THE_HEAP, SLOW, COMPUTES, CUT };
 constexpr int64_t FAMILIES = 11, TURNS = 3;
-enum Hook : uint32_t { SET_STOCK, GRANT, LEVY, TRIBUTE, RENAME, STRIKE, FORECAST, DRILL, REPAIR, BUILD, RAZE, WIDEN, FULL_HOUSE, FULL_HOUSE_ODD, PASSAGE, SURVEY, ENLIST, DECREE, PROCLAIM, MUSTER, MUSTER_DAILY, SETTLE, WORLD_RESET, WORLD_DELETE, WORLD_LOAD, BATCH, HOURLY, HOOKS };
+enum Hook : uint32_t { SET_STOCK, GRANT, LEVY, TRIBUTE, RENAME, STRIKE, ENROLL, QUOTE, FORECAST, DRILL, REPAIR, BUILD, RAZE, WIDEN, FULL_HOUSE, FULL_HOUSE_ODD, PASSAGE, SURVEY, ENLIST, DECREE, PROCLAIM, MUSTER, MUSTER_DAILY, SETTLE, WORLD_RESET, WORLD_DELETE, WORLD_LOAD, BATCH, HOURLY, HOOKS };
 
 extern bool has_every_unit;
 struct Recorder {
@@ -64,6 +64,6 @@ struct Recorder {
 int serve_injections(DWORD process);
 void write_file(const std::wstring &path, const void *bytes, size_t length);
 
-struct Verdict { size_t frames = 0, events = 0, names = 0, torn = 0, stale = 0, holes = 0, carried = 0, held = 0, broken_hours = 0, numbers = 0, loaded = 0, pictures = 0, newer = 0, late = 0; uint64_t lost = 0; };
-Verdict judge(const Session &session);
+struct Verdict { size_t frames = 0, events = 0, names = 0, torn = 0, stale = 0, holes = 0, carried = 0, held = 0, broken_hours = 0, numbers = 0, loaded = 0, pictures = 0, newer = 0, late = 0, skipped = 0; uint64_t lost = 0; };
+Verdict judge(const Session &session, bool events_go = false);
 void check_session(const Session &session, const Verdict &v, uint32_t stopped);

@@ -10,6 +10,8 @@
   {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}, "alignment": {"Anchors": {"0": 0, "1": 0}}},
   {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, {"seek": 0}, {"pictured": "anchored"}, {"seek": 6}, {"pictured": "six"}],
    "so": [
+    "report.anchored.done and report.anchored.pending == 0",
+    "report.six.done and report.six.pending == 0",
     "span = lambda seen: (seen.app.playback.first, seen.app.playback.last)",
     "span(anchored) == (0, 71) and widget(anchored, 8).body == 'picture'",
     "values(anchored, 8) == values(alone24, 8) and values(six, 8) == values(alone30, 8)"]}

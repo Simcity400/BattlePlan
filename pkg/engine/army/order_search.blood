@@ -59,6 +59,35 @@ pub fn OrderSearches.find(mut all: OrderSearches, own_group: u64, member: u64, w
     OrderFound { order: find_member(mut all.searches[above], member, words)?, parent }
 }
 
+/// All divisions that the orders of an army name, and the army group above it: for whoever keeps it as long as nothing that was read for it is another one.
+pub struct GroupOrders { priv refusal: Option<str>, priv parent: Result<u64, engine.memory.Refused>, priv found: Map<u64, u64>, priv failure: Option<str> }
+/// Reads all of it, where `OrderSearches` goes only as far as an answer needs.
+pub fn GroupOrders.read(group: u64) -> GroupOrders needs { engine.memory.Game } {
+    let all = OrderSearches.new()
+    let place = try all.place(group, MEMBERSHIP)
+    let .Ok(at) = place else { return GroupOrders { refusal: if place is .Err(refused) { .Some(refused.why.clone()) } else { .None }, parent: .Ok(0), found: Map.new(), failure: .None } }
+    let parent = try parent_of(mut all.searches[at], MEMBERSHIP)
+    while !all.searches[at].is_done && all.searches[at].failure.is_none() { if (try read_on(mut all.searches[at], MEMBERSHIP)) is .Err(refusal) { all.searches[at].failure = .Some(refusal.why.clone()) } }
+    GroupOrders { refusal: .None, parent, found: std.mem.replace(mut all.searches[at].found, Map.new()), failure: all.searches[at].failure.clone() }
+}
+/// Whether something of it couldn't be read.
+pub fn GroupOrders.is_torn(orders: GroupOrders) -> bool { orders.refusal.is_some() || orders.parent.is_err() || orders.failure.is_some() }
+/// The army group above, 0 for none.
+pub fn GroupOrders.above(orders: GroupOrders) -> u64 { if orders.parent is .Ok(parent) { parent } else { 0 } }
+/// Whether a division of this army has an order, itself or through the army group above, whose orders are `above`: the same as `MembershipCache.has_orders` answers.
+pub fn GroupOrders.names(orders: GroupOrders, above: Option<view GroupOrders>, division: u64) -> Result<bool, engine.memory.Refused> {
+    let member = division.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset)
+    if orders.refusal is .Some(why) { return .Err(engine.memory.Refused { why: why.clone() }) }
+    if orders.parent is .Err(refused) { return .Err(refused.clone()) }
+    if orders.found.contains(member) { return .Ok(true) }
+    if orders.failure is .Some(why) { return .Err(engine.memory.Refused { why: why.clone() }) }
+    if orders.above() == 0 { return .Ok(false) }
+    let .Some(group) = above else { return .Err(engine.memory.Refused { why: MEMBERSHIP.field.clone() }) }
+    if group.refusal is .Some(why) { return .Err(engine.memory.Refused { why: why.clone() }) }
+    if group.found.contains(member) { return .Ok(true) }
+    if group.failure is .Some(why) { .Err(engine.memory.Refused { why: why.clone() }) } else { .Ok(false) }
+}
+
 /// Where the search of an army stands. It has to be one.
 priv fn OrderSearches.place(mut all: OrderSearches, group: u64, words: SearchWords) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let known = all.places.lookup(group)

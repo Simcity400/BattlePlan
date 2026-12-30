@@ -246,7 +246,7 @@ class Game:
         return self.k.WaitForSingleObject(self.handle, 0) == 0x102
 
     def session_id(self):
-        """The recording's session is the creation time of the game's process, in FILETIME ticks."""
+        """Match recordings of one running game by its process creation time in FILETIME ticks."""
         times = machine.process_times(self.k, self.handle)
         if times is None:
             raise c.WinError(c.get_last_error())
@@ -297,7 +297,7 @@ class Game:
         handles, memory = w.DWORD(), Memory()
         self.k.GetProcessHandleCount(self.handle, c.byref(handles))
         self.k.K32GetProcessMemoryInfo(self.handle, c.byref(memory), c.sizeof(memory))
-        return {"threads": self.threads(), "handles": handles.value, "private MiB": memory.n8 >> 20}
+        return {"threads": self.threads(), "handles": handles.value, "private MiB": memory.n8 >> 20, "faults": memory.faults}
 
     def read(self, at, length):
         into, got = c.create_string_buffer(length), c.c_size_t()
@@ -383,6 +383,133 @@ def families_in(hooks):
     without any stays out: its unit is not in this DLL yet."""
     named = dict(re.findall(r'^FAMILY\((\w+), "([^"]+)"', hooks, re.M))
     return {named[one] for one in re.findall(r"^(?!FAMILY|MARKS|NOTE|OWN|PASS)[A-Z_]+\(\w+, (\w+),", hooks, re.M)}
+
+
+def essential_families_in(hooks):
+    """Status names of non-OPTIONAL families in a joined hooks.def; these must never be excused when missing."""
+    return {status_name for _, status_name, kind in re.findall(r'^FAMILY\((\w+),\s*"([^"]+)",\s*([^,)]+)', hooks, re.M) if kind.strip() != "OPTIONAL"}
+
+
+def commented_hooks_in(hooks):
+    """Lines that hide a hook or macro behind a comment (any comment other than the generated join.py banner)."""
+    bad = []
+    for raw in hooks.splitlines():
+        row = raw.strip()
+        if not row:
+            continue
+        if row.startswith("/*"):
+            if row.startswith("/* Written by ") and row.endswith("*/") and not re.search(r"\b(?:HOOK|CALL|CALL_SEEN|INDIRECT|COUNTED|COUNTED_CALL|PUSH_FRAME|TAP|PASS|FAMILY)\s*\(", row):
+                continue
+            bad.append(row)
+        elif row.startswith("//"):
+            bad.append(row)
+    return bad
+
+
+def expected_hook_exports(hooks):
+    """Parse a joined hooks.def and return retained callback export roles and family metadata."""
+    noted = {m.group(1) for line in hooks.splitlines() if (m := re.match(r"^\s*NOTE\((\w+)", line))}
+    families = {}
+    roles = {"before": set(), "after": set(), "notice": set()}
+    by_kind = {}
+    for raw in hooks.splitlines():
+        row = raw.strip()
+        if m := re.match(r'^FAMILY\((\w+),\s*"([^"]+)",\s*([^,)]+)', row):
+            fid, status_name, kind = m.groups()
+            families[fid] = {"status": status_name, "essential": kind.strip() != "OPTIONAL", "hooks": []}
+            continue
+        if m := re.match(r"^(HOOK|CALL|CALL_SEEN|INDIRECT|COUNTED|COUNTED_CALL|PUSH_FRAME|TAP|PASS)\((\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)", row):
+            kind, name, fam, _marks, _duty, asks = m.groups()
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+            if fam in families:
+                families[fam]["hooks"].append(name)
+            if asks in ("BEFORE", "BOTH"):
+                roles["before"].add(f"core_{name}_before")
+            if asks in ("AFTER", "BOTH"):
+                roles["after"].add(f"core_{name}_after")
+            if asks == "NOTICE":
+                if kind == "TAP" and name in noted:
+                    roles["before"].add(f"core_{name}_before")
+                else:
+                    roles["notice"].add(f"core_{name}_notice")
+    return {"roles": roles, "families": families, "by_kind": by_kind}
+
+
+def judge_failed_families(out, with_hooks, essential=frozenset(), placeless=frozenset(), expected_unread=frozenset(), expected_disabled=frozenset()):
+    """Classify failed_hook_families strictly: essential families are never excused, and cause suffixes only excuse explicitly expected families."""
+    unread, disabled, empty, without_site, wrong = [], [], [], [], []
+    for family in out or []:
+        name, cause, site = family.get("family", ""), family.get("cause", ""), family.get("site", "")
+        if name in essential:
+            wrong.append(family)
+        elif cause.endswith(NOBODY_READS) and (expected_unread is None or name in expected_unread):
+            unread.append(family)
+        elif cause.split(": ")[-1] in DISABLED and (expected_disabled is None or name in expected_disabled):
+            disabled.append(family)
+        elif cause == HAS_NONE and name not in with_hooks:
+            empty.append(family)
+        elif site and set(site.split(", ")) <= placeless:
+            without_site.append(family)
+        else:
+            wrong.append(family)
+    return {"unread": unread, "disabled": disabled, "empty": empty, "placeless": without_site}, wrong
+
+
+SHIP_HOUR_STAGES = frozenset({
+    "pass", "sampling", "workers", "events", "army", "people", "intel",
+    "production", "government", "designs", "air", "naval", "projects",
+    "world", "combat", "economy", "core",
+})
+"""The 17 stages of a shipped full recording (`Costs.stages` in collector/capture/sampling/costs.blood)."""
+
+
+def judge_hour_stages(status, required_stages=SHIP_HOUR_STAGES):
+    """Verify hour_stages.totals has every required stage with a consistent positive call count matching recorded reading hours."""
+    stages = (status or {}).get("hour_stages")
+    if stages is None:
+        return [f"missing hour_stages (expected {', '.join(sorted(required_stages))})"] if required_stages else []
+    totals = stages.get("totals") or []
+    by_stage = {}
+    errors = []
+    for entry in totals:
+        if not isinstance(entry, dict) or "stage" not in entry:
+            continue
+        name = entry["stage"]
+        raw_calls = entry.get("calls")
+        if isinstance(raw_calls, bool) or not isinstance(raw_calls, int):
+            errors.append(f"stage '{name}' has non-integer calls {raw_calls!r}")
+            continue
+        if name in by_stage:
+            errors.append(f"duplicate stage '{name}' in hour_stages.totals")
+            continue
+        by_stage[name] = raw_calls
+    hours = int((status or {}).get("hours") or 0)
+    reading = (status or {}).get("reading")
+    reading_hours = None
+    if isinstance(reading, dict) and any(isinstance(reading.get(k), dict) and "hours" in reading[k] for k in ("ordinary", "midnight", "whole")):
+        reading_hours = sum(int(reading[k].get("hours", 0)) for k in ("ordinary", "midnight", "whole") if isinstance(reading.get(k), dict))
+    peak = max(by_stage.values(), default=0)
+    must_be_positive = hours > 0 or (reading_hours is not None and reading_hours > 0) or peak > 0
+    if reading_hours is not None:
+        if hours > 0 and reading_hours <= 0:
+            errors.append(f"reading has {reading_hours} hours while status reports hours={hours}")
+        expected_calls = reading_hours
+    elif by_stage:
+        counts = list(by_stage.values())
+        expected_calls = max(set(counts), key=lambda value: (counts.count(value), value))
+    else:
+        expected_calls = None
+    for name in sorted(required_stages or ()):
+        if name not in by_stage:
+            errors.append(f"missing stage '{name}' in hour_stages.totals")
+    for name, calls in sorted(by_stage.items()):
+        if calls < 0:
+            errors.append(f"stage '{name}' has negative calls {calls} (expected {expected_calls})")
+        elif must_be_positive and calls == 0:
+            errors.append(f"stage '{name}' has 0 calls (hours={hours}, expected={expected_calls})")
+        elif expected_calls is not None and calls != expected_calls:
+            errors.append(f"stage '{name}' has {calls} calls (expected {expected_calls})")
+    return errors
 
 
 def names_in(hooks):
@@ -604,6 +731,8 @@ def is_ours_to_record(folder):
 
 class Run:
     placeless = frozenset()
+    essential = frozenset()
+    last_flavour = "ship"
     HUNG_DUMP_S = 5
     HUNG_LIMIT_S = 120
     def __init__(self, asked):
@@ -704,7 +833,7 @@ class Run:
             ours = is_ours_to_record(folder)
             whose = "OURS (Blood)" if ours else "TODAY'S (Rust)"
             self.say(f"INFO {folder.name}: the recorder is {whose}, version {identity.version(program)}, SHA-256 {identity.digest(program)}; its DLL {identity.digest(dll)}")
-            if own and flavour in ("ship", "last", "today"):
+            if own and flavour in ("ship", "last", "level", "today"):
                 wanted = "today's" if flavour == "today" else "our own"
                 self.expect(ours == (flavour != "today"), f"{folder.name} records with {wanted} recorder", stop=True)
 
@@ -1012,6 +1141,7 @@ class Run:
         recording may go on. `replacing`: the recorder died. Wait for a new hour from the resident DLL or its successor."""
         self.go_on()
         self.alone()
+        self.last_flavour = flavour
         self.sessions += 1
         self.folder, self.kept, self.kept_session, self.known = into or self.out / "sessions" / f"{self.sessions:02} {name or flavour}", {}, None, {}
         self.folder.mkdir(parents=True, exist_ok=into is not None)
@@ -1150,16 +1280,18 @@ class Run:
             looks, refused = status.get("looks") or {}, status.get("looks_unread")
             self.expect(refused is not None and not any(refused), f"what the reader looks at for itself could be read every time, and the last status says so: {looks}, unread {refused}")
         out = status.get("failed_hook_families") or []
-        unread = [family for family in out if family["cause"].endswith(NOBODY_READS)]
-        disabled = [family for family in out if family["cause"].split(": ")[-1] in DISABLED]
-        empty = [family for family in out if family["cause"] == HAS_NONE and family["family"] not in self.with_hooks]
-        placeless = [family for family in out if family["site"] and set(family["site"].split(", ")) <= self.placeless]
+        expected_unread = None if self.last_flavour == "few" else frozenset()
+        categorized, wrong = judge_failed_families(out, self.with_hooks, self.essential, self.placeless, expected_unread=expected_unread, expected_disabled=frozenset())
+        unread, disabled, empty, placeless = categorized["unread"], categorized["disabled"], categorized["empty"], categorized["placeless"]
         for some, why in ((unread, "nobody reads them yet"), (disabled, "this recording leaves them out"),
                           (empty, "this build has no hook of theirs"), (placeless, "this build has no place for their hooks, which hooks.def says, and what they tell is watched elsewhere")):
             if some:
                 self.say(f"INFO {len(some)} families stay out of the game, because {why}: {', '.join(family['family'] for family in some)}")
-        if wrong := [family for family in out if family not in unread + disabled + empty + placeless]:
+        if wrong:
             self.expect(False, f"every family could be hooked: {json.dumps(wrong)}")
+        if not complains and self.last_flavour != "few":
+            if stage_errors := judge_hour_stages(status, required_stages=SHIP_HOUR_STAGES):
+                self.expect(False, f"every recording stage ran: {'; '.join(stage_errors)}")
 
     def hooked(self, flavour):
         """While the hooks stand, exactly their places differ. A family that can't be placed stays out by name."""
@@ -1278,7 +1410,7 @@ class Run:
         self.expect(not wrong and len([frame for frame in frames if not frame["loaded"]]) == last - first, f"each of the {last - first} hours until then is in the file, once: {'; '.join(wrong[:5]) or 'yes'}")
 
     def b7(self):
-        from recordings import audit
+        from z4_recordings import audit
         self.say("== B7: today's collector, from the same paused save")
         hour = self.present()["hour"]
         if not self.first_paused:
@@ -1314,13 +1446,13 @@ class Run:
         self.expect(self.attach("rehearsal", "hour:50", name="trap"), "it records", stop=True)
         self.play(5 * DAY)
         self.expect(self.present()["hour"] >= first + 5 * DAY, "the game plays on")
-        self.left(complains=True)
-        why, said = self.complaint(), self.status().get("error") or ""
-        self.expect("reading an hour" in why and "trap" in why, f"the error says where: {why}")
-        self.expect("reading an hour" in said and "trap" in said and self.status().get("drain_complete") is False, f"so does the status, and that the recording isn't complete: {said or 'it names no error'}")
+        said = self.status().get("worker_panic") or ""
+        self.expect("reading an hour" in said and "trap" in said and not self.status().get("error"), f"the status says where, and the recording goes on: {said or 'it names no trap'}")
+        self.detach()
+        self.left()
         frames, end = self.judged(0, stopped=True)
         last = frames[-1]["hour"] - first if frames else None
-        self.expect(last is not None and 40 <= last < 50 and end and end["stopped"] == 1 and end["lost"] >= 1, f"nothing from the 50th hour on is recorded, and the file says it was cut short: the last is number {last}, {end}")
+        self.expect(last is not None and last >= 5 * DAY - 1 and end and end["stopped"] == 0 and end["lost"] == 1, f"one hour is lost, and all others are recorded: the last is number {last}, {end}")
 
     def b9(self):
         self.say("== B9: the collector comes while the game saves, and while it loads")
@@ -1346,7 +1478,8 @@ class Run:
         code, listed, complained = self.ask_program(self.made / "parity_z4.exe", "sites", self.asked.game, self.made / "hooks.def", timeout=900)
         self.sites = places_in(listed)
         table = (self.made / "hooks.def").read_text(encoding="utf-8")
-        ours, self.with_hooks = names_in(table), families_in(table)
+        self.expect(not (hidden := commented_hooks_in(table)), f"hooks.def hides no hook behind a comment: {hidden[:3] or 'none'}", stop=True)
+        ours, self.with_hooks, self.essential = names_in(table), families_in(table), essential_families_in(table)
         self.expect(code == 0 and set(self.sites) == ours - absent_in(listed), f"every hook of ours has its place in the game's file: {complained.strip() or len(self.sites)} {sorted(ours ^ set(self.sites))[:5]}", stop=True)
         for together in (("B1", "B2", "B3", "B4", "B5"), ("B6",), ("B7",), ("B8",), ("B9",)):
             wanted = [step for step in together if step in steps]
@@ -1493,6 +1626,22 @@ def check(_=None):
         ("hooks are told from other changes, also two side by side", only_there([(100, 5), (200, 25)], [100, 200, 220])[0] and not only_there([(100, 5)], [100, 200])[0] and not only_there([(100, 5), (300, 1)], [100])[0]),
         ("the families of a list that have a hook, as the status names them", families_in('FAMILY(a, "first", OPTIONAL)\nFAMILY(c, "other", OPTIONAL)\nHOOK(d, a, NO_MARKS)\nOWN(d, 1, 0x30, 0x90)\nNOTE(d)\n') == {"first"}),
         ("the hooks of a list are known by name", names_in("/* x */\nFAMILY(a, b)\nMARKS(c, a)\nHOOK(d, a, NO_MARKS)\nOWN(d, 1, 0x30, 0x90)\nNOTE(d)\nCALL_SEEN(e, a)\n") == {"d", "e"}),
+        ("commented-out hooks are detected while the generated banner passes",
+         commented_hooks_in('/* Written by tools/blood/join.py from every hooks.def. */\nHOOK(d, a, NO_MARKS)\n') == []
+         and len(commented_hooks_in('/* HOOK(hourly, hours, NO_MARKS, HOUR, NEITHER, 0x1f34d0, NONE, 2, (u64, u64)) */\n')) == 1),
+        ("essential and unexpected families cannot hide behind cause suffixes or empty hooks",
+         judge_failed_families([{"family": "hourly", "site": "hourly", "stage": "construction", "cause": f"forwarder x: {NOBODY_READS}"}], {"hourly"}, essential={"hourly"})[1] != []
+         and judge_failed_families([{"family": "hourly", "site": "", "stage": "construction", "cause": HAS_NONE}], set(), essential={"hourly"})[1] != []
+         and judge_failed_families([{"family": "advisor_changes", "site": "advisor_construct", "stage": "sentinel", "cause": DISABLED[2]}], {"advisor_changes"}, essential={"hourly"})[1] != []
+         and judge_failed_families([{"family": "advisor_changes", "site": "advisor_construct", "stage": "construction", "cause": NOBODY_READS}], {"advisor_changes"}, essential={"hourly"}, expected_unread=None)[1] == []),
+        ("missing, zero, negative, or mismatched stage call counts in hour_stages fail naming the stage by default",
+         judge_hour_stages({"hours": 10, "reading": {"ordinary": {"hours": 9}, "midnight": {"hours": 0}, "whole": {"hours": 1}}, "hour_stages": {"totals": [{"stage": s, "calls": 10} for s in sorted(SHIP_HOUR_STAGES)]}}) == []
+         and any("army" in e for e in judge_hour_stages({"hours": 10, "hour_stages": {"totals": [{"stage": s, "calls": 10} for s in sorted(SHIP_HOUR_STAGES) if s != "army"]}}))
+         and any("missing hour_stages" in e for e in judge_hour_stages({"hours": 10}))
+         and any("army" in e and "0 calls" in e for e in judge_hour_stages({"hours": 10, "hour_stages": {"totals": [{"stage": s, "calls": 0 if s == "army" else 10} for s in sorted(SHIP_HOUR_STAGES)]}}))
+         and any("army" in e and "1 calls" in e for e in judge_hour_stages({"hours": 123, "reading": {"ordinary": {"hours": 108}, "midnight": {"hours": 4}, "whole": {"hours": 1}}, "hour_stages": {"totals": [{"stage": s, "calls": 1 if s == "army" else 113} for s in sorted(SHIP_HOUR_STAGES)]}}))
+         and any("army" in e and "negative calls -1" in e for e in judge_hour_stages({"hours": 123, "reading": {"ordinary": {"hours": 108}, "midnight": {"hours": 4}, "whole": {"hours": 1}}, "hour_stages": {"totals": [{"stage": s, "calls": -1 if s == "army" else 113} for s in sorted(SHIP_HOUR_STAGES)]}}))
+         and any("army" in e and "expected 113" in e for e in judge_hour_stages({"hours": 123, "reading": {"ordinary": {"hours": 108}, "midnight": {"hours": 4}, "whole": {"hours": 1}}, "hour_stages": {"totals": [{"stage": s, "calls": 1} for s in sorted(SHIP_HOUR_STAGES)]}}))),
         ("changed code is found by its place", changes({4096: bytes(9000)}, {4096: bytes(5000) + b"\1\1\0\0\1" + bytes(3995)}) == [(9096, 5)] and changes({0: bytes(8)}, {0: bytes(8)}) == []),
         ("replacing another version waits past the first discarded session for the one that really records",
          not is_replaced_recording("Ending the recording left by a recorder that stopped\nRecording process 1. Spool: C:\\03 today dies\\sessions\\1-2\ndetached; waiting for the first recorded game hour.\nNothing was recorded in this session.\n", "1-2", "recording", {"1-1"})

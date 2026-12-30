@@ -637,7 +637,7 @@ priv fn Sources.tell_sources(mut sources: Sources, moment: collector.projection.
         if !stands { for row in owner.told_sources { rows.push(row) } }
     }
     let networks: Vec<record.tables.domains.intelligence.IntelSourceRow> = [link.row() for link in sources.networks]
-    networks.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    record.rows.sort_rows(mut networks)
     if stands { push_changes(sources.told_networks, networks, mut rows, mut covers) } else { for row in networks { rows.push(row) } }
     sources.told_networks = move networks
     if stands { sources.keys[1].tell(moment, covers, move rows) } else { sources.keys[1].tell_whole(moment, .Rows(rows.len()), move rows) }

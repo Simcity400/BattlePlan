@@ -318,16 +318,11 @@ fn MixCells.of_slot(cells: MixCells, slot: u32) -> [(u32, u32, u64)] from { cell
 priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named: [widget.bars.BarPart], cells: [(u32, u32, u64)], mut bar: widget.bars.BarRow) {
     let sum = value.number.Fixed.ZERO
     let unread: Option<value.Value<value.number.Fixed>> = .None
-    let bounded: Option<(value.Reason, value.Bound)> = .None
     let negative: Option<str> = .None
     for at in 0..parts.len() {
         let place = cells.find_index({ cell => cell.1 == parts[at] })
         let own: value.Value<value.number.Fixed> = if place is .Some(own) { figure_at(answer, 0, cells[own].2, look.absent) } else { value.not_applicable(value.Reason.of(look.absent)) }
         if own is .Absent { gap: .NotRecorded, .. } { if unread is .None { unread = .Some(own.clone()) } }
-        if own is .Part { reason, bound, .. } {
-            let is_weaker = if bounded is .Some(held) { held.1 == .AtLeast } else { true }
-            if is_weaker { bounded = .Some((reason.clone(), bound)) }
-        }
         if own.figure() is .Some(x) {
             if x.is_negative() && negative is .None { negative = .Some("${named[at].label} is below zero here ($x), so this row's breakdown is not shown.") }
             let next: Option<value.number.Fixed> = (try sum.checked_add(x)).ok()
@@ -335,7 +330,7 @@ priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named
         }
         bar.parts.push(.Some(own))
     }
-    bar.figure = .Some(if unread is .Some(why) { why.clone() } else if bounded is .Some(held) { .Part { value: sum, reason: held.0.clone(), bound: held.1 } } else { .Known(sum) })
+    bar.figure = .Some(if unread is .Some(why) { why.clone() } else { .Known(sum) })
     if negative is .Some(why) { bar.parts = Vec.filled(parts.len(), .Some(value.not_applicable(value.Reason.of(why)))) }
 }
 

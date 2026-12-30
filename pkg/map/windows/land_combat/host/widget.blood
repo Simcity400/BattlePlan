@@ -57,6 +57,7 @@ pub struct Widget {
     pub opacity: Option<f32> = .None
     pub color: Option<[f32; 4]> = .None
     pub enabled: Option<bool> = .None
+    pub checked: Option<bool> = .None
     pub hidden: bool = false
     /// The size of a flag.
     pub size: Option<[f32; 2]> = .None
@@ -70,6 +71,8 @@ pub struct Widget {
 
 /// A row of a grid or a list.
 pub struct Entry {
+    /// How many of the grid's next slots hold this same row.
+    pub repeat: u64 = 1
     /// Another window than the grid's `entry_template`.
     pub template: Option<str> = .None
     pub values: Values

@@ -78,10 +78,29 @@ pub struct Recipe {
     colours: Option<std.BTreeMap<str, [u8; 3]>>
 }
 /// Whom a page is about: its campaign, the country that it follows, the player's slot, and what the campaign is called where it is another one than the app shows.
-struct Whom { role: Option<settings.campaigns.Role>, follow: dash.countries.Follow, player: Option<u32> = .None, name: Option<str> = .None }
+struct Whom {
+    role: Option<settings.campaigns.Role>
+    follow: dash.countries.Follow
+    player: Option<u32> = .None
+    name: Option<str> = .None
+    gaps: Vec<game.time.Extent> = []
+}
+fn Whom.take_branch(mut whom: Whom, branch: settings.campaigns.Branch) {
+    whom.player = branch.player_slot
+    whom.gaps = branch.gaps.clone()
+}
 /// A recording outside the session has one track for widgets following the recording, but owns no session slot.
 fn Whom.track(whom: Whom) -> settings.campaigns.Role { whom.role ?? settings.campaigns.Role { number: 0 } }
 fn Whom.shows_map(whom: Whom, tile: settings.pages.Placement) -> bool { dash.kinds.is_map(tile.view) && tile.reads.other_role(whom.role) is .None }
+
+/// A map pinned outside the history or inside a gap draws only the page's missing-hour card.
+fn Whom.needs_map(whom: Whom, tile: settings.pages.Placement, extent: game.time.Extent) -> bool {
+    if !whom.shows_map(tile) { return false }
+    let .Some(hour) = tile_hour(tile.time, extent.last) else { return true }
+    if hour < extent.first || hour > extent.last { return false }
+    let at = first_reaching(whom.gaps, hour)
+    at == whom.gaps.len() || hour < whom.gaps[at].first
+}
 /// `placements`: the widgets that have room, those further up first, each with its box. `map`: the box of a map that lies beside or behind them, or none when the job shows only widgets.
 struct Arranged { size: [u32; 2], placements: Vec<settings.pages.Placement>, rects: Vec<draw.marks.Rect>, scale: f32, map: Option<draw.marks.Rect>, stamp_left: bool }
 
@@ -124,7 +143,7 @@ priv fn whom_in(own: settings.app.App, job: settings.export.Job) -> Whom fails {
     let whom = Whom { role: .Some(role), follow: followed_in(own, role) }
     if campaigns.slot(role) is .Some(slot) {
         if slot.open_now() is .Some(open) {
-            if open.recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.player = branch.player_slot }
+            if open.recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.take_branch(branch) }
             if role != shown { whom.name = .Some(own.notes().value().name_of(open.recording).to_owned()) }
         }
     }
@@ -187,19 +206,29 @@ fn Recipe.lacks_ground(recipe: Recipe, lent: AppLent) -> bool {
     let .Image(name) = settings.look.main_ground(recipe.look).backdrop else { return false }
     lent.grounds.any({ held => held.name == name })
 }
+/// The map takes layer and lighting switches at every step. Only changes to its files, targets or pipelines need a new map.
+fn Recipe.keeps_map_resources(recipe: Recipe, next: Recipe) -> bool {
+    let (before, after) = (recipe.settings.graphics, next.settings.graphics)
+    before.texture_quality == after.texture_quality && recipe.settings.visual_mods == next.settings.visual_mods
+        && before.full_resolution == after.full_resolution && map_quality(before) == map_quality(after)
+}
+fn map_quality(graphics: content.settings.map_display.MapGraphics) -> map.ground.Quality {
+    map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }
+}
 /// Whether the same painter can go on with it: pictures of the same size and look with the date in the same letters, of the same history. Its page and its map see by themselves what else is another.
 fn Recipe.draws_like(recipe: Recipe, next: Recipe) -> bool {
     recipe.sheet.size == next.sheet.size && recipe.sheet.scale.to_bits() == next.sheet.scale.to_bits() && recipe.sheet.stamp_left == next.sheet.stamp_left && recipe.sheet.map.is_some() == next.sheet.map.is_some() && recipe.job.config.interface == next.job.config.interface
-        && recipe.appearance == next.appearance && recipe.mode == next.mode && recipe.look == next.look && recipe.job.branch == next.job.branch && recipe.job.recording == next.job.recording && recipe.whom.role == next.whom.role && recipe.graphics == next.graphics && recipe.grounds.len() == next.grounds.len()
+        && recipe.appearance == next.appearance && recipe.mode == next.mode && recipe.look == next.look && recipe.job.branch == next.job.branch && recipe.job.recording == next.job.recording && recipe.whom.role == next.whom.role && recipe.keeps_map_resources(next) && recipe.grounds.len() == next.grounds.len()
         && follows_same(recipe.job.framed.camera, next.job.framed.camera) && recipe.shows_map() == next.shows_map()
 }
 /// Whether the maps of a painter for this one serve the other as well, whatever its size and look: they were opened over the same history with the same passes, and know where they stand. Rust: `PreviewKey.loads_same_map`, for the film's own map alone.
 fn Recipe.loads_same_maps(recipe: Recipe, next: Recipe) -> bool {
-    recipe.job.recording == next.job.recording && recipe.job.branch == next.job.branch && recipe.whom.role == next.whom.role && recipe.settings.graphics == next.settings.graphics && recipe.settings.visual_mods == next.settings.visual_mods
-        && recipe.shows_map() && next.shows_map() && (recipe.job.framed.place is .None || next.job.framed.place is .Some(_))
+    recipe.job.recording == next.job.recording && recipe.job.branch == next.job.branch && recipe.whom.role == next.whom.role && recipe.keeps_map_resources(next)
+        && recipe.shows_map() && next.shows_map()
+        && (next.job.framed.place is .Some(_) || recipe.job.framed.place is .None && recipe.job.source() == next.job.source() && recipe.job.framed.projection_scale == next.job.framed.projection_scale)
 }
 /// Whether a widget in it shows the map.
-priv fn Recipe.has_tiles(recipe: Recipe) -> bool { recipe.sheet.placements.any({ own => recipe.whom.shows_map(own) }) }
+priv fn Recipe.has_tiles(recipe: Recipe) -> bool { recipe.sheet.placements.any({ own => recipe.whom.needs_map(own, recipe.job.extent) }) }
 /// Where everything lies in a picture of the job's size.
 priv fn arranged(job: settings.export.Job, catalogue: settings.pages.Catalogue, theme: draw.style.Theme, tools: Tools) -> Arranged needs { sys.maths.C64 } {
     let laid = app.dialogs.laid_out(job, catalogue, app.dialogs.sheet_of(job, tools.design, theme, tools.drawings))
@@ -266,7 +295,7 @@ fn Recipe.memory(recipe: Recipe) -> MemoryAsk {
     }
     let maps: Vec<[u32; 2]> = []
     if recipe.sheet.map is .Some(rect) { maps.push(edges_of(rect, size)) }
-    for at in 0..recipe.sheet.placements.len() { if recipe.whom.shows_map(recipe.sheet.placements[at]) { maps.push(edges_of(recipe.sheet.rects[at], size)) } }
+    for at in 0..recipe.sheet.placements.len() { if recipe.whom.needs_map(recipe.sheet.placements[at], recipe.job.extent) { maps.push(edges_of(recipe.sheet.rects[at], size)) } }
     let listed: Vec<[u32; 2]> = []
     for (_, own) in recipe.job.config.shape.sizes() { if own[0].to_u64() * size[1].to_u64() == own[1].to_u64() * size[0].to_u64() { listed.push(own) } }
     if listed.is_empty() { listed = smaller(size) }

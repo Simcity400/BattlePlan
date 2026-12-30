@@ -31,10 +31,12 @@ struct Known {
     keys: Vec<u32>
     maker: Option<u32>
     has_keys: bool
+    /// Whether a touched-design hour has already checked this design since `read_all`.
+    was_seen: bool
     witness: Witness
 }
 fn Known.nobody() -> Known {
-    Known { id: 0, address: 0, definition: Definition.default(), modules: [], upgrades: [], figures: [.None; 10], direct: [], provider: .None, keys: [], maker: .None, has_keys: false, witness: Witness.none() }
+    Known { id: 0, address: 0, definition: Definition.default(), modules: [], upgrades: [], figures: [.None; 10], direct: [], provider: .None, keys: [], maker: .None, has_keys: false, was_seen: false, witness: Witness.none() }
 }
 
 /// How many figures were left out, by lane, and the last of them with the reason.
@@ -112,41 +114,50 @@ priv fn Found.refuse(mut found: Found, table: u64, why: str) { if found.refusals
 fn found_by(move job: Job) -> Found needs { engine.memory.Game } {
     let Job { all, marked, quiet } = move job
     let found = Found.nothing()
-    if !all.is_empty() { found.read(all, quiet) }
+    if !all.is_empty() {
+        found.read(all, quiet)
+        if found.refusal().is_none() {
+            let addresses: Vec<u64> = [one.address for one in found.designs]
+            let digests = engine.equipment.EquipmentVariantDesign.digests(addresses.view_of())
+            for i in 0..found.designs.len() {
+                if found.designs[i].has_keys { found.designs[i].witness = Witness.of_digest(digests[i]) }
+            }
+        }
+    }
     if !marked.is_empty() { found.read_marked(move marked, quiet) }
     found
 }
 
-/// Those that are as they were stay as they are. The others are read one by one, for each of them gets a witness of its own.
+/// Those whose digest matches stay as they are. The rest are read together in one batch and keep their new digest.
 priv fn Found.read_marked(mut found: Found, move marked: Vec<Marked>, quiet: Quiet) needs { engine.memory.Game } {
-    let room: Vec<u8> = []
-    let others: Vec<(u64, u64)> = []
-    // Of each of these the witness that didn't hold.
-    let before: Vec<Witness> = []
-    for one in move marked {
-        let Marked { address, id, witness } = move one
-        if witness.holds(mut room) { found.same.push(move witness) } else {
+    let addresses: Vec<u64> = [one.address for one in marked]
+    let digests = engine.equipment.EquipmentVariantDesign.digests(addresses.view_of())
+    let others: Vec<(u64, u64, Option<u64>)> = []
+    for i in 0..marked.len() {
+        if marked[i].witness.matches(digests[i]) { found.same.push(marked[i].witness) } else {
             found.same.push(Witness.none())
-            others.push((address, id))
-            before.push(move witness)
+            others.push((marked[i].address, marked[i].id, digests[i]))
         }
     }
-    let seen: Vec<Option<Vec<engine.memory.Copied>>> = Vec.with_capacity(others.len())
-    provide { Seeing() } {
-        for (address, id) in others {
-            Seen.begin()
-            match (try engine.equipment.RegistryRow.read(address)) {
-                .Ok(design) => if design.id == id { found.read([design], quiet) } else { found.refuse(DEFINITIONS, "variant repair identity changed without observed replacement") }
-                .Err(refused) => found.refuse(DEFINITIONS, refused.why)
+    if others.is_empty() { return }
+    let rows: Vec<engine.equipment.RegistryRow> = Vec.with_capacity(others.len())
+    for (address, id, _digest) in others {
+        match (try engine.equipment.RegistryRow.read(address)) {
+            .Ok(design) => if design.id == id { rows.push(design) } else {
+                found.refuse(DEFINITIONS, "variant repair identity changed without observed replacement")
+                return
             }
-            if found.refusal().is_some() { break }
-            seen.push(Seen.places())
+            .Err(refused) => {
+                found.refuse(DEFINITIONS, refused.why)
+                return
+            }
         }
     }
-    let at: u64 = 0
-    for places in move seen {
-        if move places is .Some(spans) { found.designs[at].witness = Witness.renewed(std.mem.replace(mut before[at], Witness.none()), move spans, mut room) }
-        at += 1
+    let before = found.designs.len()
+    found.read(rows, quiet)
+    if found.refusal().is_some() { return }
+    for i in 0..others.len() {
+        if found.designs[before + i].has_keys { found.designs[before + i].witness = Witness.of_digest(others[i].2) }
     }
 }
 

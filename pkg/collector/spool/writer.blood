@@ -90,8 +90,20 @@ fn Writer.find(writer: Writer, name: str) -> Option<u64> {
     .None
 }
 
-/// The place of a campaign, which begins when it is asked for first. One that can't be gone on with is named to the core once.
+/// An actual hour or command in an incompatible campaign asks the recorder to start another session.
 fn Writer.begin(mut writer: Writer, name: str) -> u64 needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
+    writer.open_campaign(name) catch {
+        why => {
+            if why is .Refused(refused) && !writer.is_called_off {
+                writer.is_called_off = true
+                writer.news.refused = .Some(refused.clone())
+            }
+            fail why
+        }
+    }
+}
+
+priv fn Writer.open_campaign(mut writer: Writer, name: str) -> u64 needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
     let known = writer.find(name)
     if known is .Some(at) && !writer.campaigns[at].needs_check { return at }
     // The folder may be temporarily unreadable. Keep taking the hours into the
@@ -115,10 +127,6 @@ fn Writer.begin(mut writer: Writer, name: str) -> u64 needs { record.file.Readin
         }
         .Err(why) => {
             if why is .Never { why: words } { writer.news.lines.push(words.clone()) }
-            if why is .Refused(refused) && !writer.is_called_off {
-                writer.is_called_off = true
-                writer.news.refused = .Some(refused.clone())
-            }
             fail why
         }
     }
@@ -175,24 +183,30 @@ priv fn Writer.lose_all(mut writer: Writer, lost: [collector.core.LostHours], ne
 priv fn Writer.lose_run(mut writer: Writer, run: collector.core.LostHours, near: [Whose]) -> bool needs { record.file.Reading, sys.files.Native } {
     let place: Option<u64> = .None
     let signal: Option<i64> = .None
-    if near.find_index({ one => one.world == run.world }) is .Some(read) {
+    // The clock may have been overwritten by the next save before an owed hour was read.
+    // Prefer the campaign and load that already accounted for this world.
+    for at in 0..writer.campaigns.len() {
+        if writer.campaigns[at].world != .Some(run.world) { continue }
+        place = .Some(at)
+        signal = writer.campaigns[at].tracker.last_load_signal()
+        break
+    }
+    if place.is_none() && near.find_index({ one => one.world == run.world }) is .Some(read) {
         // Before the proof is there nothing may be written.
         if writer.is_verified && campaign_name(near[read].campaign) is .Some(name) {
-            let begun = try writer.begin(name)
+            // An unread world may already have been left. Name its loss without ending the next campaign.
+            let begun = try writer.open_campaign(name)
             // These are nobody's from here on (`is_nobodys`), and what is counted for them is no loss of ours.
-            if begun is .Err(.Refused(_)) {
+            if begun is .Err(.Refused(refused)) {
+                let why = "campaign $name, hours ${run.first}..${run.last}: ${refused.reason}"
+                writer.news.lines.push(why.clone())
+                writer.progress.failed(.Invalid(why))
                 let _ = writer.line.refused.insert(run.world)
                 return true
             }
             if begun is .Ok(at) { place = .Some(at) }
         }
         signal = .Some(near[read].load_signal)
-    } else {
-        for at in 0..writer.campaigns.len() {
-            if writer.campaigns[at].world != .Some(run.world) { continue }
-            place = .Some(at)
-            signal = writer.campaigns[at].tracker.last_load_signal()
-        }
     }
     if run.first < std.i32.MIN.to_i64() || run.last > std.i32.MAX.to_i64() { return false }
     let .Some(at) = place else { return false }
@@ -361,6 +375,7 @@ fn Writer.write_placed(mut writer: Writer) -> Outcome needs { record.file.Readin
     if written.failed is .Some(reason) { writer.fail_stretch(stretch, reason) }
     if written.is_written {
         writer.current = .Some(at)
+        for other in 0..writer.campaigns.len() { if other != at { writer.campaigns[other].lets_go_of_run() } }
         let name = writer.campaigns[at].name.clone()
         let first = writer.campaigns[at].tracker.first_recorded_hour()
         writer.progress.wrote(name, first, Previous { branch, hour: number, qpc }, written.truncated)
@@ -451,9 +466,7 @@ priv fn Writer.hold(mut writer: Writer, campaign: str, move lease: Option<std.os
 
 /// Opens the campaign's file again, wherever it is by now. None when there is none.
 priv fn held_again(folder: str, campaign: str) -> Option<std.os.Fd> needs { record.file.Reading, sys.files.Native } fails { NotHeld } {
-    let unsaved = record.settings.unsaved_recording(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } }
-    let path = unsaved
-    if path.is_none() { path = record.settings.recording_of(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } } }
+    let path = place_of(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } }
     let .Some(own) = path else { return .None }
     let lease = std.sys.Fs.open(own, .Read) catch { error => fail NotHeld { why: "the history file could not be held: ${error.kind.message()}" } }
     .Some(move lease)
@@ -475,6 +488,11 @@ fn Writer.finish(mut writer: Writer, left: [Head], worlds: [Whose], unread: [col
     }
     let _ = writer.lose_all(unread, near)
     writer.lose_tail(lost.saturating_sub(writer.lost), world)
+    // No later hour will retry the check for a folder that was unreadable at the start.
+    // Only an unused folder may take the last gap or commands.
+    for at in 0..writer.campaigns.len() {
+        if writer.campaigns[at].needs_check && (try check_unused(writer.campaigns[at].folder)).is_ok() { writer.campaigns[at].needs_check = false }
+    }
     let is_whole = writer.write_commands(.None, true)
     let last = writer.current ?? writer.last_by_name()
     for at in 0..writer.campaigns.len() {
@@ -492,6 +510,20 @@ fn Writer.finish(mut writer: Writer, left: [Head], worlds: [Whose], unread: [col
     }
     writer.end = .Some(is_whole)
     is_whole
+}
+
+/// Leaves behind what the recordings will say once the hours of this session are in them (`record.session.HandedOver`). `given`: the highest numbers that were given.
+fn Writer.hand_over(writer: Writer, given: LastNumbers) needs { std.sys.Fs } {
+    let last = given
+    let campaigns: Vec<record.session.HandedCampaign> = []
+    for own in writer.campaigns {
+        if own.world is .Some(world) { last.first_world = std.num.max(last.first_world, world) }
+        campaigns.push(record.session.HandedCampaign { campaign: own.name.clone(), world: own.world, branches: own.tracker.held(), last: own.tracker.last_held() })
+    }
+    // Those that nobody came to in this session stand as they were handed to it.
+    for left in writer.history.handed { if !campaigns.any({ own => std.text.eq_ignore_ascii_case(own.campaign, left.campaign) }) { campaigns.push(left.clone()) } }
+    let .Ok(bytes) = try (record.session.HandedOver { numbers: last.listed(), campaigns }).encode() else { return }
+    let _ = try std.sys.Fs.write(sys.files.join(writer.root, record.session.HANDED_OVER_FILE), bytes)
 }
 
 /// Hours at the end without a clock, like the one whose update was under way. As long as the game is in the world of a campaign's last hour, they are those behind it.

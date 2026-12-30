@@ -28,7 +28,7 @@ Code always needs a rebuild.
 `tools/local/app_loop.py` watches `pkg/`, `apps/battleplan/`, `design/tokens.json`, `design/family-styles.json`, `workspace.blood`, and `package.lock`:
 
 - Saving `design/tokens.json` or `design/family-styles.json` triggers a live restyle inside the running app without rebuilding.
-- Saving Blood source files rebuilds via `python tools/blood.py build battleplan --dev` into `build/dev/`, stages the executable beside its required runtime libraries (`dxcompiler.dll`, `dxil.dll`, `SDL3.dll`, `wgpu_native.dll` on Windows), stops the previous instance, and launches the new copy.
+- Saving Blood source files rebuilds via `python tools/blood.py build battleplan --dev` into `build/dev/`, stages the executable beside its required runtime libraries (`SDL3.dll` and `wgpu_native.dll` on Windows), stops the previous instance, and launches the new copy.
 - A build that fails prints the compiler's errors and leaves the running app alone. Closing the window ends the loop.
 
 `--dev-session <file>` keeps where the run is: the recording, branch and playhead hour, whether it plays, the page, the dashboard scroll, an open widget menu and the map camera. The app writes the file when that changes, at most once a second while playing, and a run started without a recording reopens there. Without `--data` the app uses the user's own settings and pages, as an installed BattlePlan does.

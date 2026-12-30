@@ -40,7 +40,7 @@ fn Keep.parts(keep: Keep) -> u64 { if keep == .Sides { SIDE_PARTS } else { 1 } }
 priv struct Epoch { input: u64, place: record.file.EpochPlace, chunks: record.file.Chunks }
 
 /// A part of an input over one epoch.
-priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
+priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, record.file.Refused> }
 
 /// The epochs of some inputs in a run. Several looks can be read in one pass, each with a group of inputs of its own: tables that they share are unpacked
 /// once then, and what cannot be read refuses only the group that asks for it.
@@ -53,6 +53,8 @@ struct Inputs {
     epochs: Vec<Epoch>
     /// By group the hours that no epoch holds, or all of them where the list of epochs cannot be read.
     unread: Vec<Vec<Unread>>
+    /// A pause must never turn into a permanent note of missing looks.
+    retry: Option<record.file.Refused> = .None
 }
 
 /// Those that hold an hour from `first` to `through`.
@@ -79,7 +81,10 @@ fn Inputs.find(on: record.file.Recording, run: u64, first: i32, through: i32, gr
                 found.name_gaps(group, first, through, wanted[i].column, all)
                 for place in move all { if place.entry.last >= first && place.entry.first <= through { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) } }
             }
-            .Err(why) => found.refuse(group, first, through, why.text())
+            .Err(why) => {
+                if !why.is_damage() { found.retry = .Some(why.clone()) }
+                found.refuse(group, first, through, why.text())
+            }
         }
     }
     unpacker.close()
@@ -146,7 +151,8 @@ fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i
 }
 
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
-fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32, stop: record.write.Stop) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32, stop: record.write.Stop, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if found.retry is .Some(why) { fail .Held(why.clone()) }
     let held: Vec<Held> = []
     for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep is .Crate { .. } { 1 } else { found.wanted[i].step } }) } }
     let due: Vec<u32> = []
@@ -163,20 +169,24 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     let raw = record.file.raw_bytes_of([place.parts[0].section.extent for place in places]) / 5
     let group_at: Vec<u64> = []
     for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { group_at.push(found.group_of[i]) } }
-    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next, stop) }
+    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next, stop, lately) }
     let _ = std.sync.Atomic.into_inner(move next)
     stop.check()?
     let all: Vec<Read> = []
-    for own in move read { for one in move own { all.push(one) } }
+    for (own, told) in move read {
+        for one in move own { all.push(one) }
+        unpacked.join(move told)
+    }
     all.sort_by { a, b => a.column.cmp(b.column).then(a.first.cmp(b.first)).then(a.last.cmp(b.last)) }
     for one in move all {
         let Read { column, first, last, stretch } = move one
         match move stretch {
             .Ok(whole) => held[column].stretches.push(whole)
             .Err(why) => {
+                if !why.is_damage() { fail .Held(why) }
                 // The rows are unknown there, and the hours are refused.
                 held[column].stretches.push(Stretch { first, last, rows: [], from: [], bytes: [], texts: Texts.nothing() })
-                found.refuse(group_at[column], first, last, why)
+                found.refuse(group_at[column], first, last, why.text())
             }
         }
     }
@@ -184,15 +194,16 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
 }
 
 /// Takes one job after the other until none is left, or until somebody asks to stop.
-priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, stop: record.write.Stop) -> Vec<Read> needs { record.file.Reading } {
+priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, stop: record.write.Stop, lately: Option<view record.file.Shelf>) -> (Vec<Read>, record.file.Unpacked) needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let (room, sides) = (Room.new(), SidesHeard.new())
     let out: Vec<Read> = []
+    let unpacked = record.file.Unpacked.nothing()
     let largest: u64 = 0
     loop {
         let at = next.fetch_add(1, .Relaxed)
-        if at >= jobs.len() || stop.is_asked() { return out }
+        if at >= jobs.len() || stop.is_asked() { return (out, unpacked) }
         // The jobs grow smaller and what is held more: what larger ones asked for goes back.
         let weight: u64 = 0
         for number in jobs[at] { weight = std.num.max(weight, found.epochs[due[number.to_u64()].to_u64()].place.entry.changes.to_u64()) }
@@ -207,7 +218,10 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
             let epoch: view Epoch = found.epochs[due[number.to_u64()].to_u64()]
             let wanted = found.wanted[epoch.input]
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
+            let extent = epoch.place.parts[0].section.extent
+            if lately is .Some(shelf) { walker.begin_on(extent, shelf) }
             let made = try read_epoch(container, epoch.place, epoch.chunks, wanted, rules, mut walker, mut room, mut sides)
+            if lately is .Some(shelf) { walker.note(extent, shelf, mut unpacked) }
             match move made {
                 .Ok(parts) => {
                     let part: u64 = 0
@@ -216,7 +230,7 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
                         part += 1
                     }
                 }
-                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
+                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.clone()) }) }
             }
         }
     }

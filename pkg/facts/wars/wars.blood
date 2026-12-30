@@ -314,7 +314,7 @@ priv fn push_share(mut answer: facts.kit.Answer, war: WarId, row: ShareRow, is_a
     answer.push_said(SHARES_OUTSIDE, row.outside.to_i64(), 0)
     answer.push_said(SHARES_SLOT, row.slot.to_i64(), 0)
     let said: u16 = if row.unknown.is_empty() { 0 } else { answer.say(.NotRecorded, value.Reason.of(row.unknown)) }
-    for at in 0..12u64 { answer.push_said(FIRST_MEASURE + at, row.figures[at], said) }
+    for at in 0..12u64 { answer.push_said(FIRST_MEASURE + at, row.figures[at], if row.missing[at] { said } else { 0 }) }
 }
 /// A member of a war that has ended is called as in the last hour of the war.
 pub fn war_contribution_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {

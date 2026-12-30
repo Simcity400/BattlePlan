@@ -49,24 +49,23 @@ test "what changed hands counts from the hour in which the recorder wrote it" {
     assert territory_transfers(record.file.RunHour { run: 0, hour: 300 }, entry).figure(TRANSFERS_VICTORY_POINTS, 0).is_absent()
 }
 
-test "after hours that nobody recorded, or could tell, all counts are lower bounds" {
+test "only recorded transfers count across a gap, including the net change" {
     let found = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 150, rows: 0, readable: false }, Peace { hour: 151, rows: 0 }, Peace { hour: 200, rows: 1 }], 210)
     assert found.short == [PeaceShort { first: 150, last: 150 }]
     let entry = TransfersEntry.first(100, .Some(found))
     let answer = territory_transfers(record.file.RunHour { run: 0, hour: 205 }, entry)
-    assert answer.figure(TRANSFERS_GAINED, 1) is .Part { bound, .. } && bound == .AtLeast
-    assert answer.figure(TRANSFERS_NET, 1).is_absent()
+    assert answer.figure(TRANSFERS_GAINED, 1) is .Known(_)
+    assert answer.figure(TRANSFERS_NET, 1) is .Known(_) && answer.figures[TRANSFERS_NET].units[1] == 1
 
     let whole = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 200, rows: 1 }], 210)
     let later = found_in([Peace { hour: 290, rows: 1 }, Peace { hour: 300, rows: 2 }], 400)
-    let ways: Vec<(i32, bool)> = [(211, false), (295, true)]
-    for (from, is_short) in ways {
+    for from in [211i32, 295] {
         let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 210 }, counted_from: from, whole: true, joined: from == 211, seam: .Some(facts.kit.Seam { last: 210, first: from, handed: 210 }) }
         let next = TransfersEntry.first(100, .Some(whole)).handed_on(over, .Some(later))
         let there = territory_transfers(record.file.RunHour { run: 1, hour: 320 }, next)
         // A row that both runs have counts once.
         assert there.figures[TRANSFERS_GAINED].units == [1i64, 1] && there.figures[TRANSFERS_LOST].units == [1i64, 1]
-        assert (there.figures[TRANSFERS_GAINED].said[0] != 0) == is_short
+        assert there.figures[TRANSFERS_GAINED].said[0] == 0 && there.figures[TRANSFERS_NET].units == [0i64, 0]
     }
 }
 

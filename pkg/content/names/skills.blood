@@ -45,6 +45,8 @@ pub struct Skills {
     /// The same levels, for a commander in a headquarters.
     priv headquarters: std.BTreeMap<(Component, i32, i32), content.script.modifiers.Modifiers>
     priv unavailable: bool
+    priv costs_withheld: bool
+    priv withheld: Vec<(Component, str)>
     conditions: Vec<content.names.unit_leader.Conditional>
     component_conditions: Vec<content.names.unit_leader.Conditional>
     priv warnings: Vec<str>
@@ -54,27 +56,48 @@ pub fn Skills.warnings(skills: Skills) -> [str] from { skills } { skills.warning
 pub fn Skills.conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { skills.conditions }
 pub fn Skills.component_conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { skills.component_conditions }
 
+/// The declaration is the whole table. Level numbers repeat in unrelated tables
+/// and are not the names under which the layer index keeps their digests.
+fn Skills.check_tables(mut skills: Skills, doubts: content.layers.reach.Catalogue) {
+    if (try doubts.key("leader_skills")) is .Err(refused) {
+        skills.costs_withheld = true
+        skills.warn(refused.why.clone())
+    }
+    for part in [Component.Attack, .Defense, .Planning, .Logistics, .Maneuvering, .Coordination] {
+        if (try doubts.key(part.key())) is .Err(refused) {
+            skills.withheld.push((part, refused.why.clone()))
+            skills.warn(refused.why.clone())
+        }
+    }
+}
+/// Every refused table, including one that no longer has any levels.
+pub fn Skills.missing_components(skills: Skills) -> Option<str> {
+    if skills.withheld.is_empty() { .None } else { .Some(std.text.join([why.clone() for (_, why) in skills.withheld], "; ")) }
+}
+
 pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } fails { content.Refused } {
-    if skills.unavailable || category < 0 || category >= 4 { fail content.Refused { why: "the component skill table or category is unavailable" } }
+    if skills.unavailable { fail content.Refused { why: std.text.join(skills.warnings, "; ") } }
+    for (part, why) in skills.withheld { if part == component { fail content.Refused { why: why.clone() } } }
+    if category < 0 || category >= 4 { fail content.Refused { why: "the component skill table or category is unavailable" } }
     skills.components.get_view((component, category, level))
 }
 /// What a commander with this level gives from a headquarters (`building_module_modifier`). None where the content has no such level or the table could not be read.
 pub fn Skills.headquarters_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } {
-    if skills.unavailable { return .None }
+    if skills.unavailable || skills.withheld.any({ own => own.0 == component }) { return .None }
     skills.headquarters.get_view((component, category, level))
 }
 /// Every level of every component: component, kind of commander, level and what it gives.
 pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } {
     if skills.unavailable { fail content.Refused { why: "the component skill table is unavailable" } }
     let keys: Vec<(Component, i32, i32)> = []
-    skills.components.for_each { key, _ => keys.push(key) }
+    skills.components.for_each { key, _ => if !skills.withheld.any({ own => own.0 == key.0 }) { keys.push(key) } }
     let out: Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> = []
     for at in 0..keys.len() { if skills.components.get_view(keys[at]) is .Some(modifiers) { out.push((keys[at].0, keys[at].1, keys[at].2, modifiers)) } }
     out
 }
 /// The experience for the level after this one; the inner value is empty if there is none.
 pub fn Skills.next_required_experience(skills: Skills, level: i32, category: i32) -> Option<Option<i32>> {
-    if skills.unavailable || category < 0 || category >= 4 { .None } else { .Some(skills.costs.get_cloned((category, level.wrapping_add(1)))) }
+    if skills.unavailable || skills.costs_withheld || category < 0 || category >= 4 { .None } else { .Some(skills.costs.get_cloned((category, level.wrapping_add(1)))) }
 }
 
 /// Reads a table of levels; without a component it is that of the costs.

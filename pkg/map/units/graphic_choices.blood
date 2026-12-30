@@ -284,6 +284,12 @@ fn Choices.camouflage(mut choices: Choices, tables: ChoiceTables, rules: ModelRu
         record.Invalid { why } => return .Err(why)
     })
 }
+priv fn read_categories(answer: Result<CamouflageRules, content.Failure>) -> view CamouflageRules from { answer } fails { content.Refused } {
+    if answer is .Err(failure) { fail content.Refused { why: failure.why.clone() } }
+    let .Ok(categories) = answer else { fail content.Refused { why: "division camouflage categories are unavailable" } }
+    categories
+}
+
 priv fn Choices.dressed(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, province: u32, division: u64) -> str fails { content.Refused, map.hour.Withheld, record.Invalid } {
     let category: Option<u32> = .None
     if tables.status is .Some(status) {
@@ -300,7 +306,8 @@ priv fn Choices.dressed(mut choices: Choices, tables: ChoiceTables, rules: Model
     }
     let .Some(token) = category else { return "" }
     let word = match word_of(tables.hour, token, mut choices.facts.room) { .Ok(own) => own, .Err(why) => fail content.Refused { why: "acclimatization category: $why" } }
-    let kind: view CamouflageKind = rules.camouflage.kinds[rules.camouflage.kind(word)?]
+    let categories: view CamouflageRules = read_categories(rules.camouflage.categories)?
+    let kind: view CamouflageKind = categories.kinds[categories.kind(word)?]
     choices.facts.read_states(tables.hour)?
     let state = if province.to_u64() < choices.facts.state_of.len() { choices.facts.state_of[province.to_u64()] } else { NOBODY }
     if state == NOBODY { fail content.Refused { why: "division $division has unknown province $province" } }
@@ -314,13 +321,14 @@ priv fn Choices.dressed(mut choices: Choices, tables: ChoiceTables, rules: Model
         if members.is_empty() { continue }
         let matching: i64 = 0
         for member in members { if ground.is_like(member, condition)? { matching += 1 } }
-        if matching * 10_000_000_000 / (members.len().to_i64() * 100_000) >= rules.camouflage.show_in_state { return condition.clone() }
+        let threshold = match rules.camouflage.show_in_state { .Ok(value) => value, .Err(failure) => fail content.Refused { why: failure.why.clone() } }
+        if matching * 10_000_000_000 / (members.len().to_i64() * 100_000) >= threshold { return condition.clone() }
     }
     ""
 }
 
 /// The word for what a division has grown used to, if it shows.
-priv fn category_of(status: map.hour.TableAt, row: u64, show_at: i64, mut room: Vec<u8>) -> Option<u32> fails { content.Refused, map.hour.Withheld, record.Invalid } {
+fn category_of(status: map.hour.TableAt, row: u64, show_at: Result<i64, content.Failure>, mut room: Vec<u8>) -> Option<u32> fails { content.Refused, map.hour.Withheld, record.Invalid } {
     let cells = status.bytes(CAMOUFLAGE)?
     if cells.state(row) == .Value {
         let told: record.rows.Recorded<Option<record.tables.domains.land.DivisionCamouflage>> = record.rows.nested_of(cells.value(row, mut room) ?? [])?
@@ -332,8 +340,11 @@ priv fn category_of(status: map.hour.TableAt, row: u64, show_at: i64, mut room: 
     // Older recordings have what the game works it out from.
     let .Some(maximum) = status.numbers(GROWN_USED_MOST)?.value(row) else { fail content.Refused { why: "division acclimatization is unavailable this hour" } }
     let entries: Vec<record.tables.domains.land.DivisionAcclimatization> = record.rows.nested_of(status.bytes(GROWN_USED)?.value(row, mut room) ?? [])?
-    let felt: Vec<(u32, i64)> = [(own.category, own.weight) for own in entries]
-    game.land.camouflage(felt, maximum, show_at)
+    let strongest = game.land.Strongest.new<u32>()
+    for own in entries { strongest.offer(own.category, own.weight) }
+    let .Some((category, weight)) = strongest.winner() else { return .None }
+    let threshold = match show_at { .Ok(value) => value, .Err(failure) => fail content.Refused { why: failure.why.clone() } }
+    if game.land.shows(weight, maximum, threshold) { .Some(category) } else { .None }
 }
 
 /// The deepest snow that the game counts.

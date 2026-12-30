@@ -312,6 +312,19 @@ class Reports(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(mock.patch.dict(runner.os.environ, BATTLEPLAN_BLOOD_REFERENCE=folder, BATTLEPLAN_BLOOD_SCRATCH=folder))
 
+    def test_picture_decisions_invalidate_the_verdict_but_not_the_recorded_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "window.json"
+            decisions = script.with_name("pictures.toml")
+            script.write_text('{"steps":[{"keep":"window"}]}')
+            with mock.patch.object(runner.e2e, "DECISIONS", decisions):
+                decisions.write_text("original")
+                before = runner.fingerprint(script, "dark@1")
+                asked = runner.asked(script, "dark@1")
+                decisions.write_text("changed")
+                self.assertNotEqual(before, runner.fingerprint(script, "dark@1"))
+                self.assertEqual(asked, runner.asked(script, "dark@1"))
+
     def test_a_changed_input_of_a_command_table_invalidates_earlier_success(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(runner.asks, "ROOT", Path(directory)):
             folder = Path(directory) / "e2e/panel"
@@ -340,7 +353,7 @@ class Reports(unittest.TestCase):
             stack.enter_context(mock.patch.object(runner.inputs, "stacks", return_value={"test": {}}))
             game = stack.enter_context(mock.patch.object(runner.inputs, "stack_bytes", return_value="original"))
             stack.enter_context(mock.patch.object(runner, "stack_bytes", runner.cache(game)))
-            stack.enter_context(mock.patch.object(runner.asks, "run_table", return_value=(None, None, None, None, 1, 1)))
+            stack.enter_context(mock.patch.object(runner.asks, "run_table", return_value=(None, None, None, None, 1, 1, None)))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 

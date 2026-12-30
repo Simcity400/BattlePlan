@@ -29,3 +29,292 @@ test "no writer trips over a saved state that it didn't write" {
         }
     }
 }
+
+priv fn only_writers(names: [str]) -> derived.kit.Writers<AnyWriter> {
+    let list: Vec<AnyWriter> = []
+    for writer in move every_writer() {
+        let name = derived.kit.Writer.plan(writer).name
+        if names.any({ one => one == name }) { list.push(writer) }
+    }
+    assert list.len() == names.len()
+    derived.kit.Writers.new(move list)
+}
+
+priv fn w_reason(store: record.columnar.store.Store, table: record.tables.Table) -> str {
+    if store.tables[table.id().to_u64()].status is .Unavailable { reason } && store.strings.get(reason) is .Some(text) { std.text.from_utf8_lossy(text) } else { "" }
+}
+
+priv fn w_put(mut store: record.columnar.store.Store, table: record.tables.Table, hour: i32, key: uint.U128, cells: [(str, record.columnar.table.Value)]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let at = table.id().to_u64()
+    store.set_status(at, .Complete, true, .Some(hour), true)?
+    store.open(at)
+    let columns = table.columns()
+    let found = store.rows(at).find(key)
+    let slot = if found == derived.kit.NONE {
+        let s = store.insert(at, key)?
+        let empty: Vec<u8> = []
+        for c in 0..columns.len() {
+            let init: record.columnar.table.Value = match columns[c].kind {
+                .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 => .Missing
+                .Bytes => .Text(0)
+                .U32List | .U64List => .List(empty.view_of())
+                .Opaque => .Unrecorded
+                _ => .Number(0)
+            }
+            store.write(at, s, c, init)?
+        }
+        s
+    } else { found.to_u32() }
+    for (name, val) in cells {
+        let .Some(c) = columns.find_index({ col => col.name == name }) else { assert false; return }
+        store.write(at, slot, c, val)?
+    }
+}
+
+priv fn w_finish(mut store: record.columnar.store.Store, mut writers: derived.kit.Writers<AnyWriter>, hour: i32) needs { record.write.Writing } fails { record.Invalid, record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    store.settle()?
+    writers.hour(7, hour, store.is_first(), mut store)?
+    store.settle()?
+    store.end_hour()?
+    record.write.hours.check_snapshot(mut store, 7, hour, writers.touched(), record.write.hours.recorded_tables(.Full))?
+}
+
+priv fn w_begin(mut store: record.columnar.store.Store, mut writers: derived.kit.Writers<AnyWriter>, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
+    store.begin_run(hour)
+    writers.start_run()
+}
+
+priv fn w_open_hour(mut store: record.columnar.store.Store, hour: i32, with_empty: bool) needs { codec.zstd.Library } fails { record.Invalid } {
+    let empty: Vec<u8> = []
+    if with_empty { store.begin_hour(hour, [empty.view_of()])? } else { store.begin_hour(hour, [])? }
+}
+
+test "uncovered derived writers produce positive rows, refuse missing columns by name, reject wide keys, and recover" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // 1. Stockpile (equipment): positive sample -> missing amount_raw refusal (direct cell preserved) -> recovery.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["Stockpile"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .Stockpiles, 100, uint.U128.from_u64((11u64 << 32) | 1), [("variant_handle", .Number(42)), ("amount_raw", .Number(500_000))])?
+            w_finish(mut store, mut writers, 100)?
+            let out = store.rows(record.tables.Table.StockByVariant.id().to_u64())
+            let row = out.find(uint.U128.from_halves(1, 42))
+            assert store.tables[record.tables.Table.StockByVariant.id().to_u64()].status == .Complete
+                && row != derived.kit.NONE && derived.kit.number(out, row, 0) == .Some(500_000) && derived.kit.number(out, row, 1) == .Some(1)
+            store.begin_hour(101, [])?
+            w_put(mut store, .Stockpiles, 101, uint.U128.from_u64((11u64 << 32) | 1), [("amount_raw", .Unrecorded)])?
+            w_finish(mut store, mut writers, 101)?
+            assert w_reason(store, .StockByVariant) == "the recorder stopped working this out: Stockpiles.amount_raw is not recorded and its row cannot say so"
+            let raw_stock = store.rows(record.tables.Table.Stockpiles.id().to_u64())
+            let raw_slot = raw_stock.find(uint.U128.from_u64((11u64 << 32) | 1))
+            assert raw_slot != derived.kit.NONE && derived.kit.number(raw_stock, raw_slot, derived.kit.column(.Stockpiles, "variant_handle")) == .Some(42)
+            w_begin(mut store, mut writers, 200)?
+            w_open_hour(mut store, 200, true)?
+            w_put(mut store, .CountryLinks, 200, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .Stockpiles, 200, uint.U128.from_u64((11u64 << 32) | 1), [("variant_handle", .Number(42)), ("amount_raw", .Number(500_000))])?
+            w_finish(mut store, mut writers, 200)?
+            assert store.tables[record.tables.Table.StockByVariant.id().to_u64()].status == .Complete
+                && derived.kit.number(store.rows(record.tables.Table.StockByVariant.id().to_u64()), store.rows(record.tables.Table.StockByVariant.id().to_u64()).find(uint.U128.from_halves(1, 42)), 0) == .Some(500_000)
+        }
+        // 2. AirRegionWings & AirTheatreRegions (air): positive sample -> missing columns -> recovery.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["AirRegionWings", "AirTheatreRegions"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .AirWings, 100, uint.U128.from_u64(1), [("mission_region", .Number(16))])?
+            w_put(mut store, .AirTheatreGroups, 100, uint.U128.from_u64(7), [("theatre", .Number(4711))])?
+            w_put(mut store, .AirTheatreMembers, 100, uint.U128.from_halves(7, 1), [("ordinal", .Number(0))])?
+            w_finish(mut store, mut writers, 100)?
+            let rw = store.rows(record.tables.Table.AirRegionWings.id().to_u64())
+            let tr = store.rows(record.tables.Table.AirTheatreRegions.id().to_u64())
+            assert derived.kit.number(rw, rw.find(uint.U128.from_u64(16)), 0) == .Some(1)
+                && derived.kit.number(tr, tr.find(uint.U128.from_halves(0, (4711u64 << 32) | 16)), 0) == .Some(1)
+            store.begin_hour(101, [])?
+            w_put(mut store, .AirWings, 101, uint.U128.from_u64(1), [("mission_region", .Unrecorded)])?
+            w_put(mut store, .AirTheatreGroups, 101, uint.U128.from_u64(7), [("theatre", .Unrecorded)])?
+            w_finish(mut store, mut writers, 101)?
+            assert w_reason(store, .AirRegionWings) == "the recorder stopped working this out: AirWings.mission_region is not recorded and its row cannot say so"
+            assert w_reason(store, .AirTheatreRegions) == "the recorder stopped working this out: AirTheatreGroups.theatre is not recorded and its row cannot say so"
+            w_begin(mut store, mut writers, 200)?
+            w_open_hour(mut store, 200, true)?
+            w_put(mut store, .AirWings, 200, uint.U128.from_u64(1), [("mission_region", .Number(16))])?
+            w_put(mut store, .AirTheatreGroups, 200, uint.U128.from_u64(7), [("theatre", .Number(4711))])?
+            w_put(mut store, .AirTheatreMembers, 200, uint.U128.from_halves(7, 1), [("ordinal", .Number(0))])?
+            w_finish(mut store, mut writers, 200)?
+            assert store.tables[record.tables.Table.AirRegionWings.id().to_u64()].status == .Complete
+                && store.tables[record.tables.Table.AirTheatreRegions.id().to_u64()].status == .Complete
+        }
+        // 3. RaidEnds (air): positive sample -> missing Raids.phase refusal.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["RaidEnds"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .Raids, 100, uint.U128.from_u64(1), [("parent_slot", .Number(1)), ("phase", .Number(0)), ("outcome", .Number(0)), ("preparation_hours", .Number(24))])?
+            w_put(mut store, .RaidTargets, 100, uint.U128.from_u64(1), [])?
+            w_finish(mut store, mut writers, 100)?
+            store.begin_hour(101, [])?
+            w_put(mut store, .Raids, 101, uint.U128.from_u64(1), [("phase", .Number(game.values.raids.PHASE_ENDED.to_i64()))])?
+            w_finish(mut store, mut writers, 101)?
+            assert store.tables[record.tables.Table.RaidEnds.id().to_u64()].status == .Complete && store.rows(record.tables.Table.RaidEnds.id().to_u64()).rows() == 1
+            store.begin_hour(102, [])?
+            w_put(mut store, .Raids, 102, uint.U128.from_u64(2), [("parent_slot", .Number(1)), ("phase", .Unrecorded)])?
+            w_finish(mut store, mut writers, 102)?
+            let raid_why = w_reason(store, .RaidEnds)
+            assert raid_why.starts_with("the recorder stopped working this out: Raids column ") && raid_why.ends_with(" is not recorded and its row cannot say so")
+        }
+        // 4. Territory (world): positive sample -> unresolved owner leaves world & direct cells intact.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["Territory"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .Countries, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .States, 100, uint.U128.from_u64(64), [("owner", .Number(11)), ("controller", .Number(11))])?
+            w_put(mut store, .Provinces, 100, uint.U128.from_u64(100), [("owner", .Number(11)), ("controller", .Number(11)), ("victory_points", .Number(5))])?
+            w_finish(mut store, mut writers, 100)?
+            let tt = store.rows(record.tables.Table.TerritoryTotals.id().to_u64())
+            let s1 = tt.find(uint.U128.from_u64(1))
+            let sw = tt.find(uint.U128.from_u64(record.tables.derived.TerritoryTotalRow.WORLD.to_u64()))
+            assert s1 != derived.kit.NONE && sw != derived.kit.NONE
+                && derived.kit.number(tt, s1, 0) == .Some(1) && derived.kit.number(tt, s1, 6) == .Some(5)
+                && derived.kit.number(tt, sw, 0) == .Some(1) && derived.kit.number(tt, sw, 6) == .Some(5)
+            store.begin_hour(101, [])?
+            w_put(mut store, .States, 101, uint.U128.from_u64(65), [("owner", .Number(99)), ("controller", .Number(11))])?
+            w_finish(mut store, mut writers, 101)?
+            let tt2 = store.rows(record.tables.Table.TerritoryTotals.id().to_u64())
+            assert derived.kit.number(tt2, tt2.find(uint.U128.from_u64(1)), 0).is_none()
+                && derived.kit.number(tt2, tt2.find(uint.U128.from_u64(record.tables.derived.TerritoryTotalRow.WORLD.to_u64())), 0) == .Some(2)
+        }
+        // 5. TradeFlows (economy): positive sample -> missing input column -> 24-bit wide-key narrowing refusal.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["TradeFlows"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(12), [("canonical_slot", .Number(2))])?
+            w_put(mut store, .Countries, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .Countries, 100, uint.U128.from_u64(12), [("canonical_slot", .Number(2))])?
+            w_put(mut store, .TagHolders, 100, uint.U128.from_halves(1u64 << 32, (1u64 << 32) | 11), [])?
+            w_put(mut store, .TagHolders, 100, uint.U128.from_halves(2u64 << 32, (2u64 << 32) | 12), [])?
+            w_put(mut store, .ResourceExchanges, 100, uint.U128.from_u64(1), [
+                ("exporter", .Number(11)), ("importer", .Number(12)), ("resource", .Number(1))
+                ("delivered", .Number(800_000)), ("assigned_factories", .Number(2)), ("convoys_assigned", .Number(1)), ("convoys_required", .Number(1))
+            ])?
+            w_finish(mut store, mut writers, 100)?
+            let tf = store.rows(record.tables.Table.TradeFlows.id().to_u64())
+            assert store.tables[record.tables.Table.TradeFlows.id().to_u64()].status == .Complete && tf.rows() == 1
+                && derived.kit.number(tf, tf.next(0), 0) == .Some(800_000) && derived.kit.number(tf, tf.next(0), 4) == .Some(1)
+            store.begin_hour(101, [])?
+            w_put(mut store, .ResourceExchanges, 101, uint.U128.from_u64(1), [("delivered", .Unrecorded)])?
+            w_finish(mut store, mut writers, 101)?
+            assert w_reason(store, .TradeFlows).starts_with("the recorder stopped working this out: ")
+            w_begin(mut store, mut writers, 200)?
+            w_open_hour(mut store, 200, true)?
+            let wide_slot: u64 = 1u64 << 24
+            w_put(mut store, .CountryLinks, 200, uint.U128.from_u64(11), [("canonical_slot", .Number(wide_slot.to_i64()))])?
+            w_put(mut store, .CountryLinks, 200, uint.U128.from_u64(12), [("canonical_slot", .Number(2))])?
+            w_put(mut store, .Countries, 200, uint.U128.from_u64(11), [("canonical_slot", .Number(wide_slot.to_i64()))])?
+            w_put(mut store, .Countries, 200, uint.U128.from_u64(12), [("canonical_slot", .Number(2))])?
+            w_put(mut store, .TagHolders, 200, uint.U128.from_halves(1u64 << 32, (wide_slot << 32) | 11), [])?
+            w_put(mut store, .TagHolders, 200, uint.U128.from_halves(2u64 << 32, (2u64 << 32) | 12), [])?
+            w_put(mut store, .ResourceExchanges, 200, uint.U128.from_u64(1), [
+                ("exporter", .Number(11)), ("importer", .Number(12)), ("resource", .Number(1))
+                ("delivered", .Number(800_000)), ("assigned_factories", .Number(2)), ("convoys_assigned", .Number(1)), ("convoys_required", .Number(1))
+            ])?
+            w_finish(mut store, mut writers, 200)?
+            assert w_reason(store, .TradeFlows) == "the recorder stopped working this out: Country slot 16777216 or id 11 is past the 24 bits a derived table's key holds"
+        }
+        // 6. EquipmentLosses (equipment): positive SunkConvoys -> missing convoys refusal -> 24-bit SunkShips wide-key narrowing.
+        {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["EquipmentLosses"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .Countries, 100, uint.U128.from_u64(11), [("canonical_slot", .Number(1))])?
+            w_put(mut store, .SunkConvoys, 100, uint.U128.from_u64(11), [("convoys", .Number(10))])?
+            w_finish(mut store, mut writers, 100)?
+            store.begin_hour(101, [])?
+            w_put(mut store, .SunkConvoys, 101, uint.U128.from_u64(11), [("convoys", .Number(13))])?
+            w_finish(mut store, mut writers, 101)?
+            let el = store.rows(record.tables.Table.EquipmentLossTotals.id().to_u64())
+            assert store.tables[record.tables.Table.EquipmentLossTotals.id().to_u64()].status == .Complete
+                && el.rows() == 1 && derived.kit.number(el, el.next(0), 0) == .Some(300_000)
+            store.begin_hour(102, [])?
+            w_put(mut store, .SunkConvoys, 102, uint.U128.from_u64(11), [("convoys", .Unrecorded)])?
+            w_finish(mut store, mut writers, 102)?
+            assert w_reason(store, .EquipmentLossTotals) == "the recorder stopped working this out: ${derived.kit.UNTOLD}"
+            w_begin(mut store, mut writers, 200)?
+            w_open_hour(mut store, 200, true)?
+            let wide_slot: i64 = 1i64 << 24
+            w_put(mut store, .CountryLinks, 200, uint.U128.from_u64(11), [("canonical_slot", .Number(wide_slot))])?
+            w_put(mut store, .Countries, 200, uint.U128.from_u64(11), [("canonical_slot", .Number(wide_slot))])?
+            let entry = record.tables.base.SunkShipEntry {
+                ship_name: std.bytes.of_str("Bismarck"), attribution_name: [], class_name: [], attribution_class_name: []
+                victim_country: 11, attacker_country: 12, sink_hour: 200, class_token: 0, attribution_class_token: 0
+                attribution_class_present: 0, model_level: 0, victim_equipment_variant: 40, damage_source_reference: 0
+                province: 0, province_present: 0, battle: 0, cause_record: 0, assisted_kill: 0
+            }
+            let entries: Vec<record.tables.base.SunkShipEntry> = [entry]
+            let encoded = std.bytes.Bytes.new()
+            record.rows.Value.put(entries, mut encoded)?
+            w_put(mut store, .SunkShips, 200, uint.U128.ZERO, [("entries", .List(encoded.view_of()))])?
+            w_finish(mut store, mut writers, 200)?
+            assert w_reason(store, .ShipLosses) == "the recorder stopped working this out: A sunk ship's slot or country passes 24 bits"
+        }
+    }
+}
+
+test "construction and casualties keep both country fields or refuse them past 24 bits" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // The last usable slot for construction is one below the reserved all-ones field.
+        for (slot, id) in [(0xff_ff_feu64, 11u64), (0x100_0000, 11), (3, 0x100_0000)] {
+            let store = derived.kit.test_store()
+            let writers = only_writers(["ConstructionSpend", "Casualties"])
+            w_begin(mut store, mut writers, 100)?
+            w_open_hour(mut store, 100, true)?
+            for (country, place) in [(id, slot), (12u64, 1u64)] {
+                w_put(mut store, .CountryLinks, 100, uint.U128.from_u64(country), [("canonical_slot", .Number(place.to_i64()))])?
+                w_put(mut store, .Countries, 100, uint.U128.from_u64(country), [("canonical_slot", .Number(place.to_i64()))])?
+            }
+            w_put(mut store, .TagHolders, 100, uint.U128.from_halves(1u64 << 32, slot << 32 | id), [])?
+            w_put(mut store, .Provinces, 100, uint.U128.from_u64(73), [("state", .Number(65))])?
+            let line = uint.U128.from_u64(71)
+            w_put(mut store, .ConstructionLineOutput, 100, line, [
+                ("country", .Number(id.to_i64())), ("building_type", .Number(3)), ("target_state", .Number(65))
+                ("construction_raw", .Number(501)), ("since_hour", .Number(100)), ("exact", .Number(1))
+            ])?
+            let war = uint.U128.from_u64(id << 32 | 12)
+            w_put(mut store, .WarRelations, 100, war, [
+                ("start_hour", .Number(75)), ("first_casualties", .Number(56)), ("second_casualties", .Number(34))
+            ])?
+            w_finish(mut store, mut writers, 100)?
+            if slot >= 1u64 << 24 || id >= 1u64 << 24 {
+                assert w_reason(store, .ConstructionSpend) == "the recorder stopped working this out: Country slot $slot or id $id is past the 24 bits a derived table's key holds"
+                assert w_reason(store, .CasualtyLifetimes) == "Casualties: a war relation's country slot or id passes the 24 bits a lifetime's key holds"
+                assert w_reason(store, .CasualtyTotals) == w_reason(store, .CasualtyLifetimes)
+                continue
+            }
+            let spend = store.rows(record.tables.Table.ConstructionSpend.id().to_u64())
+            let building = spend.find(uint.U128.from_halves(slot << 26 | id << 2, 65u64 << 32 | 3))
+            assert building != derived.kit.NONE && derived.kit.number(spend, building, 0) == .Some(501)
+            // The first country in the source sorts second by slot in the lifetime.
+            let lives = store.rows(record.tables.Table.CasualtyLifetimes.id().to_u64())
+            let lifetime = lives.find(uint.U128.from_halves(1u64 << 40 | 12u64 << 16 | slot >> 8, slot << 56 | id << 32 | 75))
+            assert lifetime != derived.kit.NONE && derived.kit.number(lives, lifetime, 0) == .Some(34) && derived.kit.number(lives, lifetime, 1) == .Some(56)
+            store.begin_hour(101, [])?
+            w_put(mut store, .ConstructionLineOutput, 101, line, [("construction_raw", .Unrecorded)])?
+            w_put(mut store, .WarRelations, 101, war, [("first_casualties", .Unrecorded)])?
+            w_finish(mut store, mut writers, 101)?
+            assert w_reason(store, .ConstructionSpend) == "the recorder stopped working this out: ${derived.kit.UNTOLD}"
+            assert w_reason(store, .CasualtyLifetimes) == "the recorder stopped working this out: WarRelations.first_casualties is not recorded and its row cannot say so"
+        }
+    }
+}

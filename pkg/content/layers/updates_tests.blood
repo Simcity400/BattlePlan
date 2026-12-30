@@ -130,3 +130,27 @@ test "retained content requires a program version" {
         assert !std.sys.Fs.exists("$root/cache/pieces")?
     }
 }
+test "deferred verification ignores a metadata-only change time bump and still catches edited bytes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-ctime-only")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+        let memory = Memory.new()
+        let mount = mount_recorded_with(identity, .Some(move pack), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/fresh-cache", compares_later: true, is_for_map: true }, .None, mut memory)?
+        defer { let _ = mount.close() }
+        let path = "$root/steamapps/common/Game/common/ideas/a.txt"
+        let alias = "$root/alias-ctime"
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+        std.sys.Fs.remove(alias)?
+        let untouched = mount.layers().read("common/ideas/a.txt")?
+        let stayed_clean = !mount.has_changed()
+        put(path, "ideas = { a = 999 }")?
+        let edited = try mount.layers().read("common/ideas/a.txt")
+        let caught_edit = mount.has_changed()
+        assert untouched == b"ideas = { a = 1 }" && stayed_clean
+        assert edited is .Err(_) && caught_edit
+    }
+}

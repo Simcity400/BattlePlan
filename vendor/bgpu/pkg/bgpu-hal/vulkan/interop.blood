@@ -63,7 +63,7 @@ pub fn expose_adapter(i: bgpu_hal.Instance, physical: bgpu_vk.PhysicalDevice) ->
 /// display is, and the size and the refresh rate, in millihertz, are those of a mode it has.
 pub fn create_surface_from_drm(i: bgpu_hal.Instance, fd: i32, plane: u32, connector: u32, width: u32, height: u32, refresh_rate: u32) -> bgpu_hal.Surface needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.InstanceError } {
     match i {
-        .Vulkan(v) => bgpu_hal.Surface.from_vulkan(v.surface_from_raw(v.create_surface_from_drm(fd, plane, connector, width, height, refresh_rate)?, .None, .None)),
+        .Vulkan(v) => bgpu_hal.Surface.from_vulkan(v.surface_from_raw(v.create_surface_from_drm(fd, plane, connector, width, height, refresh_rate)?, .None)),
         _ => fail bgpu_hal.InstanceError { message: "not an instance of Vulkan" },
     }
 }
@@ -185,13 +185,6 @@ pub fn texture_from_raw(d: bgpu_hal.Device, raw: bgpu_vk.Image, desc: bgpu_hal.T
     v.texture_from_image(raw, desc, v.adopt(owner, true))
 }
 
-/// A texture that Direct3D made on the same GPU and shares through `handle`, for Windows. `desc` must say what it is, and
-/// `ty` whether it is a texture of Direct3D 11 or a resource of Direct3D 12. The handle stays the caller's to close.
-pub fn texture_from_shared_handle(d: bgpu_hal.Device, handle: u64, ty: bgpu_vk.ExternalMemoryHandleTypeFlags, desc: bgpu_hal.TextureDescriptor) -> bgpu_hal.Texture needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    if d.backend() != bgpu_hal.Backend.Vulkan { fail bgpu_hal.DeviceError.Unexpected }
-    d.as_vulkan().texture_from_shared_handle(handle, ty, desc)?
-}
-
 /// A texture over a DMA-buf, the memory that devices and programs share on Linux. Only those of one plane.
 ///
 /// `modifier` says how its texels are laid out, `stride` how many bytes a row takes, and `offset` where they start. They
@@ -231,32 +224,30 @@ pub fn set_next_submit_chain(q: bgpu_hal.Queue, chain: bgpu_vk.Ptr) {
     if q.backend() == bgpu_hal.Backend.Vulkan { q.as_vulkan().set_next_chain(chain) }
 }
 
-/// `.None` if the surface presents through DXGI.
 pub fn raw_surface(s: bgpu_hal.Surface) -> Option<bgpu_vk.SurfaceKHR> {
-    if s.backend() != bgpu_hal.Backend.Vulkan || s.as_vulkan().target is .Some { return .None }
+    if s.backend() != bgpu_hal.Backend.Vulkan { return .None }
     .Some(s.as_vulkan().raw)
 }
 
-/// `.None` if the surface is not configured or presents through DXGI.
+/// `.None` if the surface is not configured.
 pub fn raw_swapchain(s: bgpu_hal.Surface) -> Option<bgpu_vk.SwapchainKHR> {
     if s.backend() != bgpu_hal.Backend.Vulkan { return .None }
     s.as_vulkan().raw_swapchain()
 }
 
-/// Says when to show what is presented next, and gives it an id. The surface must be configured, without DXGI, and the
+/// Says when to show what is presented next, and gives it an id. The surface must be configured, and the
 /// device must have `VK_GOOGLE_display_timing`. That extension's own functions tell when things were shown.
 pub fn set_next_present_time(s: bgpu_hal.Surface, time: bgpu_vk.PresentTimeGOOGLE) needs { std.Log } {
     if s.backend() == bgpu_hal.Backend.Vulkan { s.as_vulkan().set_next_time(time) }
 }
 
 /// Adds structs to the `PresentInfoKHR` of the next time this surface presents, as `set_next_submit_chain` does. They are
-/// forgotten if it is configured first. The surface must be configured, without DXGI.
+/// forgotten if it is configured first. The surface must be configured.
 pub fn set_next_present_chain(s: bgpu_hal.Surface, chain: bgpu_vk.Ptr) needs { std.Log } {
     if s.backend() == bgpu_hal.Backend.Vulkan { s.as_vulkan().set_next_present_chain(chain) }
 }
 
-/// Adds structs to the `SwapchainCreateInfoKHR` of the next `Surface.configure`, as `set_next_submit_chain` does. The
-/// surface must not present through DXGI.
+/// Adds structs to the `SwapchainCreateInfoKHR` of the next `Surface.configure`, as `set_next_submit_chain` does.
 pub fn set_next_swapchain_create_chain(s: bgpu_hal.Surface, chain: bgpu_vk.Ptr) needs { std.Log } {
     if s.backend() == bgpu_hal.Backend.Vulkan { s.as_vulkan().set_next_create_chain(chain) }
 }

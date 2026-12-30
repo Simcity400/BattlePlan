@@ -6,7 +6,7 @@ priv const LOOKS: u64 = 16
 /// Tells `pictures` what the campaign's content says of each question. It opens the campaign for that, some seconds: a window asks once or twice.
 fn answer_designs(bench: Bench, hour: Hour, asked: Vec<facts.kit.DesignPicture>, mut pictures: map.windows.land_combat.host.DesignPictures) needs { All } fails { Broken } {
     let never = record.write.Stop.new()
-    let open = campaign.open.Campaign.start(campaign.open.Opening { path: bench.args[5].clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Broken { why: why.text() } }
+    let open = campaign.open.Campaign.start(campaign.open.Opening { path: bench.args[4].clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Broken { why: why.text() } }
     let done = try answer_with(bench, hour, open, asked, mut pictures)
     open.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }

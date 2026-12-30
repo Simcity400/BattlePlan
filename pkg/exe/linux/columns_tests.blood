@@ -67,15 +67,28 @@ test "terrain and scientists that nothing proves cost their own readers, each by
     for loss in without_scientists { assert scientists.any({ family => loss.reason.contains(family) }) }
     let cases: [(str, bool, bool); 10] = [
         ("LandCombatDivisions.combat", true, false), ("ShipModels.variant", true, false), ("NavalCombatShips.live_ship", true, false)
-        ("Scientists.ordinal", false, true), ("ScientistSkills.level", false, true), ("States.infrastructure", false, true)
+        ("Scientists.ordinal", false, true), ("ScientistSkills.level", false, true), ("States.infrastructure", true, true)
         ("States.id", false, false), ("States.owner", false, false), ("Countries.tag", false, false), ("LandCombats.id", false, false)
     ]
     for (name, of_terrain, of_scientists) in cases {
         assert without_terrain.any({ loss => loss.name == name }) == of_terrain
         assert without_scientists.any({ loss => loss.name == name }) == of_scientists
     }
+    // An opaque projection lists every possible input of its reader. Only such
+    // columns may depend on both families, and either loss must withhold them.
+    let opaque = lost_without(["unresolved reader"])?
+    // Each field of a composite key has number zero. Its name distinguishes it.
+    let expected: Set<str> = Set.new()
+    for loss in without_terrain { assert expected.insert(loss.name.clone()) }
+    for loss in without_scientists {
+        if !expected.insert(loss.name.clone()) {
+            assert opaque.any({ missing => missing.name == loss.name })
+        }
+    }
     terrain.append_move(scientists)
-    assert lost_without(terrain)?.len() == without_terrain.len() + without_scientists.len()
+    let together = lost_without(terrain)?
+    for loss in together { assert expected.remove(loss.name) }
+    assert expected.is_empty()
 }
 test "a method table that belongs to the base class now proves nothing for the class that had it" {
     let field = Access { offset: 16, width: 4 }

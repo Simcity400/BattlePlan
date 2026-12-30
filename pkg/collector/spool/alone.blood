@@ -5,13 +5,17 @@ namespace collector.spool
 pub bundle Alone = { record.file.Reading, sys.files.Native, std.sys.Clock, collector.slots.Native }
 
 /// Begins a session in a folder that holds no other one, with nothing to go on from.
-pub fn open_alone(folder: str, session: record.records.Session) needs { Alone } fails { collector.core.Failure } {
-    let history = History.of(sys.files.join(folder, "replays"), session, [], { _ => true })?
+pub fn open_alone(folder: str, session: record.records.Session) needs { Alone } fails { collector.core.Failure } { let _ = open_alone_behind(folder, sys.files.join(folder, "replays"), session, [])? }
+/// The same with the recordings that are there, and behind sessions that have `handed` over what these lack. Answers the numbers behind which it goes on.
+pub fn open_alone_behind(folder: str, replays: str, session: record.records.Session, handed: [record.session.HandedOver]) -> LastNumbers needs { Alone } fails { collector.core.Failure } {
+    let history = History.behind(replays, session, [], handed, { _ => true })?
+    let last = history.last
     let writer = Writer.new(folder, session, move history)
     if WRITER.open(move writer) is .Some(refused) {
         refused.close()
         fail collector.core.Failure { why: "no memory for the writer of the recording" }
     }
+    last
 }
 /// Writes an hour as `write` does, and answers whether the files have it. No time stands in it, so that two plays of one day write the same bytes.
 pub fn write_alone(move hour: Hour) -> bool needs { Alone } {
@@ -40,9 +44,11 @@ pub fn refused_alone() -> Vec<record.tables.Table> needs { Alone } {
     WRITER.give_back(move held)
     tables
 }
-pub fn close_alone() -> bool needs { Alone } {
+/// `last`: the highest numbers that were given, for the session behind this one.
+pub fn close_alone(last: Option<LastNumbers> = .None) -> bool needs { Alone } {
     let .Some(writer) = WRITER.close() else { return false }
     let is_whole = writer.finish([], [], [], 0, 0)
+    if is_whole && last is .Some(numbers) { writer.hand_over(numbers) }
     writer.close()
     is_whole
 }

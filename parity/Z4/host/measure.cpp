@@ -13,8 +13,9 @@ static double load() {
     return 100 * (1 - (sum(idle[1]) - sum(idle[0])) / all);
 }
 
-constexpr int CALLS = 4000, ROUNDS = 41, THREADS = 4, KINDS = 9;
-static const char *const names[KINDS] = {"looks, one event", "writes, marks a row", "writes, one event", "batch", "noted, marks a row", "noted, takes 2, tells", "noted, tells", "noted, reads later", "noted by the C frame"};
+static World nobody;
+constexpr int CALLS = 4000, ROUNDS = 41, THREADS = 4, KINDS = 10;
+static const char *const names[KINDS] = {"looks, one event", "writes, marks a row", "writes, one event", "batch", "noted, marks a row", "noted, takes 2, tells", "noted, tells", "noted, reads later", "noted by the C frame", "empty"};
 static void call_many(int kind, uint32_t thread) {
     static const std::function<void()> nothing = [] {};
     Commands commands{nothing, 1};
@@ -22,6 +23,7 @@ static void call_many(int kind, uint32_t thread) {
     static Seal seal = {0, 1, 2, 3};
     static Seal *held = &seal;
     if (kind == 8) { for (int i = 0; i < CALLS; i++) game_enlist(country, 1, 0); return; }
+    if (kind == 9) { for (int i = 0; i < CALLS; i++) game_levy(&nobody, 0); return; }
     if (kind > 3) {
         Commands all{[&] {
             for (int i = 0; i < CALLS; i++) {
@@ -66,13 +68,16 @@ static double cost(int kind, int threads, bool hooked) {
     return rounds[ROUNDS / 2];
 }
 
-constexpr int COLD_KINDS = 5, COLD_ROUNDS = 150;
-static const char *const cold_names[COLD_KINDS] = {"looks, one event", "writes, marks a row", "noted, marks a row", "noted, reads later", "noted by the C frame"};
+double through_a_tap(int i);
+constexpr int COLD_KINDS = 7, COLD_ROUNDS = 150;
+static const char *const cold_names[COLD_KINDS] = {"looks, one event", "writes, marks a row", "noted, marks a row", "noted, reads later", "noted by the C frame", "empty", "tap, looks"};
 static void call_once(int kind, Country *country) {
     if (kind == 0) game_forecast(country, 0.5f);
     if (kind == 1) game_set_stock(country, 1, 0);
     if (kind == 2 || kind == 4) game_enlist(country, 1, 0);
     if (kind == 3) game_settle(country, 0, 1, 2, 3, 4);
+    if (kind == 5) game_levy(&nobody, 0);
+    if (kind == 6) through_a_tap(0);
 }
 static double cold_cost(int kind) {
     static std::vector<uint64_t> filler(64 << 17);
@@ -89,7 +94,7 @@ static double cold_cost(int kind) {
             _mm_lfence();
             all.push_back((double)(__rdtsc() - a) * tick);
         }, 1};
-        if (kind == 4) one.run(); else game_batch(&one);
+        if (kind >= 4) one.run(); else game_batch(&one);
         if (round % 25 == 0) { play_hour(); play_hour(); Sleep(1); }
     }
     std::sort(all.begin(), all.end());
@@ -111,6 +116,90 @@ void measure(Recorder &r) {
         printf("COST %-20s one thread %6.1f ns (%5.1f without the hook)   four threads %6.1f ns (%5.1f)\n", names[k], hooked[k][0] - plain[k][0], plain[k][0], hooked[k][1] - plain[k][1], plain[k][1]);
     for (int k = 0; k < COLD_KINDS; k++) printf("COST cold: %-20s %7.0f ns with the hook, %7.0f without: %+.0f\n", cold_names[k], cold[k][1], cold[k][0], cold[k][1] - cold[k][0]);
     printf("COST the processor was %.0f%% busy with other things\n", busy);
+}
+
+void stamps(Recorder &r) {
+    constexpr int LIVE = 1, DEAF = 4, STAMP = 6, BARE = 7, SAME_CALLS = 1000, STAMP_ROUNDS = 40, STAMPED = 5;
+    constexpr int turns[] = {LIVE, DEAF, STAMP, BARE}, note_bytes[STAMPED] = {64, 48, 64, 48, 48};
+    static const char *const kinds_of[STAMPED] = {"looks, one event", "writes, marks a row", "writes, one event", "noted by the C frame", "tap, looks"};
+    check(r.attach(), "ready");
+    play_hour();
+    auto turn_to = (uint64_t (*)(uint32_t))GetProcAddress(r.module, "core_turn_to");
+    check(turn_to != nullptr, "this DLL takes turns");
+    if (!turn_to) return;
+    auto call = [](int kind, int i) -> double {
+        Country *country = &game_world.countries[i % 4];
+        static Seal seal = {0, 1, 2, 3};
+        static Seal *held = &seal;
+        (void)held;
+        switch (kind) {
+            case 0: return game_forecast(country, 0.5f);
+            case 1: return (double)game_set_stock(country, 1, 0);
+            case 2: return game_strike(0, (uint64_t)i, 1.5, 0.5f, 3, 5, 6);
+            case 3: return (double)game_enlist(country, 1, 0);
+            default: return through_a_tap(i);
+        }
+    };
+    double tick = 0;
+    { double from = now_ns(); uint64_t a = __rdtsc(); Sleep(20); tick = (now_ns() - from) / (double)(__rdtsc() - a); }
+    int short_of = 0, notes_missing = 0;
+    for (int kind = 0; kind < STAMPED; kind++) {
+        std::vector<double> took[4];
+        double answered[4] = {};
+        for (int round = 0; round < STAMP_ROUNDS * 4; round++) {
+            int arm = round % 4;
+            if (!arm) { turn_to(LIVE); play_hour(); }
+            for (int i = 0; i < 4; i++) game_world.countries[i].stock = 1000;
+            uint64_t before = turn_to((uint32_t)turns[arm]);
+            uint64_t a = __rdtsc();
+            double sum = 0;
+            for (int i = 0; i < SAME_CALLS; i++) sum += call(kind, i);
+            took[arm].push_back((double)(__rdtsc() - a) * tick / SAME_CALLS);
+            uint64_t wrote = (turn_to((uint32_t)turns[arm]) - before) & 0xffff;
+            if (wrote != (turns[arm] == STAMP ? (uint64_t)(SAME_CALLS * note_bytes[kind]) & 0xffff : 0)) notes_missing++;
+            if (round >= 4 && sum != answered[arm]) short_of++;
+            answered[arm] = sum;
+        }
+        for (int arm = 1; arm < 4; arm++) if (answered[arm] != answered[0]) short_of++;
+        for (auto &all : took) std::sort(all.begin(), all.end());
+        printf("COST %-22s today %6.1f   silent %6.1f   shortest %6.1f   straight on %6.1f ns with the game's own\n", kinds_of[kind], took[0][STAMP_ROUNDS / 2], took[1][STAMP_ROUNDS / 2], took[2][STAMP_ROUNDS / 2], took[3][STAMP_ROUNDS / 2]);
+    }
+    double tapped = 0;
+    for (int turn : turns) { turn_to((uint32_t)turn); tapped += through_a_tap(0) + through_a_tap(1); }
+    check(tapped == 0, "behind a tap the game finds its registers, the flags and the vectors as they were, whichever way it goes");
+    check(short_of == 0, "the game's functions answer the same whichever way a hook goes (%d rounds differ)", short_of);
+    check(notes_missing == 0, "each call on the shortest way left its note, and none on the others (%d rounds differ)", notes_missing);
+    std::atomic<bool> is_over{false};
+    std::atomic<uint64_t> calls{0};
+    std::vector<std::thread> others;
+    for (int t = 0; t < 4; t++) others.emplace_back([&, t] { for (int i = t; !is_over; i++) { call(i % STAMPED, i); calls++; if (i % 64 == 0) Sleep(1); } });
+    for (int i = 0; i < 400; i++) { turn_to((uint32_t)turns[i % 4]); Sleep(1); }
+    is_over = true;
+    for (auto &t : others) t.join();
+    check(calls > 1000, "the way changed 400 times under four threads that call: %llu calls", (unsigned long long)calls);
+    turn_to(LIVE);
+    play_hour();
+    check(r.leave(), "called off, done and gone");
+}
+
+void beside(Recorder &r) {
+    constexpr uint32_t NORMAL = 8, YIELD = 21, HOURS_READ = 72, BLOCKS = 40, NOTHING_TWICE = 2;
+    check(r.attach(), "ready");
+    auto sum = (uint64_t (*)(uint32_t, uint32_t))GetProcAddress(r.module, "core_turn_sum");
+    check(sum != nullptr, "this DLL takes turns");
+    if (!sum) return;
+    for (uint32_t i = 0; i < HOURS_READ + BLOCKS * (YIELD - NORMAL + 1 + NOTHING_TWICE); i++) { play_hour(); Sleep(6); }
+    int absent = 0, idle = 0;
+    for (uint32_t kind = NORMAL; kind <= YIELD; kind++) {
+        printf("INFO way %u: %llu hours, %llu thousandths of the work done, in %llu hours something\n", kind, sum(kind, 0), sum(kind, 1), sum(kind, 2));
+        absent += sum(kind, 0) < BLOCKS / 2;
+        idle += sum(kind, 2) == 0;
+    }
+    check(absent == 0, "each way had its turns (%d hadn't)", absent);
+    check(idle == 0, "each way worked beside the game (%d didn't)", idle);
+    check(sum(1, 0) > BLOCKS && sum(1, 2) == 0, "beside `nothing` nobody works: %llu hours, %llu with work", sum(1, 0), sum(1, 2));
+    check(sum(NORMAL, 1) > 700, "a thread like the reader's gets its work done within the hour: %llu thousandths", sum(NORMAL, 1));
+    check(r.leave(), "called off, done and gone");
 }
 
 static double cycles_ms() {

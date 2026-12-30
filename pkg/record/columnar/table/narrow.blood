@@ -71,6 +71,15 @@ priv fn Narrow.store(mut numbers: Narrow, slot: u64, number: i64) {
     }
 }
 
+/// Every one of the first `slots` numbers becomes this one.
+fn Narrow.fill(mut numbers: Narrow, number: i64, slots: u64) {
+    let needed = width_of(number, numbers.signed)
+    if needed > numbers.width { numbers.widen(needed) }
+    if numbers.width == 0 { return }
+    if slots * numbers.width.to_u64() > numbers.bytes.len() { numbers.reach(slots * numbers.width.to_u64()) }
+    for slot in 0..slots { numbers.store(slot, number) }
+}
+
 @cold
 priv fn Narrow.reach(mut numbers: Narrow, length: u64) {
     if numbers.bytes.cap() < length { numbers.bytes = regrown_bytes(numbers.bytes, length) }

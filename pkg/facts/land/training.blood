@@ -69,6 +69,10 @@ priv fn TrainingNeeds.of_design(mut own: TrainingNeeds, tables: facts.kit.Tables
 priv fn held_kind(tables: facts.kit.Tables, variant: u64) -> Result<str, str> needs { facts.kit.Content } {
     let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let .Some(row) = variants.find(0, variant) else { return .Err(UNRESOLVED_HELD) }
+    // The recording can identify the type even when the installed equipment definitions no longer match.
+    if variants.number(VARIANT_ARCHETYPE, row) is .Some(token) && token > 0 {
+        if template_word(tables, token.to_u32()) is .Ok(word) { return .Ok(word) }
+    }
     let .Some(token) = variants.number(VARIANT_WORD, row) else { return .Err(UNRESOLVED_HELD) }
     let .Ok(word) = template_word(tables, token.to_u32()) else { return .Err(UNRESOLVED_HELD) }
     if facts.kit.Content.archetype(word)? is .Some(kind) { .Ok(kind) } else { .Err(UNRESOLVED_HELD) }
@@ -272,15 +276,17 @@ priv fn put_trainee(tables: facts.kit.Tables, slot: u32, template: u64, own: Tra
     answer.push(8, not_for(ON_EQUIPMENT))
     answer.push(9, not_for(ON_EQUIPMENT))
     for id in [facts.kit.NameId.Number(DIVISION_ROW), .Number(own.order), .Number(slot.to_u64()), .Number(own.line), .Number(template), .Number(ordinal.to_u64()), .Nothing] { answer.ids.push(id) }
-    let .Ok(wanted) = needs.needs[place] else { return }
+    // Without a template's requirements, list exactly the recorded holdings. Neither a missing type nor its
+    // place in the full equipment list can be inferred from them.
+    let amounts: [HeldAmount] = if needs.needs[place] is .Ok(wanted) { wanted.of.view_of() } else if held is .Ok(have) { have.of.view_of() } else { return }
     let kinds: u64 = 0
-    for amount in wanted.of {
+    for amount in amounts {
         if !is_some(amount.units) { continue }
         answer.keys.push(facts.kit.RowKey { high: high | (kinds + 2), low: own.line })
         for column in [0u64, 1, 2, 3, 4, 6, 7] { answer.push(column, not_for(ON_DIVISION)) }
-        answer.push(5, .Known(kinds.to_i64()))
+        answer.push(5, if needs.needs[place] is .Err(why) { unknown(why) } else { .Known(kinds.to_i64()) })
         answer.push(8, match held { .Ok(have) => facts.kit.Figure.of(have.get(amount.kind)), .Err(why) => unknown(why) })
-        answer.push(9, facts.kit.Figure.of(amount.units))
+        answer.push(9, if needs.needs[place] is .Err(why) { unknown(why) } else { facts.kit.Figure.of(amount.units) })
         let word = word_id(.Some(amount.kind.clone()), mut words, mut answer)
         for id in [facts.kit.NameId.Number(EQUIPMENT_ROW), .Number(own.order), .Number(slot.to_u64()), .Number(own.line), word, .Nothing, .Nothing] { answer.ids.push(id) }
         kinds += 1
@@ -290,7 +296,7 @@ pub fn training_reads() -> Vec<facts.kit.Field> {
     all_of([facts.shared.desk_reads(PLACED_DESK), [field for field in facts.kit.COUNTRY_READS], [
         ORDER_COUNTRY, ORDER_TEMPLATE, ORDER_ORDINAL, ORDER_PRIORITY, ORDER_AMOUNT, ORDER_CLOSED, ORDER_EXILE, ORDER_LOCATION
         LINE_ORDER, LINE_ORDINAL, LINE_TRAINING, LINE_MAXIMUM, LINE_MEN, LINE_DESIGN, LINE_AMOUNT, LOCAL_NEEDS
-        TEMPLATE_SUBUNITS, TEMPLATE_COUNTRY, TEMPLATE_UNREADABLE, VARIANT_WORD, facts.shared.LITERAL
+        TEMPLATE_SUBUNITS, TEMPLATE_COUNTRY, TEMPLATE_UNREADABLE, VARIANT_WORD, VARIANT_ARCHETYPE, facts.shared.LITERAL
     ]])
 }
 pub fn training_name_reads() -> Vec<facts.kit.Field> {

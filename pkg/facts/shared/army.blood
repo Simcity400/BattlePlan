@@ -635,6 +635,8 @@ pub fn army_part_names(desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -
 /// `slots`: from the first to the last slot that anybody is asked for, or nothing for all.
 pub struct ArmyDrawing { book: ArmyBook, reads: Vec<facts.kit.Field>, measures: Vec<u32>, slots: Option<(u32, u32)> = .None, lines: PartLines, is_open: bool }
 pub const EVERY_MEASURE: [u32; 6] = [0, 1, 2, 3, 4, 5]
+/// In the place of measures: none of them, only the parts.
+pub const PARTS_ALONE: u32 = 6
 /// Reads the groups of battalions, once a question.
 pub fn ArmyDrawing.of(count: ArmyCount, parts: ArmyParts) -> ArmyDrawing needs { facts.kit.Content } { ArmyDrawing.of_measures(count, parts, EVERY_MEASURE) }
 /// Only the lines of these measures (`ArmyMeasure.line`), and of the parts.
@@ -659,6 +661,8 @@ priv fn rows_of_slots(table: u16, slots: (u32, u32), is_high: bool, bits: u32) -
     facts.kit.KeyRange { table, first: record.file.Key { high: 0, low: from }, last: record.file.Key { high: 0, low: to } }
 }
 impl facts.sweep.Drawing for ArmyDrawing {
+    // Which battalions fight and which support is told by the game's files.
+    fn is_plain(drawing: ArmyDrawing) -> bool { !drawing.book.needs.mix }
     fn rows_of(drawing: ArmyDrawing, table: u16) -> Option<facts.kit.KeyRange> {
         let .Some(slots) = drawing.slots else { return .None }
         if table == facts.kit.ARMY_TOTALS.id { return .Some(rows_of_slots(table, slots, false, 0)) }

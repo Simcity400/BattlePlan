@@ -35,6 +35,22 @@ priv fn read(mut stability: Stability, hour: i32, is_whole: bool, there: [u32], 
 }
 priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false } }
 
+test "all controllers supply mobilisation at the state window hour without forcing unchanged lines" {
+    let stability = Stability.new()
+    let countries = [1u32, 2, 3, 4, 24, 27, 47]
+    for hour in 0..49i32 {
+        stability.chosen = collector.workers.owners.Selection.staggered(hour, hour == 0)
+        for id in countries { stability.scan_country(id) }
+        stability.chosen.finish(mut stability.prints, true)
+        if hour == 0 { continue }
+        assert !stability.selection().is_whole
+        for id in countries {
+            let due = hour % 24 == 3 || record.tables.slice_active(id, hour, false)
+            assert stability.selection().has_read(id) == due
+        }
+    }
+}
+
 test "a country's lines stand when only its numbers were read, and go with the country" {
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let stability = Stability.new()

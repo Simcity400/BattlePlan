@@ -11,6 +11,11 @@ const INSPECT_USAGE: str = "battleplan-cli dev inspect <campaign.battleplan> --c
 
 /// What `dev inspect` prints, up to its closing line.
 fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    if options.len() == 1 && record.journal.is_kept_segment(options[0]) {
+        let out = std.bytes.Bytes.new()
+        record.journal.inspect_kept(options[0], { line => out.push_str("$line\n") }) catch { why => fail Failed { message: "${options[0]}: ${why.text()}" } }
+        return out
+    }
     let query = parse_query(options)?
     let path = options[0]
     let unpacker = record.file.Unpacker.open()

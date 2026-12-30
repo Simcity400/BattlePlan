@@ -308,18 +308,8 @@ test "arrival: replenishment underway counts the convoys, for those who lent the
     assert arrival_now(made).modified_range == .Ok(2_500_000)
 }
 
-test "arrival: the fleet's admiral counts once, and of the attached officers the best" {
-    let made = at_rest()
-    let table: u64 = 0x25000
-    let leader: u64 = (7 << 32) | 4713
-    made.put_registry(table)
-    made.put_reference(table, leader, 0x8000)
-    made.put_u64(FORCE + TaskForce.FLEET.offset, 0x7000)
-    made.put_u64(0x7000, Fleet.VTABLE_RVA.at)
-    made.put_u64(0x7000 + Fleet.LEADER.offset, leader)
-    made.put_u64(0x8000, engine.parts.NavyLeader.VTABLE_RVA.at)
-    made.put_u64(0x8008, leader)
-    made.put_modifiers(0x8000 + TaskForceMission.LEADER_MODIFIERS.offset, 0x8800, [(ETA_KEYS[0], 100), (ETA_KEYS[1], 100)])
+/// Attaches two officers to the task force. Their references stand in the registry at `table`, and what they add at 0x18000 and 0x19000.
+priv fn put_officers(mut made: MadeGame, table: u64) {
     made.put_list(FORCE + TaskForce.ATTACHED_HEADQUARTERS.offset, 0x9000, 2)
     let sources = TaskForceMission.UNIT_LEADER_SOURCES
     for (i, speed, range) in [(0u64, 20i64, -50i64), (1, 30, -100)] {
@@ -341,6 +331,21 @@ test "arrival: the fleet's admiral counts once, and of the attached officers the
             made.put_modifiers(source + TaskForceMission.SOURCE_MODIFIERS.offset, 0x18000 + i * 0x1000 + k * 0x100, [(ETA_KEYS[0], speed), (ETA_KEYS[1], range)])
         }
     }
+}
+
+test "arrival: the fleet's admiral counts once, and of the attached officers the best" {
+    let made = at_rest()
+    let table: u64 = 0x25000
+    let leader: u64 = (7 << 32) | 4713
+    made.put_registry(table)
+    made.put_reference(table, leader, 0x8000)
+    made.put_u64(FORCE + TaskForce.FLEET.offset, 0x7000)
+    made.put_u64(0x7000, Fleet.VTABLE_RVA.at)
+    made.put_u64(0x7000 + Fleet.LEADER.offset, leader)
+    made.put_u64(0x8000, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.put_u64(0x8008, leader)
+    made.put_modifiers(0x8000 + TaskForceMission.LEADER_MODIFIERS.offset, 0x8800, [(ETA_KEYS[0], 100), (ETA_KEYS[1], 100)])
+    put_officers(mut made, table)
     let inputs = arrival_now(made)
     assert inputs.speed_modifier == .Ok(220) && inputs.modified_range == .Ok(1_000_100)
 }
@@ -405,10 +410,68 @@ test "arrival: what others share is asked for in every hour, and one that has an
         assert now.inputs == arrival_now(made)
         known = .Some(move now)
     }
+    // What nobody rests on any more has given its place back.
+    assert arrivals.facts.len() <= 8 && arrivals.fact_at.len() <= arrivals.facts.len()
     // A country that isn't there was looked for in the hour's own list, which no log has: so it is looked for again.
     made.put_u32(FORCE + engine.army.Unit.ROSTER_OWNER.offset, 9)
     let (_, lost) = look_again(mut arrivals, made, .None, [modifiers, fleets])
     assert lost.inputs.speed_modifier.is_err() && !look_again(mut arrivals, made, .Some(move lost), [modifiers, fleets]).0
+}
+
+priv fn asked_for(stamp: u64, mut asked: u64) -> Option<(u64, u64)> {
+    asked += 1
+    .Some((1, stamp))
+}
+test "arrival: what two task forces share is looked up once an hour, and whoever rests on another answer is told so" {
+    let made = at_rest()
+    made.put_modifiers(OWN_TERMS, 0x1800, [(ETA_KEYS[0], 123)])
+    let arrivals = Arrivals.new()
+    let held: Vec<Arrival> = []
+    for hour in 0u64..6 {
+        if hour == 3 { made.put_modifiers(OWN_TERMS, 0x1800, [(ETA_KEYS[0], 124)]) }
+        let stamp = if hour < 3 { 1u64 } else { 2 }
+        let asked: u64 = 0
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let _ = arrivals.begin(STATE_AT, 17, .Ok(()), .Some(5))
+            // The same task force twice, as two that have all in common.
+            let now: Vec<Arrival> = []
+            for i in 0..held.len() {
+                let is_still = arrivals.stands(FORCE, held[i], { _ => asked_for(stamp, mut asked) }, { _ => .Some((1, 1)) })
+                assert is_still == (hour != 3)
+                if !is_still { now.push(arrivals.read(FORCE, { _ => asked_for(stamp, mut asked) }, { _ => .Some((1, 1)) })) }
+            }
+            if held.is_empty() { for _ in 0u64..2 { now.push(arrivals.read(FORCE, { _ => asked_for(stamp, mut asked) }, { _ => .Some((1, 1)) })) } }
+            if !now.is_empty() { held = move now }
+            arrivals.finish({ _ => .Some((1, stamp)) })
+        }
+        // The modifiers of their country, for both together.
+        assert asked == 1
+        assert held.len() == 2 && held[0].shared == held[1].shared && held[0].inputs.speed_modifier == held[1].inputs.speed_modifier
+    }
+}
+
+test "arrival: an officer's share stands from hour to hour, until he adds something else, is somebody else, or can't be found" {
+    let made = at_rest()
+    let table: u64 = 0x25000
+    made.put_registry(table)
+    put_officers(mut made, table)
+    let arrivals = Arrivals.new()
+    let known: Option<Arrival> = .None
+    for step in 0u64..10 {
+        match step {
+            // The second officer's first source adds more.
+            2 => made.put_modifiers(0xf000 + TaskForceMission.SOURCE_MODIFIERS.offset, 0x19000, [(ETA_KEYS[0], 90), (ETA_KEYS[1], -100)])
+            // His reference leads to the character of the first, who has another one: a refusal, and it stands as long as nobody writes.
+            4 => made.put_reference(table, (3 << 32) | 73, 0xa000)
+            6 => made.put_reference(table, (3 << 32) | 73, 0xb000)
+            _ => ()
+        }
+        let (stands, now) = look_again(mut arrivals, made, known, [(1, 1), (1, 1)])
+        assert stands == (step != 0 && step != 2 && step != 4 && step != 6)
+        if known is .Some(before) { assert (before.inputs == now.inputs) == stands }
+        assert now.inputs == arrival_now(made)
+        known = .Some(move now)
+    }
 }
 
 test "arrival: where modifiers may not be read the rest is still there" {

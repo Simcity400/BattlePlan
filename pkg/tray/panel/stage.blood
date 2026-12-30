@@ -28,30 +28,9 @@ priv fn window_of(native: window.Native) -> wgpu.Window {
         .Wayland { display, surface } => .Wayland { display, surface }
     }
 }
-/// What Windows calls the card that its processor draws, in every language.
-priv const SOFTWARE_CARD: str = "Basic Render"
-/// The cards to try, one after the other. On Windows the processor draws the panel, as in the Rust app (ADR 0802): a game that holds the graphics card can't stall it then, and no driver
-/// is loaded for it. Where there is no such card, as under Proton, it is the one with the lowest power.
-priv fn cards() -> Vec<wgpu.CardAsk> {
-    let asks: Vec<wgpu.CardAsk> = []
-    if std.os.target() is .Windows {
-        asks.push(wgpu.CardAsk { adapter: SOFTWARE_CARD, backends: .Some(wgpu.Backends.DX12), power: .Low })
-        asks.push(wgpu.CardAsk { backends: .Some(wgpu.Backends.DX12), power: .Low })
-        asks.push(wgpu.CardAsk { backends: .Some(wgpu.Backends.DX12 | wgpu.Backends.VULKAN), power: .Low })
-    } else { asks.push(wgpu.CardAsk { power: .Low }) }
-    asks
-}
+/// The recorder asks for the lowest power Vulkan adapter on either system.
 fn Stage.open(native: window.Native) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let last = wgpu.CardFault { why: "No graphics adapter can draw the panel" }
-    for ask in cards() {
-        match move (try Stage.open_on(ask, native)) {
-            .Ok(stage) => return stage
-            .Err(fault) => last = fault
-        }
-    }
-    fail last
-}
-priv fn Stage.open_on(ask: wgpu.CardAsk, native: window.Native) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let ask = wgpu.CardAsk { backends: .Some(wgpu.Backends.VULKAN), power: .Low }
     let (card, surface) = wgpu.Card.open_for(ask, window_of(native))?
     let offer = try surface.offer(card)
     let format: Option<wgpu.TextureFormat> = if offer is .Ok(own) { own.format() } else { .None }

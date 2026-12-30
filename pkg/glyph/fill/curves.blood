@@ -120,7 +120,7 @@ priv fn cubic_roots(a: f64, b: f64, c: f64, d: f64) -> Roots needs { sys.maths.C
     if under < 0.0 {
         let sq = (-0.25 * under).sqrt()
         let r = -0.5 * de
-        add_root(mut roots, sys.maths.C64.cbrt(r + sq) + sys.maths.C64.cbrt(r - sq) - sc)
+        add_root(mut roots, sys.maths.cbrt(r + sq) + sys.maths.cbrt(r - sq) - sc)
     } else if under == 0.0 {
         let t = (-d0).sqrt().copysign(de)
         add_root(mut roots, t - sc)

@@ -16,14 +16,18 @@ struct Sources {
     /// The states in `rows`, rising, and those that were there in the hour before and aren't any more.
     states: Vec<u32>
     gone: Vec<u32>
+    /// Those whose row in `rows` is another than in the hour before, or new.
+    priv moved: Set<u32>
     /// Whether the list of the countries or that of the states is another than in the hour before.
     has_new_countries: bool
     has_new_states: bool
+    /// Nothing in any piece is another one than in the hour before.
+    is_same: bool
 }
 priv const NOT_YET: str = "states were not read"
 fn Sources.new() -> Sources {
     Sources {
-        picture: collector.raw.Picture.new("StateResourceInputs"), game: 0, roster: collector.economy.Roster.nobody(), countries: .Err(engine.memory.Refused { why: NOT_YET }), census: .Err(engine.memory.Refused { why: NOT_YET }), rows: [], states: [], gone: [], has_new_countries: true, has_new_states: true
+        picture: collector.raw.Picture.new("StateResourceInputs"), game: 0, roster: collector.economy.Roster.nobody(), countries: .Err(engine.memory.Refused { why: NOT_YET }), census: .Err(engine.memory.Refused { why: NOT_YET }), rows: [], states: [], gone: [], moved: Set.new(), has_new_countries: true, has_new_states: true, is_same: false
     }
 }
 fn Sources.each_picture(mut sources: Sources, visit: (mut collector.raw.Picture) -> ()) { visit(mut sources.picture) }
@@ -34,6 +38,7 @@ fn Sources.forget(mut sources: Sources) {
     sources.rows.clear()
     sources.states.clear()
     sources.gone.clear()
+    sources.is_same = false
 }
 
 /// The keys besides the places of the countries.
@@ -47,6 +52,7 @@ fn Sources.read(mut sources: Sources, game: u64) needs { engine.memory.Game } {
     if game != sources.game { sources.forget() }
     sources.game = game
     sources.gone.clear()
+    sources.moved.clear()
     let before: Vec<engine.memory.Country> = if sources.countries is .Ok(countries) { countries.clone() } else { [] }
     sources.has_new_countries = look_at_countries(mut sources.picture, game, mut sources.countries) != .Same
     if sources.has_new_countries && !before.is_empty() && !(sources.countries is .Ok(countries) && countries == before) {
@@ -61,8 +67,9 @@ fn Sources.read(mut sources: Sources, game: u64) needs { engine.memory.Game } {
     let is_moved = sources.rows.len() != count
     sources.rows.truncate(count)
     while sources.rows.len() < count { sources.rows.push(.Ok([])) }
-    if sources.countries is .Ok(countries) { for place in 0..count { if look_at_origins(mut sources.picture, game, place, countries[place], mut sources.rows[place]) != .Same { is_moved = true } } }
+    if sources.countries is .Ok(countries) { for place in 0..count { if look_at_origins(mut sources.picture, game, place, countries[place], mut sources.rows[place], mut sources.moved) != .Same { is_moved = true } } }
     if is_moved { sources.list_states() }
+    sources.is_same = !is_moved && !sources.has_new_countries && !sources.has_new_states
 }
 priv fn Sources.list_states(mut sources: Sources) {
     let now: Vec<u32> = []
@@ -77,9 +84,13 @@ fn Sources.failure(sources: Sources) -> Option<str> {
     for own in sources.rows { if own is .Err(refused) { return .Some(refused.why.clone()) } }
     .None
 }
-/// Pushes the rows of all states but those that `is_read` names.
-fn Sources.push_rows(sources: Sources, is_read: (u32) -> bool, mut to: Vec<engine.raids.InputRow>) {
-    for own in sources.rows { if own is .Ok(rows) { for row in rows { if !is_read(row.state) { to.push(row.clone()) } } } }
+/// Whether a state sends its resources somewhere.
+fn Sources.sends(sources: Sources, state: u32) -> bool { (try sources.states.binary_search(state)).is_ok() }
+/// Whether the row of a state is another than in the hour before, or new.
+fn Sources.has_moved(sources: Sources, state: u32) -> bool { sources.moved.contains(state) }
+/// Pushes the rows of the states that `is_wanted` names.
+fn Sources.push_rows(sources: Sources, is_wanted: (u32) -> bool, mut to: Vec<engine.raids.InputRow>) {
+    for own in sources.rows { if own is .Ok(rows) { for row in rows { if is_wanted(row.state) { to.push(row.clone()) } } } }
 }
 
 priv fn look_at_countries(mut picture: collector.raw.Picture, game: u64, mut countries: Result<Vec<engine.memory.Country>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
@@ -105,12 +116,24 @@ priv fn list_states(game: u64) -> Vec<u32> needs { engine.memory.Game } fails { 
     engine.raids.RaidStateInputsCensus.state_census(game, mut listed)?
     listed
 }
-priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut rows: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut rows: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>, mut moved: Set<u32>) -> collector.raw.Seen needs { engine.memory.Game } {
     picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
-            rows = try engine.raids.RaidStateInputs.read_origins(game, country)
+            let now = try engine.raids.RaidStateInputs.read_origins(game, country)
+            if now is .Ok(new) { note_moved(rows, new, mut moved) }
+            rows = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
         if rows.is_err() { log.fail_tables(INPUTS) }
+    }
+}
+/// The game mostly keeps the states of a country in their order.
+priv fn note_moved(before: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>, now: [engine.raids.InputRow], mut moved: Set<u32>) {
+    let old: [engine.raids.InputRow] = if before is .Ok(rows) { rows.view_of() } else { [] }
+    let next: u64 = 0
+    for row in now {
+        let place = if next < old.len() && old[next].state == row.state { next } else { old.find_index({ one => one.state == row.state }) ?? old.len() }
+        next = place + 1
+        if place == old.len() || old[place] != row { let _ = moved.insert(row.state) }
     }
 }

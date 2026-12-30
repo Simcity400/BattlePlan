@@ -5,6 +5,8 @@ namespace map.base
 pub struct Writes {
     words: Words = Words {}
     copies: Vec<Copying> = []
+    /// What moves from a buffer that has become too small into the larger one, in front of all else.
+    carries: Vec<Carrying> = []
     pictures: Vec<CopyingTexels> = []
 }
 
@@ -16,6 +18,9 @@ struct Copying {
     start: u64
     end: u64
 }
+
+@derive(Copy)
+struct Carrying { from_: wgpu.Buffer, to: wgpu.Buffer, bytes: u64 }
 
 @derive(Copy)
 struct CopyingTexels {
@@ -39,6 +44,9 @@ pub fn Writes.put(mut writes: Writes, to: wgpu.Buffer, at: u64, words: [u32]) {
     writes.copies.push(Copying { to, at, start, end: writes.words.len() })
 }
 
+/// Copies the first `bytes` of one buffer into another on the card, before anything is written there. The first one has to stay until the picture is recorded.
+fn Writes.carry(mut writes: Writes, from_: wgpu.Buffer, to: wgpu.Buffer, bytes: u64) { writes.carries.push(Carrying { from_, to, bytes }) }
+
 /// Writes a whole picture. Its rows stand behind one another, each filled up to a multiple of `wgpu.COPY_ROW` bytes.
 pub fn Writes.put_texels(mut writes: Writes, to: wgpu.Texture, size: [u32; 2], words: [u32]) {
     // The card wants the first texel at a multiple of 16 bytes.
@@ -60,6 +68,7 @@ pub fn Writes.record(mut writes: Writes, mut piece: wgpu.Piece, mut encoder: wgp
 }
 /// The same for another thread, which can't empty the list: whoever has it does that (`forget`).
 pub fn Writes.write_down(writes: Writes, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    for own in writes.carries { encoder.copy_span(wgpu.Span { buffer: own.from_, at: 0, len: own.bytes }, own.to, 0) }
     if !writes.is_empty() {
         let words: [u32] = writes.words.view_of()
         let whole = piece.write { mut part => part.put_words(words) }
@@ -74,6 +83,7 @@ pub fn Writes.write_down(writes: Writes, mut piece: wgpu.Piece, mut encoder: wgp
 /// Drops what will not be sent. Whoever added it has to add it again: `GroundView.lost` and its neighbours do that.
 pub fn Writes.forget(mut writes: Writes) {
     writes.words.clear()
+    writes.carries.clear()
     writes.copies.clear()
     writes.pictures.clear()
 }

@@ -109,7 +109,7 @@ priv fn Cuts.cut_chain(
     replay.column.follows = true
     let last = epochs[to - 1].entry.last
     let (state, stored) = replay.state(mut presses)?
-    let cutter = record.layout.Cutter.after(stored, kappa)
+    let cutter = record.layout.Cutter.after(stored + ENTRY_BYTES, kappa)
     let cut = Cut { first: epochs[from].entry.first, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: state, from, to: from + 1 }
     for number in from..to {
         if number > from {
@@ -130,14 +130,19 @@ priv fn Cuts.cut_chain(
             }
             cut.raw += bytes
             cut.changes += changes.to_u32()
-            if !cutter.hour(bytes, changes) || hour == last { continue }
-            cut.through = hour
-            cuts.cuts.push(cut)
+            let remaining = (last.to_i64() - hour.to_i64() + 1).to_u64()
+            if !cutter.hour(bytes, changes) || hour == last || !cutter.would_pay(remaining) { continue }
             replay.column.open_epoch(hour, 0)
             let (new, packed) = replay.state(mut presses)?
+            if !cutter.pays_for(packed + ENTRY_BYTES, kappa, remaining) {
+                cutter.raise_limit(packed + ENTRY_BYTES, kappa)
+                continue
+            }
+            cut.through = hour
+            cuts.cuts.push(cut)
             stored = packed
             cuts.added += stored + ENTRY_BYTES
-            cutter = record.layout.Cutter.after(stored, kappa)
+            cutter = record.layout.Cutter.after(stored + ENTRY_BYTES, kappa)
             cut = Cut { first: hour, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: new, from: number, to: number + 1 }
         }
     }

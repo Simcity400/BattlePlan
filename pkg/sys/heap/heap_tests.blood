@@ -6,17 +6,60 @@ test "freed memory goes back to the system" {
         // Guarded memory (`--guard`) does not come from the heap.
         if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) { return }
         // Windows 10 can't say.
-        let .Some(before) = committed() else { return }
+        if committed() is .None { return }
         let held: Vec<Vec<u8>> = []
-        for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
-        let .Some(during) = committed() else { assert false; return }
-        assert during >= before + 40_000_000
-        held.clear()
+        // On the second pass the heap can reuse pages that it already counted on the first.
+        for _ in 0u64..2 {
+            let payload = 0u64
+            for at in 0u64..60_000 {
+                let size = 500 + at % 7 * 100
+                held.push(Vec.filled(size, 1))
+                payload += size
+            }
+            let .Some(during) = committed() else { assert false; return }
+            assert during >= payload
+            held.clear()
+        }
         let .Some(freed) = committed() else { assert false; return }
         return_freed()
         let .Some(after) = committed() else { assert false; return }
         // Windows' older heap keeps several MB of many small blocks until it is asked. glibc shrinks by itself.
         assert after + (if std.os.target() is .Windows { 2_000_000 } else { 0 }) <= freed
+    }
+}
+
+test "freed memory goes back after Windows LFH caches blocks across threads" {
+    provide { Native, std.sys.Host, std.tasks.PoolTasks } {
+        assert committed() != .Some(0)
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        let _ = std.tasks.par_map([0u64, 1, 2, 3]) { it => let _ = std.mem.trim_heap(); it }
+        return_freed()
+        let .Some(baseline) = committed() else { return }
+        let _ = std.tasks.par_map([0u64, 1, 2, 3]) { tid =>
+            let held: Vec<Vec<u8>> = []
+            for _ in 0u64..4 {
+                for at in 0u64..4_000 { held.push(Vec.filled(500 + (at + tid) % 7 * 100, 1)) }
+                held.clear()
+            }
+            let _ = std.mem.trim_heap()
+            tid
+        }
+        for round in 0u64..8 {
+            burst(mut round + 1)
+            let _ = std.mem.trim_heap()
+            let .Some(held_now) = committed() else { assert false; return }
+            if held_now >= baseline + 8_000_000 { break }
+        }
+        let held: Vec<Vec<u8>> = []
+        for _ in 0u64..2 {
+            for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
+            while held.try_pop() is .Some(_) {}
+        }
+        let .Some(freed) = committed() else { assert false; return }
+        return_freed()
+        let .Some(after) = committed() else { assert false; return }
+        assert after + 2_000_000 <= freed
+        assert after <= baseline + 4_000_000
     }
 }
 
@@ -52,20 +95,23 @@ test "little of what is given back stays, and nothing when it is asked for" {
     provide { Native, std.sys.Host, std.tasks.PoolTasks } {
         assert committed() != .Some(0)
         if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
-        let .Some(before) = committed() else { return }
+        let _ = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7]) { it => let _ = std.mem.trim_heap(); it }
+        return_freed()
+        let .Some(initial) = committed() else { return }
         for round in 0..3u64 {
+            let .Some(before) = committed() else { assert false; return }
             let held: Vec<Vec<u8>> = []
             for at in 0..40u64 { held.push(Vec.filled(1_030_000 + at * 5_000, 1)) }
             let .Some(during) = committed() else { assert false; return }
             assert during >= before + 40_000_000
             held.clear()
             let .Some(after) = committed() else { assert false; return }
-            assert after <= before + 3_000_000
+            assert after <= initial + 3_000_000 && after <= before + 3_000_000
             assert after >= before + 1_000_000
             // The kept blocks go as well when all freed memory is asked for, from any thread.
             let _ = std.tasks.par_map([round]) { it => return_freed(); it }
             let .Some(returned) = committed() else { assert false; return }
-            assert returned + 1_000_000 <= after
+            assert returned + 1_000_000 <= after && returned <= initial + 1_000_000
         }
     }
 }

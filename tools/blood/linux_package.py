@@ -1,17 +1,4 @@
 """Linux inputs shared by both generations of the packer."""
-import os
-from pathlib import Path
-
-from check_support import workspace
-
-LOCAL_DXC = workspace(Path(__file__).resolve().parents[2]) / "build" / "dxc.tar.gz"
-BLOOD_LINUX_SHADER_COMPILER = (
-    os.environ.get("BATTLEPLAN_LINUX_DXC_URL") or LOCAL_DXC.as_uri(),
-    "0ce443fe1f64114bfe227980089691e8bf377f2172f8eb466aa9ac978ec6108c",
-    "lib/libdxcompiler.so",
-    "da6ca91e94ee84e0fefd19bb3e48695cfc51eafcd72eceb5512d1cb8cc0d9cc9",
-)
-
 T64_ALTERNATIVES = {"libasound2t64": "libasound2"}
 
 

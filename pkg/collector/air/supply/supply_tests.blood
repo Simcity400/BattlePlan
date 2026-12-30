@@ -95,6 +95,8 @@ test "what is kept of the supply is what a walk through the game finds, hour by 
         let supply = Supply.new()
         let seed: u64 = 13
         let (quiet, walked, copied): (u64, u64, u64) = (0, 0, 0)
+        let before: Vec<engine.raids.MapAirSupplySummary> = []
+        let (alone, still): (u64, u64) = (0, 0)
         for hour in 0i32..240 {
             for _ in 0i32..hour % 3 {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
@@ -125,6 +127,13 @@ test "what is kept of the supply is what a walk through the game finds, hour by 
                 supply.lay_rows()
                 assert supply.rows() is .Some(own) && own == rows.view_of()
                 if hour / 2 == 50 { assert !rows.any({ row => row.country == 2 }) } else { assert rows.any({ row => row.country == 2 && row.area == std.u32.MAX }) }
+                // Whose rows are others is said of just those.
+                if supply.moved() is .Some(slots) {
+                    for slot in 1u32..3 { assert slots.any({ one => one == slot }) == ([row for row in rows if row.country == slot] != [row for row in before if row.country == slot]) }
+                    if slots.len() == 1 { alone += 1 }
+                    if slots.is_empty() { still += 1 }
+                } else { assert hour == 0 || hour == 121 || hour == 150 }
+                before = rows.clone()
                 for row in rows { if row.area != std.u32.MAX { assert supply.pairs.contains((row.country_pointer, row.region_pointer)) } }
             }
             let cost = supply.picture.cost()
@@ -136,7 +145,7 @@ test "what is kept of the supply is what a walk through the game finds, hour by 
             // A frame is lost.
             if hour != 120 { supply.picture.settled() }
         }
-        assert quiet > 60 && copied > 40 && walked < 260
+        assert quiet > 60 && copied > 40 && walked < 260 && alone > 40 && still > 60
         // Without the game's supply there are no rows, and the next hour begins with nothing.
         provide { engine.memory.Memory.Recorded(collector.sorties.Made.new().image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
             supply.picture.compare_by_reading()

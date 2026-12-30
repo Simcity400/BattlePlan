@@ -1,0 +1,171 @@
+/// The same as `fall`, with everything that a turn of the app does for a page but the card: asked, made and laid out with real letters. `LOOK` then tells what the turns that draw take in all.
+///
+///     RECORDING GAME USER CACHE HOUR beside|inturn [PAGE ..|views FROM COUNT STEP|saved FILE]
+///
+/// `beside`: as the app does (`Page.think`, `Page.take_lays`), with one task that thinks and as many that lay out as there are threads. `inturn`: all of it in the turn, as the app did before.
+///
+///     MARKS|page|look|widget|what stands on it, as one number|its state|its hour
+///
+/// Two runs that say the same here show the same. After each look the hour is pulled back a day in each of sixty pictures of a screen, and let go of where it was:
+///
+///     PULLED|page|look|widget|pictures that it was there to hand over|of so many|longest without, ms by the clock
+///     MARKS|page|LOOK, pulled|..                                                                    what stands there then: the same whichever way it was made
+namespace parity_spain_pages
+
+@derive(Copy, Eq)
+enum How { Asks, InTurn, Beside }
+/// A task holds nothing of the environment: the compiler lends that to nobody.
+bundle Letters = { glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor }
+
+linear struct ToThink { job: dash.page.PlayJob, companion: campaign.open.Campaign, telling: campaign.content.Telling, known: campaign.content.Content }
+fn ToThink.close(move own: ToThink) needs { std.sys.Fs } {
+    let ToThink { companion, telling, known, .. } = move own
+    companion.close()
+    telling.close()
+    known.close()
+}
+linear struct ToLay { job: dash.page.LayJob, text: glyph.Text }
+fn ToLay.close(move own: ToLay) needs { glyph.shape.HarfBuzz } {
+    let ToLay { text, .. } = move own
+    text.close()
+}
+linear enum Done { Played(ToThink), Part(dash.page.PlayPart), Asked(dash.page.PlayAsked), Laid(dash.page.LayJob) }
+fn Done.close(move own: Done) needs { std.sys.Fs } { match move own { .Played(play) => play.close(), .Part(_) | .Asked(_) | .Laid(_) => {} } }
+struct Tasks { plays: std.sync.Channel<ToThink>, lays: std.sync.Channel<ToLay>, done: std.sync.Channel<Done> }
+fn Tasks.new() -> Tasks { Tasks { plays: std.sync.Channel.unbounded<ToThink>(), lays: std.sync.Channel.unbounded<ToLay>(), done: std.sync.Channel.unbounded<Done>() } }
+fn Tasks.close(move own: Tasks) needs { std.sys.Fs, glyph.shape.HarfBuzz } {
+    let Tasks { plays, lays, done } = move own
+    plays.close_drain { move one => one.close() }
+    lays.close_drain { move one => one.close() }
+    done.close_drain { move one => one.close() }
+}
+priv fn tell_done(tasks: Tasks, move what: Done) needs { std.sys.Fs } { match move tasks.done.send(move what) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+
+fn dark_look() -> dash.page.LayLook needs { sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = std.Box.new(tokens.styles(design))
+    dash.page.LayLook { tokens, styles, drawings: draw.icons.Drawings.new(), design, look: 1 }
+}
+/// As `app.turn.play_pages`.
+fn think_pages(tasks: Tasks, countries: campaign.content.Countries) needs { Behind, sys.maths.C, sys.maths.C64 } {
+    let kinds = dash.kinds.Kinds.new()
+    loop {
+        let .Some(task) = move (try tasks.plays.recv()).ok() else { return }
+        let ToThink { job, companion, telling, known } = move task
+        let due = job
+        provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, companion.recording, companion.lines[due.line], false) } {
+            due.run_in_parts(kinds, companion, { move part => tell_done(tasks, .Part(move part)) }, { move asked => tell_done(tasks, .Asked(move asked)) })
+        }
+        tell_done(tasks, .Played(ToThink { job: due, companion: move companion, telling: move telling, known: move known }))
+    }
+}
+/// As `app.turn.lay_widgets`.
+fn lay_widgets(tasks: Tasks) needs { Behind, Letters, sys.maths.C, sys.maths.C64 } {
+    scope {
+        let layers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.max(std.tasks.Tasks.width(), 1) { layers.push_linear(fork { lay_one_by_one(tasks) }) }
+        for one in move layers { std.tasks.Task.join_ok(move one) }
+    }
+}
+priv fn lay_one_by_one(tasks: Tasks) needs { Behind, Letters, sys.maths.C, sys.maths.C64 } {
+    let look = dark_look()
+    loop {
+        let .Some(task) = move (try tasks.lays.recv()).ok() else { return }
+        let ToLay { job, text } = move task
+        let own = job
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { lay_out(mut own, text, look) }
+        text.close()
+        tell_done(tasks, .Laid(own))
+    }
+}
+priv fn lay_out(mut job: dash.page.LayJob, text: glyph.Text, look: dash.page.LayLook) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, glyph.shape.HarfBuzz, glyph.fonts.Folders, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.icons.Atlas.Empty(), value.missing.Met.Nowhere } { job.run(look) }
+}
+
+/// What the side that draws has of it. `laying`: widgets that are away. `since`: turns since one came back, which shows what it brought before it takes what is newer. `companions`: none while the page is thought about.
+linear struct Aside { how: How, text: glyph.Text, look: dash.page.LayLook, companions: Vec<campaign.open.Campaign>, is_thinking: bool = false, is_pulled: bool = false, laying: u64 = 0, since: u64 = 2, ticket: u64 = 0, errands: Vec<(u64, dash.page.PlayErrands)> = [] }
+fn Aside.open(how: How, own: campaign.open.Campaign) -> Aside needs { Reads, Letters } fails { Failed } {
+    if how != .Beside { return Aside { how, text: glyph.Text.open(.BuiltIn), look: dark_look(), companions: Vec.new_linear() } }
+    let companion = companion_of(own)?
+    let companions = Vec.new_linear<campaign.open.Campaign>()
+    companions.push_linear(move companion)
+    Aside { how, text: glyph.Text.open(.BuiltIn), look: dark_look(), companions: move companions }
+}
+priv fn companion_of(own: campaign.open.Campaign) -> campaign.open.Campaign needs { Reads } fails { Failed } {
+    let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    own.companion(move hand) catch { why => fail failed(why.text()) }
+}
+fn Aside.close(move own: Aside) needs { std.sys.Fs, glyph.shape.HarfBuzz } {
+    let Aside { text, companions, .. } = move own
+    text.close()
+    for one in move companions { one.close() }
+}
+fn Aside.is_away(own: Aside) -> bool { own.is_thinking || own.laying > 0 || own.since < 2 }
+/// Where the numbers of the errands begin that a job sends while it is away.
+priv const ERRANDS: u64 = 1 << 32
+/// What came back, before anything else of a turn: as `App.has_played` and `App.has_laid`.
+fn Aside.take(mut aside: Aside, mut page: dash.page.Page, mut own: campaign.open.Campaign, given: Given, tasks: Tasks, hour: i32) needs { std.sys.Fs } fails { Failed } {
+    let is_rewritten = false
+    while move tasks.done.try_recv() is .Ok(done) {
+        match move done {
+            .Laid(job) => {
+                aside.laying -= 1
+                aside.since = 0
+                let _ = page.take_laid(move job, false, given.catalogue)
+            }
+            .Part(part) => page.played_in_part(move part),
+            .Asked(asked) => {
+                aside.ticket += 2
+                let own_number = ERRANDS + aside.ticket
+                aside.errands.push((own_number, page.asked_in_part(move asked, own_number, own_number + 1)))
+            }
+            .Played(play) => {
+                let ToThink { job, companion, telling, known } = move play
+                let back = move companion
+                own.come_back(mut back)
+                aside.companions.push_linear(move back)
+                telling.close()
+                known.close()
+                aside.is_thinking = false
+                if page.played(move job, own, dash.page.Moment.resting(hour)) == .Rewritten { is_rewritten = true }
+            }
+        }
+    }
+    if is_rewritten { fail failed("the recording was written anew") }
+}
+/// As `App.read_one` and `App.build_page`.
+fn Aside.turn(mut aside: Aside, mut page: dash.page.Page, mut own: campaign.open.Campaign, track: dash.page.Track, telling: campaign.content.Telling, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, tasks: Tasks, hour: i32) needs { Reads, Letters } fails { Failed } {
+    let moment = dash.page.Moment.resting(hour)
+    if aside.is_thinking { page.show_played(track, moment) } else if aside.how == .Beside && !aside.is_pulled && page.lacks_thought(track, own, moment) {
+        aside.ticket += 1
+        if move page.think(track, own, moment, aside.ticket) is .Some(job) {
+            let companion = aside.companions.pop_linear() catch { std.NotFound {} => fail failed("nobody is there to think") }
+            own.go_along(mut companion)
+            aside.is_thinking = true
+            match move tasks.plays.send(ToThink { job: move job, companion: move companion, telling: telling.apart(), known: known.share() }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        }
+    } else { read_page(mut page, track, telling, own, known, countries, given, hour)? }
+    page.lay_beside(aside.how == .Beside)
+    let cx = widget.core.Cx { tokens: aside.look.tokens, styles: aside.look.styles.view(), drawings: aside.look.drawings, look: aside.look.look }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(aside.text, glyph.INTER), draw.icons.Atlas.Empty(), value.missing.Met.Nowhere } { let _ = page.build(moment, draw.marks.Fades.NONE, cx, aside.look.design) } }
+    aside.since += 1
+    for job in move page.take_lays() {
+        aside.laying += 1
+        match move tasks.lays.send(ToLay { job: move job, text: aside.text.again() }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    }
+}
+/// What stands on each widget: every mark and its colours, every word and where it is.
+fn say_marks(mut page: dash.page.Page, name: str, look: str) needs { std.sys.Stdio } fails { Failed } {
+    for n in 0..page.widgets().len() {
+        let d = draw.marks.Digest.new()
+        for one in page.painted(n) { d.u64(one.key.bits); d.u32(one.at); d.u32(one.inks[0]); d.u32(one.inks[1]) }
+        for one in page.marks_said(n) {
+            d.u64(one.said.key.bits)
+            d.text(one.said.name)
+            for edge in [one.said.bounds.x0, one.said.bounds.y0, one.said.bounds.x1, one.said.bounds.y1] { d.f32(edge) }
+        }
+        let state = if page.body(n) is .Some(body) { if body.shows_picture() { "picture" } else { "words" } } else { "nothing" }
+        say("MARKS|$name|$look|${page.widgets()[n].title}|${d.finish()}|$state|${page.hour_of(n) ?? -1}")?
+    }
+}

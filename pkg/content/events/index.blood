@@ -13,6 +13,8 @@ priv struct Index {
     /// Files that define variables inside their events. Such a file is read whole.
     dynamic: std.BTreeSet<u32>
     events: Map<Vec<u8>, Vec<Indexed>>
+    /// Whether every definition of each indexed event is hidden.
+    hidden: Map<Vec<u8>, bool>
     /// The options of a name, with their number in the event.
     options: Map<Vec<u8>, Vec<(EventRef, u32)>>
     namespaces: std.BTreeSet<Vec<u8>>
@@ -51,6 +53,24 @@ pub fn LazyEvents.get(events: LazyEvents, layers: content.layers.Layers, names: 
     if identifier_key(event.id)? != key { fail content.Refused { why: "${event.source}: event index differs from its native reader" } }
     if found.len() > 1 { event.refused = .Some("${event.source}: repeated event identifier ${content.script.native.lossy(id)}; native registration order is not reconstructed") }
     event
+}
+/// Lightweight hidden-event index built from event headers alone, without parsing any full event body.
+pub struct HiddenIndex {
+    namespaces: std.BTreeSet<Vec<u8>>
+    hidden: Map<Vec<u8>, bool>
+}
+/// Whether the player never sees the event: every definition of it is hidden. Same rules and refusals as `LazyEvents.is_hidden`.
+pub fn HiddenIndex.is_hidden(own: HiddenIndex, id: [u8]) -> bool fails { content.Refused } {
+    let key = identifier_key(id)?
+    let space = key.view_of()[..last_dot(key) ?? 0].to_vec()
+    if !own.namespaces.contains(space) { fail content.Refused { why: "event ${content.script.native.lossy(id)} namespace is not registered through add_namespace" } }
+    let .Some(is_hidden) = own.hidden.get_cloned(key) else { fail content.Refused { why: "event ${content.script.native.lossy(id)} indexed but not resolved by its native reader" } }
+    is_hidden
+}
+/// Builds the hidden-event index from the header scan alone, without parsing any full event body.
+pub fn LazyEvents.hidden_index(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> HiddenIndex needs { content.Reading } fails { content.Refused } {
+    events.need_index(layers, names)?
+    events.kept.with { mut kept => HiddenIndex { namespaces: kept.index.namespaces.clone(), hidden: kept.index.hidden.clone() } }
 }
 /// Whether the player never sees the event: every definition of it is hidden.
 pub fn LazyEvents.is_hidden(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, id: [u8]) -> bool needs { content.Reading } fails { content.Refused } {
@@ -216,7 +236,7 @@ priv struct Headers { read: content.script.native.Read, dynamic: bool }
 priv fn read_index(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Index needs { content.Reading } fails { content.Refused } {
     let paths = layers.directory_files("events", ".txt") catch { content.Failure { why, .. } => fail content.Refused { why } }
     let files = std.tasks.par_map(paths) { path => try read_file_headers(layers, path, names) }
-    let index = Index { paths: [], dynamic: std.BTreeSet.new(), events: Map.new(), options: Map.new(), namespaces: std.BTreeSet.new(), refused: [] }
+    let index = Index { paths: [], dynamic: std.BTreeSet.new(), events: Map.new(), hidden: Map.new(), options: Map.new(), namespaces: std.BTreeSet.new(), refused: [] }
     for at in 0..paths.len() {
         match files[at] {
             .Ok(headers) => index.add(headers, at.to_u32(), std.text.from_utf8_lossy(paths[at]))
@@ -236,11 +256,11 @@ priv fn read_file_headers(layers: content.layers.Layers, path: Vec<u8>, names: c
 /// Whether a variable is defined inside a block. Then a skipped event could change how the next one is read.
 priv fn has_inner_definitions(bytes: [u8]) -> bool {
     if std.bytes.find_byte(bytes, 0, bytes.len(), '@') == bytes.len() { return false }
-    let tokens = content.script.native.lex(bytes, .SkipMark).tokens
+    let lexed = content.script.native.lex(bytes, .SkipMark)
     let depth: u64 = 0
-    for at in 1..tokens.len() {
-        if tokens[at - 1].kind == .Open { depth += 1 } else if tokens[at - 1].kind == .Close && depth > 0 { depth -= 1 }
-        if depth > 0 && tokens[at - 1].starts_with_at() && tokens[at].kind == .Equals { return true }
+    for at in 1..lexed.len() {
+        if lexed.kind(at - 1) == .Open { depth += 1 } else if lexed.kind(at - 1) == .Close && depth > 0 { depth -= 1 }
+        if depth > 0 && std.bytes.starts_with(lexed.text(at - 1), b"@") && lexed.kind(at) == .Equals { return true }
     }
     false
 }
@@ -275,9 +295,12 @@ priv fn Index.add(mut index: Index, headers: Headers, file: u32, path: str) {
 }
 priv fn Index.add_event(mut index: Index, fields: [content.parser.Item], place: EventRef, has_options: bool) {
     if (try identifier_key(text_field(fields, "id"))) is .Ok(key) {
+        let is_hidden = content.parser.read_bool_field(fields, "hidden", false)
         let own = index.events.remove(key) ?? []
-        own.push(Indexed { place, hidden: content.parser.read_bool_field(fields, "hidden", false) })
+        own.push(Indexed { place, hidden: is_hidden })
         index.events.insert(key.clone(), own)
+        let all_hidden = (index.hidden.get_cloned(key) ?? true) && is_hidden
+        index.hidden.insert(key.clone(), all_hidden)
     }
     if !has_options { return }
     let number: u32 = 0

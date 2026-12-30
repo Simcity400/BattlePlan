@@ -164,7 +164,10 @@ priv fn preview_text(preview: settings.export.Preview) -> str {
     }
 }
 priv fn exporting_text(exported: settings.export.Export) -> str {
-    if exported.configuring() is .Some(held) { return "configuring ${preview_text(held.preview)} ${j(held.picking)} ${job_text(held.job)}" }
+    if exported.configuring() is .Some(held) {
+        let picking: Option<settings.machine.Token> = if held.picking is .Some((token, _)) { .Some(token) } else { .None }
+        return "configuring ${preview_text(held.preview)} ${j(picking)} ${job_text(held.job)}"
+    }
     let job = if exported.state().job() is .Some(own) { job_text(own) } else { "" }
     match exported.state() {
         .Running { token, progress, .. } => "running ${j(token)} ${j(progress)} $job"

@@ -15,7 +15,7 @@ priv struct Spliced {
 /// `text` with every `#include` made harmless, however it is written.
 pub fn without_host_files(text: str) -> str fails { ShaderFault } {
     let source = std.bytes.of_str(text)
-    if source.contains(0u8) { fail ShaderFault { why: "raw HLSL holding NUL is refused: DXC reads where its comments end differently" } }
+    if source.contains(0u8) { fail ShaderFault { why: "raw HLSL contains a NUL byte, so the end of a comment would be ambiguous" } }
     if holds_no_include(source) { return "$PROLOGUE$text" }
     let spliced = splice_all(source)
     let replaced: Vec<ByteSpan> = []
@@ -204,7 +204,7 @@ priv fn Spliced.word_end(text: Spliced, from: u64) -> u64 {
 /// The rest of a line that the compiler takes as it stands, when nothing on it hides where the text goes on.
 priv fn Spliced.raw_line(text: Spliced, name: str, at: u64) -> u64 fails { ShaderFault } {
     if text.comment_past_line(at) {
-        fail ShaderFault { why: "a #$name line opens a block comment past it, which DXC reads or not as the line is active or left out by #if, so the raw HLSL's includes cannot be found" }
+        fail ShaderFault { why: "a #$name line opens a block comment past it, whose end depends on whether #if leaves the line active, so the raw HLSL's includes cannot be found" }
     }
     line_end(text.bytes, at)
 }

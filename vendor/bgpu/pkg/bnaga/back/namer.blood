@@ -1,10 +1,6 @@
 /// Names for everything a shader declares, in back ends that write text.
 namespace bnaga.back
 
-/// A language that a back end writes. Each has words that nothing may be called.
-@derive(Copy, Eq)
-pub enum Language { Glsl, Hlsl }
-
 /// A name that has been handed out, and how many times it has been asked for again.
 priv struct Taken { name: str, hash: u32, again: u32 = 0 }
 
@@ -63,7 +59,7 @@ priv fn Used.place(mut u: Used, i: u64) {
 
 /// Makes names unique, and valid in a language.
 pub struct Namer {
-    priv language: Option<Language>
+    priv glsl: bool
     /// Nothing may begin like these.
     priv prefixes: Vec<str>
     priv used: Used = Used {}
@@ -108,7 +104,6 @@ pub fn Names.of(n: Names, o: Owner) -> view FunctionNames {
 // Hardly any name is a reserved word, so a small filter answers for most: a word is not in the list if
 // its bit is not set.
 priv const GLSL_FILTER: [u64; 256] = filter_of(bnaga.glsl_out.RESERVED)
-priv const HLSL_FILTER: [u64; 256] = filter_of(bnaga.hlsl.RESERVED)
 
 priv fn filter_of(list: [str]) -> [u64; 256] {
     let out: [u64; 256] = [0; 256]
@@ -194,10 +189,10 @@ priv fn spell(label: str) -> str {
     if last == 0 { "unnamed" } else { out.finish() }
 }
 
-pub fn Namer.new(language: Language, move prefixes: Vec<str>) -> Namer { Namer { language: .Some(language), prefixes } }
+pub fn Namer.glsl(move prefixes: Vec<str>) -> Namer { Namer { glsl: true, prefixes } }
 
 /// For names that only have to differ from each other.
-pub fn Namer.plain() -> Namer { Namer { language: .None, prefixes: [] } }
+pub fn Namer.plain() -> Namer { Namer { glsl: false, prefixes: [] } }
 
 /// A name like `label` that nothing else has.
 pub fn Namer.call(mut n: Namer, label: str) -> str {
@@ -213,21 +208,11 @@ pub fn Namer.call(mut n: Namer, label: str) -> str {
     name
 }
 
-priv fn in_any_case(list: [str], name: str) -> bool {
-    for word in list { if word.len() == name.len() && std.text.eq_ignore_ascii_case(word, name) { return true } }
-    false
-}
-
 /// Whether `name` cannot be used as it is.
 priv fn Namer.taken(n: Namer, name: str) -> bool {
     // A number at the end could be mistaken for one of ours.
     if is_digit(name.byte(name.len() - 1)) { return true }
-    let .Some(language) = n.language else { return false }
-    match language {
-        .Glsl => has_word(bnaga.glsl_out.RESERVED, GLSL_FILTER, name)
-        // FXC reserves some words however they are capitalized.
-        .Hlsl => has_word(bnaga.hlsl.RESERVED, HLSL_FILTER, name) || in_any_case(bnaga.hlsl.RESERVED_IN_ANY_CASE, name)
-    }
+    n.glsl && has_word(bnaga.glsl_out.RESERVED, GLSL_FILTER, name)
 }
 
 pub fn Namer.call_or(mut n: Namer, label: Option<str>, fallback: str) -> str {
@@ -309,14 +294,14 @@ test "names stay unique past the few that are read one by one" {
 }
 
 test "names are unique and valid" {
-    let n = Namer.new(.Hlsl, ["gl_"])
+    let n = Namer.glsl(["gl_"])
     assert n.call("x") == "x"
     assert n.call("x") == "x_1"
     assert n.call("x1") == "x1_"
     assert n.call("__x") == "_x"
     assert n.call("1___x") == "_x_1"
     assert n.call("float") == "float_"
-    assert n.call("PaSs") == "PaSs_"
+    assert n.call("Float") == "Float"
     assert n.call("gl_x") == "gen_gl_x"
     assert n.call("a::b<c, d>") == "a_b_c_u0020_d"
     assert n.call("___") == "unnamed"
@@ -332,5 +317,4 @@ priv fn finds_all(list: [str], filter: [u64]) -> bool {
 
 test "every reserved word is found" {
     assert finds_all(bnaga.glsl_out.RESERVED, GLSL_FILTER)
-    assert finds_all(bnaga.hlsl.RESERVED, HLSL_FILTER)
 }

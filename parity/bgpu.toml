@@ -1,12 +1,12 @@
 unit = "bgpu"
 folders = ["vendor/bgpu"]
-compare = "WGPU=bgpu python tools/blood.py libs && python apps/parity/X1/compare.py --program X1 --oracle X1-ORACLE --out DIR --z5 Z5 --reference proofs/map/ref --game GAME --compiler DXC --card NAME/BACKEND ... && python apps/parity/bgpu/compare.py --program PARITY_BGPU --card NAME/BACKEND ..."
+compare = "python tools/blood.py libs && python apps/parity/X1/compare.py --program X1 --oracle X1-ORACLE --out DIR --z5 Z5 --reference proofs/map/ref --game GAME --compiler DXC --card NAME/BACKEND ... && python apps/parity/bgpu/compare.py --program PARITY_BGPU --card NAME/BACKEND ..."
 reference = """
 The wgpu crate 30.0.1 in X1's small Rust program, the same one that wgpu-native is held against (parity/X1.toml), and the Rust viewer's
 captured frames. What several tasks do at once has no counterpart in the Rust app: there wgpu-native behind the same interface is the
 measure, or the same pictures recorded in turn. vendor/bgpu is a library that is built once (tools/blood/bgpu.py) and answers the C
 functions that pkg/wgpu calls. A program is the same with either library: the file beside it decides, and
-`[WGPU=bgpu] python tools/blood.py libs` lays the one or the other into pkg/wgpu/lib."""
+`[WGPU=wgpu-native] python tools/blood.py libs` lays the one or the other into pkg/wgpu/lib."""
 
 [cost]
 how = """

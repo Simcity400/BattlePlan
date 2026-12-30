@@ -24,12 +24,22 @@ test "where no card will do, each is named with what it lacks" {
     assert two is .Err(fault) && fault.why.contains("own (Vulkan, DiscreteGpu): no compute shaders; other (Vulkan, DiscreteGpu): cannot present to the window")
 }
 
+test "a failed graphics start names the driver even when the library has no detail" {
+    let empty = opening_fault(CardFault { why: "Failed to create surface for any enabled backend: {}" }, false)
+    assert empty.why.contains("Install the Vulkan loader") && empty.why.contains("Vulkan driver") && !empty.why.contains("{}")
+    let detail = "Vulkan: no device"
+    let both = opening_fault(CardFault { why: detail.clone(), lost: true }, true)
+    assert both.why.contains("Install the latest driver") && both.why.contains("supports Vulkan") && both.why.contains(detail) && both.lost
+}
+
 test "the environment's three words are read as wgpu reads them" {
-    let ask = CardAsk.told(.Some(" RTX "), .Some("D3D12, vk"), .Some("LOW"))
-    assert ask.adapter == "RTX" && ask.backends == .Some(Backends.DX12 | Backends.VULKAN) && ask.power == .Low
+    let ask = CardAsk.told(.Some(" RTX "), .Some("unused, vk"), .Some("LOW"))
+    assert ask.adapter == "RTX" && ask.backends == .Some(Backends.VULKAN) && ask.power == .Low
     let none = CardAsk.told(.None, .Some(""), .Some("most"))
     assert none.adapter.is_empty() && none.backends == .None && none.power == .High
     assert CardAsk.told(.None, .Some("metal"), .Some("none")).backends == .Some(0)
+    assert ask.allows_vulkan() && none.allows_vulkan()
+    assert !CardAsk.told(.None, .Some("gl"), .None).allows_vulkan()
 }
 
 test "a device is asked for what its card can do of the few things that the app uses beyond the common ones" {
@@ -56,17 +66,17 @@ test "a driver that gives an image with a refusal gets it back exactly once" {
     assert ready is .Ok(.Ready { .. }) && empty is .Ok(.Lost) && returned.is_empty()
 }
 
-test "a window is drawn in the first format that holds colours as they are, and shows as wgpu's automatic modes do" {
+test "a window is drawn in the first format that holds colours as they are, and follows the screen's beat with Fifo" {
     let offer = Offer { formats: [.Bgra8UnormSrgb, .Bgra8Unorm, .Rgba8Unorm], presents: [.Mailbox, .Fifo, .Immediate], usages: 0 }
     assert offer.format() == .Some(.Bgra8Unorm)
     assert offer.present(true) == .Fifo && offer.present(false) == .Immediate
     let few = Offer { formats: [.Rgba16Float], presents: [.Fifo, .FifoRelaxed, .Mailbox], usages: 0 }
     assert few.format() == .Some(.Rgba16Float)
-    assert few.present(true) == .FifoRelaxed && few.present(false) == .Mailbox
+    assert few.present(true) == .Fifo && few.present(false) == .Mailbox
     // Only one that takes the place of another needs a third picture.
     assert few.present(false).latency() == 2 && PresentMode.Fifo.latency() == 1
     let old = Offer { formats: [], presents: [.Fifo, .FifoRelaxed, .Immediate], usages: 0 }
-    assert old.present(true) == .FifoRelaxed
+    assert old.present(true) == .Fifo
     let nothing = Offer { formats: [], presents: [.Fifo], usages: 0 }
     assert nothing.format() == .None && nothing.present(false) == .Fifo
 }
@@ -180,4 +190,11 @@ test "release version text formats wgpu and bgpu build tags" {
     assert format_version(0x1F00_0011) == "31.0.0 (bgpu 0.1.1)"
     assert format_version(0x1D02_0300) == "29.2.3"
     assert format_version(0x1F01_022A) == "31.1.2 (bgpu 0.2.10)"
+}
+
+test "reserve_words sets aside aligned word spans" {
+    let piece = Piece { buffer: Buffer { at: 7 }, address: 0, size: 128, used: 4 }
+    let (a, b) = piece.write { mut part => (part.reserve_words(5), part.reserve_words(3)) }
+    assert a.at == 16 && a.len == 20 && b.at == 48 && b.len == 12 && piece.used == 60
+    let Piece { .. } = move piece
 }

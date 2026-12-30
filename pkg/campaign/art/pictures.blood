@@ -34,7 +34,13 @@ pub struct Pictures {
     asked: Map<str, u64>
     loads: u64
     known: Known
+    /// Of the last load, for reports.
+    pub took: Took = Took {}
 }
+/// Where the time of a load went, by the clock, in nanoseconds: what many pictures need, the files, the shaders with the wait for the card, and the pictures in their sizes.
+@derive(Copy, Eq)
+pub struct Took { pub ready: u64 = 0, pub files: u64 = 0, pub card: u64 = 0, pub drawn: shade.ArtTook = shade.ArtTook {}, pub sizes: u64 = 0 }
+pub fn Took.told(took: Took) -> str { "ready ${took.ready / 1000} files ${took.files / 1000} card ${took.card / 1000} (plans ${took.drawn.plans / 1000} commands ${took.drawn.commands / 1000} waits ${took.drawn.waits / 1000}, ${took.drawn.bytes >> 10} KB) sizes ${took.sizes / 1000} us" }
 /// What several pictures need, each worked out when the first one asks for it.
 struct Known {
     /// The sizes of the flags in the three folders.
@@ -56,8 +62,6 @@ struct Known {
     no_shield: [str; 2]
     /// Of the shaders of animated sprites, by file, how many pictures they take.
     slots: Map<str, Result<u32, str>>
-    /// How many pieces of `Pictures.make_ready` are done.
-    ready: u64 = 0
 }
 fn Known.nothing() -> Known { Known { cells: .None, decode: .None, map_size: .None, resources: .None, has_sprites: false, shown_sprites: [], shown_overlay: [], recorded_sprites: [], no_sprites: "", shields: [[], []], no_shield: ["", ""], slots: Map.new() } }
 
@@ -116,24 +120,8 @@ pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut 
     if files.mounts.is_empty() { return pictures.load_in(files, mut own, shaders, artwork, wants, stop) }
     files.mounts[0].loading { => pictures.load_in(files, mut own, shaders, artwork, wants, stop) }
 }
-/// Works out ahead what many pictures need, whichever they are, so that the first page which is opened waits for its own pictures alone. A piece at a time, for whoever has nothing else to do: true while there is more.
-pub fn Pictures.make_ready(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, stop: content.layers.Stop) -> bool needs { Loading } {
-    if files.mounts.is_empty() || pictures.known.ready >= PIECES_AHEAD || stop.requested() { return false }
-    files.mounts[0].loading { => pictures.known.prepare_piece(files, mut own, shaders, artwork, stop) }
-    if !stop.requested() { pictures.known.ready += 1 }
-    pictures.known.ready < PIECES_AHEAD
-}
-priv const PIECES_AHEAD: u64 = 4
-priv fn Known.prepare_piece(mut known: Known, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, stop: content.layers.Stop) needs { Loading } {
-    match known.ready {
-        0 => { let _ = try known.prepare_files(files, mut own, [], true, true, stop) }
-        1 => known.prepare_flags(files, mut own, stop)
-        2 => known.prepare_resources(files, own, stop)
-        _ => known.prepare_shield(.NavalBattle, files, own, shaders, artwork, stop)
-    }
-    if stop.requested() { known.forget_half() }
-}
 priv fn Pictures.load_in(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+    pictures.took = Took {}
     let plans: Vec<Result<Plan, str>> = [planned(want.handle) for want in wants]
     let costs: std.BTreeMap<str, u64> = std.BTreeMap.new()
     // How large the small flags are is known behind the first flag that was read. The second round has nothing to read then or later.
@@ -147,6 +135,7 @@ priv fn Pictures.load_in(mut pictures: Pictures, files: campaign.content.Files, 
     let others: Vec<Need> = []
     for plan in plans { if plan is .Ok(held) && !pictures.has(held.need.key) { for sprite in held.instead { others.push(stand_in_need(sprite)) } } }
     pictures.bring(files, mut own, shaders, artwork, others, stop, mut costs)
+    let began = std.perf.now_ns()
     let shares: Vec<Vec<(Result<Image, Unavailable>, u64)>> = std.tasks.par_map_dynamic(shares_of(wants.len()), 1) { first =>
         let unpacker = codec.zstd.Unpacker.new()
         let out: Vec<(Result<Image, Unavailable>, u64)> = Vec.with_capacity(PICTURES)
@@ -171,6 +160,8 @@ priv fn Pictures.load_in(mut pictures: Pictures, files: campaign.content.Files, 
         for sprite in held.instead { pictures.asked.insert(stand_in_need(sprite).key.clone(), pictures.loads) }
     } }
     pictures.let_go(KEPT_BYTES)
+    pictures.took.drawn = artwork.took()
+    pictures.took.sizes += std.perf.now_ns() - began
     loaded
 }
 /// A flag that is wanted as large as the game's own small ones is one of those, as in the Rust app: a large one that was made smaller looks another way.
@@ -236,7 +227,10 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
     let seen: Set<str> = Set.new()
     for need in asked { if !pictures.kept.contains(need.key) && seen.insert(need.key.clone()) { fresh.push(need.clone()) } }
     if fresh.is_empty() { return }
-    if pictures.known.prepare(files, mut own, shaders, artwork, fresh, stop) is .Some(why) {
+    let began = std.perf.now_ns()
+    let refused = pictures.known.prepare(files, mut own, shaders, artwork, fresh, stop)
+    pictures.took.ready += std.perf.now_ns() - began
+    if refused is .Some(why) {
         for need in fresh {
             costs.insert(need.key.clone(), 0)
             pictures.kept.insert(need.key.clone(), .Err(Unavailable { reason: why.clone(), retry: false }))
@@ -253,7 +247,7 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
             weight += if fresh[groups[to][0]].what is .Flag(_) { 1 } else { 4 }
             to += 1
         }
-        pictures.known.bring_round(files, own, shaders, artwork, fresh, groups.view_of()[from..to], mut images, mut cpu_ns, stop)
+        pictures.known.bring_round(files, own, shaders, artwork, fresh, groups.view_of()[from..to], mut images, mut cpu_ns, stop, mut pictures.took)
         from = to
     }
     let (kept, at) = (kept_images(images), 0u64)
@@ -282,17 +276,19 @@ priv fn Known.grouped(known: Known, own: campaign.content.Content, fresh: [Need]
     out
 }
 /// One round. It is a function of its own so that what it has read is gone before the next one reads.
-priv fn Known.bring_round(known: Known, files: campaign.content.Files, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], groups: [Vec<u64>], mut images: Vec<Result<Image, Unavailable>>, mut cpu_ns: Vec<u64>, stop: content.layers.Stop) needs { Loading } {
+priv fn Known.bring_round(known: Known, files: campaign.content.Files, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], groups: [Vec<u64>], mut images: Vec<Result<Image, Unavailable>>, mut cpu_ns: Vec<u64>, stop: content.layers.Stop, mut took: Took) needs { Loading } {
+    let began = std.perf.now_ns()
     let mounted: Result<content.layers.Layers, content.Refused> = try picture_layers(files)
     let read = std.tasks.par_map_dynamic(groups, 1) { group =>
         let from = sys.process.thread_ns()
         let got = known.read(mounted, own, fresh, group, stop)
         (got, sys.process.thread_ns().saturating_sub(from))
     }
+    took.files += std.perf.now_ns() - began
     let (flags, batches, at): (Vec<(u64, Image)>, Vec<Batch>, u64) = ([], [], 0)
-    for (got, took) in move read {
+    for (got, spent) in move read {
         // The first frame of a sprite bears what reading the sprite took.
-        cpu_ns[groups[at][0]] += took
+        cpu_ns[groups[at][0]] += spent
         at += 1
         let Got { done, flags: shielded, batches: drawings } = move got
         for (place, image) in move done { images[place] = image }
@@ -306,11 +302,12 @@ priv fn Known.bring_round(known: Known, files: campaign.content.Files, own: camp
         if !own.is_empty() { batches.push(known.shields[place][0].batch(move own)) }
     }
     if !batches.is_empty() && mounted is .Ok(art) {
-        let first = batches[0].drawings[0].0
+        let (first, painted) = (batches[0].drawings[0].0, std.perf.now_ns())
         let from = sys.process.thread_ns()
         known.paint(art.stopped_by(stop), own, shaders, artwork, fresh, move batches, mut images, stop)
         // The first of them bears what drawing all of them took.
         cpu_ns[first] += sys.process.thread_ns().saturating_sub(from)
+        took.card += std.perf.now_ns() - painted
     }
 }
 /// Works out once what several pictures need. When the loading was stopped, what was already read whole stays and the rest is worked out the next time.
@@ -352,7 +349,7 @@ priv fn Known.prepare_files(mut known: Known, files: campaign.content.Files, mut
         let found = decode_of(files)
         if found.is_ok() || !stop.requested() { known.decode = .Some(found) }
     }
-    if wants_sprites && !known.has_sprites && !stop.requested() { known.read_sprites(files, stop) }
+    if wants_sprites && !known.has_sprites && !stop.requested() { known.read_sprites(files, own, stop) }
 }
 /// After a stop, keeps everything that was already read whole and forgets only failures or half-read state.
 fn Known.forget_half(mut known: Known) {
@@ -452,20 +449,23 @@ fn ShownOverlay.pick(overlay: ShownOverlay, recorded_file: Option<str>, name: st
 }
 
 /// Reads the compact sprite tables. Where a visual mod spoils those files the recorded ones count.
-priv fn Known.read_sprites(mut known: Known, files: campaign.content.Files, stop: content.layers.Stop) needs { campaign.content.Reading } {
+fn Known.read_sprites(mut known: Known, files: campaign.content.Files, own: campaign.content.Content, stop: content.layers.Stop) needs { campaign.content.Reading } {
     // Without files every picture says so by itself.
     let mounted = try files.art_layers()
     let .Ok(unstopped) = mounted else { return }
+    known.read_recorded(stop) { => own.lend({ lent => try CompactSprites.load(unstopped.stopped_by(stop).recorded_only(), if lent.sprites is .Ok(set) { .Some(set) } else { .None }) }) }
     known.read_sprites_in(unstopped, stop)
+}
+priv fn Known.read_recorded(mut known: Known, stop: content.layers.Stop, load: () -> Result<CompactSprites, content.Failure>) {
+    if !known.recorded_sprites.is_empty() || !known.no_sprites.is_empty() || stop.requested() { return }
+    match load() {
+        .Ok(set) => if !stop.requested() { known.recorded_sprites.push(set) }
+        .Err(failure) => if !stop.requested() { known.no_sprites = "$NO_ART${failure.why}" }
+    }
 }
 fn Known.read_sprites_in(mut known: Known, unstopped: content.layers.Layers, stop: content.layers.Stop) needs { campaign.content.Reading } {
     let layers = unstopped.stopped_by(stop)
-    if known.recorded_sprites.is_empty() && !stop.requested() {
-        match (try CompactSprites.load(layers.recorded_only())) {
-            .Ok(set) => if !stop.requested() { known.recorded_sprites.push(set) }
-            .Err(failure) => if !stop.requested() { known.no_sprites = "$NO_ART${failure.why}" }
-        }
-    }
+    known.read_recorded(stop) { => try CompactSprites.load(layers.recorded_only()) }
     let shown = layers.presentation()
     if shown.shows_visual_mods() && known.shown_sprites.is_empty() && known.shown_overlay.is_empty() && !stop.requested() {
         match (try ShownOverlay.build(layers, shown)) {
@@ -865,10 +865,11 @@ fn fade(mut image: content.image.Rgba, permille: u32) {
 // Flags
 
 priv fn flag_cells(files: campaign.content.Files, own: campaign.content.Content) -> [[u32; 2]; 3] needs { campaign.content.Reading } fails { content.Failure } {
-    if files.refusal() is .None { return own.read_defines(true, { defines => try cells_in(defines) }) catch { content.Refused { why } => fail content.Failure.invalid(why) } }
+    // How large a picture is made is no fact of the campaign: it goes by the files that the picture comes from, whether anybody has compared them or not.
+    if files.refusal() is .None { return own.drawing_rules({ defines => try cells_in(defines) })? }
     // Names and definitions are withheld, but flags are shown.
     let layers = files.art_layers() catch { content.Refused { why } => fail content.Failure.invalid(why) }
-    cells_in(content.defines.read(layers.recorded_only())?)?
+    cells_in(content.defines.for_display(layers.ahead().recorded_only())?)?
 }
 priv fn cells_in(defines: content.defines_values.Defines) -> [[u32; 2]; 3] fails { content.Failure } {
     [content.gui.flags.FlagSet.Normal.cell(defines)?, content.gui.flags.FlagSet.Medium.cell(defines)?, content.gui.flags.FlagSet.Small.cell(defines)?]
@@ -1133,6 +1134,11 @@ fn nearest(whole: content.image.Rgba, edge: u32) -> content.image.Rgba {
     content.image.Rgba { width, height, pixels }
 }
 
+/// Learns where the sprites of the game have their files, for whoever is sure to ask for one (`find`): beside other work, for it can take 150 ms.
+pub fn Pictures.know_sprites(mut pictures: Pictures, files: campaign.content.Files, own: campaign.content.Content, stop: content.layers.Stop) needs { campaign.content.Reading } {
+    if !files.mounts.is_empty() { files.mounts[0].loading({ => pictures.known.read_sprites(files, own, stop) }) }
+    if stop.requested() { pictures.known.forget_half() }
+}
 /// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it. It reads and unpacks the file, and the
 /// interface's sprites when nobody has yet, so ask beside the frames. A sprite is the one that is drawn: as visual mods declare it, or as the
 /// recording does where theirs can't be shown. Nothing is noted of that, for whoever draws the picture notes it.

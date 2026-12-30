@@ -10,13 +10,6 @@ pub fn View.leave(mut view_: View) needs { wgpu.Gpu } {
         let own = view_.targets.pop_linear() catch { std.NotFound {} => break }
         own.release()
     }
-    view_.leave_small()
-}
-priv fn View.leave_small(mut view_: View) needs { wgpu.Gpu } {
-    while true {
-        let own = view_.small.pop_linear() catch { std.NotFound {} => break }
-        own.release()
-    }
 }
 /// The worlds that scripts were asked with, about 70 MB for each of two hours. Whoever has left the view drops them beside the pictures, which takes some ms. What was made with them stays.
 pub fn View.give_up_scripts(mut view_: View) -> Vec<script.triggers.World> { view_.scripts.give_up() }
@@ -36,18 +29,6 @@ priv fn View.untie(mut view_: View) needs { wgpu.Gpu } {
 /// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture
 /// is drawn whole. With another quality they wait for the pipelines of that quality (`take`), and until then the view goes on as it is.
 pub fn View.give_targets(mut view_: View, given: MapGiven, card: wgpu.Card, move targets: Targets) needs { map.world.Loading } {
-    if targets.shape.part != WHOLE {
-        // The window may have got another size meanwhile, or nobody sees it any more.
-        let of = ViewShape { part: WHOLE, ..targets.shape }
-        if view_.targets.is_empty() || of != view_.shape { return targets.release() }
-        if view_.is_small() {
-            view_.drop_ahead()
-            view_.targets[0].exchange(mut view_.small[0])
-        }
-        view_.leave_small()
-        view_.small.push_linear(move targets)
-        return
-    }
     while true {
         let old = view_.next_targets.pop_linear() catch { std.NotFound {} => break }
         old.release()
@@ -86,10 +67,10 @@ pub fn View.take(mut view_: View, given: MapGiven, card: wgpu.Card, move made: P
         view_.drop_ahead()
         view_.passes.merge(move made)
         view_.learn_shaders()
-        // A camera that moves gets the models of the part a few with each picture (`View.receive`).
-        if view_.now is .Some(now) && now.later { view_.figures.open_later(given.world, steps) } else { view_.open_models(given, card, steps) }
+        view_.open_models(given, card, steps)
         view_.taken.forget_for(steps)
-        view_.asked.clear()
+        view_.figures.taken.forget_for(steps)
+        view_.is_due_anew = true
         // Trees and models that stood there without pipelines cast shadows now, and nothing else tells the light.
         view_.cast_held.lost()
         return
@@ -120,7 +101,7 @@ priv fn View.fit(mut view_: View, given: MapGiven, card: wgpu.Card) needs { map.
         let steps = view_.passes.steps.clone()
         view_.open_models(given, card, steps)
         view_.taken.forget()
-        view_.is_made_anew = true
+        view_.figures.taken.forget()
     }
     let targets = view_.next_targets.pop_linear() catch { std.NotFound {} => return }
     view_.leave()
@@ -204,10 +185,12 @@ pub struct ViewCounted {
     pub tree_draws: u64 = 0
     pub squares: u64 = 0
     pub bytes_written: u64 = 0
+    /// Layers that the picture built itself (`Layers.built_here`).
+    pub layers_built: u64 = 0
     /// Whether the commands that were finished ahead did fit.
     pub was_ahead: bool = false
 }
-pub fn View.counted(view_: View) -> ViewCounted { view_.told_counts }
+pub fn View.counted(view_: View) -> ViewCounted { ViewCounted { layers_built: view_.slot.layers.built_here().len(), ..view_.told_counts } }
 
 fn View.count(mut view_: View, world: map.world.World) {
     let _ = world
@@ -232,7 +215,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     if view_.own.asked.len() == 1 {
         let own: view OwnFor = view_.own.asked[0]
         if own.hides_flights() && view_.slot.shown is .Some(_) {
-            let marked = Marked { units: [], fleets: [], wings: view_.hour.marked.wings, pointed_forces: [], pointed_bases: [] }
+            let marked = Marked { units: [], fleets: [], wings: view_.hour.marked.wings, pointed_forces: [], pointed_guns: [], pointed_bases: [] }
             out.append_cloned(flights_untold(HourGiven { world, hour: view_.slot.hour(source.held.history), viewer: viewer_of(view_.slot), mode: own.mode, marked }))
         }
         out.append_cloned(view_.hour.told(own.mode))
@@ -263,7 +246,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
         if graphics.trees { notes.append_cloned(own.notes) }
     }
     for own in view_.passes.bands { notes.append_cloned(own.notes) }
-    for kind in 0..3 { for own in view_.passes.signs[kind] { notes.append_cloned(own.notes) } }
+    for kind in 0..view_.passes.signs.len() { for own in view_.passes.signs[kind] { notes.append_cloned(own.notes) } }
     for own in view_.passes.labels { list_refusals(own.refusals, mut refused) }
     for own in view_.passes.names { list_refusals(own.refusals, mut refused) }
     for own in view_.passes.finish { list_refusals(own.refusals, mut refused) }
@@ -279,8 +262,9 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     }
     if !view_.figures.weather.is_empty() { view_.figures.weather[0].refusals.for_each { why => out.push(why.clone()) } }
     let radar: view map.aircraft.Symbols = if view_.slot.out(.Radar) is .Some(layer) { layer.radar[0].symbols } else { view_.hour.no_signs }
-    let fields = [radar, view_.hour.rings.signs, view_.hour.transfers.signs]
-    for kind in 0..3 {
+    let plates: view map.aircraft.Symbols = if view_.slot.out(.Orders) is .Some(layer) { layer.orders[0].plans.plates } else { view_.hour.no_signs }
+    let fields = [radar, view_.hour.rings.signs, view_.hour.transfers.signs, plates, view_.hour.gun_rings]
+    for kind in 0..fields.len() {
         for own in view_.passes.signs[kind] {
             out.append_cloned(own.refusals)
             out.append_cloned(own.told(fields[kind]))
@@ -292,6 +276,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     // These are whole lines already.
     for own in view_.passes.texts { for refusal in own.refusals { out.push(refusal.why.clone()) } }
     view_.figures.told(world, view_.passes.lines, mut out)
+    if view_.slot.out(.Units) is .Some(layer) { layer.units[0].tell_turns(mut out) }
     if !world.parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(world.parts.trains[0], layer.trains[0].plan)) }
     out
 }
@@ -363,6 +348,6 @@ pub fn View.read(mut view_: View, world: map.world.World, mut card: wgpu.Card) -
 /// The scene before its colours are finished, eight bytes a pixel (Rgba16Float) in the size of the world.
 pub fn View.read_scene(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if view_.targets.is_empty() { return [] }
-    let size = view_.targets[0].shape.world_size()
+    let size = view_.shape.world_size()
     card.read_texture(view_.targets[0].picture(.Scene).texture, map.base.SCENE_FORMAT, size[0], size[1])?
 }

@@ -1,0 +1,46 @@
+{
+ "about": "Widget Totals and Drill-Down Path independently change a populated export and restore the original pixels.",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"production": [{"view": "factories/race", "cell": ["0", 0, "1", 12]}]}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"settled": "totalsLoaded"}, {"app": {"ExportOf": {"Widget": ["production", 1]}}}, 15,
+    {"press": "Picture"}, "settle", {"press": "Widget Totals"}, 4, "settle",
+    {"app": {"Export": {"Destination": "$(run)/totalsOff.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "totalsOff"},
+    {"app": {"Export": "Another"}}, 10, {"press": "Widget Totals"}, 4, "settle",
+    {"app": {"Export": {"Destination": "$(run)/totalsOn.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "totalsOn"},
+    {"app": {"Export": "Another"}}, 10, {"press": "Widget Totals"}, 4, "settle",
+    {"app": {"Export": {"Destination": "$(run)/totalsAgain.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "totalsAgain"}],
+   "size": "1400x1600", "points": true,
+   "so": [
+    "widget(totalsLoaded, 1).body == 'picture'",
+    "all(seen.app.export.state == 'done' for seen in (totalsOff, totalsOn, totalsAgain))",
+    "picture(run + '/totalsOff.png') == picture(run + '/totalsAgain.png')",
+    "footer = lambda suffix: picture(run + '/totals' + suffix + '.png').part([1550, 900, 1900, 965]).tobytes()",
+    "footer('Off') != footer('On')"]},
+  {"play": [
+    {"opened": "$(campaign)"}, {"settled": "trailLoaded"}, {"app": {"ExportOf": {"Widget": ["production", 1]}}}, 15,
+    {"app": {"Export": {"Drilled": {"path": ["t:ZZA#7", "n:Zedland"], "title": "Factories", "drawn": null}}}}, 15,
+    {"press": "Picture"}, "settle",
+    {"app": {"Export": {"Destination": "$(run)/trailOff.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "trailOff"},
+    {"app": {"Export": "Another"}}, 10, {"press": "Drill-Down Path"}, 4, "settle",
+    {"app": {"Export": {"Destination": "$(run)/trailOn.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "trailOn"},
+    {"app": {"Export": "Another"}}, 10, {"press": "Drill-Down Path"}, 4, "settle",
+    {"app": {"Export": {"Destination": "$(run)/trailAgain.png"}}},
+    {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "trailAgain"}],
+   "size": "1400x1600", "points": true,
+   "so": [
+    "widget(trailLoaded, 1).body == 'picture'",
+    "all(seen.app.export.state == 'done' for seen in (trailOff, trailOn, trailAgain))",
+    "picture(run + '/trailOff.png') == picture(run + '/trailAgain.png')",
+    "footer = lambda suffix: picture(run + '/trail' + suffix + '.png').part([28, 900, 430, 965]).tobytes()",
+    "footer('Off') != footer('On')"]}
+ ]
+}

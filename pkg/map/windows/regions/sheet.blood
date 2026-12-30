@@ -98,13 +98,34 @@ fn suggest_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, n
     }
 }
 
-/// Fills all grids of a name with the same rows, each a window called `template`.
-fn fill_grid(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, template: str, rows: [map.windows.land_combat.host.Values]) {
-    for path in sheet.named(name) {
-        let entries = [map.windows.land_combat.host.Entry { values: row.clone() } for row in rows]
-        out.values.change(path, { mut own =>
+/// The slots the file can place. As in map.gui.files.next_slot, either open axis lets the grid grow.
+fn Sheet.grid_room(sheet: Sheet, at: u64, count: u64) -> u64 {
+    let .Some(grid) = sheet.elements[at].grid() else { return count }
+    let (across, down) = (grid.max_slots[0], grid.max_slots[1])
+    if across <= 0 || down <= 0 { return count }
+    std.num.min(count, across.to_u64() * down.to_u64())
+}
+
+/// Each grid takes its own prefix of the rows. A repeated tail beyond every grid can be counted without building it.
+fn fill_grid(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, template: str, rows: [map.windows.land_combat.host.Values], total: Option<u64> = .None) {
+    fill_repeated_grid(mut out, sheet, name, template, rows, total, [])
+}
+fn fill_repeated_grid(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, template: str, rows: [map.windows.land_combat.host.Values], total: Option<u64>, copies: [u64]) {
+    for at in 0..sheet.names.len() {
+        if sheet.names[at] != name { continue }
+        let wanted = total ?? rows.len()
+        let count = sheet.grid_room(at, wanted)
+        if count < wanted { out.excess_grid_entries(sheet.paths[at], wanted - count) }
+        out.values.change(sheet.paths[at], { mut own =>
             own.entry_template = .Some(template.clone())
-            own.entries = entries.clone()
+            own.entries.clear()
+            let left = count
+            for i in 0..rows.len() {
+                if left == 0 { break }
+                let repeat = if copies.is_empty() { 1u64 } else { std.num.min(left, copies[i]) }
+                own.entries.push(map.windows.land_combat.host.Entry { values: rows[i].clone(), repeat })
+                left -= repeat
+            }
         })
     }
 }

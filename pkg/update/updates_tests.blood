@@ -14,8 +14,8 @@ test "only a feed on this computer is one for tests" {
     assert (Source { base: .Some("http://127.0.0.1:1"), key: "", plain_loopback: true }).is_test() && !setup().source.is_test()
 }
 
-test "the updater looks for a version after 15 seconds and then every four minutes" {
-    assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 240_000_000_000 && BLOCKED_EVERY == 5_000_000_000
+test "the updater looks for a version after 15 seconds and then hourly" {
+    assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 3_600_000_000_000 && BLOCKED_EVERY == 5_000_000_000
 }
 
 /// An app that closes: nobody may tell it anything.
@@ -69,13 +69,15 @@ priv fn handed(version: str, bytes: [u8]) -> str needs { Host, sys.blocks.Native
 
 test "a package is checked once more before setup gets it" {
     provide { Nobody, sys.blocks.Native } {
-        assert handed("1.2.3", b"Test") == "Update 1.2.3 failed pre-install verification: it failed signature verification: The signature verification failed."
-        assert handed("1.2.3", b"test") == "Update 1.2.3 failed pre-install verification: its signature names no version, which this updater requires."
+        assert handed("1.2.3", b"Test") == "BattlePlan skipped update 1.2.3. The signature verification failed."
+        assert handed("1.2.3", b"test") == "BattlePlan skipped update 1.2.3 because its signature names no version, which this updater requires."
         assert handed("0.9.0", b"test") == "Update 0.9.0 predates the native Windows installer (requires 1.0.0 or newer)."
         assert handed("x", b"test").starts_with("Update x isn’t a valid version: ")
     }
 }
 
 test "setup is told which app to open again" {
-    assert update.install.setup_words(.Dashboard) == "/P /R" && update.install.setup_words(.Recorder) == "/P /BATTLEPLANRECORDER"
+    assert update.install.setup_words(.Dashboard, false) == "/P /R"
+    assert update.install.setup_words(.Dashboard, true) == "/P /R /BATTLEPLANPROFILE"
+    assert update.install.setup_words(.Recorder, false) == "/P /BATTLEPLANRECORDER"
 }

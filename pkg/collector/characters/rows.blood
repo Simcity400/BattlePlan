@@ -130,9 +130,8 @@ fn People.tell_commanders(mut people: People, batches: [Box<Batch>], moment: col
     }
     let refusal = people.ledgers.commands.refusal.clone()
     if refusal is .Some(why) {
-        // What a commander has learned is read with him. And the next hour reads them all, with the experience that they have then, as in Rust. Without that somebody who waits for nothing but this noon would keep that of the day before until the next one.
+        // What a commander has learned is read with him. And the next hour reads them all.
         people.ledgers.training.refuse(why.clone())
-        people.noon = people.noon.wrapping_add(1)
         people.want_of_all(COMMANDS)
     }
     tell_table(mut people.ledgers.commands, moment, people.kept, people.order, people.by_leader, people.has_twin_leaders, { kept, i => if i < kept.commands.len() { .Some(kept.commands[i].clone()) } else { .None } })
@@ -142,8 +141,6 @@ priv fn People.take_commander(mut people: People, slot: u32, command: Command, b
     let row = commander_row(command, batch.texts)
     let id = row.id
     people.leads(slot, id)
-    // Between two noons his experience is told as it was at the last one, or when he was first seen.
-    if !command.is_noon && !people.kept[at].commands.is_empty() && people.all[at].noon == people.noon { row.experience = people.kept[at].commands[0].experience } else { people.all[at].noon = people.noon }
     if command.is_noon {
         if command.learning_refusal is .Some(why) { people.ledgers.training.refuse(why.clone()) } else {
             replace(mut people.kept[at].training, training_rows(id, command.learning, batch.learning), id, mut people.ledgers.training.owners)

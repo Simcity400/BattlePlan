@@ -193,6 +193,11 @@ uint64_t sys_open_file(const uint8_t *path, size_t length, uint64_t *told, size_
     return (uint64_t)(uintptr_t)file;
 }
 
+void sys_file_stands_back(uint64_t file) {
+    _Alignas(8) FILE_IO_PRIORITY_HINT_INFO hint = {.PriorityHint = IoPriorityHintVeryLow};
+    SetFileInformationByHandle((HANDLE)(uintptr_t)file, FileIoPriorityHintInfo, &hint, sizeof hint);
+}
+
 uint64_t sys_read_on(uint64_t file, uint8_t *to, size_t room) {
     size_t got = 0;
     while (got < room) {
@@ -313,7 +318,17 @@ uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
         }
     }
     uint32_t told = 0;
-    if (*place) told = ((*place)->calls += (uint32_t)change) * 2 + 1;
+    if (*place) {
+        int32_t delta = change < -1 ? -1 : change;
+        (*place)->calls += (uint32_t)delta;
+        if (change < -1 && !(*place)->calls) {
+            struct hanging *own = *place;
+            *place = own->next;
+            HeapFree(GetProcessHeap(), 0, own);
+        } else {
+            told = (*place)->calls * 2 + 1;
+        }
+    }
     ReleaseSRWLockExclusive(&hanging_lock);
     return told;
 }

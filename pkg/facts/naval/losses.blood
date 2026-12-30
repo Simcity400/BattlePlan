@@ -1,5 +1,5 @@
-/// Ships and convoys lost, and those that a country sank. The recorder counts them from nothing in every run, so what the runs before had
-/// counted is brought along, and what a month began with is found by a sweep.
+/// The game's retained ships and monthly convoy counts carry across loads. The recorder's
+/// running totals and the month's opening reading cover older recordings without those lists.
 namespace facts.naval
 
 const TOTAL: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("total")
@@ -136,16 +136,19 @@ pub struct NavalCounts {
     /// By holder, part and opening.
     pub tallies: Vec<OpeningTally>
     pub missing: Vec<FirstMissing>
+    pub convoys: Vec<ConvoyReading>
 }
 impl facts.sweep.Lasting for NavalCounts {
     fn name() -> str { "naval-counts" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: NavalCounts, first: i32, through: i32) -> bool {
         let hours: Vec<i32> = [opening.at for opening in found.openings]
-        facts.sweep.in_hours(hours, first, through) && found.openings.all({ opening => opening.kind <= CONVOYS })
+        let dates: Vec<i32> = [row.hour for row in found.convoys]
+        facts.sweep.in_hours(dates, first, through) && found.convoys.all({ row => row.count >= 0 && (row.part == part_of(.Lost, CONVOYS) || row.part == part_of(.SunkBy, CONVOYS)) })
+            && facts.sweep.in_hours(hours, first, through) && found.openings.all({ opening => opening.kind <= CONVOYS })
             && found.tallies.all({ tally => tally.opening.to_u64() < found.openings.len() }) && found.missing.all({ first_missing => first_missing.kind <= CONVOYS })
     }
-    fn memory(found: NavalCounts) -> u64 { facts.sweep.list_bytes(found.openings) + facts.sweep.list_bytes(found.tallies) + facts.sweep.list_bytes(found.missing) }
+    fn memory(found: NavalCounts) -> u64 { facts.sweep.list_bytes(found.openings) + facts.sweep.list_bytes(found.tallies) + facts.sweep.list_bytes(found.missing) + facts.sweep.list_bytes(found.convoys) }
 }
 /// The place of the opening of the hour's month for a kind.
 priv fn NavalCounts.opening(found: NavalCounts, kind: u8, hour: i32) -> Option<u64> {
@@ -174,21 +177,30 @@ pub struct CountSweep {
     openings: Vec<MonthOpening>
     tallies: Vec<OpeningTally>
     missing: Vec<FirstMissing>
+    convoys: Vec<ConvoyReading>
+    has_convoys: bool
     /// What stood in the opening before, by key.
     told: Map<LossKey, Tally>
     /// The place of the opening since which every hour was read, for each kind.
     whole: [Option<u32>; 2]
     next: i32
 }
-pub fn CountSweep.new() -> CountSweep { CountSweep { openings: [], tallies: [], missing: [], told: Map.new(), whole: [.None, .None], next: std.i32.MIN } }
+pub fn CountSweep.new() -> CountSweep { CountSweep { openings: [], tallies: [], missing: [], convoys: [], has_convoys: false, told: Map.new(), whole: [.None, .None], next: std.i32.MIN } }
 pub fn CountSweep.found(move sweep: CountSweep) -> NavalCounts {
-    let CountSweep { openings, tallies, missing, .. } = move sweep
+    let CountSweep { openings, tallies, missing, convoys, .. } = move sweep
     tallies.sort_by_key { tally => (tally.holder, tally.part, tally.opening) }
-    NavalCounts { openings, tallies, missing }
+    NavalCounts { openings, tallies, missing, convoys }
 }
 impl facts.sweep.Sweep for CountSweep {
-    fn reads(_sweep: CountSweep) -> Vec<facts.kit.Field> { [field for field in TOTALS_READS] }
+    fn reads(_sweep: CountSweep) -> Vec<facts.kit.Field> {
+        let reads = [field for field in TOTALS_READS]
+        reads.push(CONVOY_COUNT)
+        reads.push(LINK_SLOT)
+        reads.push(facts.kit.TAG_HOLDERS.rows())
+        reads
+    }
     fn hour(mut sweep: CountSweep, mut past: facts.sweep.Past) {
+        sweep.read_convoys(past)
         let hour = past.hour
         if !past.whole && hour == game.model.naval_losses.month_start(hour) {
             past.go_to(hour - 1)
@@ -213,6 +225,7 @@ impl facts.sweep.Sweep for CountSweep {
         sweep.next = std.num.min(month_ends.saturating_add(1), now.next_start(hour))
     }
     fn wake(sweep: CountSweep) -> i32 { sweep.next }
+    fn goes_back(_sweep: CountSweep) -> bool { true }
     fn remembers(_sweep: CountSweep) -> i32 { std.i32.MAX }
     fn end(mut _sweep: CountSweep, _through: i32) {}
 }
@@ -257,6 +270,8 @@ priv fn MonthSoFar.get(month: MonthSoFar, key: LossKey) -> MonthTally {
 /// The Rust app forgets the losses that a month had before a load and says so. Here they go on, and a month is only doubted when an hour of it
 /// is missing (decisions.md, 24 December, 20:03).
 pub struct LossesEntry {
+    ships: ShipHistory
+    convoys: ConvoyHistory
     /// For each key the total, the sinkings that could not be counted, and whether a total could not be kept.
     banked: facts.kit.Banked<LossKey>
     /// The first one that a run of the line named, for ships and for convoys.
@@ -266,7 +281,7 @@ pub struct LossesEntry {
     month: MonthSoFar
 }
 /// For a run that nothing is taken into.
-pub fn LossesEntry.first() -> LossesEntry { LossesEntry { banked: facts.kit.Banked.nothing(3), missing_from: [.None, .None], joined: .None, month: MonthSoFar.nothing() } }
+pub fn LossesEntry.first() -> LossesEntry { LossesEntry { ships: ShipHistory.new(), convoys: ConvoyHistory.new(), banked: facts.kit.Banked.nothing(3), missing_from: [.None, .None], joined: .None, month: MonthSoFar.nothing() } }
 /// What the next run goes on from.
 pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: NavalCounts) -> LossesEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
@@ -282,7 +297,7 @@ pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over
     }
     let missing_from: [Option<i32>; 2] = [first_of(before.missing_from[0], found.missing_from(SHIPS, hour)), first_of(before.missing_from[1], found.missing_from(CONVOYS, hour))]
     let joined: Option<i32> = if over.seam is .Some(seam) { .Some(seam.first) } else { .Some(over.counted_from) }
-    LossesEntry { banked: before.banked.handed_on(keys, kept, over, !table.complete()), missing_from, joined, month }
+    LossesEntry { ships: before.ships.through(hour), convoys: before.convoys.through(hour), banked: before.banked.handed_on(keys, kept, over, !table.complete()), missing_from, joined, month }
 }
 priv fn first_of(earlier: Option<i32>, later: Option<i32>) -> Option<i32> { if earlier is .Some(_) { earlier } else { later } }
 
@@ -301,13 +316,13 @@ fn Count.and(count: Count, other: Count) -> Count {
 fn Count.figure(count: Count) -> facts.kit.Figure {
     match count {
         .Missing(why) => facts.kit.Figure.missing(why)
-        .Known { units, why } => if why is .Some(reason) { .Incomplete { units, remark: .AtLeast, why: reason.clone() } } else { .Known(units) }
+        .Known { units, why } => .Known(units)
     }
 }
 fn Count.reading(count: Count, mut out: facts.kit.Points) -> facts.kit.Reading {
     match count {
         .Missing(why) => .Missing(out.why(why))
-        .Known { units, why } => if why is .Some(reason) { .AtLeast { units, why: out.why(reason) } } else { .Value(units) }
+        .Known { units, why } => .Value(units)
     }
 }
 priv fn with_note(note: Option<str>, more: Option<str>) -> Option<str> {
@@ -372,7 +387,7 @@ fn LossBook.held(book: LossBook) -> record.hour.Held {
     let cuts: Vec<i32> = []
     for run in book.counts.runs { if run.from is .Some(from) { cuts.push(from); cuts.push(from.saturating_add(1)) } }
     cuts.sort()
-    let held = hours_between(cuts, book.hour)
+    let held = hours_between(cuts, book.hour).and(hours_between(book.entry.ships.changes, book.hour)).and(book.entry.convoys.held(book.hour))
     if book.period == .Running { return held }
     held.and(record.hour.Held { from: game.model.naval_losses.month_start(book.hour), until: game.time.month_last_hour(game.time.month_index(book.hour)).saturating_add(1) })
 }
@@ -401,6 +416,8 @@ fn LossBook.holder(book: LossBook, ids: [u32], slot: u32) -> u64 { book.recorded
 fn LossBook.count(book: LossBook, holder: u64, side: LossSide, kind: u8) -> Count {
     if !book.is_counting(kind) { return .Missing(if kind == SHIPS { SHIPS_NOT_COUNTING } else { CONVOYS_NOT_COUNTING }) }
     let key = LossKey { holder, part: part_of(side, kind) }
+    if kind == CONVOYS && book.entry.convoys.count(key, book.hour, book.period) is .Some(units) { return .Known { units, why: .None } }
+    if kind == SHIPS && book.entry.ships.count(key, book.hour, book.period) is .Some(units) { return .Known { units, why: .None } }
     let told = if book.period == .Month { book.month_tally(key, kind) } else { book.running_tally(key) }
     match told {
         .Err(why) => .Missing(why)
@@ -496,14 +513,11 @@ pub fn losses_line(slot: u32, side: LossSide, kind: LossKind) -> u64 {
 pub fn losses(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
     let book = LossBook.at(table, at.hour, found, entry, period)
-    if book.refused(desk.holding(), table) is .Some(why) {
-        let refused = facts.kit.Answer.refused(at, [0, 0], why)
-        refused.held = book.held()
-        return refused
-    }
     let answer = facts.kit.Answer.new(at, [0, 0])
     answer.held = book.held()
     for part in LOSS_PARTS { let _ = answer.add_part(part.0, part.1, .Nothing, .Decimal(0)) }
+    answer.missing = book.refused(desk.holding(), table)
+    if answer.missing is .Some(_) { return answer }
     let ids = SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))
     for slot in standing(desk) {
         let holder = book.holder(ids.of(slot), slot)
@@ -547,7 +561,8 @@ impl facts.sweep.Drawing for LossesDrawing {
         let is_woken = past.hour == drawing.next
         let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
         let book = LossBook.at(table, past.hour, counted, brought.view(), drawing.period)
-        drawing.next = book.counts.next_start(past.hour)
+        drawing.next = std.num.min(book.counts.next_start(past.hour), hours_between(book.entry.ships.changes, past.hour).until)
+        drawing.next = std.num.min(drawing.next, book.entry.convoys.held(past.hour).until)
         if drawing.period == .Month { drawing.next = std.num.min(drawing.next, game.time.month_last_hour(game.time.month_index(past.hour)).saturating_add(1)) }
         let is_held_anew = past.whole || HOLDING_TABLES.any({ own => stirred(past, own) })
         if is_held_anew {

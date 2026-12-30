@@ -101,12 +101,26 @@ test "two route inputs need an existing division, its own order and the same com
     observe_first_look(mut ctx, a, b, prev, next)?
     assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], ctx)? == (0, 0, 1)
     assert judged_shared(.RiverRelations, [], [], [river], [river], ctx)? == (0, 0, 1)
-    for step in 0..3 {
+    for step in 0..4 {
         let other = paused_at_midnight(if step == 0 { "240,30:1:CMassMoveCommand:1" } else { command })?
         if step == 1 { other.starts.0.through += 1 }
         if step == 2 { next[rivers] = .Some(table_of([fault])?) }
+        if step == 3 {
+            next[rivers] = .Some(table_of([river])?)
+            next[states] = .Some(table_of(no_states)?)
+        }
         observe_first_look(mut other, a, b, prev, next)?
-        assert judged_shared(.RiverRelations, [], [], [river], [river], other)? == (1, 0, 0)
-        assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], other)? == (1, 0, 0)
+        if step < 2 {
+            assert judged_shared(.RiverRelations, [], [], [river], [river], other)? == (1, 0, 0)
+            assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], other)? == (1, 0, 0)
+        } else if step == 2 {
+            // Altering next RiverRelations fails RiverRelations alone; DivisionPanelSources is judged independently.
+            assert judged_shared(.RiverRelations, [], [], [river], [river], other)? == (1, 0, 0)
+            assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], other)? == (0, 0, 1)
+        } else {
+            // Altering next DivisionPanelSources fails DivisionPanelSources alone; RiverRelations still passes independently.
+            assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], other)? == (1, 0, 0)
+            assert judged_shared(.RiverRelations, [], [], [river], [river], other)? == (0, 0, 1)
+        }
     }
 }

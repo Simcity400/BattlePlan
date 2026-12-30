@@ -73,6 +73,32 @@ priv fn tells(marks: BattleMarks, run: u32, first: i32, last: i32, player: i32 -
 
 priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 4, hour } }
 
+test "work for an hour that was left ends before its first hour and leaves nothing, wherever it was" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_runs("left", [4], 3_500, .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("left", .Today, mut unpacker)?
+        defer on.close()
+        let marks = BattleMarks.none()
+        assert follow_all(mut marks, on, at(1_550), 1_550) == 1
+        for (from, through) in [(3_200i32, 3_200i32), (1_550, 3_500)] {
+            let .Some(due) = marks.next(on, at(from), through) else { assert false; return }
+            // Before it has begun, and between two pieces.
+            for is_soon in [true, false] {
+                let left = std.sync.Atomic.new(is_soon)
+                let news = marks.follow_unless(on, due, { => left.store(true, .Release); true }, left)
+                assert news.piece.last < news.piece.first && news.fold is .None && news.settled is .None
+                let before = marks.version
+                marks.take(move news)
+                assert marks.version == before && !marks.knows(at(through))
+            }
+            let news = marks.follow_unless(on, due, { => true }, std.sync.Atomic.new(false))
+            assert news.piece.first == due.at.hour && news.piece.last == through
+        }
+    }
+}
+
 test "an hour's marks are found out by themselves, then those behind it, and further when the recording has grown" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_runs("before", [4], 1_600, .None)?

@@ -92,3 +92,20 @@ test "sizes and speeds are read as they are typed" {
     assert read_speed("2d", false) == .Some(48.0) && read_speed("6h", true) == .Some(6.0) && read_clock("1:30") == .Some(90.0)
     assert span_text(24 * 400) == "1 year 1 month" && megabytes_label(20.0) == "20 MB"
 }
+
+test "71: Refix clears live projection_scale so explicit dialog cameras match CLI FitHeight while Undo restores it" {
+    let exported = Export.new()
+    let framed = Framed.new()
+    framed.board = Board.of_map()
+    framed.projection_scale = .Some(607.0f32 / 1080.0f32)
+    let _ = exported.step(.Configure(Setup { recording: settings.campaigns.RecordingId { text: "r" }, branch: 1, extent: HOURS, target: .Map, framed }))?
+    let _ = exported.step(.Refix(settings.map.Place { x: 32.0f32, z: 32.0f32, height: 120.0f32 }))?
+    assert exported.configuring() is .Some(after) && after.job.framed.projection_scale is .None
+    let _ = exported.step(.Undo)?
+    assert exported.configuring() is .Some(back) && back.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+    let _ = exported.step_reframe(.Refix(settings.map.Place { x: 40.0f32, z: 40.0f32, height: 150.0f32 }))?
+    assert exported.configuring() is .Some(dragged) && dragged.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+    let _ = exported.step(.Refix(settings.map.Place { x: 32.0f32, z: 32.0f32, height: 120.0f32 }))?
+    let _ = exported.step(.ResetFraming)?
+    assert exported.configuring() is .Some(reset) && reset.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+}

@@ -43,21 +43,28 @@ priv fn Looks.read_frame(mut writer: Looks, hour: derived.kit.Hour, whole: bool)
 }
 
 /// The colour of a country and what its flag is looked for by.
-priv fn read_flag(hour: derived.kit.Hour, mut look: record.derive.names.Look) fails { record.Invalid } {
-    let key = look.id.to_u64()
-    if hour.row_of<record.tables.domains.presentation.CountryAppearanceRow>(hour.table(.CountryAppearance), uint.U128.from_u64(key), APPEARANCE)? is .Some(row) {
+priv fn read_flag(mut app_reader: derived.kit.RowReader, mut pol_reader: derived.kit.RowReader, mut party_reader: derived.kit.RowReader, hour: derived.kit.Hour, appearances: record.columnar.table.Table, politics_rows: record.columnar.table.Table, parties: record.columnar.table.Table, mut look: record.derive.names.Look) fails { record.Invalid } {
+    let key = uint.U128.from_u64(look.id.to_u64())
+    let app_slot = appearances.find(key)
+    if app_slot != derived.kit.NONE {
+        let row: record.tables.domains.presentation.CountryAppearanceRow = app_reader.row(hour, appearances, app_slot, APPEARANCE)?
         look.colour = .Some(row.map_color())
         look.flag.appearance = .Some(record.derive.names.FlagAppearance { cosmetic: row.cosmetic_tag.clone(), reference: row.original_tag_reference, original: row.original_tag.clone() })
     }
-    let .Some(politics) = hour.row_of<record.tables.domains.politics.PoliticsRow>(hour.table(.Politics), uint.U128.from_u64(key), RULING)? else { return }
+    let pol_slot = politics_rows.find(key)
+    if pol_slot == derived.kit.NONE { return }
+    let politics: record.tables.domains.politics.PoliticsRow = pol_reader.row(hour, politics_rows, pol_slot, RULING)?
     look.flag.ruling = .Some(politics.ruling_party)
     let .Some(party) = politics.ruling_party else { return }
-    let ruling = hour.row_of<record.tables.domains.politics.PoliticalPartyRow>(hour.table(.PoliticalParties), uint.U128.from_u64(key << 32 | party.to_u64()), PARTY_TOKEN)?
-    if ruling is .Some(row) { look.flag.group = .Some(row.token.clone()) }
+    let party_slot = parties.find(uint.U128.from_u64(look.id.to_u64() << 32 | party.to_u64()))
+    if party_slot != derived.kit.NONE {
+        let row: record.tables.domains.politics.PoliticalPartyRow = party_reader.row(hour, parties, party_slot, PARTY_TOKEN)?
+        look.flag.group = .Some(row.token.clone())
+    }
 }
 
 /// The look of the country that holds a tag, with all its overlords.
-priv fn look_of(hour: derived.kit.Hour, naming: record.derive.names.NamingOperands, slot: u32, id: u32) -> record.derive.names.Look fails { record.Invalid } {
+priv fn look_of(mut app_reader: derived.kit.RowReader, mut pol_reader: derived.kit.RowReader, mut party_reader: derived.kit.RowReader, hour: derived.kit.Hour, appearances: record.columnar.table.Table, politics_rows: record.columnar.table.Table, parties: record.columnar.table.Table, naming: record.derive.names.NamingOperands, slot: u32, id: u32) -> record.derive.names.Look fails { record.Invalid } {
     let look = record.derive.names.Look { slot, id, colour: .None, chain: [], built: .None, flag: record.derive.names.FlagInputs { appearance: .None, ruling: .None, group: .None } }
     let reached: Vec<u32> = []
     let next: Option<u32> = .Some(slot)
@@ -70,7 +77,7 @@ priv fn look_of(hour: derived.kit.Hour, naming: record.derive.names.NamingOperan
         look.chain.push(record.derive.names.ChainLink { slot: at, operands })
     }
     if reached.contains(0) { look.built = naming.reserved_built }
-    read_flag(hour, mut look)?
+    read_flag(mut app_reader, mut pol_reader, mut party_reader, hour, appearances, politics_rows, parties, mut look)?
     look
 }
 
@@ -95,11 +102,17 @@ priv fn Looks.read(mut writer: Looks, hour: derived.kit.Hour, whole: bool, mut o
     let naming = record.derive.names.NamingOperands.read(writer.frame)?
     let looks: Vec<(u32, record.derive.names.Look)> = []
     let holders = hour.table(.TagHolders)
+    let appearances = hour.table(.CountryAppearance)
+    let politics_rows = hour.table(.Politics)
+    let parties = hour.table(.PoliticalParties)
+    let app_reader = derived.kit.RowReader.new()
+    let pol_reader = derived.kit.RowReader.new()
+    let party_reader = derived.kit.RowReader.new()
     for at in derived.kit.slots_of(holders) {
         let key = holders.key(at)
         let (tag, (slot, id)) = ((key.high_u64() >> 32).to_u32(), derived.kit.identity_of(key))
         if tag == record.tables.derived.TagHolderRow.UNKNOWN || slot == NOBODY { continue }
-        looks.push((tag, look_of(hour, naming, slot, id)?))
+        looks.push((tag, look_of(mut app_reader, mut pol_reader, mut party_reader, hour, appearances, politics_rows, parties, naming, slot, id)?))
     }
     for (tag, look) in looks {
         let number = writer.number_of(look, mut out)

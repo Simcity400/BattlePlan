@@ -79,8 +79,15 @@ priv fn flat_of(key: uint.U128, kinds: [record.rows.Kind], mask: u64, cells: rec
     }
     Flat { key, bytes: out.view_of().to_vec(), ends }
 }
-/// The rows that the Rust codec has written.
-priv fn rust_rows(kinds: [record.rows.Kind], count: u64, bytes: [u8]) -> Vec<Flat> fails { record.Invalid } {
+/// BPROWS01 is the fixed Rust reference. There is no column count in a row.
+/// Leave each newer column empty so a difference names it and the next key still decodes.
+fn rust_rows(table: record.tables.Table, columns: [record.rows.Column], count: u64, bytes: [u8]) -> Vec<Flat> fails { record.Invalid } {
+    let added = record.journal.first_added_column(table)
+    let kinds: Vec<record.rows.Kind> = []
+    for column in columns {
+        if !added.is_empty() && column.name == added { break }
+        kinds.push(column.kind)
+    }
     let rows: Vec<Flat> = Vec.with_capacity(count)
     let cells = record.rows.Cells.new()
     let key = uint.U128.ZERO
@@ -91,10 +98,16 @@ priv fn rust_rows(kinds: [record.rows.Kind], count: u64, bytes: [u8]) -> Vec<Fla
         let from = at
         let ends: Vec<u32> = Vec.with_capacity(kinds.len())
         cells.clear()
+        if table == .WarLendLeaseHistories {
+            for _ in kinds { record.rows.take_whole(.I64, bytes, mut at, mut cells)? }
+            rows.push(flat_of(key, kinds, std.u64.MAX, cells)?)
+            continue
+        }
         for kind in kinds {
             record.rows.take_whole(kind, bytes, mut at, mut cells)?
             ends.push((at - from).to_u32())
         }
+        for _ in kinds.len()..columns.len() { ends.push((at - from).to_u32()) }
         rows.push(Flat { key, bytes: bytes[from..at].to_vec(), ends })
     }
     if at != bytes.len() { fail record.Invalid { why: "bytes behind the last row" } }
@@ -146,7 +159,7 @@ fn Judge.is_refused_there(judge: Judge, table: record.tables.Table) -> bool { ju
 fn Judge.forget(mut judge: Judge) { for at in 0..judge.held.len() { judge.held[at].on = .None } }
 
 /// All that an hour says, and what comes of it.
-fn Judge.take_hour(mut judge: Judge, hour: collector.spool.Hour) {
+fn Judge.take_hour(mut judge: Judge, hour: collector.spool.Hour, parts: collector.capture.sampling.Parts) {
     for table in hour.untold() { judge.text.push("E ${judge.hour} ${table.name()} was told by nobody\n") }
     for at in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(at)
@@ -164,7 +177,7 @@ fn Judge.take_hour(mut judge: Judge, hour: collector.spool.Hour) {
         let behind = std.mem.replace(mut judge.behind, "")
         judge.text.push(behind)
     }
-    judge.claim_slices(hour)
+    judge.claim_slices(hour, parts)
 }
 /// One number for a column of all rows.
 priv fn Judge.fill(mut judge: Judge, at: u64, table: record.tables.Table, fill: record.frame.FillGiven) fails { record.Invalid } {
@@ -361,8 +374,7 @@ priv fn Judge.compare(mut judge: Judge, at: u64, table: record.tables.Table) {
         return
     }
     let columns = table.columns()
-    let kinds = [column.kind for column in columns]
-    let rust = rust_rows(kinds, theirs.rows, judge.recorded.bytes.view_of()[theirs.from..theirs.to]) catch { record.Invalid { why } => {
+    let rust = rust_rows(table, columns, theirs.rows, judge.recorded.bytes.view_of()[theirs.from..theirs.to]) catch { record.Invalid { why } => {
         judge.text.push("unreadable | $how\n  Rust's rows can't be read: $why\n")
         return
     } }
@@ -510,7 +522,8 @@ priv fn whole_row(row: Flat, columns: [record.rows.Column]) -> str {
     for c in 0..columns.len() { text.push(" ${columns[c].name}=${shown(columns[c].kind, row.column(c))}") }
     text
 }
-priv fn shown(kind: record.rows.Kind, bytes: [u8]) -> str {
+fn shown(kind: record.rows.Kind, bytes: [u8]) -> str {
+    if bytes.is_empty() { return "not recorded" }
     let cells = record.rows.Cells.new()
     let at: u64 = 0
     if (try record.rows.take_whole(kind, bytes, mut at, mut cells)) is .Err(_) { return "?" }

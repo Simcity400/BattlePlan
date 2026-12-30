@@ -75,6 +75,21 @@ pub fn BranchStart.take(bytes: [u8], mut at: u64) -> BranchStart fails { record.
 @derive(Eq)
 pub struct Gap { pub branch: u64, pub first_hour: i32, pub last_hour: i32, pub reason: str }
 
+/// The parts of a gap that none of these hours lies in: branch, first and last hour. An hour can come into a recording behind the gap that named it as missing, for the spool may have had it.
+pub fn Gap.outside(gap: Gap, held: [(u64, i32, i32)]) -> Vec<Gap> {
+    let spans: Vec<(i64, i64)> = [(span.1.to_i64(), span.2.to_i64()) for span in held if span.0 == gap.branch]
+    spans.sort()
+    let left: Vec<Gap> = []
+    let (first, last) = (gap.first_hour.to_i64(), gap.last_hour.to_i64())
+    for (from, to) in spans {
+        if to < first || from > last { continue }
+        if from > first { left.push(Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: (from - 1).to_i32(), reason: gap.reason.clone() }) }
+        first = to + 1
+    }
+    if first <= last { left.push(Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: last.to_i32(), reason: gap.reason.clone() }) }
+    left
+}
+
 pub fn Gap.check(gap: Gap) fails { record.Invalid } {
     if gap.first_hour > gap.last_hour { fail record.Invalid { why: "gap hour range is reversed" } }
     if is_blank(gap.reason) { fail record.Invalid { why: "gap must have a reason" } }

@@ -61,8 +61,7 @@ pub fn name_commands(kinds: [record.records.CommandKind]) needs { collector.slot
 pub fn verify(verification: record.identity.Verification) -> bool needs { collector.slots.Native } { QUEUE.with({ mut queue => queue.verify(verification) }) ?? false }
 
 /// Hands the hour to the writer and says so to the core, whose failure witness names it from now on. The last call of a capture before `.Staged`. False
-/// when there is no memory, no clock or no recording: then nothing in it counts as told, and every unit forgets. An hour that the core
-/// throws away afterwards, because its world is gone, is told as missing with the next one.
+/// when there is no memory, no clock or no recording: then nothing in it counts as told, and every unit forgets. The core takes every hour that comes here: whether a reading counts it has said before (`reading_is_over`).
 pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector.slots.Native } {
     if !(hour.given(.Clock) is .Whole(_)) { return false }
     let given: Option<Hour> = .Some(move hour)
@@ -209,14 +208,16 @@ priv fn between_with(mut writer: Writer, move taken: collector.workers.commands.
 /// `collector.capture.finish`: the last commands, the hours that nobody read, and the end of every campaign, all of it on the disk. The spool's
 /// thread is over by then, and every file is closed afterwards. The core may ask twice; what the first call has written isn't written again.
 ///
-/// `stopped` says nothing that the file has to know: the hours behind a stop are missing like all others, and are told so.
-pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { Writing } {
+/// `stopped` says nothing that the file has to know: the hours behind a stop are missing like all others, and are told so. `last`: the highest numbers that were given, for the session behind this one; nothing when nobody knows them.
+pub fn finish(account: collector.core.Account, stopped: u32, last: Option<LastNumbers> = .None) -> bool needs { Writing } {
     let _ = stopped
     let taken = lend() catch { gone => return gone == .Closed }
     // Asked a second time it answers false: the end is written then without the last commands.
     let is_new = collector.workers.commands.end(mut taken)
     let held = WRITER.take() catch { gone => return gone == .Closed }
     let is_whole = finish_with(mut held.value, account, move taken, is_new)
+    // Without it the next recorder waits until these hours are in their recordings.
+    if is_whole && last is .Some(numbers) { held.value.hand_over(numbers) }
     WRITER.give_back(move held)
     is_whole
 }
@@ -261,7 +262,7 @@ pub enum Asked {
 pub enum Answered { Waits, Done, Refused(str) }
 
 /// Asks for the campaign, or how far that is. The spool's thread does it, once every hour that was handed over before is written, so the first answer is
-/// always `.Waits`: ask again with the same `token`. After another answer the token is forgotten.
+/// `.Waits`: ask again with the same `token`. A loan keeps that token until it is given back. Returning an absent loan succeeds immediately.
 pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native } {
     let begun = collector.core.captures().begun
     let answer = QUEUE.with({ mut queue => queue.ask(token, campaign, asked, begun) }) ?? .Refused(NOT_OPEN)

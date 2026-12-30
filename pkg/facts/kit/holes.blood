@@ -1,5 +1,4 @@
-/// Hours in which nobody counted, and how the app says so. A figure that adds up over several runs is only a lower bound
-/// when something may have happened between them.
+/// Hours in which nobody counted and the interruptions between runs.
 namespace facts.kit
 
 /// Why an hour is not counted. Reasons are told in this order.

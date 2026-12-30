@@ -18,6 +18,8 @@ priv layer Halves: draw.text.Plain {
         for text in words { let sum: f32 = 0.0; for _ in text.chars() { sum += style.size * 0.5 }; most = most.max(sum) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 /// No picture has come yet.
 priv layer Blank: draw.icons.Atlas {
@@ -86,6 +88,32 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
             page.show(kit)
             page.rest(kit)
             for _ in 0..3 { assert idle_frame(mut page.w, mut page.given, page.own, mut page.opened, kit) }
+        }
+    }
+}
+test "a replacement at the same hour takes its ring order and colours from the completed figures" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let early = losses(.Ring, [a_part("a", .None, 40), a_part("b", .None, 10)])
+        let complete = losses(.Ring, [a_part("a", .None, 40), a_part("b", .None, 80), a_part("c", .None, 20)])
+        let direct = Page.of(complete.clone())
+        direct.show(kit)
+        for advance in [false, true] {
+            let page = Page.of(early.clone())
+            page.show(kit)
+            page.own.now = complete.clone()
+            if advance { page.own.now.hour += 1 }
+            page.own.stamp = draw.marks.Stamp { bits: 2 }
+            page.show(kit)
+            let .Some(after) = page.laid else { assert false }
+            let .Some(expected) = direct.laid else { assert false }
+            assert after.laid.dial is .Some(_) && expected.laid.dial is .Some(_)
+            if advance {
+                assert after.level.parts[0].row == .Some(0)
+            } else {
+                assert after.level.parts[0].row == .Some(1)
+                assert after.level.dealt == expected.level.dealt && after.drawn == expected.drawn
+            }
         }
     }
 }

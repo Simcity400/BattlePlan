@@ -423,6 +423,12 @@ def _merge_needed(data, sections, obj):
     return versions
 
 
+def dynamic_symbols(path):
+    """The dynamic imports, default and versioned exports and library names of one ELF file."""
+    data = Path(path).read_bytes()
+    return _dynamic(data, _program_headers(data))
+
+
 def needed_versions(path):
     """Every symbol version required by `path`, as `(version, library, sorted_symbols)`."""
     if not Path(path).is_file():

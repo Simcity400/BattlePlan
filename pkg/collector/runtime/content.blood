@@ -5,7 +5,7 @@ namespace collector.runtime
 pub struct Expectation { priv expected: collector.workers.content.Expected, priv launcher: record.identity.Roster }
 
 /// Out of `collector.json`. Fails when it can't be understood: then there is no recording.
-pub fn Expectation.of(session: collector.core.Session) -> Expectation fails { collector.core.Failure } { expected_of(session.config)? }
+pub fn Expectation.of(config: collector.core.Config) -> Expectation fails { collector.core.Failure } { expected_of(config)? }
 
 /// The core hands the layers and notes on as they came, for only this folder knows what they mean.
 fn expected_of(config: collector.core.Config) -> Expectation fails { collector.core.Failure } {

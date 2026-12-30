@@ -33,9 +33,9 @@ priv fn outputs_by_type(options: views.shared.Options, on: views.shared.Ground, 
     let branch = options.choice(BRANCH)
     let types: std.BTreeMap<u32, TypeOutput> = std.BTreeMap.new()
     for leaf in produced.leaves {
-        let category = produced.kinds[leaf.kind.to_u64()].category
-        if leaf.country != own[0] || category.is_naval() != is_naval { continue }
-        if !is_naval && ((branch == LAND_BRANCH && category == .Air) || (branch == AIR_BRANCH && category != .Air)) { continue }
+        let kind: view ProducedKind = produced.kinds[leaf.kind.to_u64()]
+        if leaf.country != own[0] || kind.is_naval() != is_naval { continue }
+        if !is_naval && ((branch == LAND_BRANCH && kind.group.domain == .Air) || (branch == AIR_BRANCH && kind.group.domain != .Air)) { continue }
         let held = types.remove(leaf.kind) ?? TypeOutput { kind: leaf.kind, all: Output.NOTHING, designs: std.BTreeMap.new() }
         held.all.add(leaf)
         let design = held.designs.remove(leaf.design) ?? Output.NOTHING
@@ -70,7 +70,6 @@ fn produced_of_country(options: views.shared.Options, on: views.shared.Ground, i
     let designs: Vec<u32> = designs_of(types)
     let named = produced.name_designs(on, 0, designs, mut work)?
     let country: view ProducedCountry = produced.countries[owner.to_u64()]
-    let missed = country.missed.clone()
     let unit: str = if is_naval { "Ships" } else { "Units" }
     let table = widget.table.Builder.new(on.hour())
     table.spec.noun = .Some(("Type", "Types"))
@@ -90,24 +89,24 @@ fn produced_of_country(options: views.shared.Options, on: views.shared.Ground, i
     for column in [spent, reworked] { table.columns[column.at].unit = .Some("IC") }
     table.sort(spent, .Descending)
     if country.lacks_categories { table.warn(LACKS_CATEGORIES) }
-    if types.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: nothing_made(is_naval, options.choice(BRANCH), missed is .Some(_) || country.lacks_categories) }) }
+    if types.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: nothing_made(is_naval, options.choice(BRANCH), country.lacks_categories) }) }
     let next: u64 = 0
     for own in types {
         let kind: view ProducedKind = produced.kinds[own.kind.to_u64()]
-        let key: str = "${kind.category.token()}/${kind.key}"
+        let key: str = kind.row_key()
         let line = widget.table.Line.new(key)
         line.put(first, widget.table.Who { name: kind.name.clone(), art: type_picture(pictures, kind.key), sub: .Some(words(value.format.counted(own.designs.len().to_i64(), "Design", "Designs"))) })
-        line.amount(made, own.all.units.value(produced, 0, missed))
-        line.amount(spent, own.all.spent.value(produced, 5, missed))
-        line.amount(reworked, own.all.reworked.value(produced, 5, missed))
+        line.amount(made, own.all.units.value(produced, 0))
+        line.amount(spent, own.all.spent.value(produced, 5))
+        line.amount(reworked, own.all.reworked.value(produced, 5))
         line.info.is_branch = true
         table.push(move line)
         own.designs.for_each { design, output =>
             let below = widget.table.Line.new("$key/${produced.designs[design.to_u64()].variant}")
             below.put(first, widget.table.Who { name: named[next].0.clone(), art: named[next].1.clone() })
-            below.amount(made, output.units.value(produced, 0, missed))
-            below.amount(spent, output.spent.value(produced, 5, missed))
-            below.amount(reworked, output.reworked.value(produced, 5, missed))
+            below.amount(made, output.units.value(produced, 0))
+            below.amount(spent, output.spent.value(produced, 5))
+            below.amount(reworked, output.reworked.value(produced, 5))
             below.info.parent = .Some(key.clone())
             table.push(move below)
             next += 1
@@ -128,7 +127,6 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
     let designs: Vec<u32> = designs_of(types)
     let named = produced.name_designs(on, 0, designs, mut work)?
     let country: view ProducedCountry = produced.countries[owner.to_u64()]
-    let missed = country.missed.clone()
     let branch: str = options.choice(BRANCH).to_owned()
 
     let parts: Vec<views.shared.TreePart> = []
@@ -137,20 +135,19 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
     let next: u64 = 0
     for own in types {
         let kind: view ProducedKind = produced.kinds[own.kind.to_u64()]
-        let part = output_part("${kind.category.token()}/${kind.key}", kind.name, type_picture(pictures, kind.key), own.all, produced, missed)
+        let part = output_part(kind.row_key(), kind.name, type_picture(pictures, kind.key), own.all, produced)
         // The first thing that is missing is what is told of the whole.
         if part.figure.reason() is .Some(reason) { if why is .None { why = .Some(reason.to_owned()) } }
         if part.figure.figure() is .Some(_) { all.units = all.units.wrapping_add(own.all.spent.units); all.measured += 1 }
         let children: Vec<views.shared.TreePart> = []
         own.designs.for_each { design, output =>
-            let child = output_part("${produced.designs[design.to_u64()].variant}", named[next].0, named[next].1, output, produced, missed)
+            let child = output_part("${produced.designs[design.to_u64()].variant}", named[next].0, named[next].1, output, produced)
             if !child.figure.is_nothing() { children.push(views.shared.TreePart { part: child }) }
             next += 1
         }
         if !part.figure.is_nothing() { parts.push(views.shared.TreePart { part, children }) }
     }
-    let told: Option<value.Reason> = if why is .None { missed.clone() } else { why.clone() }
-    let whole: value.Value<value.number.Fixed> = if why is .Some(reason) && all.measured == 0 { value.not_recorded(reason) } else { all.value(produced, 5, told) }
+    let whole: value.Value<value.number.Fixed> = if why is .Some(reason) && all.measured == 0 { value.not_recorded(reason) } else { all.value(produced, 5) }
     let tree = views.shared.PartTree { format: .Number(value.format.NumberFormat { decimals: 0 }), whole, count_label: .Some(("New Units", .None)) }
     if tree.whole.is_nothing() || tree.whole.is_absent() { tree.empty = .Some(nothing_made(false, branch, !tree.whole.is_zero())) } else { tree.parts = parts }
     let look = views.shared.BreakdownLook {
@@ -159,6 +156,6 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
     }
     views.shared.breakdown_of(on, options, look, move tree)?
 }
-priv fn output_part(key: str, name: value.Value<value.Text>, art: Option<value.Art>, output: Output, produced: Produced, missed: Option<value.Reason>) -> widget.breakdown.Part {
-    widget.breakdown.Part { key: value.RowKey.of(key), name: name.clone(), figure: output.spent.value(produced, 5, missed), art: art.clone(), count: .Some(output.units.value(produced, 0, missed)) }
+priv fn output_part(key: str, name: value.Value<value.Text>, art: Option<value.Art>, output: Output, produced: Produced) -> widget.breakdown.Part {
+    widget.breakdown.Part { key: value.RowKey.of(key), name: name.clone(), figure: output.spent.value(produced, 5), art: art.clone(), count: .Some(output.units.value(produced, 0)) }
 }

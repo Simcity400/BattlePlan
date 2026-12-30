@@ -1,0 +1,116 @@
+/// The findings of a run while it is written. The recorder tells every hour's changes (`record.write.OpenRun.take_told`) and the sweeps go along. What they are done with they give out in
+/// parts, which go into the file while the campaign is played (`record.write.Writer.put_parts`), so what is left for the end is a tenth of a finding or less. Sweeps without `shed` still keep all they found. `find` over the
+/// finished file gives the same (parity/finish-1s.toml).
+namespace facts.all
+
+/// Those that are made beside the hours. The marks of battles are no sweep: the pass after play makes them (`tables_for`).
+priv fn beside() -> Vec<Finding> { [finding for finding in FINDINGS if finding != .MapEngaged] }
+
+pub struct Following {
+    run: record.file.RunDirectory
+    passage: facts.sweep.Passage<AnySweep>
+    /// By sweep: what cuts its parts by country, where that is done.
+    cutters: Vec<Option<AnyCutter>>
+    /// The nanoseconds that cutting took, while the sweeps are timed.
+    pub cut_for: u64 = 0
+}
+
+/// What the recorder has to tell of every run (`record.write.OpenRun.follow`).
+pub fn followed() -> Vec<record.write.Followed> {
+    let sweeps: Vec<AnySweep> = [finding.begin(0) for finding in beside()]
+    facts.sweep.followed(sweeps)
+}
+/// The names of the findings, by the numbers that their parts carry, and behind them those of the leaves of some.
+pub fn found_names() -> Vec<record.write.FoundName> {
+    let names = whole_names()
+    for finding in beside() { if finding.has_leaves() { names.push(record.write.FoundName { name: facts.sweep.leaves_name(finding.called().0), version: facts.sweep.leaves_version(finding.called().1) }) } }
+    names
+}
+priv fn whole_names() -> Vec<record.write.FoundName> { [record.write.FoundName { name: "${record.write.FINDING}${finding.called().0}", version: finding.called().1 } for finding in beside()] }
+
+/// Before the first hour of a run. `run`: its tables as they were declared.
+pub fn Following.begin(run: record.file.RunDirectory) -> Following {
+    let passage = facts.sweep.Passage.beside([finding.begin(run.run) for finding in beside()], run)
+    passage.shed_from_here([])
+    Following { run: run.clone(), passage: move passage, cutters: cutters() }
+}
+/// Before the first hour of a run that goes on, as the file has it. Parts that it has already are not given out again. `read_year` comes for each of its years (`facts.sweep.years_of`), and then `go_on`.
+pub fn Following.along(on: record.file.Recording, run: record.file.Run, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Following needs { record.file.Reading } fails { record.write.NotWritten } {
+    let held: Vec<Vec<[u8; 32]>> = []
+    for one in whole_names() {
+        let own = on.container.root.forms.find_index({ form => form.derived && form.name == one.name })
+        let table: Option<view record.file.TableDirectory> = if own is .Some(at) { run.directory.table(.Form(at.to_u16())) } else { .None }
+        held.push(if table is .Some(there) { record.write.unfinished_parts(on.container, there, stop, mut unpacker)? } else { [] })
+    }
+    let passage = facts.sweep.Passage.along(on, run, [finding.begin(run.directory.run) for finding in beside()], held, mut unpacker)?
+    // A part that the file has may name what a later one doesn't tell again.
+    passage.cuts = [finding.has_leaves() for finding in beside()]
+    Following { run: run.directory.clone(), passage: move passage, cutters: cutters() }
+}
+priv fn cutters() -> Vec<Option<AnyCutter>> { [finding.cutter() for finding in beside()] }
+/// The number of a finding's leaves in `found_names`.
+priv fn leaves_number(cutters: Vec<Option<AnyCutter>>, sweep: u64) -> u32 {
+    let number = cutters.len()
+    for at in 0..sweep { if cutters[at] is .Some(_) { number += 1 } }
+    number.to_u32()
+}
+/// Goes through a year of the file. Returns the parts that nothing changes any more.
+pub fn Following.read_year(mut following: Following, on: record.file.Recording, run: record.file.Run, year: u32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundPart> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    following.passage.read_year_of(on, run, year, stop, mut unpacker)?
+    following.parts()
+}
+/// The file was read to its end, and from here on the recorder tells. False when something in it is damaged: then these can't become findings.
+pub fn Following.go_on(mut following: Following) -> bool {
+    if !following.passage.is_whole_in(following.run) { return false }
+    following.passage.go_on_beside()
+    true
+}
+/// The hours behind the last ones. Returns the parts that nothing changes any more.
+pub fn Following.take(mut following: Following, move told: record.write.Told, stop: record.write.Stop) -> Vec<record.write.FoundPart> fails { record.write.NotWritten } {
+    following.passage.take(following.run, move told, stop)?
+    following.parts()
+}
+/// Has the sweeps timed from now on, for whoever measures: by the place of each in `found_names` the nanoseconds that it took.
+pub fn Following.time(mut following: Following, is_timed: bool) { following.passage.is_timed = is_timed }
+pub fn Following.forget_time(mut following: Following) { for own in mut following.passage.spent { own = 0 } }
+pub fn Following.spent(following: Following) -> Vec<u64> { following.passage.spent.clone() }
+/// The parts that came since the last time.
+pub fn Following.parts(mut following: Following) -> Vec<record.write.FoundPart> {
+    let parts: Vec<record.write.FoundPart> = []
+    let began: u64 = if following.passage.is_timed { std.perf.now_ns() } else { 0 }
+    for one in move following.passage.take_parts() {
+        let facts.sweep.SweepPart { sweep, number, bytes, is_held } = one
+        if cut_by_country(mut following.cutters, sweep, number, false, bytes) is .Some(leaves) { parts.push(leaves) }
+        if !is_held { parts.push(record.write.FoundPart { finding: sweep.to_u32(), number, is_last: false, bytes }) }
+    }
+    if following.passage.is_timed { following.cut_for += std.perf.now_ns() - began }
+    parts
+}
+/// The leaves of a part, for a finding that has some.
+priv fn cut_by_country(mut cutters: Vec<Option<AnyCutter>>, sweep: u64, number: u64, is_last: bool, bytes: Vec<u8>) -> Option<record.write.FoundPart> {
+    let .Some(held) = std.mem.replace(mut cutters[sweep], .None) else { return .None }
+    let cutter = held
+    let leaves = facts.sweep.Cuts.cut(mut cutter, bytes)
+    cutters[sweep] = .Some(cutter)
+    .Some(record.write.FoundPart { finding: leaves_number(cutters, sweep), number, is_last, bytes: [], leaves })
+}
+/// The run ends with this hour: the last part of every finding.
+pub fn Following.end(move following: Following, through: i32) -> Vec<record.write.FoundPart> needs { std.tasks.Tasks } {
+    let Following { run, passage, cutters: held } = move following
+    let cutters = move held
+    passage.end(through)
+    let numbers = passage.counts.clone()
+    let found = Found.nothing(run.run)
+    for sweep in move facts.sweep.Passage.into_sweeps(move passage) { found.take_swept(move sweep) }
+    let made = std.tasks.par_map_dynamic(beside(), 1) { finding => found.bytes_of(finding) }
+    let parts: Vec<record.write.FoundPart> = []
+    let at: u64 = 0
+    for bytes in move made {
+        if move bytes is .Some(own) {
+            if cut_by_country(mut cutters, at, numbers[at], true, own) is .Some(leaves) { parts.push(leaves) }
+            parts.push(record.write.FoundPart { finding: at.to_u32(), number: numbers[at], is_last: true, bytes: own })
+        }
+        at += 1
+    }
+    parts
+}

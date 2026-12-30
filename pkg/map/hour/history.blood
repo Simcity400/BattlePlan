@@ -109,7 +109,15 @@ pub struct History {
     owed: Vec<Vec<record.file.RunHour>>
     /// The hours that they bring for each lane, whether they have them by now or not.
     named: Vec<Vec<NamedHours>>
+    /// For the lanes of each plan the hours of which it has nothing left (`FillPlan.rests`).
+    resting: Vec<LanesAtRest> = []
 }
+
+/// Lanes from one up to another that a plan holds near the hand alone. In `hours` they are whole, in every run. `has_rested`: they were for some hours before.
+@derive(Copy)
+struct LanesAtRest { from: u64, to: u64, hours: Option<(i32, i32)>, has_rested: bool = false }
+/// Whether an hour lies away from those for which near-only columns were held whole, and not only among what is being read for the first time.
+pub fn History.is_far(history: History, hour: i32) -> bool { history.resting.any({ own => own.has_rested && !(own.hours is .Some((first, last)) && first <= hour && hour <= last) }) }
 
 /// Hours of a run that an epoch of a lane reaches, or for which a look of it is worked out.
 @derive(Copy)
@@ -117,17 +125,19 @@ struct NamedHours { run: u32, first: i32, last: i32 }
 
 /// Whether a plan is under way that may still bring something of the lane.
 fn History.fills(history: History, lane: u64) -> bool { history.filling is .Some(first) && lane >= first }
+/// The same for one hour: a plan that rests has all of those around the hand, and a completed plan has all hours.
+fn History.fills_at(history: History, lane: u64, hour: i32) -> bool { history.fills(lane) && !history.resting.any({ own => own.from <= lane && lane < own.to && own.hours is .Some((first, last)) && first <= hour && hour <= last }) }
 
 /// Whether the plans bring nothing of the lane for this hour, or no more than they have by now: no epoch reaches it, and the file says why.
 fn History.brings_nothing(history: History, lane: u64, at: record.file.RunHour) -> bool {
     let .Some(first) = history.filling else { return true }
-    lane < first || !history.named[lane - first].any({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last })
+    !history.fills_at(lane, at.hour) || !history.named[lane - first].any({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last })
 }
 
 /// Whether an hour in which an epoch of the lane opens belongs to the one before. Where that is there it is found first, so nobody asks.
 fn History.is_owed(history: History, lane: u64, at: record.file.RunHour) -> bool {
     let .Some(first) = history.filling else { return false }
-    lane >= first && history.owed[lane - first].contains(at)
+    history.fills_at(lane, at.hour) && history.owed[lane - first].contains(at)
 }
 
 /// A table of a run that is not held.
@@ -151,6 +161,8 @@ pub fn History.nothing() -> History { History { runs: [], chapters: [], lanes: [
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
 
 fn History.lane_of(history: History, column: record.file.Column) -> Option<u64> { history.lanes.find_index({ lane => lane.column == column }) }
+/// The same for whoever knew its place before. More lanes come behind the others, so hardly one has moved, and eight hundred columns that each look through all of them take a picture a millisecond.
+fn History.lane_again(history: History, column: record.file.Column, before: Option<u64>) -> Option<u64> { if before is .Some(at) && at < history.lanes.len() && history.lanes[at].column == column { before } else { history.lane_of(column) } }
 
 /// The bytes that it takes in memory.
 pub fn History.memory(history: History) -> u64 {

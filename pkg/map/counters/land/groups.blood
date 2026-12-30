@@ -107,6 +107,8 @@ fn size_of(sizes: [AreaSize], number: u32) -> Option<AreaSize> {
 struct Stand {
     /// Whether the last of its units is a ship. Ships and others never share a column by their places.
     is_sea: bool
+    /// Guns stand beside the divisions at the region's centre.
+    gun_offset: Option<[f32; 2]> = .None
     /// The slot of the country that leads its first unit.
     owner: u32
     province: u32
@@ -126,6 +128,7 @@ struct Stand {
     /// Its units among all, in their order.
     first: u32
     count: u32
+    is_empty: bool = false
 }
 fn Stand.stack(stand: Stand) -> map.reads.routes.StackAt { map.reads.routes.StackAt { province: stand.province, kind: stand.kind, count: stand.count } }
 fn Stand.end(stand: Stand) -> u64 { stand.first.to_u64() + stand.count.to_u64() }
@@ -154,6 +157,7 @@ priv fn share_place(first: Stand, other: Stand, at: Level) -> bool {
 /// Whether a place may stand in the column that `first` began. `beside` says whether the second country fights beside the first one.
 fn may_share(first: Stand, other: Stand, at: Level, beside: (u32, u32) -> bool) -> bool {
     if at == .None || first.is_sea != other.is_sea || first.owner == 0 { return false }
+    if at == .Strategic && first.middle is .Some(_) && first.gun_offset != other.gun_offset { return false }
     share_place(first, other, at) && (at == .Strategic || first.owner == other.owner || beside(first.owner, other.owner))
 }
 
@@ -194,6 +198,7 @@ fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], come: 
     for level in levels { if level != .None { is_apart = false } }
     if is_apart {
         for at in 0..stands.len() {
+            if stands[at].is_empty { continue }
             let first = room.members.len()
             if come.any({ own => own.who == at.to_u32() && may_meet(stands, own, beside) }) { continue }
             room.members.push(at.to_u32())
@@ -213,6 +218,7 @@ fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], come: 
         room.placed[own.who.to_u64()] = stands[own.who.to_u64()].put_beside(there)
     }
     for turn in 0..stands.len() + come.len() {
+        if turn < stands.len() && stands[turn].is_empty { continue }
         if turn < stands.len() && come.any({ own => own.who == turn.to_u32() }) { continue }
         if turn >= stands.len() && come[turn - stands.len()].same_stack { continue }
         let at = if turn < stands.len() { turn } else { come[turn - stands.len()].who.to_u64() }
@@ -296,7 +302,12 @@ priv fn GroupRoom.all_may_share(room: GroupRoom, group: u64, at: Level, beside: 
 /// The same units in the province of another stand.
 priv fn Stand.put_beside(stand: Stand, there: Stand) -> Stand { Stand { province: there.province, state: there.state, is_state_huge: there.is_state_huge, area: there.area, is_area_huge: there.is_area_huge, middle: there.middle, ..stand } }
 /// Where a place counts as standing: seen from high up, in the middle of its region.
-priv fn GroupRoom.counts_at(room: GroupRoom, stands: [Stand], at: u64, level: Level) -> [f32; 3] { if level == .Strategic && room.placed[at].middle is .Some(middle) { middle } else { stands[at].at } }
+priv fn GroupRoom.counts_at(room: GroupRoom, stands: [Stand], at: u64, level: Level) -> [f32; 3] {
+    if level != .Strategic { return stands[at].at }
+    let .Some(middle) = room.placed[at].middle else { return stands[at].at }
+    let .Some(offset) = stands[at].gun_offset else { return middle }
+    [middle[0] + offset[0], 0.0f32, middle[2] + offset[1]]
+}
 
 /// Puts every column in the middle of its places, also over the seam of the map. Who has just come to another one is no place of its own: the next layer makes one stand of both, and until then
 /// that place would count twice and the column lean towards it.

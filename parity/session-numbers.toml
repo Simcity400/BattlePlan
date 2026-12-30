@@ -1,0 +1,35 @@
+how = """
+Sessions of one campaign that gave their branches the same numbers (29 December 2026). Before: 334c5ad435. The Rust app has no such mend: it refuses the second session with "conflicting branch context", so what is
+compared is our recording with the one of the same sessions ended in time or alone.
+
+  parity_session_numbers end SESSION RECORDINGS        brings back what was set apart in the session, ends it and says what the recording holds
+  parity_session_numbers same FILE RUN OTHER RUN       two runs hour by hour, every table, every cell, and their logs
+
+Real sessions of the test game (base2): run12 (30 hours), run17 (26) and run10 (3, by the Rust app's recorder), one campaign, each beginning with branch 1.
+"""
+folders = ["pkg/publish/live", "pkg/publish/session", "pkg/record/journal", "pkg/record/records", "pkg/collector/core", "pkg/collector/spool", "pkg/recorder/session", "pkg/recorder/tools"]
+
+[[case]]
+name = "real"
+kind = "digests"
+what = "run12, run17 and run10 in one recording: 59 of 59 hours on branches 1, 2 and 3, each of its own session. run17 alone and as the second: 26 hours, 133,251,504 cells and 2,701 rows of logs, none differs. run10 alone and as the third: 19,518,734 cells and 3,350 rows, none differs"
+
+[[case]]
+name = "real-kept"
+kind = "digests"
+what = "run17 set apart by 334c5ad435 (30 of 56 hours) comes back whole: 56, the same cells, and the user is told of 26 hours"
+
+[[case]]
+name = "in-time"
+kind = "test"
+what = "publish/session/numbers_tests: three sessions with loads back in time make the same recording as three that were ended in time, by record.write.tells_the_same: records, runs, every cell, the recorder's state"
+
+[[case]]
+name = "chain"
+kind = "test"
+what = "publish/session/numbers_tests: a session cut off after a load, then one with the same number: 20 of 20 hours"
+
+[[case]]
+name = "wrong-values"
+kind = "test"
+what = "ten wrong values in one build (parentage, a branch told again, a late hour, the numbers after a restart, the wait between two runs, the conflict's mark, what the recording has already, the capture's number, the collector's and the recorder's number): ten seen, the mark only after its test began with a capture under way"

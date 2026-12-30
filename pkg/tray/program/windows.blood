@@ -5,6 +5,7 @@ pub shareable extern service Native {
     @target(os = "windows") fn registry(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, mut kind: u32, @ptr mut data: [u8], mut bytes: u32) -> i32 = "RegGetValueW"
     @target(os = "windows") fn set_registry(key: i64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u8], bytes: u32) -> i32 = "RegSetKeyValueW"
     @target(os = "windows") fn delete_registry(key: i64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    @target(os = "windows") fn power(@ptr mut status: [u8]) -> i32 = "GetSystemPowerStatus"
     @target(os = "windows") fn this_process() -> u64 = "GetCurrentProcess"
     @target(os = "windows") fn in_job(process: u64, job: u64, mut is_held: i32) -> i32 = "IsProcessInJob"
     @target(os = "windows") fn attach_console(process: u32) -> i32 = "AttachConsole"
@@ -12,6 +13,15 @@ pub shareable extern service Native {
     @target(os = "windows") fn occupation(mut state: i32) -> i32 = "SHQueryUserNotificationState"
     @target(os = "windows") fn end_program(code: u32) = "ExitProcess"
 }
+
+/// SYSTEM_POWER_STATUS starts with ACLineStatus. Only a known unplugged supply stops the pass.
+fn on_battery() -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let status = [0u8; 12]
+    let read = Native.power(mut status)
+    unplugged(read, status[0])
+}
+fn unplugged(read: i32, ac: u8) -> bool { read != 0 && ac == 0 }
 
 /// `HKEY_CURRENT_USER`.
 priv const PERSON: i64 = -2_147_483_647

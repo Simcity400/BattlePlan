@@ -211,7 +211,6 @@ priv fn PeriodLine.draw(mut line: PeriodLine, changes: [facts.kit.Change], clock
                 if line.now == 0 || changes[line.now - 1].reading == .Absent { .Absent } else { .Missing(whys.incomplete) }
             }
             .Missing(why) => .Missing(whys.kept[why.to_u64()])
-            .AtLeast { why, .. } => .Missing(whys.in_period[why.to_u64()])
             .Value(units) => if !clock.is_whole || stood > back_hour {
                 if clock.is_whole && stood != NOBODY_STANDS { next = std.num.min(next, turn(periods.back, periods.first, hour, through, stood)) }
                 .Missing(whys.incomplete)
@@ -223,7 +222,6 @@ priv fn PeriodLine.draw(mut line: PeriodLine, changes: [facts.kit.Change], clock
                     .Absent => .Value(units)
                     .Value(own) => if (try units.checked_sub(own)) is .Ok(made) { .Value(made) } else { .Missing(out.why(produced_unknown(10))) }
                     .Missing(why) => .Missing(whys.kept[why.to_u64()])
-                    .AtLeast { why, .. } => .Missing(whys.in_period[why.to_u64()])
                 }
             }
         }

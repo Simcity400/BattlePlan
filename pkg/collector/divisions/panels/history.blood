@@ -29,20 +29,20 @@ priv fn has(sorted: [u64], wanted: u64) -> bool {
     let place = sorted.partition_point({ one => one < wanted })
     place < sorted.len() && sorted[place] == wanted
 }
-priv fn History.has_edited(history: History, edits: [u64]) -> bool {
+fn History.has_edited(history: History, edits: [u64]) -> bool {
     if edits.is_empty() { return false }
     history.career.any({ one => has(edits, one.address) }) || history.awards.any({ one => has(edits, one.address) })
 }
 
 /// **Vouched for by** `UNIT_HISTORIES` at the history and at the store of its medals, and by `HISTORY_EDITS` for entries that were written over. No hook tells when the last entry of a career gets another
-/// province, so how many it has is looked at every hour, for all divisions together.
+/// province, so how many it has is looked at every hour, for all divisions together (`wake` does it for those that rest).
 ///
 /// Entries are only ever added, so after a touch the lists are read from the last known entry of the career on, and from the first new medal.
-fn read_histories(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour, edits: Option<[u64]>, heard: Heard) needs { collector.core.Reading } {
+fn read_histories(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64], hour: Hour, edits: Option<[u64]>, heard: Heard) needs { collector.core.Reading } {
     let vtables = engine.land.SeedVtables.resolve()
     let torn: Vec<u64> = []
     let asked: Vec<u64> = []
-    for i in 0..seeds.len() {
+    for i in who {
         if !kept[i].history.stands(seeds[i], vtables, heard.histories, edits) { torn.push(i) } else if !kept[i].history.career.is_empty() { asked.push(i) }
     }
     let last: Vec<u64> = []
@@ -202,6 +202,13 @@ fn History.push_rows(history: History, division: u64, from: [u64; 2], mut rows: 
     rows.push(move sum)
     for one in history.career.view_of()[from[0]..] { rows.push(one.row.clone()) }
     for one in history.awards.view_of()[from[1]..] { rows.push(one.row.clone()) }
+}
+/// Whether two readings of a history found the same.
+fn History.says_the_same(history: History, other: History) -> bool {
+    if history.is_read != other.is_read || history.refusal != other.refusal || history.store != other.store || history.amount != other.amount || history.career.len() != other.career.len() || history.awards.len() != other.awards.len() { return false }
+    for i in 0..history.career.len() { if history.career[i].address != other.career[i].address || history.career[i].row != other.career[i].row { return false } }
+    for i in 0..history.awards.len() { if history.awards[i].address != other.awards[i].address || history.awards[i].row != other.awards[i].row { return false } }
+    true
 }
 /// The keys of the rows that `push_rows` gives for this division, and of all that may have stood there.
 fn push_covers(division: u64, from: [u64; 2], mut covers: Vec<collector.projection.Range>) {

@@ -31,7 +31,11 @@ fn LiveWriter.commit(mut writer: LiveWriter, at: record.session.JournalPlace, en
     if !writer.known.has_facts { writer.take_given(orders, lent)? }
     let chunk = record.session.encode_records(writer.pending, writer.pending_runs) catch { record.Invalid { why } => fail .Wrong { why } }
     writer.make_file()?
+    if ends_run { writer.tell_finder(lent)? }
+    writer.take_parts(lent)?
     let file = writer.take_file()?
+    // Nobody waits for a compaction once the game's hours are over.
+    if orders.is_over || writer.is_finished || lent.pace.manner() == .Foreground { writer.give_up_compaction(mut file, lent) }
     let done = try writer.commit_in(mut file, chunk, at, ends_run, orders.saves, lent)
     let compacted: Result<(), Failed> = if done is .Ok(_) { try writer.compact(mut file, orders.rhythm, orders.is_over, lent) } else { .Ok(()) }
     let newest = file.file.newest()
@@ -58,6 +62,11 @@ priv const MUCH_HELD: u64 = 100_663_296
 priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, chunk: [u8], at: record.session.JournalPlace, ends_run: bool, saves: bool, lent: Lent) needs { publish.Outside } fails { Failed } {
     if writer.known.has_new_doubts && writer.known.unread_doubts is .Some(why) { fail wrong(why) }
     let ends = ends_run && file.open().is_some()
+    if ends && file.open() is .Some(open) {
+        let began = std.perf.now_ns()
+        writer.end_findings(mut file, open.next - 1, lent)?
+        writer.spent.findings += std.perf.now_ns() - began
+    }
     if ends { writer.started = .None }
     if writer.is_own_run && file.open() is .Some(open) { file.file.put_named(record.session.OURS_NAME, record.session.ours_section(open.run, open.next - 1)) catch { why => fail .Recording(why) } }
     if writer.known.has_new_doubts {
@@ -78,6 +87,36 @@ priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hour
     file.finish_run(caller) catch { why => fail .Recording(why) }
 }
 
+/// Puts the parts of findings into the recording that came since the last time.
+fn LiveWriter.take_parts(mut writer: LiveWriter, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let (.Some(finder), .Some(run)) = (lent.finder, writer.following) else { return }
+    let own = run
+    let (parts, _) = finder.heard(mut own, false)
+    writer.following = .Some(own)
+    if parts.is_empty() { return }
+    let file = writer.take_file()?
+    let done = try file.put_parts(finder.names, parts)
+    writer.put_back(move file)
+    if done is .Err(why) { fail .Recording(why) }
+}
+/// The last parts, for a run that ends with this hour. Nobody waits for whoever still goes through the hours that the file had when the run was taken up: that takes as long as the campaign
+/// was. The run then ends without findings, and whoever completes the recording makes them.
+priv fn LiveWriter.end_findings(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, last: i32, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let (.Some(finder), .Some(run)) = (lent.finder, writer.following) else { return }
+    let own = run
+    writer.following = .None
+    let (parts, _) = finder.heard(mut own, false)
+    if !own.is_caught_up {
+        finder.leave(own.key)
+        return
+    }
+    finder.tell(own.key, .Ends(last))
+    let (more, _) = finder.heard(mut own, true)
+    finder.has_ended()
+    parts.append_move(more)
+    file.put_parts(finder.names, parts) catch { why => fail .Recording(why) }
+}
+
 /// Tells what became of compactions since the last time.
 fn LiveWriter.tell_compactions(mut writer: LiveWriter, mut heard: Heard) {
     let ended = std.mem.take(mut writer.compactions.ended)
@@ -90,7 +129,10 @@ fn RunNow.last_hour(run: RunNow) -> i32 { (run.first_hour.to_i64() + run.hours.t
 fn LiveWriter.end_run(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
     let .Some(run) = writer.run else { return }
     let at = writer.catching ?? writer.place()
-    if run.has_started && run.hours > 0 { writer.ended = .Some((run.branch, run.last_hour())) }
+    if run.has_started && run.hours > 0 {
+        writer.ended = .Some((run.branch, run.last_hour()))
+        writer.recorded.push((run.branch, run.first_hour, run.last_hour()))
+    }
     if run.is_left_out { heard.leave_out(writer.asked(run.branch, false, false).load, run.hours.to_u64()) } else if run.has_started { writer.commit(at, true, orders, mut heard, lent)? }
     writer.run = .None
     writer.started = .None
@@ -106,7 +148,18 @@ fn LiveWriter.settle(mut writer: LiveWriter, orders: Orders, mut heard: Heard, l
     true
 }
 
-/// Commits the end of the capture and lays the recording out for good.
+/// Commits what came, for a session that nobody writes any more but whose end isn't told yet, or whose last hours still wait. So the end finds only what came since. What `orders` count as saved is
+/// saved then, also when no hour came since the last commit. Whatever it did is a recording like after any commit.
+pub fn LiveWriter.work_ahead(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
+    if writer.file.is_none() || writer.is_finished || writer.catching.is_some() { return }
+    // The sweeps go through the last hours meanwhile.
+    writer.tell_finder(lent)?
+    if writer.hours > 0 || (orders.saves && !writer.is_saved()) { writer.commit(writer.place(), false, orders, mut heard, lent)? }
+}
+priv fn LiveWriter.is_saved(writer: LiveWriter) -> bool { if writer.file is .Some(file) { file.saved() == .Some(file.file.newest()) } else { false } }
+
+/// Commits the end of the capture, and nothing else: somebody waits. What grows with the campaign was done beside its hours. What came since the last compaction stays as it lies, thousands of
+/// short sections; the next compaction puts them together when the campaign goes on, and the pass over finished recordings when it doesn't (`Claim.write_and_pack`).
 fn LiveWriter.finish(mut writer: LiveWriter, stop: Option<record.journal.JournalStop>, ends_run: bool, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
     let waiting = [branch.id for branch in writer.branches if branch.is_admitted.is_none() && !branch.held.is_empty()]
     for branch in waiting { let _ = writer.decide(branch, orders, mut heard, false, true)? }
@@ -120,25 +173,30 @@ fn LiveWriter.finish(mut writer: LiveWriter, stop: Option<record.journal.Journal
     }
     writer.is_finished = true
     let at = writer.place()
-    let done = try writer.commit(at, ends_run, orders, mut heard, lent)
-    if done is .Err(why) {
+    let (began, hours, waited) = (std.perf.now_ns(), writer.hours, writer.waited())
+    if (try writer.commit(at, ends_run, orders, mut heard, lent)) is .Err(why) {
         // Nothing of the end is in the recording, so whoever tries again reads the journal's end again.
         writer.is_finished = false
         fail why
     }
-    let file = writer.take_file()?
-    let laid = try writer.compact_end(mut file, lent)
-    file.close()
-    laid?
+    let (took, spent) = (std.perf.now_ns() - began, writer.spent)
+    std.sys.Stdio.eprintln("The end of the capture: ${millis(spent.findings)} ms for the last findings, ${millis(took.saturating_sub(spent.findings))} for the commit of $hours hours; ${millis(writer.waited().saturating_sub(waited))} of them for the disk")
+    if writer.spent_before is .Some(before) && spent.store > before.store {
+        std.sys.Stdio.eprintln("Before it, since the end was told: ${millis(spent.journal - before.journal)} ms for reading the journal, ${millis(spent.definitions - before.definitions)} for the game's definitions, ${millis(spent.store - before.store)} for taking hours over, ${millis(spent.derived - before.derived)} for what is worked out of them, ${millis((spent.recording - before.recording).saturating_sub(took))} for writing them")
+    }
+    writer.close_file()
 }
+/// How long the file's writer waited for the disk until now.
+priv fn LiveWriter.waited(writer: LiveWriter) -> u64 { if writer.file is .Some(file) { file.file.waited() } else { 0 } }
+priv fn millis(nanoseconds: u64) -> str { "${nanoseconds / 1_000_000}" }
 
 /// How many hours go by without a compaction before one is done that was put off.
 priv const MOST_PUT_OFF: u64 = 1_440
 
 /// Installs the compaction that was begun at an earlier commit, or begins the next one. Comes after every commit.
 fn LiveWriter.compact(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, rhythm: Rhythm, is_over: bool, lent: Lent) needs { publish.Outside } fails { Failed } {
-    // The one at the end lays out everything, so another one before it would be for nothing.
-    if is_over || rhythm.compacts == 0 || lent.pace.manner() == .Foreground { return }
+    if is_over || writer.is_finished || rhythm.compacts == 0 || lent.pace.manner() == .Foreground { return }
+    if writer.following is .Some(own) && own.holds_file { return }
     if rhythm.defers {
         let has_begun = file.file.begun() catch { why => fail .Recording(why) }
         let is_overdue = file.file.is_compaction_due(MOST_PUT_OFF) catch { why => fail .Recording(why) }
@@ -149,18 +207,30 @@ fn LiveWriter.compact(mut writer: LiveWriter, mut file: record.write.hours.HourW
     let image: Option<record.write.Image> = .None
     if std.mem.replace(mut writer.laid, .None) is .Some(laid) { image = laid.wait(lent.beside) }
     let began = file.file.newest()
-    let next = writer.compactions.after_commit_in_steps(mut file, move image, { => lent.pace.step(.Writer) }) catch { why => fail .Recording(why) }
+    writer.compactions.is_early = std.mem.replace(mut writer.compacts_early, false)
+    let next = writer.compactions.after_commit_in_steps(mut file, move image, { => lent.pace.step(.Writer) }, { => lent.pace.manner() != .Foreground }) catch { why => fail .Recording(why) }
     if next is .Some(begun) && lent.beside is .Some(beside) {
         let handed = beside.hand_over(path, began, begun, writer.compactions.manner())
         if std.mem.replace(mut writer.laid, move handed) is .Some(before) { before.give_up(lent.beside) }
+        writer.ask_for_looks(path, began, lent)
     }
 }
 
-/// Lays the end of the recording out for good.
-fn LiveWriter.compact_end(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, lent: Lent) needs { publish.Outside } fails { Failed } {
+/// Has the looks of the last hours made, once they are many. `place`: the revision that a compaction was begun at. Nothing of it moves before the next commit.
+priv fn LiveWriter.ask_for_looks(mut writer: LiveWriter, path: str, place: record.file.RevisionPlace, lent: Lent) {
+    let (.Some(finder), .Some(rules), .Some(entry), .Some(now)) = (lent.finder, writer.look_rules, writer.started, writer.run) else { return }
+    let .Some(own) = writer.following else { return }
+    let .Some((_, from)) = own.looks else { return }
+    if own.makes_looks || !own.is_caught_up || now.last_hour().to_i64() - from.to_i64() + 1 < record.looks.PART_HOURS.to_i64() { return }
+    own.makes_looks = true
+    writer.following = .Some(own)
+    finder.tell(own.key, .Looks { path: path.clone(), place, run: entry.run, from, rules })
+}
+
+/// Lets go of a compaction that is being laid out, and of the note that it was begun.
+priv fn LiveWriter.give_up_compaction(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, lent: Lent) {
     if std.mem.replace(mut writer.laid, .None) is .Some(laid) { laid.give_up(lent.beside) }
-    writer.compactions.path = writer.wrote.now() ?? writer.wrote.path.clone()
-    writer.compactions.end(mut file) catch { why => fail .Recording(why) }
+    file.file.forget_begun()
 }
 
 /// Takes the facts that `orders` names, before the first hour that needs them.

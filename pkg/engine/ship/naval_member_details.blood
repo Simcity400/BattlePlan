@@ -125,8 +125,11 @@ priv fn detail_list(object: u64, offset: u64, stride: u64, invalid: str) -> engi
     list
 }
 
-/// `slot` is the member's row in its list, `side` 0 for the attacker and 1 for the defender.
-priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u64, mut buffers: DetailBuffers) -> NavalMemberDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// One member of a battle without its weapon context, plus the live ship and side pointers if the ship is afloat.
+pub struct MemberBase { pub row: NavalMemberDetailsRow, pub live_ship_ptr: u64, pub live_ship_side: u64 }
+
+/// Reads a member and its live ship's scalar fields without reading its weapon context.
+pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64, side: u8, mut buffers: DetailBuffers) -> MemberBase needs { engine.memory.Game } fails { engine.memory.Refused } {
     engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
     let object = the<engine.army.FexMember>(pointer)
     let member = member_row(pointer, group, combat, side)?
@@ -169,9 +172,23 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
     }
     for i in 0u64..2 { row.air_hits[i] = push_entries(air[i], mut buffers.air_hits) { hit => NavalCombatAirHit.read(hit)? }? }
     row.naval_hits = push_entries(hits, mut buffers.naval_hits) { hit => NavalCombatHit.read(hit)? }?
-    if engine.equipment.ReferenceRegistry.resolve(member.ship)? is .Some(ship) {
-        read_live_ship(ship, group, state, mut row, mut buffers)?
-    } else if engine.equipment.ReferenceRegistry.resolve(row.convoy)? is .Some(convoy) {
+    let (live_ship_ptr, live_ship_side) = (0u64, 0u64)
+    let resolver = engine.equipment.ScopedResolver.new()
+    if resolver.resolve(member.ship)? is .Some(ship) {
+        for i in 0u64..9 { engine.memory.Memory.hint(ship.wrapping_add(SHIP_PARTS[i].0), SHIP_PARTS[i].1) }
+        let vessel = the<Ship>(ship)
+        let table = table_of(ship)?
+        if exe.sites.at(Ship.VTABLE_RVA) != .Some(table) || naval(vessel, Ship.HANDLE)? != row.member.ship { fail engine.memory.Refused { why: "naval detail ship identity mismatch" } }
+        row.live_ship = 1
+        if row.member.state == ESCAPING { row.escape_speed_base = naval(vessel, Ship.ESCAPE_SPEED_BASE)? }
+        row.strength = naval(vessel, Ship.STRENGTH.now())?
+        row.organisation = naval(vessel, Ship.ORGANISATION.now())?
+        row.base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
+        row.maximum_hit_points = naval(vessel, Ship.MAXIMUM_STRENGTH)?
+        row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
+        live_ship_ptr = ship
+        live_ship_side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
+    } else if resolver.resolve(row.convoy)? is .Some(convoy) {
         let values = ConvoyShip.read(convoy, row.convoy, member.state == ESCAPING)?
         row.live_convoy = 1
         row.escape_speed_base = values.speed
@@ -180,25 +197,21 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
         row.maximum_hit_points = values.maximum_strength
         row.base_organisation = values.maximum_organisation
     }
-    row
+    MemberBase { row: move row, live_ship_ptr, live_ship_side }
+}
+
+/// Reads the weapon modifier context of one live ship in a battle, with a fresh memo so a piece log sees every read.
+pub fn NavalCombatDetails.read_weapon_context(state: u64, ship: u64, side: u64, mut weapons: InfluenceBuffers) -> ContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let memo = new_memo()
+    weapon_context(state, ship, side, mut weapons, mut memo)?
+}
+
+/// `slot` is the member's row in its list, `side` 0 for the attacker and 1 for the defender.
+priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u64, mut buffers: DetailBuffers) -> NavalMemberDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = NavalCombatDetails.read_member_base(pointer, group, combat, side, mut buffers)?
+    if base.live_ship_ptr != 0 { base.row.weapon_context = weapon_context(state, base.live_ship_ptr, base.live_ship_side, mut buffers.weapons, mut buffers.memo)? }
+    base.row
 }
 
 /// The parts of a ship that the battle needs, to have them near when they are read.
 priv const SHIP_PARTS: [(u64, u64); 9] = [(0, 0x50), (0x80, 0x10), (0x1b8, 0x78), (0x270, 8), (0x300, 0x20), (0x60c, 0x28), (0x6f8, 0x40), (0x750, 16), (0x8f8, 0x38)]
-
-/// What the ship itself holds, as long as it is afloat.
-priv fn read_live_ship(ship: u64, group: u64, state: u64, mut row: NavalMemberDetailsRow, mut buffers: DetailBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    for i in 0u64..9 { engine.memory.Memory.hint(ship.wrapping_add(SHIP_PARTS[i].0), SHIP_PARTS[i].1) }
-    let vessel = the<Ship>(ship)
-    let table = table_of(ship)?
-    if exe.sites.at(Ship.VTABLE_RVA) != .Some(table) || naval(vessel, Ship.HANDLE)? != row.member.ship { fail engine.memory.Refused { why: "naval detail ship identity mismatch" } }
-    row.live_ship = 1
-    if row.member.state == ESCAPING { row.escape_speed_base = naval(vessel, Ship.ESCAPE_SPEED_BASE)? }
-    row.strength = naval(vessel, Ship.STRENGTH.now())?
-    row.organisation = naval(vessel, Ship.ORGANISATION.now())?
-    row.base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
-    row.maximum_hit_points = naval(vessel, Ship.MAXIMUM_STRENGTH)?
-    row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
-    let side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
-    row.weapon_context = weapon_context(state, ship, side, mut buffers.weapons, mut buffers.memo)?
-}

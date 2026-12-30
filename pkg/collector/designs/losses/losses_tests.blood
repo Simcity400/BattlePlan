@@ -215,10 +215,16 @@ test "a fight that costs equipment is told once, and one that costs nothing not 
         tables = losses.tell(at, events, stretch, Hooks { has_losses: true, no_deletions: .Some("division_discard: withheld") }, mut times)
         assert tables.losses is .Changed { rows, .. } && rows.any({ one => one.country == 1 && one.cause == .LandCombat && one.variant == DESIGN_HANDLE && one.amount_raw == 60 })
         assert tables.losses is .Changed { rows, .. } && rows[0].coverage == .Value(.SupplementalUnavailable) && tables.deletions == .Unavailable("division_discard: withheld")
+        // A reader that begins anew behind a trap hears the event for the first time, and its texts are still there: nobody has settled.
+        let other = Losses.new()
+        let _ = other.tell(at, events, stretch, all, mut times)
+        assert other.status().events == losses.status().events && other.texts.len() == losses.texts.len() && !losses.texts.is_empty()
         // The frame was lost, so the event comes once more, but it isn't played again.
         at.hour = 22
         tables = losses.tell(at, events, stretch, all, mut times)
         assert tables.losses is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2 && tables.deletions == .Whole([])
+        losses.settled()
+        assert losses.texts.is_empty()
         at.hour = 23
         tables = losses.tell(at, [], stretch, Hooks { has_losses: false, no_deletions: .None }, mut times)
         assert tables.losses is .Unavailable(_) && tables.deletions is .Unavailable(_) && losses.status().handed_over == 1
@@ -271,4 +277,84 @@ test "the division that stays is known when the merge has cleared its command" {
 test "an hour follows the one before it, also at both ends of all hours" {
     assert follows(7, 8) && !follows(8, 8) && !follows(8, 7) && follows(-1, 0) && follows(std.i32.MIN, std.i32.MIN + 1) && follows(std.i32.MAX - 1, std.i32.MAX)
     for last in [std.i32.MIN, 0, std.i32.MAX] { assert !follows(last, std.i32.MIN) }
+}
+
+test "a full month keeps neighbouring attrition and points to only the refused pool hour" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("loss-month")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = sys.files.join(folder.path(), "month.battleplan")
+        let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let table = record.tables.Table.EquipmentDestruction
+        let run = writer.begin_run(0, record.file.RunStart { first: 1, ..record.file.RunStart.nowhere() })?
+        let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Number, 0), (.Value(2), .Bytes, 1)]
+        let .State(slot) = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))? else { assert false; return }
+        let losses = Losses.new()
+        let times = collector.timing.TableTimes.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        let at = collector.projection.At { game: 0, world: 1, hour: 0, look: 1, is_forced: false }
+        let hooks = Hooks { has_losses: true, no_deletions: .None }
+        let _ = losses.tell(at, [], stretch, hooks, mut times)
+        let last: i32 = 31 * 24
+        let refused: i32 = 15 * 24
+        let handle: u64 = 8_589_934_593
+        let alive: Vec<u32> = []
+        for hour in 1..=last {
+            at.hour = hour
+            if hour == refused {
+                let items: Vec<Item> = [
+                    .Delete { army: ARMY, division: handle, owner: 3, lender: 0, reason: .Some(OVERRUN) }
+                    .Discard { army: ARMY, division: handle, direct: .None, is_first: true, rows: .Some(.Err("equipment pool unreadable")), in_merge: false, while_looking: false }
+                    .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }
+                ]
+                for item in move items { losses.ledger.play(1, 1, move item) }
+            }
+            // A real neighbouring event on each side, and in the refused hour itself.
+            if hour >= refused - 1 && hour <= refused + 1 {
+                losses.ledger.play(2, 1, .Variant { army: OTHER, division: SECOND, owner: 3, design: 7, lost: 9 + (hour - refused).to_i64() })
+            }
+            let tables = losses.tell(at, [], stretch, hooks, mut times)
+            if hour == refused { assert tables.deletions is .Changed { rows, .. } && rows.len() == 1 && rows[0].division_handle == handle }
+            if tables.losses is .Changed { rows, .. } {
+                for row in alive { writer.runs[run].states[slot.to_u64()].died(row)? }
+                alive.clear()
+                for loss in rows {
+                    let key = record.rows.Row.key(loss)
+                    let place = writer.runs[run].states[slot.to_u64()].born(record.file.Key { high: key.high_u64(), low: key.low_u64() })?
+                    alive.push(place)
+                    let .Value(coverage) = loss.coverage else { assert false; return }
+                    let .Value(reason) = loss.unavailable_reason else { assert false; return }
+                    writer.runs[run].states[slot.to_u64()].set(place, 0, .Number(loss.amount_raw))?
+                    writer.runs[run].states[slot.to_u64()].set(place, 1, .Number(std.arena.Ordinal.index(coverage).to_i64()))?
+                    writer.runs[run].states[slot.to_u64()].set(place, 2, .Bytes(std.bytes.of_str(reason)))?
+                }
+            } else { assert tables.losses is .Same { .. } }
+            writer.end_hour(run, hour)?
+        }
+        writer.finish_run(run.to_u32(), [])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let file = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+        defer file.close()
+        let kept = record.hour.Kept.nothing()
+        let total: i64 = 0
+        let why: Vec<i32> = []
+        let when: Vec<i32> = []
+        for hour in 1..=last {
+            let (frame, _) = record.derive.read_frame(file, kept, [record.derive.Reads { table, columns: "amount_raw coverage unavailable_reason" }], record.file.RunHour { run: 0, hour })
+            let rows: Vec<record.tables.domains.economy.EquipmentDestructionRow> = frame.complete()?
+            for row in rows {
+                if row.coverage == .Value(.SupplementalUnavailable) {
+                    assert row.unavailable_reason == .Value("division $handle: equipment pool unreadable")
+                    why.push(hour)
+                } else {
+                    assert row.coverage == .Value(.Complete) && row.country == 3 && row.cause == .Attrition && row.variant == 7
+                    when.push(hour)
+                    total += row.amount_raw
+                }
+            }
+        }
+        assert why == [refused] && when == [refused - 1, refused, refused + 1] && total == 27
+    }
 }

@@ -123,7 +123,7 @@ test "the hours of two designs" {
         let quiet = hour(mut designs, ground, 8, [], mut told)
         assert quiet.definitions is .NotRead && quiet.stats is .NotRead && quiet.changes == .Whole([]) && quiet.observer == .Same { on: 7 } && quiet.bonuses == .Same { on: 7 }
 
-        // A design that is touched and doesn't change takes a number and gives no row. The second time it isn't even read.
+        // A design that is touched and doesn't change takes a number and gives no row without re-reading it.
         DESIGNS.touch_also(FIRST)
         let same = hour(mut designs, ground, 9, [], mut told)
         assert same.definitions == .Same { on: 7 } && same.stats == .Same { on: 7 } && same.changes == .Whole([])
@@ -237,40 +237,52 @@ test "a country is named by its production, whichever way that is given" {
     for site in engine.equipment.EquipmentVariantMutations.mutations() { if site.witness is .Some(flags) { assert site.name == "EnableUpgradeVariant" && flags == UPGRADE_FLAGS } }
 }
 
-test "a witness holds as long as every place says the same" {
-    let bytes: Vec<u8> = Vec.from_fn(64) { i => i.to_u8() }
-    let spans = [engine.memory.Copied { address: 0x1_0010, start: 0, length: 8 }, engine.memory.Copied { address: 0x1_0008, start: 0, length: 8 }, engine.memory.Copied { address: 0x1_000c, start: 0, length: 12 }, engine.memory.Copied { address: 0x1_0030, start: 0, length: 4 }]
-    let room: Vec<u8> = []
-    let witness = provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, bytes.clone())) } {
-        let own = Witness.of(spans.to_vec(), mut room)
-        assert own.holds(mut room) && !Witness.none().holds(mut room)
-        own
+test "a design digest catches field, string, list and parent changes while ignoring padding and capacity" {
+    let ground = game()
+    let base_digest: Option<u64> = provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES) } {
+        engine.equipment.EquipmentVariantDesign.digests([FIRST])[0]
     }
-    // Read again on the same way it has the same places and another number, and on another way it has others.
-    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, [99u8; 64].to_vec())) } {
-        let again = Witness.renewed(witness.clone(), spans.to_vec(), mut room)
-        assert again.spans == witness.spans && again.way == witness.way && again.digest != witness.digest && again.holds(mut room)
-        assert again.digest == Witness.of(spans.to_vec(), mut room).digest
-        let other = Witness.renewed(witness.clone(), spans[1..].to_vec(), mut room)
-        assert other.way != witness.way && other.spans == Witness.of(spans[1..].to_vec(), mut room).spans && other.holds(mut room)
+    let witness = Witness.of_digest(base_digest)
+    assert !witness.is_none() && witness.matches(base_digest) && !Witness.none().matches(base_digest) && !witness.matches(.None)
+    // Padding between fields and higher list capacity do not alter the digest; moving the same bonus array to a new buffer keeps it too.
+    let same = game()
+    same.byte(FIRST + 0x10, 99)
+    same.half(FIRST + engine.equipment.EquipmentVariant.BONUS_SOURCES.offset + 8, 8)
+    same.pointers(FIRST + engine.equipment.EquipmentVariant.BONUS_SOURCES.offset, LISTS + 0x300, [BONUS_AT])
+    same.half(FIRST + engine.equipment.EquipmentVariant.BONUS_SOURCES.offset + 8, 8)
+    provide { engine.memory.Memory.Recorded(same.image()), exe.sites.Sites.Synthetic(collector.production.SITES) } {
+        assert witness.matches(engine.equipment.EquipmentVariantDesign.digests([FIRST])[0])
     }
-    // Three of them overlap, and are one place now.
-    assert witness.spans == [engine.memory.Copied { address: 0x1_0008, start: 0, length: 16 }, engine.memory.Copied { address: 0x1_0030, start: 16, length: 4 }]
-    for (at, is_same) in [(0u64, true), (8, false), (0x17, false), (0x18, true), (0x33, false)] {
-        let other = bytes.clone()
-        other[at] = 99
-        provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, move other)) } { assert witness.holds(mut room) == is_same }
-    }
-    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, bytes[..0x32].to_vec())) } {
-        assert !witness.holds(mut room)
-        // What couldn't be read can't be seen to be the same, but for a pointer to nobody.
-        provide { Seeing() } {
-            Seen.begin()
-            assert engine.memory.read<u64>(0x1_0000).is_some() && engine.memory.read<u64>(0x1_0008).is_some() && engine.memory.read<u64>(8).is_none()
-            assert Seen.places() == .Some([engine.memory.Copied { address: 0x1_0000, start: 0, length: 16 }])
-            Seen.begin()
-            assert engine.memory.read<u64>(0x1_0030).is_none() && Seen.places().is_none()
+    // Mutating name, obsolete flag, stat value, bonus pointer or parent header changes the digest.
+    let renamed = game()
+    put(mut renamed, FIRST, 1, b"Mark Iz")
+    let obsoleted = game()
+    obsoleted.byte(FIRST + engine.equipment.EquipmentVariant.OBSOLETE.original, 1)
+    let statted = game()
+    statted.amount(FIRST + engine.equipment.EquipmentVariant.STATS.offset + 8, 12_345)
+    let bonused = game()
+    bonused.pointers(FIRST + engine.equipment.EquipmentVariant.BONUS_SOURCES.offset, LISTS + 0x100, [BONUS_AT + 8])
+    let with_parent = game()
+    with_parent.word(FIRST + engine.equipment.EquipmentVariantDesign.PARENT.original, SECOND)
+    for other in [renamed, obsoleted, statted, bonused, with_parent] {
+        provide { engine.memory.Memory.Recorded(other.image()), exe.sites.Sites.Synthetic(collector.production.SITES) } {
+            assert !witness.matches(engine.equipment.EquipmentVariantDesign.digests([FIRST])[0])
         }
+    }
+    // A same-hour bonus event invalidates the witness of a touched design so the new bonus is read.
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
+        let _ = collector.observe.changes.begin([DESIGNS, FIGURES, LIVES, TEMPLATES])
+        let designs = Designs.new()
+        let told: u64 = 0
+        let g = game()
+        let _ = hour(mut designs, g, 7, [], mut told)
+        g.amount(BONUS_AT + 0x108, 45_000)
+        DESIGNS.touch_also(FIRST)
+        let both = hour(mut designs, g, 8, [(.Bonus, BONUS_AT)], mut told)
+        let expected_id = record.tables.domains.economy.variant_bonus_snapshot_id(bonus(45_000))
+        let defs = rows_in(both.definitions)
+        assert defs.len() == 1 && defs[0].design is .Value(state) && state.bonus_sources == [expected_id]
+        collector.observe.changes.end([DESIGNS, FIGURES, LIVES, TEMPLATES])
     }
 }
 

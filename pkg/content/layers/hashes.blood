@@ -14,6 +14,7 @@ priv const ROW_TAIL: u64 = 1 + 40 + 32
 /// What tells one state of a file from another: its length, where it lies, and when it was written and last changed in any way.
 @derive(Copy, Eq)
 priv struct FileStamp { length: u64, volume: u64, identity: u64, modified: u64, changed: u64 }
+fn same_content_stamp(a: FileStamp, b: FileStamp) -> bool { a.length == b.length && a.volume == b.volume && a.identity == b.identity && a.modified == b.modified }
 priv fn stamp_in(state: sys.files.State) -> FileStamp { FileStamp { length: state.length, volume: state.volume, identity: state.identity, modified: state.modified, changed: state.changed } }
 
 /// How much of the content had to be read to know its digests.
@@ -204,12 +205,49 @@ priv fn book_look(book: HashBook, path: str, listed: Option<FileStamp>) -> Answe
         opened.shut()
         return Answer { key, stamp, one_name, digest, settled: settled && said == one_name, read: false }
     }
+    read_whole(path, key, move opened)?
+}
+/// As `book_look`, reusing `piece` when the file must be read.
+priv fn book_look_into(book: HashBook, path: str, listed: Option<FileStamp>, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let key = book_name(path)
+    if listed is .Some(stamp) && book_known(book, key, stamp) is .Some((digest, settled, one_name)) && one_name { return Answer { key, stamp, one_name, digest, settled, read: false } }
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
+    if book_known(book, key, stamp) is .Some((digest, settled, said)) {
+        opened.shut()
+        return Answer { key, stamp, one_name, digest, settled: settled && said == one_name, read: false }
+    }
+    read_whole_into(path, key, move opened, mut piece)?
+}
+/// What the book will say of a file, by its bytes alone. `stands_back`: the drive has something more urgent to read.
+fn answer_of(path: str, stands_back: bool) -> Answer needs { content.Files } fails { content.Failure } {
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if stands_back { opened.stands_back() }
+    read_whole(path, book_name(path), move opened)?
+}
+/// As `answer_of`, reusing `piece` across files on the same reader thread.
+fn answer_of_into(path: str, stands_back: bool, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if stands_back { opened.stands_back() }
+    read_whole_into(path, book_name(path), move opened, mut piece)?
+}
+priv fn read_whole(path: str, key: str, move opened: sys.files.Opened) -> Answer needs { content.Files } fails { content.Failure } {
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
     let read = try opened.digest()
     let same = opened.is_same()
     opened.shut()
     let (digest, length) = read? catch { std.sys.IoError { kind, .. } => fail system(kind) }
     if length != stamp.length || !same { fail content.Failure.invalid("content file changed while hashing: $path") }
-    Answer { key, stamp, one_name, digest, settled: false, read: true }
+    Answer { key: key.clone(), stamp, one_name, digest, settled: false, read: true }
+}
+priv fn read_whole_into(path: str, key: str, move opened: sys.files.Opened, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
+    let read = try opened.digest_into(mut piece)
+    let same = opened.is_same()
+    opened.shut()
+    let (digest, length) = read? catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if length != stamp.length || !same { fail content.Failure.invalid("content file changed while hashing: $path") }
+    Answer { key: key.clone(), stamp, one_name, digest, settled: false, read: true }
 }
 priv fn book_settle(mut book: HashBook, move answer: Answer, size: u64) -> [u8; 32] {
     let Answer { key, stamp, one_name, digest, settled, read } = move answer

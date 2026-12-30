@@ -1,0 +1,544 @@
+/// Constants: each stands once, and steps between constants are worked out here, to the bit as the card would get them from DXC.
+namespace shade.hlsl
+
+/// What stands for a way of values that has more than one.
+const VARIES: u32 = 0xffff_ffff
+
+fn Draft.is_known(m: Draft, i: u32) -> bool { is_constant(m.op(i)) }
+
+/// The constant with an opcode, a type and its words: the bits of a number, or the constants it is put together from.
+fn Draft.constant(mut m: Draft, op: u32, ty: u32, words: [u32]) -> u32 {
+    let hash = mixed(mixed(17, op), ty)
+    for word in words { hash = mixed(hash, word) }
+    if m.constants.count * 2 >= m.constants.slots.len() { m.grow_constants() }
+    let mask = m.constants.slots.len() - 1
+    let slot = hash & mask
+    while m.constants.slots[slot] != NONE {
+        let i = m.constants.slots[slot]
+        let own = m.step(i)
+        if own.op == op && own.ty == ty {
+            let there = if op == CONSTANT { m.extras_of(i) } else { m.values_of(i) }
+            if there == words { return i }
+        }
+        slot = (slot + 1) & mask
+    }
+    let i = if op == CONSTANT { m.make(op, ty, [], words) } else { m.make(op, ty, words, []) }
+    m.constants.slots[slot] = i
+    m.constants.count += 1
+    i
+}
+
+priv fn Draft.grow_constants(mut m: Draft) {
+    let old = std.mem.replace(mut m.constants, Table.new(m.constants.slots.len() * 2))
+    let mask = m.constants.slots.len() - 1
+    for i in old.slots {
+        if i == NONE { continue }
+        let own = m.step(i)
+        let hash = mixed(mixed(17, own.op), own.ty)
+        for word in m.pool[own.at.to_u64()..(own.at + own.count + own.extra).to_u64()] { hash = mixed(hash, word) }
+        let slot = hash & mask
+        while m.constants.slots[slot] != NONE { slot = (slot + 1) & mask }
+        m.constants.slots[slot] = i
+        m.constants.count += 1
+    }
+}
+
+fn Draft.number(mut m: Draft, ty: u32, bits: u32) -> u32 { m.constant(CONSTANT, ty, [bits]) }
+fn Draft.real(mut m: Draft, value: f32) -> u32 { m.number(REAL, value.to_bits()) }
+fn Draft.whole(mut m: Draft, value: u32) -> u32 { m.number(UNSIGNED, value) }
+fn Draft.signed(mut m: Draft, value: i32) -> u32 { m.number(SIGNED, value.to_u32()) }
+fn Draft.truth(mut m: Draft, value: bool) -> u32 { m.number(TRUTH, if value { 1 } else { 0 }) }
+fn Draft.nothing(mut m: Draft, ty: u32) -> u32 { m.constant(CONSTANT_NULL, ty, []) }
+fn Draft.parts(mut m: Draft, ty: u32, parts: [u32]) -> u32 { m.constant(CONSTANT_PARTS, ty, parts) }
+
+/// One constant in each component of a type.
+fn Draft.same(mut m: Draft, ty: u32, part: u32) -> u32 {
+    let width = m.width(ty).to_u64()
+    if width == 1 { return part }
+    m.parts(ty, [part; 4][..width])
+}
+
+fn Draft.undefined(mut m: Draft, ty: u32) -> u32 {
+    for own in m.undefined { if m.ty(own) == ty { return own } }
+    let made = m.make(UNDEFINED, ty, [], [])
+    m.undefined.push(made)
+    made
+}
+
+/// The components of a constant vector, or the constant itself.
+@derive(Copy)
+struct Parts {
+    own: [u32; 4]
+    count: u64
+}
+
+fn Draft.components(mut m: Draft, i: u32) -> Parts {
+    let own = m.step(i)
+    if own.op == CONSTANT { return Parts { own: [i, 0, 0, 0], count: 1 } }
+    let count = m.width(own.ty).to_u64()
+    if own.op == CONSTANT_NULL {
+        if count == 1 { return Parts { own: [i, 0, 0, 0], count: 1 } }
+        return Parts { own: [m.nothing(m.component(own.ty)); 4], count }
+    }
+    let out = Parts { own: [0; 4], count }
+    for k in 0..count { out.own[k] = m.a(i, k.to_u32()) }
+    out
+}
+
+/// The bits of a constant number.
+fn Draft.bits(m: Draft, i: u32) -> u32 { if m.op(i) == CONSTANT { m.x(i, 0) } else { 0 } }
+fn Draft.value(m: Draft, i: u32) -> f32 { std.f32.from_bits(m.bits(i)) }
+
+fn Draft.is_zero(m: Draft, i: u32) -> bool {
+    match m.op(i) {
+        CONSTANT => m.x(i, 0) == 0
+        CONSTANT_PARTS => {
+            for k in 0..m.count(i) { if !m.is_zero(m.a(i, k)) { return false } }
+            true
+        }
+        _ => true
+    }
+}
+fn Draft.has_zero(m: Draft, i: u32) -> bool {
+    if m.op(i) != CONSTANT_PARTS { return m.is_zero(i) }
+    for k in 0..m.count(i) { if m.has_zero(m.a(i, k)) { return true } }
+    false
+}
+
+/// Whether every component is this number.
+fn Draft.is_all(m: Draft, i: u32, value: f32) -> bool {
+    match m.op(i) {
+        CONSTANT => m.value(i) == value
+        CONSTANT_NULL => value == 0.0f32
+        CONSTANT_PARTS => {
+            for k in 0..m.count(i) { if !m.is_all(m.a(i, k), value) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+/// True or false where every component of a constant is, else nothing.
+fn Draft.truth_of(m: Draft, i: u32) -> Option<bool> {
+    match m.op(i) {
+        CONSTANT => .Some(m.x(i, 0) != 0)
+        CONSTANT_NULL => .Some(false)
+        CONSTANT_PARTS => {
+            let first = m.truth_of(m.a(i, 0))
+            for k in 1..m.count(i) { if m.truth_of(m.a(i, k)) != first { return .None } }
+            first
+        }
+        _ => .None
+    }
+}
+
+priv fn signed_of(bits: u32) -> i64 { if bits >> 31 == 1 { bits.to_i64() - 0x1_0000_0000 } else { bits.to_i64() } }
+priv fn low_bits(value: i64) -> u32 { (value & 0xffff_ffff).to_u32() }
+priv fn flag(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+/// A step between whole numbers or truths.
+priv fn whole_result(op: u32, x: u32, y: u32, z: u32) -> Option<u32> {
+    let (a, b) = (signed_of(x), signed_of(y))
+    .Some(match op {
+        ADD_WHOLE => x.wrapping_add(y)
+        SUBTRACT_WHOLE => x.wrapping_sub(y)
+        MULTIPLY_WHOLE => x.wrapping_mul(y)
+        DIVIDE_SIGNED => if b == 0 { 0 } else { low_bits(a / b) }
+        DIVIDE_UNSIGNED => if y == 0 { 0 } else { x / y }
+        REST_UNSIGNED => if y == 0 { 0 } else { x % y }
+        REST_SIGNED => if b == 0 { 0 } else { low_bits(a % b) }
+        NEGATE_WHOLE => 0u32.wrapping_sub(x)
+        EQUAL_WHOLE | SAME_TRUTH => flag(x == y)
+        UNEQUAL_WHOLE | OTHER_TRUTH => flag(x != y)
+        OR => flag(x != 0 || y != 0)
+        AND => flag(x != 0 && y != 0)
+        NOT => flag(x == 0)
+        SELECT => if x != 0 { y } else { z }
+        ABOVE_SIGNED => flag(a > b)
+        LEAST_SIGNED => flag(a >= b)
+        BELOW_SIGNED => flag(a < b)
+        MOST_SIGNED => flag(a <= b)
+        ABOVE_UNSIGNED => flag(x > y)
+        LEAST_UNSIGNED => flag(x >= y)
+        BELOW_UNSIGNED => flag(x < y)
+        MOST_UNSIGNED => flag(x <= y)
+        OR_BITS => x | y
+        XOR_BITS => x ^ y
+        AND_BITS => x & y
+        NOT_BITS => x ^ 0xffff_ffff
+        SHIFT_RIGHT => if y > 31 { 0 } else { x >> y }
+        SHIFT_LEFT => if y > 31 { 0 } else { x << y }
+        SHIFT_RIGHT_SIGNED => if y > 31 { return .None } else { low_bits(a >> y.to_i64()) }
+        _ => return .None
+    })
+}
+
+/// Whether `whole_result` knows a step between these types.
+priv fn Draft.folds_whole(m: Draft, i: u32) -> bool {
+    let own = m.step(i)
+    let is_among = own.op >= NEGATE_WHOLE && own.op <= REST_SIGNED && own.op != NEGATE && own.op != ADD && own.op != SUBTRACT && own.op != MULTIPLY && own.op != DIVIDE || own.op >= SAME_TRUTH && own.op <= MOST_SIGNED || own.op >= SHIFT_RIGHT && own.op <= NOT_BITS
+    if !is_among { return false }
+    let is_vector = m.is_vector(own.ty)
+    if !is_whole_type(m.component(own.ty)) { return false }
+    for k in 0..own.count {
+        let ty = m.ty(m.a(i, k))
+        if m.is_vector(ty) != is_vector || !is_whole_type(m.component(ty)) { return false }
+    }
+    true
+}
+priv fn is_whole_type(ty: u32) -> bool { ty == TRUTH || ty == SIGNED || ty == UNSIGNED }
+
+/// Whether a step can come to a constant at all. Others are never looked at while constants are carried along the ways.
+fn Draft.can_fold(m: Draft, i: u32) -> bool {
+    match m.op(i) {
+        CONSTRUCT | EXTRACT | INSERT | SHUFFLE | REAL_TO_SIGNED | REAL_TO_UNSIGNED | SIGNED_TO_REAL | UNSIGNED_TO_REAL | DOT | ADD | SUBTRACT | MULTIPLY | DIVIDE | NEGATE | SELECT | SCALE | VECTOR_TIMES_MATRIX | MATRIX_TIMES_VECTOR => true
+        EQUAL | UNEQUAL | BELOW | ABOVE | AT_MOST | AT_LEAST | 181 | 183 | 185 | 187 | 189 | 191 => true
+        SINE | COSINE | TANGENT | ARC_SINE | ARC_COSINE | ARC_TANGENT | ARC_TANGENT_OF | POWER | EXPONENT | LOGARITHM | POWER_OF_TWO | LOG_OF_TWO | ROOT => true
+        MIX | LEAST | MOST | LEAST_WHOLE | LEAST_OF_SIGNED | MOST_WHOLE | MOST_OF_SIGNED | CLAMP | CLAMP_SIGNED | CLAMP_UNSIGNED => true
+        _ => m.folds_whole(i)
+    }
+}
+
+priv fn is_below(x: f32, y: f32) -> bool { x < y || x == 0.0f32 && y == 0.0f32 && x.to_bits() >> 31 > y.to_bits() >> 31 }
+
+/// A comparison of two numbers; the odd ones of a pair of opcodes hold also where one side is no number.
+priv fn compared(op: u32, x: f32, y: f32) -> bool {
+    if x != x || y != y { return op % 2 == 1 }
+    match op / 2 * 2 {
+        EQUAL => x == y
+        UNEQUAL => x != y
+        BELOW => x < y
+        ABOVE => x > y
+        AT_MOST => x <= y
+        _ => x >= y
+    }
+}
+
+/// One component of a step whose operands are all constants, or `NONE`.
+priv fn Draft.one_result(mut m: Draft, op: u32, ty: u32, a: u32, b: u32, c: u32) -> u32 {
+    let (x, y, z) = (m.value(a), if b == NONE { 0.0f32 } else { m.value(b) }, if c == NONE { 0.0f32 } else { m.value(c) })
+    let made: f32 = match op {
+        ADD => x + y
+        SUBTRACT => x - y
+        MULTIPLY | SCALE => x * y
+        DIVIDE => if y != 0.0f32 { x / y } else if m.is_zero(a) {
+            m.is_unsure = true
+            std.f32.from_bits(0x7fc0_0000)
+        } else {
+            let end = if x < 0.0f32 { std.f32.from_bits(0xff80_0000) } else { std.f32.from_bits(0x7f80_0000) }
+            if m.bits(b) == 0x8000_0000 { -end } else { end }
+        }
+        NEGATE => return m.number(ty, m.bits(a) ^ 0x8000_0000)
+        REAL_TO_SIGNED | REAL_TO_UNSIGNED => {
+            let least: f32 = if op == REAL_TO_SIGNED { -2147483648.0 } else { 0.0 }
+            let near = x.to_f64().trunc().to_f32()
+            // No language says what a number becomes that the whole one doesn't hold, and compilers don't agree.
+            if !(near >= least && near < least + 4294967296.0f32) {
+                m.is_unsure = true
+                return m.number(ty, 0)
+            }
+            return m.number(ty, low_bits(near.to_f64().to_i64()))
+        }
+        SIGNED_TO_REAL => signed_of(m.bits(a)).to_f32()
+        UNSIGNED_TO_REAL => m.bits(a).to_f32()
+        SINE => x.to_f64().sin().to_f32()
+        COSINE => x.to_f64().cos().to_f32()
+        TANGENT => x.to_f64().tan().to_f32()
+        ARC_SINE => x.to_f64().asin().to_f32()
+        ARC_COSINE => x.to_f64().acos().to_f32()
+        ARC_TANGENT => x.to_f64().atan().to_f32()
+        ARC_TANGENT_OF => x.to_f64().atan2(y.to_f64()).to_f32()
+        POWER => x.to_f64().pow(y.to_f64()).to_f32()
+        EXPONENT => x.to_f64().exp().to_f32()
+        LOGARITHM => x.to_f64().ln().to_f32()
+        POWER_OF_TWO => x.to_f64().exp2().to_f32()
+        LOG_OF_TWO => x.to_f64().log2().to_f32()
+        ROOT => x.to_f64().sqrt().to_f32()
+        LEAST => return if x != x { b } else if y != y { a } else if is_below(x, y) { a } else { b }
+        MOST => return if x != x { b } else if y != y { a } else if is_below(y, x) { a } else { b }
+        CLAMP => {
+            // Written, reversed ends are refused at the call. A local bound that
+            // becomes known here follows the game's min(max(x, low), high).
+            let high = if is_below(y, x) { a } else { b }
+            return if is_below(m.value(high), z) { high } else { c }
+        }
+        LEAST_OF_SIGNED => return if signed_of(m.bits(a)) < signed_of(m.bits(b)) { a } else { b }
+        MOST_OF_SIGNED => return if signed_of(m.bits(a)) > signed_of(m.bits(b)) { a } else { b }
+        LEAST_WHOLE => return if m.bits(a) < m.bits(b) { a } else { b }
+        MOST_WHOLE => return if m.bits(a) > m.bits(b) { a } else { b }
+        CLAMP_SIGNED => {
+            let high = if signed_of(m.bits(a)) > signed_of(m.bits(b)) { a } else { b }
+            return if signed_of(m.bits(high)) < signed_of(m.bits(c)) { high } else { c }
+        }
+        CLAMP_UNSIGNED => {
+            let high = if m.bits(a) > m.bits(b) { a } else { b }
+            return if m.bits(high) < m.bits(c) { high } else { c }
+        }
+        MIX => {
+            let rest = 1.0f32 - z
+            let (from, to) = (x * rest, y * z)
+            from + to
+        }
+        _ => {
+            if op >= EQUAL && op <= AT_LEAST + 1 { return m.truth(compared(op, x, y)) }
+            if (op == DIVIDE_SIGNED || op == DIVIDE_UNSIGNED || op == REST_SIGNED || op == REST_UNSIGNED) && m.bits(b) == 0 { m.is_unsure = true }
+            let .Some(whole) = whole_result(op, m.bits(a), if b == NONE { 0 } else { m.bits(b) }, if c == NONE { 0 } else { m.bits(c) }) else { return NONE }
+            return m.number(ty, whole)
+        }
+    }
+    // Where there is no answer, DXC's math library gives this one.
+    if op > GLSL && op != MIX && made != made { return m.number(ty, 0xffc0_0000) }
+    m.number(ty, made.to_bits())
+}
+
+/// A step between constants, component by component.
+fn Draft.each_result(mut m: Draft, op: u32, ty: u32, a: u32, b: u32, c: u32) -> u32 {
+    if !m.is_vector(ty) { return m.one_result(op, ty, a, b, c) }
+    let part = m.component(ty)
+    let x = m.components(a)
+    let y = if b == NONE { Parts { own: [0; 4], count: 0 } } else if m.is_vector(m.ty(b)) { m.components(b) } else { Parts { own: [b; 4], count: 4 } }
+    let z = if c == NONE { Parts { own: [0; 4], count: 0 } } else { m.components(c) }
+    let out: [u32; 4] = [0; 4]
+    for k in 0..x.count {
+        out[k] = m.one_result(op, part, x.own[k], y.own[k], z.own[k])
+        if out[k] == NONE { return NONE }
+    }
+    m.parts(ty, out[..x.count])
+}
+
+/// The constant that a value comes to: itself, or what is known of it while constants are carried along the ways.
+fn Draft.known(m: Draft, i: u32) -> u32 {
+    if m.is_known(i) { return i }
+    if i.to_u64() < m.values.len() && m.values[i.to_u64()] != VARIES { m.values[i.to_u64()] } else { NONE }
+}
+
+/// The constant that a step comes to, or `NONE`.
+fn Draft.result(mut m: Draft, i: u32) -> u32 {
+    let own = m.step(i)
+    match own.op {
+        CONSTRUCT => return m.whole_construct(i)
+        EXTRACT => return m.part_result(i)
+        INSERT => return m.insert_result(i)
+        _ => if own.count > 3 || own.count == 0 { return NONE }
+    }
+    let a = m.known(m.a(i, 0))
+    let b = if own.count > 1 { m.known(m.a(i, 1)) } else { NONE }
+    let c = if own.count > 2 { m.known(m.a(i, 2)) } else { NONE }
+    let is_whole = a != NONE && (own.count < 2 || b != NONE) && (own.count < 3 || c != NONE)
+    match own.op {
+        SHUFFLE => {
+            if !is_whole { return NONE }
+            let (x, y) = (m.components(a), m.components(b))
+            let out: [u32; 4] = [0; 4]
+            for k in 0..own.extra {
+                let at = m.x(i, k)
+                if at == UNGIVEN { return NONE }
+                out[k.to_u64()] = if at.to_u64() < x.count { x.own[at.to_u64()] } else { y.own[at.to_u64() - x.count] }
+            }
+            m.parts(own.ty, out[..own.extra.to_u64()])
+        }
+        DOT => {
+            if a != NONE && m.is_zero(a) || b != NONE && m.is_zero(b) { return m.number(own.ty, 0) }
+            if !is_whole { return NONE }
+            let (x, y) = (m.components(a), m.components(b))
+            let sum = 0.0f32
+            for k in 0..x.count { sum += m.value(x.own[k]) * m.value(y.own[k]) }
+            m.number(own.ty, sum.to_bits())
+        }
+        VECTOR_TIMES_MATRIX => if is_whole { m.by_matrix(own.ty, a, b, true) } else { NONE }
+        MATRIX_TIMES_VECTOR => if is_whole { m.by_matrix(own.ty, b, a, false) } else { NONE }
+        SUBTRACT | SUBTRACT_WHOLE => if is_whole { m.each_result(own.op, own.ty, a, b, NONE) } else if m.a(i, 0) == m.a(i, 1) { m.nothing(own.ty) } else { NONE }
+        DIVIDE => if is_whole { m.each_result(DIVIDE, own.ty, a, b, NONE) } else if a == NONE && b == NONE { m.like_quotient(i) } else { NONE }
+        SELECT => {
+            if b == NONE || c == NONE { return NONE }
+            if b == c || m.is_zero(b) && m.is_zero(c) { return b }
+            if is_whole && m.folds_whole(i) { m.each_result(SELECT, own.ty, a, b, c) } else { NONE }
+        }
+        SCALE => {
+            if a != NONE && m.is_zero(a) { return a }
+            if b != NONE && m.is_zero(b) { return m.nothing(own.ty) }
+            if is_whole { m.each_result(SCALE, own.ty, a, b, NONE) } else { NONE }
+        }
+        CLAMP | CLAMP_SIGNED | CLAMP_UNSIGNED => {
+            if is_whole { return m.each_result(own.op, own.ty, a, b, c) }
+            // Only the upper bound can settle the answer by itself.
+            let least = if own.op == CLAMP { LEAST } else if own.op == CLAMP_SIGNED { LEAST_OF_SIGNED } else { LEAST_WHOLE }
+            if a != NONE && c != NONE && m.each_result(least, own.ty, a, c, NONE) == c { return c }
+            NONE
+        }
+        _ => {
+            if is_whole && m.can_fold(i) { return m.each_result(own.op, own.ty, a, b, c) }
+            if own.op >= EQUAL && own.op <= AT_LEAST + 1 { return m.clamp_compared(i, a, b) }
+            if own.count == 2 && !m.is_vector(own.ty) && m.folds_whole(i) {
+                let made = m.half_known(own.op, own.ty, a, b)
+                if made != NONE { return made }
+            }
+            if (own.op == DIVIDE_SIGNED || own.op == DIVIDE_UNSIGNED) && a == NONE && b == NONE { return m.like_quotient(i) }
+            NONE
+        }
+    }
+}
+
+/// A constant vector times a constant matrix. `is_by_row`: a component comes from a whole row, else from one component of each.
+priv fn Draft.by_matrix(mut m: Draft, ty: u32, vector: u32, matrix: u32, is_by_row: bool) -> u32 {
+    let (v, count) = (m.components(vector), m.width(ty).to_u64())
+    let out: [u32; 4] = [0; 4]
+    let is_nothing = m.is_zero(vector) || m.is_zero(matrix)
+    for k in 0..count {
+        let sum = 0.0f32
+        if !is_nothing {
+            for j in 0..v.count {
+                let row = m.a(matrix, (if is_by_row { k } else { j }).to_u32())
+                let one = m.components(row).own[if is_by_row { j } else { k }]
+                sum += m.value(if is_by_row { v.own[j] } else { one }) * m.value(if is_by_row { one } else { v.own[j] })
+            }
+        }
+        out[k] = m.real(sum)
+    }
+    m.parts(ty, out[..count])
+}
+
+/// A step between whole numbers or truths that one side decides.
+priv fn Draft.half_known(mut m: Draft, op: u32, ty: u32, a: u32, b: u32) -> u32 {
+    // Only what is written as a number counts, not the nothing of a type.
+    let (has_a, has_b) = (a != NONE && m.op(a) == CONSTANT, b != NONE && m.op(b) == CONSTANT)
+    let (x, y) = (if has_a { m.bits(a) } else { 0 }, if has_b { m.bits(b) } else { 0 })
+    let (is_a_zero, is_b_zero) = (has_a && x == 0, has_b && y == 0)
+    let said: Option<u32> = match op {
+        MULTIPLY_WHOLE | DIVIDE_SIGNED | DIVIDE_UNSIGNED | REST_SIGNED | REST_UNSIGNED | AND_BITS | AND => if is_a_zero || is_b_zero { .Some(0) } else { .None }
+        OR => if has_a && x != 0 || has_b && y != 0 { .Some(1) } else { .None }
+        OR_BITS => if x == 0xffff_ffff || y == 0xffff_ffff { .Some(0xffff_ffff) } else { .None }
+        SHIFT_LEFT | SHIFT_RIGHT => if y > 31 { .Some(0) } else { .None }
+        BELOW_UNSIGNED => if has_a && x == 0xffff_ffff || is_b_zero { .Some(0) } else { .None }
+        BELOW_SIGNED => if x == 0x7fff_ffff || y == 0x8000_0000 { .Some(0) } else { .None }
+        ABOVE_UNSIGNED => if is_a_zero || y == 0xffff_ffff { .Some(0) } else { .None }
+        ABOVE_SIGNED => if x == 0x8000_0000 || y == 0x7fff_ffff { .Some(0) } else { .None }
+        MOST_UNSIGNED => if is_a_zero || y == 0xffff_ffff { .Some(1) } else { .None }
+        MOST_SIGNED => if x == 0x8000_0000 || y == 0x7fff_ffff { .Some(1) } else { .None }
+        LEAST_UNSIGNED => if x == 0xffff_ffff || is_b_zero { .Some(1) } else { .None }
+        LEAST_SIGNED => if x == 0x7fff_ffff || y == 0x8000_0000 { .Some(1) } else { .None }
+        _ => .None
+    }
+    if said is .Some(bits) { m.number(ty, bits) } else { NONE }
+}
+
+/// A value by itself, or by itself turned round.
+priv fn Draft.like_quotient(mut m: Draft, i: u32) -> u32 {
+    let (x, y, ty) = (m.a(i, 0), m.a(i, 1), m.ty(i))
+    let is_turned = (m.op(x) == NEGATE || m.op(x) == NEGATE_WHOLE) && m.a(x, 0) == y || (m.op(y) == NEGATE || m.op(y) == NEGATE_WHOLE) && m.a(y, 0) == x
+    if x != y && (!is_turned || m.op(i) == DIVIDE_UNSIGNED) { return NONE }
+    let one = if m.is_real(ty) { m.real(if x == y { 1.0f32 } else { -1.0f32 }) } else { m.number(m.component(ty), if x == y { 1 } else { 0xffff_ffff }) }
+    m.same(ty, one)
+}
+
+/// A comparison of a clamped value with a constant that the bounds alone decide.
+priv fn Draft.clamp_compared(mut m: Draft, i: u32, a: u32, b: u32) -> u32 {
+    if a == NONE && b == NONE { return NONE }
+    let clamped = m.a(i, if a != NONE { 1 } else { 0 })
+    if m.ty(clamped) != REAL || m.op(clamped) != CLAMP { return NONE }
+    let value = m.value(if a != NONE { a } else { b })
+    let (low, high) = (m.a(clamped, 1), m.a(clamped, 2))
+    let (has_low, has_high) = (m.is_known(low), m.is_known(high))
+    let (least, most) = (if has_low { m.value(low) } else { 0.0f32 }, if has_high { m.value(high) } else { 0.0f32 })
+    let said: Option<bool> = .None
+    match m.op(i) / 2 * 2 {
+        BELOW | AT_LEAST => {
+            let is_below = m.op(i) / 2 * 2 == BELOW
+            if a != NONE {
+                if has_low && value < least { said = .Some(is_below) }
+                if has_high && value >= most { said = .Some(!is_below) }
+            } else {
+                if has_high && most < value { said = .Some(is_below) }
+                if has_low && least >= value { said = .Some(!is_below) }
+            }
+        }
+        ABOVE | AT_MOST => {
+            let is_most = m.op(i) / 2 * 2 == AT_MOST
+            if a != NONE {
+                if has_low && value <= least { said = .Some(is_most) }
+                if has_high && value > most { said = .Some(!is_most) }
+            } else {
+                if has_high && most <= value { said = .Some(is_most) }
+                if has_low && least > value { said = .Some(!is_most) }
+            }
+        }
+        _ => ()
+    }
+    if said is .Some(value) { m.truth(value) } else { NONE }
+}
+
+priv fn Draft.whole_construct(mut m: Draft, i: u32) -> u32 {
+    let own = m.step(i)
+    for k in 0..own.count { if m.known(m.a(i, k)) == NONE { return NONE } }
+    if own.count > 4 || !m.is_vector(own.ty) {
+        let all: Vec<u32> = [m.known(m.a(i, k)) for k in 0..own.count]
+        return m.parts(own.ty, all)
+    }
+    let out = Parts { own: [0; 4], count: 0 }
+    for k in 0..own.count {
+        let parts = m.components(m.known(m.a(i, k)))
+        for at in 0..parts.count {
+            out.own[out.count] = parts.own[at]
+            out.count += 1
+        }
+    }
+    m.parts(own.ty, out.own[..out.count])
+}
+
+priv fn Draft.part_result(mut m: Draft, i: u32) -> u32 {
+    let own = m.step(i)
+    let k = m.known(m.a(i, 0))
+    if k == NONE { return NONE }
+    for at in 0..own.extra {
+        if m.op(k) == CONSTANT_NULL { return m.nothing(own.ty) }
+        if m.x(i, at) >= m.count(k) { return NONE }
+        k = m.a(k, m.x(i, at))
+    }
+    k
+}
+
+priv fn Draft.insert_result(mut m: Draft, i: u32) -> u32 {
+    let own = m.step(i)
+    let (part, whole) = (m.known(m.a(i, 0)), m.known(m.a(i, 1)))
+    if part == NONE || whole == NONE || own.extra != 1 { return NONE }
+    let shape = m.type_at(own.ty)
+    if shape.shape != .Vector && shape.shape != .Matrix { return NONE }
+    let parts: Vec<u32> = []
+    for k in 0..shape.count {
+        if k == m.x(i, 0) { parts.push(part) } else if m.op(whole) == CONSTANT_NULL { parts.push(m.nothing(shape.part)) } else { parts.push(m.a(whole, k)) }
+    }
+    m.parts(own.ty, parts)
+}
+
+/// Whether a number that a rule made may stand: it is a plain one.
+priv fn is_sound(value: f32) -> bool {
+    let grade = value.to_bits() >> 23 & 0xff
+    grade != 0xff && (grade != 0 || value == 0.0f32)
+}
+
+/// Two constants made one for a rule, or `NONE` where a component would be no plain number.
+fn Draft.joined(mut m: Draft, op: u32, a: u32, b: u32) -> u32 {
+    let ty = m.ty(a)
+    if op == DIVIDE && m.has_zero(b) { return NONE }
+    let made = m.each_result(op, ty, a, b, NONE)
+    if made == NONE || !m.is_real(ty) { return made }
+    let parts = m.components(made)
+    for k in 0..parts.count { if !is_sound(m.value(parts.own[k])) { return NONE } }
+    made
+}
+
+/// A constant with the other sign.
+fn Draft.turned(mut m: Draft, k: u32) -> u32 {
+    let ty = m.ty(k)
+    if m.op(k) == CONSTANT_NULL && m.is_vector(ty) { return k }
+    let op = if m.is_real(ty) { NEGATE } else { NEGATE_WHOLE }
+    m.each_result(op, ty, k, NONE, NONE)
+}
+
+/// One over a constant, or `NONE` where that is no plain number.
+fn Draft.one_over(mut m: Draft, k: u32) -> u32 {
+    if m.op(k) == CONSTANT_NULL || m.has_zero(k) { return NONE }
+    let one = m.real(1.0f32)
+    let all = m.same(m.ty(k), one)
+    m.joined(DIVIDE, all, k)
+}

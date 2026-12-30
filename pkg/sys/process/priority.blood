@@ -44,15 +44,24 @@ pub fn set_level(level: Level) needs { Native } fails { LevelRefused } { change(
 /// The threads that the driver of the graphics card began in this program, at this level where they have a lower one. A picture of a thread that stands above all others still waits for the driver's own, and those
 /// stand among the program's other tasks. Returns at once: a thread of the system does it. Windows only.
 pub fn raise_drivers(level: Level) needs { Native } { Native.raise_drivers(number(level)) }
+/// Whether this thread stands there now. Linux moves none, and says so by nothing else.
+pub fn is_at(level: Level) -> bool needs { Native } { Native.level() == number(level) }
 pub fn leave(move before: Before) needs { Native } fails { LevelRefused } {
     let Before { level } = move before
     change(level)?
 }
 
+/// The whole process below the other programs, or back among them. Then it only has the time of a processor that they leave idle; whoever is in there may stand still for some seconds on a full computer (Windows
+/// gives a thread that has waited for about four a turn), so nobody may wait for it. Answers whether it is below them now: never on Linux, where nobody could take it back, and not where
+/// somebody else has given it another class, before or since: that stands.
+pub fn give_way(yes: bool) -> bool needs { Native } { Native.give_way(if yes { 1 } else { 0 }) != 0 }
+
 /// The level of a thread, for the jobs that it hands out and then waits for: done at a lower one they would hold it up for as long as other programs keep them from a processor, however high it stands itself.
 @derive(Copy, Eq)
 pub struct Standing { priv level: i32 }
 pub fn standing() -> Standing needs { Native } { Standing { level: Native.level() } }
+/// One step below `own`: for work ahead of a picture that must stay above the rest of the computer without pushing the picture or its helpers off a core.
+pub fn Standing.lowered(own: Standing) -> Standing { Standing { level: std.num.max(own.level - 1, number(.Lowest)) } }
 /// Does the work at that level, on whatever thread. Nothing but a look where the thread has it already, two calls of the system else, some us.
 ///
 ///     let own = sys.process.standing()

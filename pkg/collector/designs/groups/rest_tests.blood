@@ -1,0 +1,162 @@
+/// The armies as a part that rests, beside the same part called in every hour: whatever happens in the game, the recording has the same of both.
+namespace collector.designs.groups
+
+/// Where the second army lies once the game has made it anew.
+priv const ELSEWHERE: u64 = collector.designs.FREE + 0x4000
+/// Where an army says whether it withdraws.
+priv const WITHDRAWS: u64 = 0x19b
+priv const TABLE: record.tables.Table = .OrdersGroupCounterInputs
+
+/// What an hour says of the table: the hour that it stands on, the rows, and who is gone.
+@derive(Eq)
+priv enum Says { Same(i32), Changed(i32, Vec<record.tables.domains.presentation.OrdersGroupCounterInputRow>, Vec<uint.U128>), Whole(Vec<record.tables.domains.presentation.OrdersGroupCounterInputRow>), Nothing(str) }
+priv fn says(hour: collector.spool.Hour) -> Says {
+    match hour.given(TABLE) {
+        .Same { since } => .Same(since)
+        .Changed { since, rows: .OrdersGroupCounterInputs(rows), gone, .. } => .Changed(since, rows.clone(), gone.clone())
+        .Whole(.OrdersGroupCounterInputs(rows)) => .Whole(rows.clone())
+        .Unavailable { reason } => .Nothing(reason.clone())
+        _ => .Nothing("told in another way")
+    }
+}
+/// What a wrong one leaves out, each of which has to be seen in the recording.
+@derive(Copy, Eq)
+priv enum Omits {
+    Nothing
+    /// It never rests: today's way.
+    Rest
+    Watch
+    Picture
+    Armies
+    /// That a day of a commander on his way has ended.
+    Days
+    /// That the recording's writer has refused the table.
+    Refusal
+    /// That it was told on while it rested, when it wakes.
+    Hours
+}
+priv struct Unit { groups: Groups, resting: collector.capture.sampling.Resting, omits: Omits, slept: u64 }
+priv fn Unit.new(omits: Omits) -> Unit { Unit { groups: Groups.new(), resting: collector.capture.sampling.Resting.new(), omits, slept: 0 } }
+priv fn lets_rest(mut resting: collector.capture.sampling.Resting, groups: Groups, at: collector.projection.At, stretch: collector.projection.Stretch, are_same: bool, omits: Omits) -> bool needs { collector.timing.Marking } {
+    resting.lets_rest(.Armies, at, stretch) { mut ground =>
+        ground.fact(are_same || omits == .Armies)
+        if omits != .Days { ground.fact(groups.has_same_days(at.hour)) }
+        if omits != .Picture { ground.picture(groups.picture) }
+        if omits != .Watch { ground.watch(collector.designs.templates.HEADQUARTERS, groups.since) }
+    }
+}
+/// An hour as the capture plays it. `are_same`: these are the armies of the hour before.
+priv fn Unit.play(mut unit: Unit, at: collector.projection.At, stretch: collector.projection.Stretch, roots: [engine.army.OrdersGroupRoot], are_same: bool) -> Says needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let rests = collector.capture.sampling.Rests.nobody()
+    unit.groups.picture.compare_by_reading()
+    let believed = if unit.omits == .Refusal { collector.projection.Stretch.from_hour(1, 100) } else { stretch.clone() }
+    let is_resting = unit.omits != .Rest && lets_rest(mut unit.resting, unit.groups, at, believed, are_same, unit.omits)
+    if is_resting {
+        rests.add(.Armies)
+        if unit.groups.picture.is_quiet() { unit.groups.picture.goes_on() }
+        unit.slept += 1
+    } else { unit.groups.walk(at, roots, .Rows(roots.len()), mut times) }
+    let hour = collector.spool.Hour.new(collector.spool.Head { campaign: b"one".to_vec(), hour: at.hour, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, .Full)
+    if is_resting || unit.omits != .Hours { unit.resting.carry(rests, mut hour) }
+    let told: collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> = if is_resting { .NotRead } else { unit.groups.tell(at, stretch, mut times) }
+    hour.tell(TABLE, move told, { move rows => .OrdersGroupCounterInputs(rows) })
+    unit.resting.told(rests, hour)
+    unit.groups.settled()
+    unit.groups.picture.settled()
+    says(hour)
+}
+
+/// The registry in which the general is found, and the kind of what he waits for with its date.
+priv const REGISTRY: u64 = collector.designs.FREE + 0x6000
+priv const WAITS: u64 = GENERAL + 0xe84
+priv const DATE: u64 = GENERAL + 0xea0
+priv fn list_general(mut made: collector.designs.Made) {
+    let cells = REGISTRY + 0x100
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, REGISTRY)
+    made.put_64(REGISTRY + engine.equipment.ReferenceRegistry.ENTRIES, cells)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(REGISTRY + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(cells + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    let hash = ((GENERAL_HANDLE << 32) | (GENERAL_HANDLE >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let cell = cells + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(cell + engine.parts.ReferenceBucket.TYPE.offset, GENERAL_HANDLE)
+    made.put_64(cell + engine.parts.ReferenceBucket.OBJECT.offset, GENERAL)
+    for date in [DATE, collector.designs.GAME + engine.world.GameState.CURRENT_DATE.offset] { made.put_table(date, engine.parts.GameDate.VTABLE_RVA) }
+}
+
+/// Plays a thousand hours to both. In how many the recording has another word, how many hours it slept, and which of the changes have woken it; the last count is of hours in which nothing but the clock did.
+priv fn play_beside(omits: Omits) -> (u64, u64, Vec<u64>) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let made = world()
+    list_general(mut made)
+    let wrong: u64 = 0
+    let (called, sleeper) = (Unit.new(.Rest), Unit.new(omits))
+    let watch = collector.designs.templates.HEADQUARTERS
+    let seed: u64 = 11
+    let woken: Vec<u64> = Vec.filled(11, 0)
+    let roots: Vec<engine.army.OrdersGroupRoot> = [root(0), root(1)]
+    let stretch = collector.projection.Stretch.from_hour(1, 100)
+    for number in 100i32..1100 {
+        seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+        let before = roots.clone()
+        // In half of the hours nothing happens.
+        let kind = (seed >> 33) % 18
+        let some = (seed >> 40) % 64
+        match kind {
+            0 => made.put_i64(NIGHT, some.to_i64())
+            // The headquarters wants something else, and its hook tells of it.
+            1 => {
+                made.put_i64(AMOUNT, some.to_i64())
+                watch.touch_also(HOLDER)
+            }
+            2 => made.put_8(ARMIES[0] + engine.army.OrdersGroup.DEPLOYMENT_PENDING.offset, (some & 1).to_u8())
+            3 => made.put_64(ARMIES[0] + engine.army.OrdersGroup.LEADER.offset, if some & 1 == 0 { 0 } else { GENERAL })
+            // The second army goes, comes, and is made anew at another place.
+            4 => roots = [root(0)]
+            5 => roots = [root(0), root(1)]
+            6 => {
+                made.put_table(ELSEWHERE, engine.army.OrdersGroup.VTABLE_RVA)
+                made.put_64(ELSEWHERE + engine.army.OrdersGroup.HANDLE.offset, handle(1))
+                made.put_32(ELSEWHERE + engine.army.OrdersGroup.COUNTRY.offset, 1)
+                made.put_8(ELSEWHERE + WITHDRAWS, (some & 1).to_u8())
+                roots = [root(0), engine.army.OrdersGroupRoot { pointer: ELSEWHERE, ..root(1) }]
+            }
+            // The table of its kind is gone for this hour, or back.
+            7 => made.put_64(ARMIES[0], 0)
+            // The recording's writer has refused the table.
+            8 => stretch.refuse(TABLE, number - 1)
+            // The general waits for a date, or no longer.
+            9 => {
+                made.put_32(WAITS, some.to_u32() % 4)
+                made.put_32(DATE + 8, number.to_u32() + some.to_u32())
+            }
+            _ => {}
+        }
+        made.put_32(collector.designs.GAME + engine.world.GameState.CURRENT_HOUR.offset, number.to_u32())
+        if kind != 7 { made.put_table(ARMIES[0], engine.army.OrdersGroup.VTABLE_RVA) }
+        let look = collector.timing.Marking.look()
+        let at = collector.projection.At { game: collector.designs.GAME, world: 1, hour: number, look, is_forced: number == 100 }
+        let slept = sleeper.slept
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let expected = called.play(at, stretch, roots, before == roots)
+            if sleeper.play(at, stretch, roots, before == roots) != expected { wrong += 1 }
+            if !(expected is .Same(_)) && sleeper.slept == slept { woken[std.num.min(kind, 10)] += 1 }
+        }
+    }
+    (wrong, sleeper.slept, woken)
+}
+
+test "armies that rest are recorded as those that are read in every hour, and whatever they go by is needed" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(collector.designs.templates.HEADQUARTERS.number(), 64) != 0
+        defer collector.timing.Marking.close(collector.designs.templates.HEADQUARTERS.number())
+        let (wrong, slept, woken) = play_beside(.Nothing)
+        assert wrong == 0 && slept > 200 && woken.all({ count => count > 0 })
+        for omits in [Omits.Watch, .Picture, .Armies, .Days, .Refusal, .Hours] {
+            let (seen, _, _) = play_beside(omits)
+            assert seen > 0
+        }
+    }
+}

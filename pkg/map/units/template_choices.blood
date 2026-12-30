@@ -38,17 +38,12 @@ fn StackShape.may_fall_back(shape: StackShape, rules: ModelRules) -> bool {
     shape.groups.any({ group => reaches(chosen, rules.units.units()[group.unit.to_u64()].category, shape.category is .Some(_)) && group.needs.any({ need => need.1 > 0 }) })
 }
 
-/// For so many nanoseconds a choice that may stop works on a list. What it has found by then stays, and the same question goes on behind it.
-priv const LIST_SHARE: u64 = 500_000
-
 /// The country and the designs that a list is made for.
 priv struct Listing { shape: view StackShape, chosen: u64, strict: bool, viewer: u32, first_country: u32, second_country: u32, designs: Vec<Listed> }
 
 /// What `fall_back` answers stands under all that the list is made of: the template, the designs in the viewing country's lists that it could
 /// have, and for each of them the design itself, its maker and the country whose model it would show.
 fn Choices.fall_back(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, at: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
-    choices.rests = false
-    let begun = std.perf.now_ns()
     let shape = choices.facts.shapes.values[at.to_u64()].clone()
     let chosen = shape.chosen_category(rules)
     if shape.representative.is_empty() && shape.category is .None { return .Refused(choices.reason_place("template model fallback has no visual representative")) }
@@ -86,10 +81,7 @@ fn Choices.fall_back(mut choices: Choices, tables: ChoiceTables, figures: Figure
     if choices.kept(before, holds) is .Some(answer) { return answer }
     let first = choices.pools.log.len()
     let listing = Listing { shape, chosen, strict, viewer: own_number, first_country, second_country, designs }
-    let .Some(pairs) = choices.find_pairs(tables, figures, rules, listing, begun, holds) else {
-        choices.rests = true
-        return .Nothing
-    }
+    let pairs = choices.find_pairs(tables, figures, rules, listing, holds)
     let told = try choices.make_list(tables, figures, rules, listing, pairs)
     let answer = choices.answer_of(figures, match move told { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) })
     let place = choices.keep(before, answer, first)
@@ -172,26 +164,23 @@ priv fn Choices.pair_key(mut choices: Choices, viewer: map.reads.Viewer, rules: 
     }
 }
 
-/// Finds the models of every design for every kind of unit in the list, as far as nobody has asked for them before. The places of all of them in `pair_models`, or none when
-/// the time is over; at least one more is known then. Behind the first that nobody can know the list ends, so nothing more is looked for.
-priv fn Choices.find_pairs(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, listing: Listing, begun: u64, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<Vec<u32>> {
-    let (out, is_begun): (Vec<u32>, bool) = ([], false)
+/// Look up every relevant model, stopping at the first unknown design.
+priv fn Choices.find_pairs(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, listing: Listing, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Vec<u32> {
+    let out: Vec<u32> = []
     for group in listing.shape.groups {
         if !reaches(listing.chosen, rules.units.units()[group.unit.to_u64()].category, listing.strict) { continue }
         let said: Option<(u32, u32)> = .None
         for listed in listing.designs {
             if !group.needs_any(rules.arms[listed.arm.to_u64()].archetype) { continue }
             let design = choices.facts.designs.known(listed.design) ?? NOBODY
-            if design == NOBODY || design_arm(choices.facts.designs.values, design) == NOBODY { return .Some(out) }
+            if design == NOBODY || design_arm(choices.facts.designs.values, design) == NOBODY { return out }
             let key = choices.pair_key(tables.viewer, rules, listing, group, listed.arm, design, mut said)
             let at = choices.pairs.get_cloned(key) ?? NOBODY
             if at != NOBODY && choices.pair_stands(at, holds) {
                 out.push(at)
-                if choices.pair_models[at.to_u64()].models is .Err(_) { return .Some(out) }
+                if choices.pair_models[at.to_u64()].models is .Err(_) { return out }
                 continue
             }
-            if choices.may_rest && is_begun && std.perf.now_ns() - begun >= LIST_SHARE { return .None }
-            is_begun = true
             let made = choices.find_pair(tables, figures, rules, listing.viewer, group, listed, design, key.country, holds)
             let is_known = made.models is .Ok(_)
             if at != NOBODY { choices.pair_models[at.to_u64()] = made } else {
@@ -200,10 +189,10 @@ priv fn Choices.find_pairs(mut choices: Choices, tables: ChoiceTables, figures: 
                 choices.pair_models.push(made)
             }
             out.push(at)
-            if !is_known { return .Some(out) }
+            if !is_known { return out }
         }
     }
-    .Some(out)
+    out
 }
 priv fn Choices.find_pair(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, viewer: u32, group: ShapeGroup, listed: Listed, design: u32, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> KeptPair {
     let first = choices.pools.log.len()

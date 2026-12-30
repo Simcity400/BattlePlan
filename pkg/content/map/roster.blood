@@ -749,6 +749,7 @@ priv fn chance_weight(items: [content.parser.Item]) -> i32 {
 }
 
 /// The textures of models by their file's name.
+@derive(content.kept.Keep)
 pub struct TextureIndex { priv paths: Map<Vec<u8>, Vec<u8>> }
 pub fn TextureIndex.read(layers: content.layers.Layers) -> TextureIndex needs { content.Reading } fails { content.Failure } {
     let index = TextureIndex { paths: Map.new() }

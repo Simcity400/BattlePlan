@@ -1,9 +1,9 @@
 """Z5's comparison: runs every mode of the z5 program and checks its answers against the Rust viewer's own files.
 
-    python run.py --program Z5 --reference DIR --game DIR --compiler DXC --out DIR [--quick]
+    python run.py --program Z5 --reference DIR --game DIR --out DIR [--quick]
 
 DIR of --reference holds `capture/SCENE-inputs`, `capture/shaders` and `first/SCENE.{png,rgba16f}`, which the unmodified
-viewer and its capturing copy wrote for the scenes below. DXC is the pinned dxcompiler library. --quick leaves out the
+viewer and its capturing copy wrote for the scenes below. --quick leaves out the
 runs with freed memory overwritten and with guarded memory. WGPU_ADAPTER_NAME picks the card; the references hold for one.
 """
 import argparse
@@ -71,7 +71,7 @@ def held_on_card(program, *words, **more):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("program", "reference", "game", "compiler", "out"):
+    for name in ("program", "reference", "game", "out"):
         parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve(), required=True)
     parser.add_argument("--quick", action="store_true")
     ask = parser.parse_args()
@@ -103,18 +103,18 @@ def main():
     if os.name == "nt":
         held, code = held_on_card(ask.program, "hold")
         say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 400 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
-    run(0, "rules", "rules", ask.compiler)
-    run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)
+    run(0, "rules", "rules")
+    run(0, "shaders", "shaders", capture / "shaders", ask.game)
     for scene in ("europe", "siberia", "slant"):
         inputs = capture / f"{scene}-inputs"
         is_reference(run(0, "captured", scene, inputs, "OUT"), scene, f"captured {scene}")
         run(1, "nudged", f"{scene}-nudged", inputs, "OUT")
         is_reference(run(0, "own", f"{scene}-own", inputs, "OUT", ask.game, SCENES[scene]), scene, f"own {scene}")
-        is_reference(run(0, "direct", f"{scene}-direct", inputs, "OUT", ask.game, SCENES[scene], ask.compiler), scene, f"direct {scene}")
+        is_reference(run(0, "direct", f"{scene}-direct", inputs, "OUT", ask.game, SCENES[scene]), scene, f"direct {scene}")
     wall = capture / "wall-inputs"
     is_reference(run(0, "captured", "wall", wall, "OUT"), "wall", "captured wall")
     without = run(1, "without", "wall-without", wall, "OUT", "native models")
-    direct = run(1, "direct", "wall-direct", wall, "OUT", ask.game, SCENES["wall"], ask.compiler)
+    direct = run(1, "direct", "wall-direct", wall, "OUT", ask.game, SCENES["wall"])
     say((direct / "rgba16float.bin").read_bytes() == (without / "rgba16float.bin").read_bytes(), "direct wall: only the wall itself is missing")
     if not ask.quick:
         for memory in ("BLOOD_RT_SCRUB", "BLOOD_RT_GUARD"):
@@ -122,9 +122,9 @@ def main():
             run(0, "faults", "memory", "OUT", **{memory: "1"})
             run(0, "ring", "memory", **{memory: "1"})
             run(0, "reach", "memory", **{memory: "1"})
-            run(0, "rules", "memory", ask.compiler, **{memory: "1"})
+            run(0, "rules", "memory", **{memory: "1"})
             run(0, "captured", "memory", wall, "OUT", **{memory: "1"})
-            run(0, "direct", "memory", capture / "slant-inputs", "OUT", ask.game, SCENES["slant"], ask.compiler, **{memory: "1"})
+            run(0, "direct", "memory", capture / "slant-inputs", "OUT", ask.game, SCENES["slant"], **{memory: "1"})
     print(f"{len(FAILED)} FAILED: {'; '.join(FAILED)}" if FAILED else "ALL PASS")
     return bool(FAILED)
 

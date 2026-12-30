@@ -1,23 +1,18 @@
 {
   "components": [
     {
-      "name": "Microsoft DirectX Shader Compiler",
-      "use": "Compiles the map's shaders. The Microsoft binary terms apply to dxcompiler.dll and dxil.dll on Windows. Linux uses libdxcompiler.so built from DXC v1.9.2607 source on Ubuntu 22.04, including LLVM, SPIRV-Tools and SPIRV-Headers.",
-      "files": ["LICENSES/DirectXShaderCompiler-LICENSE-MS.txt", "LICENSES/DirectXShaderCompiler-LICENSE-MIT.txt", "LICENSES/DirectXShaderCompiler-LICENSE-LLVM.txt", "LICENSES/SPIRV-Tools-LICENSE.txt", "LICENSES/SPIRV-Headers-LICENSE.txt"]
-    },
-    {
       "name": "SDL 3",
       "use": "Opens windows, reads the keyboard and the pointer, and plays sound. SDL3.dll on Windows, shipped unmodified; part of the program on Linux.",
       "files": ["LICENSES/SDL3-LICENSE.txt"]
     },
     {
       "name": "wgpu-native, with wgpu and naga",
-      "use": "Speaks to the graphics card. wgpu_native.dll on Windows, libwgpu_native.so on Linux, included in modified form.",
+      "use": "The names and records of the graphics library's functions, by which the programs call it (webgpu.h, wgpu.h).",
       "files": ["LICENSES/wgpu-native-LICENSE-MIT.txt", "LICENSES/wgpu-native-LICENSE-APACHE.txt"]
     },
     {
       "name": "bgpu, with its third-party notices",
-      "use": "Optional Blood graphics library in place of wgpu-native, with what it carries from wgpu, naga, ash, codespan-reporting, glow, khronos-egl, gpu-allocator, range-alloc, windows and Unicode.",
+      "use": "Speaks to the graphics card. wgpu_native.dll on Windows, libwgpu_native.so on Linux, with what it carries from wgpu, naga, ash, codespan-reporting, glow, khronos-egl, gpu-allocator, range-alloc, windows and Unicode.",
       "files": ["LICENSES/bgpu-LICENSE-MIT.txt", "LICENSES/bgpu-THIRD-PARTY-NOTICES.txt"]
     },
     {

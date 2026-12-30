@@ -5,7 +5,7 @@ priv fn aim() -> engine.world.RaidTargetRow {
 }
 priv fn raid() -> engine.air.RaidInstanceRow {
     engine.air.RaidInstanceRow {
-        reference_type: 70, id: 5, parent_slot: 2, ordinal: 1, phase: 3, outcome: 0
+        risk: .Some(0), auto_launch: .Some(0), launch_threshold: .Some(0), reference_type: 70, id: 5, parent_slot: 2, ordinal: 1, phase: 3, outcome: 0
         source: engine.air.RaidSourceRow { kind: .Some(1), kind_present: 1, province: 9, ship_reference_type: 0, ship_reference_id: 0, country: 2, building_type: 4, building_location: -5, building_country: 6 }
         unit: 7, air_wing: 8, target: aim(), raid_type: 77, detected: 1, show_for_start: 1, show_for_len: 2, travelled: -3, preparation_hours: 24
         end_hour: .Some(.Some(500)), end_hour_refusal: .None, completion_country: .Some(.None), completion_country_refusal: .None
@@ -14,6 +14,21 @@ priv fn raid() -> engine.air.RaidInstanceRow {
 
 test "a raid's row says of its end whether it is known, and whether there is one" {
     let known = raid_row(raid(), [1, 2, 3, 4])
+    let cells = record.rows.Cells.new()
+    record.rows.Row.put_cells(known, std.u64.MAX, mut cells)?
+    let key = uint.U128.from_u64(5u64 << 32 | 70)
+    let today = record.rows.row_from_cells<record.tables.domains.projects.RaidRow>(key, std.u64.MAX, cells)?
+    assert today == known && today.risk == .Value(.Some(0)) && today.auto_launch == .Value(.Some(0)) && today.launch_threshold == .Value(.Some(0))
+    let missing = raid()
+    missing.auto_launch = .None
+    cells.clear()
+    record.rows.Row.put_cells(raid_row(missing, [1, 2, 3, 4]), std.u64.MAX, mut cells)?
+    let partial = record.rows.row_from_cells<record.tables.domains.projects.RaidRow>(key, std.u64.MAX, cells)?
+    assert partial.risk == today.risk && partial.launch_threshold == today.launch_threshold && partial.auto_launch == .Value(.None)
+    for column in 21..24u64 { cells.states[column] = .Unrecorded }
+    let earlier = record.rows.row_from_cells<record.tables.domains.projects.RaidRow>(key, std.u64.MAX, cells)?
+    assert earlier.risk is .NotRecorded && earlier.auto_launch is .NotRecorded && earlier.launch_threshold is .NotRecorded
+    assert earlier.end_hour == .Some(500) && earlier.phase == 3
     assert known.show_for == [2u32, 3] && known.travelled == .Some(-3) && known.end_hour == .Some(500) && known.completion_country.is_none() && known.completion_recorded == 3
     assert (known.source_province, known.source_building_location, known.id, known.reference_type) == (9u32, -5, 5u32, 70u32)
     let unknown = raid()

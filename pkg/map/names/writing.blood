@@ -5,52 +5,158 @@ namespace map.names
 /// A corner of a letter: its place, its place on the page, and its colour.
 priv const CORNER_WORDS: u64 = 9
 const CORNER_BYTES: u64 = 36
-priv const LETTER_WORDS: u64 = 4 * CORNER_WORDS
+const LETTER_WORDS: u64 = 4 * CORNER_WORDS
 
-/// The letters of one `GroundTexts` at the card. Only what is new is sent.
+/// The letters of a `GroundTexts` at the card. Only what is new is sent.
+///
+/// The hours of a play are made side by side, each with a list of its own that only grows, and they come up by turns. So each list has a room of its own here: in a single one every hour would overwrite all letters of the one before.
+/// There are never more rooms than lists that can come up. A list that is gone says so to nobody, and every other map mode brings a new one, so only that number tells when a room is free.
 struct LettersOnCard {
+    rooms: Vec<LetterRoom> = []
+    /// The room that is drawn from.
+    shown: u64 = 0
+    /// How often another list came up.
+    turns: u64 = 0
+    pending_from: u64 = 0
+    pending_to: u64 = 0
+}
+struct LetterRoom {
     vertices: map.base.Growing = map.base.Growing { label: "letters on the ground", usage: wgpu.BufferUsage.VERTEX }
-    /// Which letters the card has, or nothing that counts.
+    /// Which list it is for, and which of its letters the card has, or nothing that counts.
+    list: u64
     epoch: Option<u64> = .None
     sent: u64 = 0
-    priv words: map.base.Words = map.base.Words {}
+    /// When it came up last, by `turns`.
+    used: u64 = 0
 }
 
-/// Sends the letters that the card lacks. Whether the buffer is another one than before.
-fn LettersOnCard.send(mut on_card: LettersOnCard, texts: GroundTexts, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let count = texts.letters.len()
-    if on_card.epoch == .Some(texts.epoch) && on_card.sent == count { return false }
-    let is_new = on_card.vertices.fit(card, std.num.max(count, 1) * LETTER_WORDS * 4, 65536)?
-    if is_new || on_card.epoch != .Some(texts.epoch) || on_card.sent > count { on_card.sent = 0 }
-    on_card.words.clear()
-    for at in on_card.sent..count { push_letter(mut on_card.words, texts.letters[at]) }
-    writes.put(on_card.vertices.buffer(), on_card.sent * LETTER_WORDS * 4, on_card.words.view_of())
-    on_card.epoch = .Some(texts.epoch)
-    on_card.sent = count
-    is_new
+/// Sends the letters that the card lacks. Whether they are drawn from another buffer than before. `lists`: how many lists there are that can come up, this one among them.
+fn LettersOnCard.send(mut on_card: LettersOnCard, texts: GroundTexts, lists: u64, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // Nothing is drawn of it, and a list that somebody needs keeps its room.
+    if texts.letters.is_empty() { return false }
+    let is_other = on_card.go_to(texts.list, lists)
+    let (at, count) = (on_card.shown, texts.letters.len())
+    if on_card.rooms[at].epoch == .Some(texts.epoch) && on_card.rooms[at].sent == count { return is_other }
+    if on_card.rooms[at].epoch != .Some(texts.epoch) || on_card.rooms[at].sent > count { on_card.rooms[at].sent = 0 }
+    let sent = on_card.rooms[at].sent
+    let is_new = on_card.rooms[at].vertices.fit_on(card, count * LETTER_WORDS * 4, 65536, sent * LETTER_WORDS * 4, mut writes)?
+    if on_card.pending_to == 0 { on_card.pending_from = sent }
+    on_card.pending_from = std.num.min(on_card.pending_from, sent)
+    on_card.pending_to = count
+    on_card.rooms[at].epoch = .Some(texts.epoch)
+    on_card.rooms[at].sent = count
+    is_new || is_other
 }
 
-/// All words of a letter in one go: word by word, the names of an hour cost a fifth of a millisecond.
-priv fn push_letter(mut words: map.base.Words, own: GroundLetter) {
-    let all: [u32; 36] = [0u32; 36]
+/// Turns to the room of a list. Whether another one was drawn from before. When there are as many rooms as lists, a list that is new here takes the room of the one that has stayed away longest: some list is gone, and those
+/// that aren't come up again and again. Should it take the room of one that is still there, that one's letters go over once more, and it takes the next.
+fn LettersOnCard.go_to(mut on_card: LettersOnCard, list: u64, lists: u64) -> bool needs { wgpu.Gpu } {
+    if !on_card.rooms.is_empty() && on_card.rooms[on_card.shown].list == list { return false }
+    on_card.turns += 1
+    let (most, at) = (std.num.max(lists, 1), on_card.rooms.find_index({ room => room.list == list }) ?? on_card.rooms.len())
+    if at == on_card.rooms.len() {
+        while on_card.rooms.len() > most {
+            let gone = on_card.longest_away()
+            on_card.rooms[gone].vertices.release()
+            let _ = try on_card.rooms.swap_remove(gone)
+        }
+        if on_card.rooms.len() < most { on_card.rooms.push(LetterRoom { list }) }
+        at = on_card.rooms.find_index({ room => room.list == list }) ?? on_card.longest_away()
+    }
+    if on_card.rooms[at].list != list {
+        on_card.rooms[at].list = list
+        on_card.rooms[at].epoch = .None
+    }
+    on_card.rooms[at].used = on_card.turns
+    on_card.shown = at
+    true
+}
+
+priv fn LettersOnCard.longest_away(on_card: LettersOnCard) -> u64 {
+    let found: u64 = 0
+    for at in 0..on_card.rooms.len() { if on_card.rooms[at].used < on_card.rooms[found].used { found = at } }
+    found
+}
+
+/// How many rooms there are, and their bytes on the card. For whoever measures.
+fn LettersOnCard.held(on_card: LettersOnCard) -> (u64, u64) {
+    let bytes: u64 = 0
+    for room in on_card.rooms { bytes += room.vertices.bytes() }
+    (on_card.rooms.len(), bytes)
+}
+
+/// The buffer that is drawn from, once `send` has put something there.
+fn LettersOnCard.buffer(on_card: LettersOnCard) -> wgpu.Buffer { on_card.rooms[on_card.shown].vertices.buffer() }
+
+/// Staging bytes needed by `write_direct`.
+fn LettersOnCard.direct_bytes(on_card: LettersOnCard) -> u64 {
+    if on_card.pending_to <= on_card.pending_from { return 0 }
+    (on_card.pending_to - on_card.pending_from) * LETTER_WORDS * 4 + 16
+}
+
+/// Packs 64 letters at a time into an L1-resident chunk and copies straight into the staging piece.
+priv const LETTER_CHUNK_WORDS: u64 = 64 * LETTER_WORDS
+
+fn LettersOnCard.write_direct(on_card: LettersOnCard, texts: GroundTexts, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if on_card.pending_to <= on_card.pending_from { return }
+    let from = on_card.pending_from
+    let to = on_card.pending_to
+    assert to <= texts.letters.len() && on_card.rooms[on_card.shown].list == texts.list
+    if to <= from { return }
+    let total_words = (to - from) * LETTER_WORDS
+    let span = piece.write { mut part =>
+        let span = part.reserve_words(total_words)
+        on_card.pack(texts, { offset, words => part.put_words_at(span, offset, words) })
+        span
+    }
+    encoder.copy_span(span, on_card.buffer(), from * LETTER_WORDS * 4)
+}
+
+fn LettersOnCard.forget_direct(mut on_card: LettersOnCard) {
+    on_card.pending_from = 0
+    on_card.pending_to = 0
+}
+
+/// Packs all 36 words of one letter at `base` inside `buf`.
+priv fn pack_letter(mut buf: [u32; 2304], base: u64, own: GroundLetter) {
     let color = own.color
     for corner in 0u64..4 {
-        let (at, place) = (corner * CORNER_WORDS, own.corners[corner])
-        all[at] = place[0].to_bits()
-        all[at + 1] = place[1].to_bits()
-        all[at + 2] = place[2].to_bits()
-        all[at + 3] = (if corner == 0 || corner == 3 { own.uv[0] } else { own.uv[2] }).to_bits()
-        all[at + 4] = (if corner < 2 { own.uv[1] } else { own.uv[3] }).to_bits()
-        for part in 0u64..4 { all[at + 5 + part] = color[part].to_bits() }
+        let (at, place) = (base + corner * CORNER_WORDS, own.corners[corner])
+        buf[at] = place[0].to_bits()
+        buf[at + 1] = place[1].to_bits()
+        buf[at + 2] = place[2].to_bits()
+        buf[at + 3] = (if corner == 0 || corner == 3 { own.uv[0] } else { own.uv[2] }).to_bits()
+        buf[at + 4] = (if corner < 2 { own.uv[1] } else { own.uv[3] }).to_bits()
+        for part in 0u64..4 { buf[at + 5 + part] = color[part].to_bits() }
     }
-    words.add(all)
 }
 
-fn LettersOnCard.lost(mut on_card: LettersOnCard) { on_card.epoch = .None }
+fn LettersOnCard.pack(on_card: LettersOnCard, texts: GroundTexts, put: |u64, [u32]| -> () from { put }) {
+    let buf: [u32; 2304] = [0u32; 2304]
+    let fill: u64 = 0
+    let cursor: u64 = 0
+    for at in on_card.pending_from..on_card.pending_to {
+        pack_letter(mut buf, fill, texts.letters[at])
+        fill += LETTER_WORDS
+        if fill == LETTER_CHUNK_WORDS {
+            put(cursor, buf)
+            cursor += LETTER_CHUNK_WORDS
+            fill = 0
+        }
+    }
+    if fill > 0 { put(cursor, buf[0..fill]) }
+}
+
+fn LettersOnCard.lost(mut on_card: LettersOnCard) {
+    on_card.forget_direct()
+    for room in mut on_card.rooms { room.epoch = .None }
+}
 
 fn LettersOnCard.release(mut on_card: LettersOnCard) needs { wgpu.Gpu } {
-    on_card.vertices.release()
-    on_card.epoch = .None
+    for room in mut on_card.rooms { room.vertices.release() }
+    on_card.rooms.clear()
+    on_card.shown = 0
+    on_card.forget_direct()
 }
 
 /// What the letters of one draw have in common. `turn` is whatever tells the draws of a view apart that do not follow on each other.

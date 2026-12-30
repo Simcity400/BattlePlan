@@ -101,7 +101,7 @@ pub fn Surfaces.covers(s: Surfaces, at: draw.marks.Point) -> bool {
         if h.sort is .Shield { if h.window.contains(at) { return true } else { continue } }
         if h.sort is .Tip | .Card | .Overlay || h.body.form.len() == 0 { continue }
         if h.sort.is_popup() && !s.popups.is_open(h.key) { continue }
-        if h.sort is .Dialog && h.window.contains(at) { return true }
+        if h.sort is .Dialog | .Menu | .Panel && h.window.contains(at) { return true }
         if h.rect().contains(at) { return true }
     }
     false
@@ -560,10 +560,14 @@ fn Surfaces.is_around(s: Surfaces, key: draw.marks.Key, within: Option<draw.mark
     }
     false
 }
-/// Whether a menu or a dialog is open over the page, but for the one with the key `but`. Notices, tips, cards and pages don't count.
+/// Whether a menu, panel or dialog is open over the page, but for the one with the key `but`. Notices, tips, cards and pages don't count.
 pub fn Surfaces.is_any_open(s: Surfaces, but: Option<draw.marks.Key>) -> bool {
     if s.wanted is .Some(own) { if but != .Some(own.key) { return true } }
-    for h in s.all { if h.sort.is_popup() && but != .Some(h.key) && s.is_open(h.key) { return true } }
+    for h in s.all {
+        if but == .Some(h.key) { continue }
+        if h.sort.is_popup() && s.is_open(h.key) { return true }
+        if h.sort is .Panel && h.is_said && !h.is_resting && h.body.form.len() > 0 { return true }
+    }
     false
 }
 /// Whether something is on its way: a picture for an agent waits for its end.
@@ -627,6 +631,8 @@ pub fn Surfaces.tell(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.K
 
 /// Where it lies, and where a control in it does: what is seen of it, or all of it. As it was laid out last, in points of the window.
 pub fn Surfaces.rect_of(s: Surfaces, surface: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { .Some(s.all[i].rect()) } else { .None } }
+/// Whether the last turn still said it. One that nobody says any more is seen until it has faded.
+pub fn Surfaces.is_said(s: Surfaces, surface: draw.marks.Key) -> bool { if s.find(surface) is .Some(i) { s.all[i].is_said && !s.all[i].is_resting } else { false } }
 pub fn Surfaces.place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, false) } else { .None } }
 pub fn Surfaces.whole_place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, true) } else { .None } }
 /// A number that the owner keeps in it, 0 if he never did: which tab is shown, whether a group is unfolded. `Menu.kept` reads it.

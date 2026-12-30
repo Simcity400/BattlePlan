@@ -5,7 +5,7 @@ Checks:
      (catching double-dollar `$$ORIGIN` escaping bugs in package.blood).
   2. dpkg-shlibdeps invoked identically to release_pack_deb.py (`-O -l<dir> -e<elf>`, WITHOUT
      `--ignore-missing-info`) passes when unversioned package-owned libraries (`libwgpu_native.so`,
-     `libbattleplan_collector.so`, `libdxcompiler.so`) sit beside the ELF, does NOT emit them in
+     `libbattleplan_collector.so`) sit beside the ELF, does NOT emit them in
      `shlibs:Depends`, and DOES fail if a versioned unknown library (`libunknown.so.3`) is NEEDED.
   3. Packs a .deb via release_pack_deb.py and runs release_smoke_deb.py --dpkg (dpkg-deb --field,
      --contents, and apt-get --simulate install). When real Linux ELFs (--app) and AppImage runtime
@@ -13,7 +13,7 @@ Checks:
      release_smoke_appimage.py.
 
 usage (from Linux / WSL inside the laid-in repository root):
-    python3 prove_linux_packages.py --laid-root DIR [--elf PATH] [--app PATH --prebuilt-dir DIR --dxc-archive TAR --runtime FILE]
+    python3 prove_linux_packages.py --laid-root DIR [--elf PATH] [--app PATH --prebuilt-dir DIR --runtime FILE]
 """
 import argparse
 import os
@@ -39,7 +39,6 @@ def check_rpath(elf: Path) -> None:
 def check_shlibdeps_probe(laid_root: Path, elf: Path | None) -> None:
     """Exercise release_pack_deb.shlibdeps on real ELF + package-owned unversioned .so AND negative versioned .so."""
     sys.path.insert(0, str(laid_root / "tools"))
-    import release_linux as rl
     import release_pack_deb as pack_deb
 
     if shutil.which("dpkg-shlibdeps") is None:
@@ -86,12 +85,10 @@ def check_shlibdeps_probe(laid_root: Path, elf: Path | None) -> None:
 def check_deb_and_dpkg(laid_root: Path) -> None:
     """Pack a synthetic .deb in the laid-in tree and run release_smoke_deb.py --dpkg (dpkg-deb + apt-get --simulate)."""
     sys.path.insert(0, str(laid_root / "tools"))
-    import release_linux as rl
     import release_pack_deb as pack_deb
     import release_smoke_deb as smoke_deb
     from release_pack_windows_test import create_synthetic_prebuilt
     from release_linux_test import stand_in_elf
-    from unittest import mock
 
     with tempfile.TemporaryDirectory(prefix="bp-deb-dpkg-") as tmp:
         work = Path(tmp)
@@ -100,22 +97,12 @@ def check_deb_and_dpkg(laid_root: Path) -> None:
         stand_in_elf(work / "libbattleplan_collector.so", filler=b"native-collector")
         stand_in_elf(work / "libwgpu_native.so", filler=b"graphics")
         prebuilt = create_synthetic_prebuilt(work / "prebuilt", "0.2.0-nightly.20261225.1", "Nightly")
-        dxc = stand_in_elf(work / "libdxcompiler.so", filler=b"dxc")
-        pin = ("https://example.invalid/dxc.tar.gz", "0" * 64, "dxc/lib/libdxcompiler.so", rl.sha256_file(dxc))
-        manifest = rl.load_manifest(pack_deb.MANIFEST)
-        for entry in manifest["entries"]:
-            if entry.get("from") == "dxc":
-                entry["size"], entry["sha256"] = dxc.stat().st_size, rl.sha256_file(dxc)
-        manifest_path = work / "deb-manifest.json"
-        import json
-        manifest_path.write_text(json.dumps(manifest))
-
-        with mock.patch.object(rl, "dxc_pin", return_value=pin):
-            deb, inv = pack_deb.pack(argparse.Namespace(
-                version="0.2.0-nightly.20261225.1", app=app, prebuilt_dir=prebuilt, dxc_archive=None, dxc_library=dxc,
-                maintainer="BattlePlan Test <test@example.invalid>", homepage="https://example.invalid/battleplan",
-                out=work / "out", depends="libc6 (>= 2.34)", commit="a" * 40, source_date=1766620800, manifest=manifest_path,
-            ))
+        manifest_path = pack_deb.MANIFEST
+        deb, inv = pack_deb.pack(argparse.Namespace(
+            version="0.2.0-nightly.20261225.1", app=app, prebuilt_dir=prebuilt,
+            maintainer="BattlePlan Test <test@example.invalid>", homepage="https://example.invalid/battleplan",
+            out=work / "out", depends="libc6 (>= 2.34)", commit="a" * 40, source_date=1766620800, manifest=manifest_path,
+        ))
         problems = smoke_deb.check(deb, inv, manifest_path) + smoke_deb.dpkg_problems(deb, inv)
         if problems:
             raise AssertionError("release_smoke_deb --dpkg failed:\n" + "\n".join(problems))

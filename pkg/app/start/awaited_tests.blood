@@ -24,6 +24,27 @@ priv fn given_up_after(patience: Patience, saves_for: u64) -> u64 needs { std.sy
     assert patience.is_outlasted({ => false }, { => (std.sys.Clock.now() - began) / 1_000_000 < saves_for })
     (std.sys.Clock.now() - began) / 1_000_000
 }
+test "a session gives a finished reply longer than a discarded read" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let replies = Awaited.new()
+        let start = std.sync.Channel.unbounded<bool>()
+        scope {
+            let client = replies.one(fork {
+                let _ = try start.recv()
+                // The reply is still in use when an ordinary read would be abandoned.
+                let read_expired = replies.hang(Patience {}, { => false })
+                replies.ended()
+                assert read_expired
+            })
+            let _ = start.send(true)
+            let late = replies.hang_for_reply()
+            client.join_ok()
+            assert !late
+        }
+        start.release()
+    }
+}
+
 test "a save that is late keeps the program longer than what is only being read, and no longer than itself" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
         let patience = Patience { reads: 50_000_000, saves: 600_000_000 }

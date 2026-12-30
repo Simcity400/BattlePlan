@@ -20,8 +20,14 @@ const OTHER: str = "notIdentified"
 /// A piece of a category and of its kind, if it has one. `part` is what the app works out of all that identifies it; without one the
 /// charges count for the category alone.
 @derive(Eq)
-pub struct Heading { pub category: str, pub kind: Option<str>, pub part: Option<(u64, u64)> }
+pub struct Heading {
+    pub category: str, pub kind: Option<str>, pub part: Option<(u64, u64)>
+    pub withheld: Option<str> = .None
+}
+/// The price of a running focus divides one recorded payment between these two headings.
+fn Heading.is_focus_cost(heading: Heading) -> bool { [FOCUS, "dailyCosts", "dailyPayments", "focusPayments"].contains(heading.category) }
 /// How an item of a finding counts. `note`: what is said beside it, a place among the words of the line. `is_upkeep`: the daily cost from which a running focus takes its price.
+@derive(Copy, Eq)
 pub struct Counts { pub heading: u32, pub note: u32, pub is_upkeep: bool }
 
 priv const IDEA: u16 = 2
@@ -38,15 +44,18 @@ priv const ORGANISATION_RESEARCH: u32 = 2
 priv const ORGANISATION_PRODUCTION: u32 = 3
 priv const NO_CAUSE: str = "The cause of this spending was not recorded"
 
-/// The heading of an item, and what is said beside it. `price`: what a running focus costs a day.
-fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (Heading, Option<str>, bool) needs { facts.kit.Content } {
+/// Content-derived fields of a heading, shared by every item with the same cause, token and seat.
+struct HeadingClass { category: str, kind: Option<str>, withheld: Option<str>, note: Option<str>, is_upkeep: bool, has_part: bool, word: Option<str> }
+
+/// Content lookups for an item's heading, independent of payer, character, object and target.
+fn heading_class(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> HeadingClass needs { facts.kit.Content } {
     let told = std.text.from_utf8_lossy(texts[item.token.to_u64()])
-    if item.state != 0 { return (Heading { category: OTHER, kind: .None, part: .None }, .Some(if item.state == 1 { NOT_AMONG } else { told }), false) }
+    if item.state != 0 { return HeadingClass { category: OTHER, kind: .None, withheld: .None, note: .Some(if item.state == 1 { NOT_AMONG } else { told }), is_upkeep: false, has_part: false, word: .None } }
     let category: str = if item.cause == DAILY_GAIN && item.kind == COST {
         if item.component == .Some(ORGANISATION_RESEARCH) || item.component == .Some(ORGANISATION_PRODUCTION) { "organisationUpkeep" } else { "dailyCosts" }
     } else if item.cause.to_u64() < CATEGORIES.len() { CATEGORIES[item.cause.to_u64()].0.clone() } else { "unknown-cause:${item.cause}" }
-    if item.cause == 0 { return (Heading { category, kind: .None, part: .None }, .Some(NO_CAUSE), false) }
-    if item.cause == ABILITY_UPKEEP { return (Heading { category, kind: .None, part: .None }, .None, false) }
+    if item.cause == 0 { return HeadingClass { category, kind: .None, withheld: .None, note: .Some(NO_CAUSE), is_upkeep: false, has_part: false, word: .None } }
+    if item.cause == ABILITY_UPKEEP { return HeadingClass { category, kind: .None, withheld: .None, note: .None, is_upkeep: false, has_part: false, word: .None } }
     let word: Option<str> = if item.worded == 1 { .Some(told) } else { .None }
     if refined(item.cause, word) is .Some(own) { category = own }
     let seat: Option<str> = if item.seat is .Some(place) { .Some(std.text.from_utf8_lossy(texts[place.to_u64()])) } else { .None }
@@ -54,7 +63,29 @@ fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (He
     let is_upkeep = item.cause == DAILY_GAIN && item.kind == COST && item.component == .Some(COST_MODIFIER)
     let kind: Option<str> = if grouped is .Ok(held) { held.clone() } else { .None }
     let note: Option<str> = if grouped is .Err(why) { .Some(why.clone()) } else if is_upkeep && price is .Err(why) { .Some("How much of this a running focus costs is not known: $why") } else { .None }
-    (Heading { category: category.clone(), kind, part: .Some(part_of(item, category, word)) }, note, is_upkeep)
+    let withheld: Option<str> = .None
+    if word is .Some(token) && item.cause >= IDEA && item.cause <= DECISION_TIMEOUT {
+        if facts.kit.Content.spending_breakdown(token, item.cause >= DECISION) is .Err(why) { withheld = .Some(why.clone()) }
+    }
+    // These sums have different membership from the normal split. Give the recorded payments distinct keys.
+    if withheld.is_some() && category == "ideas" { category = "unclassifiedIdeas" }
+    if price is .Err(why) {
+        if is_upkeep { withheld = .Some(why.clone()) }
+        if category == "dailyCosts" { category = "dailyPayments" }
+        if category == FOCUS { category = "focusPayments" }
+    }
+    HeadingClass { category, kind, withheld, note, is_upkeep, has_part: true, word }
+}
+
+/// Completes a heading from its cached content class and item-specific identifiers.
+fn heading_from(item: FoundItem, own: HeadingClass) -> (Heading, Option<str>, bool) {
+    let part: Option<(u64, u64)> = if own.has_part { .Some(part_of(item, own.category, own.word)) } else { .None }
+    (Heading { category: own.category.clone(), kind: own.kind.clone(), part, withheld: own.withheld.clone() }, own.note.clone(), own.is_upkeep)
+}
+
+/// The heading of an item, and what is said beside it. `price`: what a running focus costs a day.
+fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (Heading, Option<str>, bool) needs { facts.kit.Content } {
+    heading_from(item, heading_class(item, texts, price))
 }
 
 /// Laws stand apart from other ideas, and an idea under its own category.

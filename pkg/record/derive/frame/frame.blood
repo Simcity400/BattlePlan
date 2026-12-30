@@ -45,6 +45,8 @@ pub struct Frame {
     pub hour: i32
     /// By table number.
     held: Vec<Held>
+    /// Nothing or one: what was asked for that nobody has read (`Frame.noting`).
+    unread: Vec<Unread> = []
 }
 
 pub fn Frame.empty(hour: i32) -> Frame { Frame { hour, held: [] } }
@@ -57,8 +59,19 @@ pub fn Frame.without_rows(hour: i32, reads: [Reads]) -> Frame {
 
 fn Frame.place(frame: Frame, table: record.tables.Table) -> u64 { frame.held.view_of().partition_point({ held => held.table.id() < table.id() }) }
 
-/// The table, or nothing when it was not read into this frame.
+/// The table, or nothing when it was not read into this frame. Whoever takes one in his hands may go through all of its rows, so a frame that notes what is asked notes all of them: to look for a single row there are `find`, `has_row` and `spot`.
 pub fn Frame.table(frame: Frame, table: record.tables.Table) -> Option<view Held> from { frame } {
+    let at = frame.place(table)
+    if at == frame.held.len() || frame.held[at].table != table { return .None }
+    if frame.held[at].is_part { frame.note(table, FIRST_KEY, LAST_KEY) }
+    frame.held.get_view(at)
+}
+/// How it stands, for whoever only wants to say why a row isn't there.
+pub fn Frame.stand(frame: Frame, table: record.tables.Table) -> Option<view Stand> from { frame } {
+    let .Some(held) = frame.own(table) else { return .None }
+    .Some(held.stand)
+}
+priv fn Frame.own(frame: Frame, table: record.tables.Table) -> Option<view Held> from { frame } {
     let at = frame.place(table)
     if at < frame.held.len() && frame.held[at].table == table { frame.held.get_view(at) } else { .None }
 }
@@ -76,7 +89,7 @@ pub fn Frame.put(mut frame: Frame, move held: Held) {
 /// own list before anything else.
 pub fn Frame.check_reads(frame: Frame, needs: [Wanted]) fails { record.Invalid } {
     for need in needs {
-        let .Some(held) = frame.table(need.table) else { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: $NOT_SELECTED" } }
+        let .Some(held) = frame.own(need.table) else { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: $NOT_SELECTED" } }
         let lacking = need.mask & ~held.mask
         if lacking == 0 { continue }
         let columns = need.table.columns()
@@ -86,7 +99,7 @@ pub fn Frame.check_reads(frame: Frame, needs: [Wanted]) fails { record.Invalid }
 
 /// Whether a table's rows can be believed to be all of them. The refusal has the words of the app.
 pub fn Frame.check_complete(frame: Frame, table: record.tables.Table) fails { record.Invalid } {
-    let .Some(held) = frame.table(table) else { fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $NOT_SELECTED" } }
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $NOT_SELECTED" } }
     match held.stand {
         .Complete => {}
         .Truncated { missing } => fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is truncated ($missing missing rows)" }
@@ -97,11 +110,23 @@ pub fn Frame.check_complete(frame: Frame, table: record.tables.Table) fails { re
 /// The same for whoever goes through all of them.
 fn Frame.check_all_there(frame: Frame, table: record.tables.Table) fails { record.Invalid } {
     frame.check_complete(table)?
-    if frame.table(table) is .Some(held) && held.is_part { fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $ONLY_SOME" } }
+    if frame.own(table) is .Some(held) && held.is_part {
+        frame.note(table, FIRST_KEY, LAST_KEY)
+        fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $ONLY_SOME" }
+    }
 }
 /// Refuses whoever asks for a row that is there or not, and nobody has looked.
 pub fn Frame.check_told(frame: Frame, table: record.tables.Table, first: record.file.Key, last: record.file.Key) fails { record.Invalid } {
-    if frame.table(table) is .Some(held) && !held.tells(first, last) { fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $ONLY_SOME" } }
+    if frame.own(table) is .Some(held) && !held.tells(first, last) {
+        frame.note(table, first, last)
+        fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: $ONLY_SOME" }
+    }
+}
+/// Whether a table has this row. Refused where the table is not complete.
+pub fn Frame.has_row(frame: Frame, table: record.tables.Table, key: record.file.Key) -> bool fails { record.Invalid } {
+    frame.check_complete(table)?
+    frame.check_told(table, key, key)?
+    if frame.own(table) is .Some(held) { held.place_of(key) is .Some(_) } else { false }
 }
 /// What is told of a table of which only some rows were read, to somebody who asks for all or for another one.
 pub const ONLY_SOME: str = "Only some of its rows were read"
@@ -118,19 +143,30 @@ pub struct Column { cells: LooseColumn }
 /// Of a complete table. A row without a value refuses the column by name: where the game may have none, take `loose_column`.
 pub fn Frame.column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
     frame.check_all_there(table)?
-    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
     held.column(frame.hour, name)?
 }
-/// Of a table that is complete or of which only some rows were read: for whoever goes through the rows that he asked for, and looks for one with `find_told`.
+/// Of a table that is complete or of which only some rows were read: for whoever goes through the rows that he asked for, and looks for one with `find_told`. A frame that notes what is asked knows no such list, and has to have all rows.
 pub fn Frame.told_column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
-    frame.check_complete(table)?
-    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    if frame.unread.is_empty() { frame.check_complete(table)? } else { frame.check_all_there(table)? }
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
     held.column(frame.hour, name)?
 }
 pub fn Frame.told_loose_column(frame: Frame, table: record.tables.Table, name: str) -> LooseColumn from { frame } fails { record.Invalid } {
-    frame.check_complete(table)?
-    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    if frame.unread.is_empty() { frame.check_complete(table)? } else { frame.check_all_there(table)? }
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
     held.loose_column(frame.hour, name)?
+}
+/// For whoever only looks for single rows, with `find_told`, and never goes through them: a frame that notes what is asked notes each of these rows. Another frame answers as in `told_column`.
+pub fn Frame.sought_column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    Column { cells: LooseColumn { asked_of: .Some(frame), ..held.column(frame.hour, name)?.cells } }
+}
+pub fn Frame.sought_loose_column(frame: Frame, table: record.tables.Table, name: str) -> LooseColumn from { frame } fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    LooseColumn { asked_of: .Some(frame), ..held.loose_column(frame.hour, name)? }
 }
 /// Of the rows that are there.
 pub fn Held.column(held: Held, hour: i32, name: str) -> Column from { held } fails { record.Invalid } {
@@ -177,11 +213,13 @@ pub struct LooseColumn {
     at: u64
     /// How the recording keeps an amount, where that is not as the row tells it.
     step: Option<record.rows.Step>
+    /// The frame that hears of rows that were looked for and that nobody has read (`Frame.sought_column`).
+    asked_of: Option<view Frame> = .None
 }
 /// Of a complete table.
 pub fn Frame.loose_column(frame: Frame, table: record.tables.Table, name: str) -> LooseColumn from { frame } fails { record.Invalid } {
     frame.check_all_there(table)?
-    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    let .Some(held) = frame.own(table) else { fail record.Invalid { why: NOT_SELECTED } }
     held.loose_column(frame.hour, name)?
 }
 /// Of the rows that are there. The names of the columns stand in the source, so one that the table lacks is our own mistake.
@@ -237,7 +275,10 @@ pub fn LooseColumn.find(column: LooseColumn, key: u64) -> Option<u64> { column.f
 pub fn LooseColumn.find_wide(column: LooseColumn, key: record.file.Key) -> Option<u64> { column.held.place_of(key) }
 /// The same, and a refusal where nobody asked for the row.
 pub fn LooseColumn.find_told(column: LooseColumn, key: record.file.Key) -> Option<u64> fails { record.Invalid } {
-    if !column.held.tells(key, key) { fail record.Invalid { why: "hour ${column.hour} ${column.held.table.name()} is unavailable: $ONLY_SOME" } }
+    if !column.held.tells(key, key) {
+        if column.asked_of is .Some(frame) { frame.note(column.held.table, key, key) }
+        fail record.Invalid { why: "hour ${column.hour} ${column.held.table.name()} is unavailable: $ONLY_SOME" }
+    }
     column.held.place_of(key)
 }
 /// The place of the first row whose key is not below this one.
@@ -259,7 +300,7 @@ pub fn Frame.complete<T: record.rows.Row + Tabled>(frame: Frame) -> Vec<T> from 
 /// The same for a row type that several tables share.
 pub fn Frame.complete_in<T: record.rows.Row>(frame: Frame, table: record.tables.Table) -> Vec<T> from {} fails { record.Invalid } {
     frame.check_all_there(table)?
-    let .Some(held) = frame.table(table) else { return [] }
+    let .Some(held) = frame.own(table) else { return [] }
     held.rows<T>(frame.hour)?
 }
 
@@ -268,7 +309,7 @@ pub fn Frame.find<T: record.rows.Row + Tabled>(frame: Frame, key: record.file.Ke
     let table = Tabled.table<T>()
     frame.check_complete(table)?
     frame.check_told(table, key, key)?
-    let .Some(held) = frame.table(table) else { return .None }
+    let .Some(held) = frame.own(table) else { return .None }
     held.find<T>(frame.hour, key)?
 }
 /// The same for a table whose key is one number.
@@ -284,14 +325,14 @@ pub fn Frame.single<T: record.rows.Row + Tabled>(frame: Frame) -> Option<T> from
 /// The rows that are there, also when some are missing.
 pub struct Available<T> { pub rows: Vec<T>, pub complete: bool }
 pub fn Frame.available<T: record.rows.Row + Tabled>(frame: Frame) -> Available<T> from {} fails { record.Invalid } {
-    let .Some(held) = frame.table(Tabled.table<T>()) else { return Available { rows: [], complete: false } }
+    let .Some(held) = frame.own(Tabled.table<T>()) else { return Available { rows: [], complete: false } }
     if held.is_part { frame.check_all_there(Tabled.table<T>())? }
     if !held.stand.has_rows() { return Available { rows: [], complete: false } }
     Available { rows: held.rows<T>(frame.hour)?, complete: held.stand == .Complete }
 }
 /// The row with this key among those that are there.
 pub fn Frame.find_available<T: record.rows.Row + Tabled>(frame: Frame, number: u64) -> Option<T> from {} fails { record.Invalid } {
-    let .Some(held) = frame.table(Tabled.table<T>()) else { return .None }
+    let .Some(held) = frame.own(Tabled.table<T>()) else { return .None }
     if !held.stand.has_rows() { return .None }
     frame.check_told(Tabled.table<T>(), record.file.Key { high: 0, low: number }, record.file.Key { high: 0, low: number })?
     held.find<T>(frame.hour, record.file.Key { high: 0, low: number })?
@@ -299,7 +340,7 @@ pub fn Frame.find_available<T: record.rows.Row + Tabled>(frame: Frame, number: u
 /// Every row of a table that is whole, or nothing.
 pub fn Frame.whole<T: record.rows.Row + Tabled>(frame: Frame) -> Option<Vec<T>> from {} fails { record.Invalid } { if frame.is_complete(Tabled.table<T>()) { .Some(frame.complete<T>()?) } else { .None } }
 /// Whether all rows of the table are there.
-pub fn Frame.is_complete(frame: Frame, table: record.tables.Table) -> bool { if frame.table(table) is .Some(held) { held.stand == .Complete } else { false } }
+pub fn Frame.is_complete(frame: Frame, table: record.tables.Table) -> bool { if frame.own(table) is .Some(held) { held.stand == .Complete } else { false } }
 
 pub fn Held.len(held: Held) -> u64 { held.keys.len() }
 /// The place of the row with this key.
@@ -323,6 +364,7 @@ pub fn Frame.spot(frame: Frame, table: record.tables.Table, key: record.file.Key
     let at = frame.place(table)
     if at == frame.held.len() || frame.held[at].table != table || !frame.held[at].stand.has_rows() { return .None }
     let held: view Held = frame.held[at]
+    if !held.tells(key, key) { frame.note(table, key, key) }
     if held.place_of(key) is .Some(place) { .Some(Spot { held, place: held.places[place].to_u64() }) } else { .None }
 }
 pub fn Spot.state(spot: Spot, column: u64) -> record.file.State { if column < spot.held.columns.len() { spot.held.columns[column].state(spot.place) } else { .Absent } }
@@ -366,7 +408,7 @@ pub fn Frame.between<T: record.rows.Row + Tabled>(frame: Frame, first: record.fi
 pub fn Frame.between_in<T: record.rows.Row>(frame: Frame, table: record.tables.Table, first: record.file.Key, last: record.file.Key) -> Vec<T> from {} fails { record.Invalid } {
     frame.check_complete(table)?
     frame.check_told(table, first, last)?
-    let .Some(held) = frame.table(table) else { return [] }
+    let .Some(held) = frame.own(table) else { return [] }
     let from = held.keys.view_of().partition_point({ key => key < first })
     let to = held.keys.view_of().partition_point({ key => !(last < key) })
     held.rows_at<T>(frame.hour, from, std.num.max(from, to))?
@@ -374,24 +416,15 @@ pub fn Frame.between_in<T: record.rows.Row>(frame: Frame, table: record.tables.T
 
 pub fn Held.rows<T: record.rows.Row>(held: Held, hour: i32) -> Vec<T> from {} fails { record.Invalid } { held.rows_at<T>(hour, 0, held.keys.len())? }
 
-priv fn Held.rows_at<T: record.rows.Row>(held: Held, hour: i32, from: u64, to: u64) -> Vec<T> from {} fails { record.Invalid } {
-    let rows: Vec<T> = Vec.with_capacity(to - from)
-    if from == to { return rows }
-    let cells = record.rows.Cells.with_capacity(held.columns.len())
-    let read = [column for column in 0..held.columns.len() if held.mask >> column & 1 == 1]
-    let are_numbers = std.slice.all(read, { column => held.columns[column].kind == .Number })
-    for at in from..to {
-        let place = held.places[at].to_u64()
-        if at == from || !are_numbers { held.fill(mut cells, place) } else {
-            // Only what was read changes from one row to the next.
-            for column in read {
-                let state = held.columns[column].state(place)
-                cells.replace_number(column, state, if state == .Value { held.columns[column].numbers[place] } else { 0 })
-            }
-        }
-        rows.push(held.row<T>(hour, at, cells)?)
+priv fn Held.rows_at<T: record.rows.Row>(held: Held, hour: i32, from: u64, to: u64) -> Vec<T> from {} fails { record.Invalid } { held.rows_out_of(hour, record.rows.columns_among<T>(held.columns, held.mask), from, to)? }
+/// Rows that have only these columns of the table, all of which were read.
+pub fn Held.rows_of_columns<T: record.rows.Row>(held: Held, hour: i32, columns: [u16]) -> Vec<T> from {} fails { record.Invalid } {
+    held.rows_out_of(hour, record.rows.columns_of(held.columns, columns), 0, held.keys.len())?
+}
+priv fn Held.rows_out_of<T: record.rows.Row>(held: Held, hour: i32, columns: record.rows.RowColumns, from: u64, to: u64) -> Vec<T> from {} fails { record.Invalid } {
+    record.rows.rows_from_planes(columns, held.places.view_of()[from..to], { at => held.keys[from + at] }) catch {
+        record.Invalid { why } => fail record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: $why" }
     }
-    rows
 }
 
 pub fn Held.find<T: record.rows.Row>(held: Held, hour: i32, key: record.file.Key) -> Option<T> from {} fails { record.Invalid } {
@@ -530,4 +563,32 @@ pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.fi
 pub fn Held.first<T: record.rows.Row>(held: Held, hour: i32) -> Option<T> from {} fails { record.Invalid } {
     if held.keys.is_empty() { return .None }
     .Some(held.one<T>(hour, 0)?)
+}
+
+/// Why a table has a row that can't be made, by the first such row: a damaged value inside a column, a number that no case has,
+/// or a key that no row has. Nothing when every row can be made. Reads the held columns directly without copying them.
+pub fn Held.damage(held: Held) -> Option<str> {
+    if !held.stand.has_rows() || held.keys.is_empty() { return .None }
+    let columns = held.columns.len()
+    let read = [column for column in 0..columns if held.mask >> column & 1 == 1]
+    let are_numbers = std.slice.all(read, { column => held.columns[column].kind == .Number })
+    let cells = record.rows.Cells.with_capacity(columns)
+    let rows = record.tables.TableRows.empty(held.table)
+    for at in 0..held.keys.len() {
+        // The rows are only tried; a few dozen at a time are kept until they are dropped together.
+        if at % 64 == 63 { rows = record.tables.TableRows.empty(held.table) }
+        let place = held.places[at].to_u64()
+        if at == 0 || !are_numbers { held.fill(mut cells, place) } else {
+            for column in read {
+                let state = held.columns[column].state(place)
+                cells.replace_number(column, state, if state == .Value { held.columns[column].numbers[place] } else { 0 })
+            }
+        }
+        let key = held.keys[at]
+        match move (try record.tables.TableRows.push_from_cells(move rows, uint.U128.from_u64(key.high).shl(64).bit_or(uint.U128.from_u64(key.low)), held.mask, cells)) {
+            .Ok(more) => rows = more
+            .Err(record.Invalid { why }) => return .Some(why)
+        }
+    }
+    .None
 }

@@ -1,0 +1,242 @@
+namespace parity_read_once
+
+/// Numbers that look like chance and are the same every time.
+struct Dice { state: u64 }
+@overflow(wrap)
+priv fn mixed(number: u64) -> u64 {
+    let own = (number ^ (number >> 30)) * 0xbf58_476d_1ce4_e5b9
+    own = (own ^ (own >> 27)) * 0x94d0_49bb_1331_11eb
+    own ^ (own >> 31)
+}
+@overflow(wrap)
+fn Dice.below(mut dice: Dice, count: u64) -> u64 {
+    dice.state += 0x9e37_79b9_7f4a_7c15
+    if count == 0 { 0 } else { mixed(dice.state) % count }
+}
+
+priv fn number_of_state(state: record.file.State) -> u64 { match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 } }
+/// Everything that was said, as one number.
+priv struct Digest { sum: u64 }
+@overflow(wrap)
+priv fn Digest.add(mut digest: Digest, number: u64) { digest.sum = mixed(digest.sum * 31 + number + 1) }
+priv fn Digest.add_bytes(mut digest: Digest, bytes: [u8]) {
+    digest.add(bytes.len())
+    for byte in bytes { digest.add(byte.to_u64()) }
+}
+priv fn Digest.add_text(mut digest: Digest, text: str) { digest.add_bytes(std.bytes.of_str(text)) }
+priv fn Digest.add_plane(mut digest: Digest, plane: record.file.Plane) {
+    // Rows behind the last one that is there may stand in a plane or not.
+    for row in 0..plane.len() {
+        if plane.state(row) == .Absent { continue }
+        digest.add(row)
+        digest.add(if plane.kind == .Number { 1 } else { 2 })
+        digest.add(number_of_state(plane.state(row)))
+        digest.add(plane.number(row).to_u64())
+        if plane.kind == .Bytes { digest.add_bytes(plane.bytes(row)) }
+    }
+}
+priv fn standing_text(standing: record.hour.Standing, hour: i32) -> str {
+    match standing {
+        .Complete => "complete"
+        .Truncated { missing } => "truncated $missing"
+        .Unavailable { reason } => "unavailable $reason"
+        .NotRecorded { reason, capture } => "not recorded $reason ${capture == .Full}"
+        .Withheld { reason } => "withheld $reason"
+        .NotInSession => "not in session"
+        .Unreadable(damage) => damage.told_of("the table", hour)
+    }
+}
+priv fn Digest.add_planes(mut digest: Digest, planes: record.hour.Planes) {
+    digest.add(planes.at.hour.to_i64().to_u64())
+    digest.add_text(standing_text(planes.standing, planes.at.hour))
+    digest.add(planes.len())
+    for place in 0..planes.len() { digest.add(planes.row(place).to_u64()) }
+    digest.add_cells(planes)
+}
+/// The cells alone: how many rows a plane has behind the last one that is there depends on what it was read out of.
+priv fn Digest.add_cells(mut digest: Digest, planes: record.hour.Planes) {
+    digest.add_plane(planes.alive)
+    if planes.read is .Some(marks) { digest.add_plane(marks) }
+    for column in planes.columns { digest.add_plane(column) }
+}
+priv fn Digest.add_steps(mut digest: Digest, column: record.hour.ColumnSteps) {
+    digest.add(column.steps.len())
+    for step in column.steps {
+        digest.add(step.hour.to_i64().to_u64())
+        digest.add(step.place.to_u64())
+        digest.add(number_of_state(step.state))
+        digest.add(if column.kind == .Bytes && step.state == .Value { 0 } else { step.number.to_u64() })
+        digest.add_bytes(column.bytes(step))
+    }
+}
+
+/// An hour of a run, often one at which an epoch or a standing of a table begins or ends.
+priv fn any_hour(on: record.file.Recording, run: record.file.Run, table: record.file.TableDirectory, mut dice: Dice, mut unpacker: record.file.Unpacker) -> i32 needs { record.file.Reading } {
+    let hour = run.directory.first + dice.below((run.directory.through - run.directory.first).to_u64() + 1).to_i32()
+    let way = dice.below(4)
+    if way == 0 && !table.standings.is_empty() { hour = table.standings[dice.below(table.standings.len())].from }
+    if way == 1 && !table.columns.is_empty() {
+        let column = dice.below(table.columns.len())
+        let found = try on.container.epoch_at(table.columns[column], run.directory.first, hour, mut unpacker)
+        if found is .Ok(.Some(place)) { hour = if dice.below(2) == 0 { place.entry.first } else { place.entry.last } }
+    }
+    std.num.min(std.num.max(hour.saturating_add(dice.below(3).to_i32() - 1), run.directory.first), run.directory.through)
+}
+priv fn any_rows(on: record.file.Recording, table: record.file.TableDirectory, mut dice: Dice) -> record.hour.Which needs { record.file.Reading, std.tasks.Tasks } {
+    let rows = table.rows()
+    let way = dice.below(9)
+    if way < 2 || rows == 0 { return .All }
+    if way == 2 || way > 5 { return .Rows([dice.below(rows).to_u32()]) }
+    if way == 3 {
+        let (behind, salt) = (dice.below(rows), dice.below(1_000))
+        return .Rows([row.to_u32() for row in behind..rows if row == behind || mixed(row + salt) % 9 == 0])
+    }
+    if way == 4 {
+        let .Some(at) = table.columns.find_index({ column => column.field is .Value(_) && column.kind == .Number }) else { return .All }
+        return .Equals { field: table.columns[at].field, value: dice.below(4).to_i64() }
+    }
+    let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { _ => return .All }
+    let (a, b) = (keys[dice.below(keys.len())], keys[dice.below(keys.len())])
+    if a < b { .Between { first: a, last: b } } else { .Between { first: b, last: a } }
+}
+
+/// Looks at a table through hours of a run and tells everything of it: how it stands, which rows moved, and what stands in them.
+priv struct Swept { table: facts.kit.Table, fields: Vec<facts.kit.Field>, range: Option<facts.kit.KeyRange>, digest: Digest, hours: u64 }
+priv fn Swept.add_row(mut sweep: Swept, table: facts.kit.TableAt, row: u32) {
+    let key = table.key(row)
+    for number in [row.to_u64(), key.high, key.low] { sweep.digest.add(number) }
+    for field in sweep.fields {
+        if !table.has(field) || !table.recorded(field, row) { sweep.digest.add(7); continue }
+        if field.letter == 'b' {
+            if table.bytes(field, row) is .Some(bytes) { sweep.digest.add_bytes(bytes) } else { sweep.digest.add(8) }
+        } else if table.number(field, row) is .Some(number) { sweep.digest.add(number.to_u64()) } else { sweep.digest.add(9) }
+    }
+}
+impl facts.sweep.Sweep for Swept {
+    fn reads(sweep: Swept) -> Vec<facts.kit.Field> { sweep.fields.clone() }
+    fn only(sweep: Swept) -> Vec<facts.kit.KeyRange> { if sweep.range is .Some(range) { [range] } else { [] } }
+    fn hour(mut sweep: Swept, mut past: facts.sweep.Past) {
+        sweep.hours += 1
+        let table: view facts.kit.TableAt = past.at(sweep.table)
+        for number in [past.hour.to_i64().to_u64(), if table.complete() { 1 } else { 0 }, if table.stand.has_rows() { 1 } else { 0 }, if past.is_damaged(sweep.table) { 1 } else { 0 }] { sweep.digest.add(number) }
+        if !table.stand.has_rows() { return }
+        let (touched, died): (Vec<u32>, Vec<u32>) = (past.touched(sweep.table).to_vec(), past.died(sweep.table).to_vec())
+        // The rows that moved in an hour are told in the order of what moved, which is nobody's promise.
+        touched.sort()
+        died.sort()
+        for row in touched { sweep.add_row(table, row) }
+        for row in died { sweep.digest.add(row.to_u64()) }
+    }
+    fn wake(sweep: Swept) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn remembers(sweep: Swept) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn goes_back(sweep: Swept) -> bool { let _ = sweep.hours; false }
+    fn end(mut sweep: Swept, through: i32) { sweep.digest.add(through.to_i64().to_u64()) }
+}
+/// What sweeps hear of some tables, whole or a part of their rows, over some hours of a run or all of them.
+priv fn tell_sweeps(on: record.file.Recording, run: record.file.Run, number: u64, mut dice: Dice, mut unpacker: record.file.Unpacker) -> u64 needs { Asks } fails { Failed } {
+    let sweeps: Vec<Swept> = []
+    let hours: Vec<i32> = []
+    for _ in 0..1 + dice.below(3) {
+        let table: view record.file.TableDirectory = run.directory.tables[dice.below(run.directory.tables.len())]
+        let .Recorded(id) = table.table else { continue }
+        if table.shape == .Log || table.keys == 0 || sweeps.any({ own => own.table.id == id }) { continue }
+        let fields: Vec<facts.kit.Field> = [facts.kit.Field { table: id, column: at, letter: if column.kind == .Number { 'o' } else { 'b' } } for column in table.columns if column.field is .Value(at) && dice.below(3) > 0]
+        // Nobody sweeps a table of which he reads nothing.
+        if fields.is_empty() { continue }
+        let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { _ => continue }
+        let range: Option<facts.kit.KeyRange> = .None
+        if dice.below(3) > 0 {
+            let (a, b) = (keys[dice.below(keys.len())], keys[dice.below(keys.len())])
+            if dice.below(2) == 0 { b = a }
+            range = .Some(facts.kit.KeyRange { table: id, first: if a < b { a } else { b }, last: if a < b { b } else { a } })
+        }
+        sweeps.push(Swept { table: facts.kit.Table { id, name: "", columns: "" }, fields, range, digest: Digest { sum: 0 }, hours: 0 })
+        hours.push(any_hour(on, run, table, mut dice, mut unpacker))
+        hours.push(any_hour(on, run, table, mut dice, mut unpacker))
+    }
+    if sweeps.is_empty() { return 0 }
+    hours.sort()
+    let (first, last) = if dice.below(6) == 0 { (run.directory.first, run.directory.through) } else { (hours[0], std.num.min(hours[hours.len() - 1], hours[0].saturating_add(dice.below(3_000).to_i32()))) }
+    let ended = try facts.sweep.sweep_between(on, run, (first, last), mut sweeps, record.write.Stop.new(), mut unpacker)
+    let how = match ended { .Ok(true) => "whole", .Ok(false) => "damaged", .Err(_) => "failed" }
+    let told = std.text.join(["${name_of(.Recorded(own.table.id))}${if own.range is .Some(_) { "[]" } else { "" }} ${own.hours} ${own.digest.sum}" for own in sweeps], ", ")
+    say("SWEEP|$number|${run.directory.run}|$first..$last|$how|$told")?
+    sweeps.len()
+}
+
+fn tell(on: record.file.Recording, seed: u64, count: u64) needs { Asks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let nothing = record.hour.Kept.nothing()
+    let swept: u64 = 0
+    let (dice, all, steps_told, ends_told, walks_told): (Dice, Digest, u64, u64, u64) = (Dice { state: seed }, Digest { sum: 0 }, 0, 0, 0)
+    for number in 0..count {
+        let run: view record.file.Run = on.runs[dice.below(on.runs.len())]
+        let (wishes, hours): (Vec<record.hour.Wish>, Vec<i32>) = ([], [])
+        for _ in 0..1 + dice.below(4) {
+            let table: view record.file.TableDirectory = run.directory.tables[dice.below(run.directory.tables.len())]
+            if table.shape == .Log || wishes.any({ wish => wish.table == table.table }) { continue }
+            let every = dice.below(2) == 0
+            let fields: Vec<record.file.Field> = [field for field in values_of(table) if every || dice.below(3) == 0]
+            wishes.push(record.hour.Wish { table: table.table, fields, rows: any_rows(on, table, mut dice) })
+            hours.push(any_hour(on, run, table, mut dice, mut unpacker))
+            hours.push(any_hour(on, run, table, mut dice, mut unpacker))
+        }
+        if wishes.is_empty() { continue }
+        hours.sort()
+        // Most stretches are short, and some go over half the campaign.
+        let (first, last) = (hours[0], hours[hours.len() - 1])
+        if dice.below(8) > 0 { last = std.num.min(last, first.saturating_add(dice.below(1_500).to_i32())) }
+        let kept = record.hour.Kept.nothing()
+        if dice.below(4) == 0 {
+            let columns: Vec<record.file.Column> = []
+            for wish in wishes { for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) } }
+            kept.hold(on, columns, [record.hour.RunSpan { run: run.directory.run, first, last: first.saturating_add(100) }])
+        }
+        let (starts, ways, holds, read): (Digest, Digest, Digest, Digest) = (Digest { sum: 0 }, Digest { sum: 0 }, Digest { sum: 0 }, Digest { sum: 0 })
+        let stepped = record.hour.steps(on, kept, wishes, run.directory.run, first, last)
+        for ways_told in 0..stepped.len() {
+            let own: view record.hour.Steps = stepped[ways_told]
+            starts.add_planes(own.start)
+            for held in [own.start.held.from, own.start.held.until] { holds.add(held.to_i64().to_u64()) }
+            let ends: Vec<i32> = if own.start.standing.has_values() { [std.num.max(own.start.held.from, run.directory.first), std.num.min(own.start.held.until.saturating_sub(1), run.directory.through)] } else { [] }
+            for end in ends {
+                let rows: record.hour.Which = if own.start.listed is .Some(listed) { .Rows(listed.clone()) } else { .All }
+                let (mine, alone): (Digest, Digest) = (Digest { sum: 0 }, Digest { sum: 0 })
+                mine.add_cells(own.start)
+                for there in record.hour.read(on, nothing, [record.hour.Wish { table: own.start.table, fields: wishes.view_of()[ways_told].fields.clone(), rows }], [record.file.RunHour { run: run.directory.run, hour: end }]) { alone.add_cells(there) }
+                if mine.sum != alone.sum { say("HELD WRONG|$number|${name_of(own.start.table)}|$first|${own.start.held.from}..${own.start.held.until}|$end")? }
+                ends_told += 1
+            }
+            ways.add(own.through.to_i64().to_u64())
+            ways.add_steps(own.alive)
+            if own.read is .Some(marks) { ways.add_steps(marks) }
+            for column in own.columns { ways.add_steps(column); steps_told += column.steps.len() }
+            for standing in own.standings { ways.add(standing.from.to_i64().to_u64()); ways.add_text(standing_text(standing.standing, standing.from)) }
+        }
+        let middle = first + dice.below((last - first).to_u64() + 1).to_i32()
+        let planes = record.hour.read(on, kept, wishes, [record.file.RunHour { run: run.directory.run, hour: middle }])
+        for own in planes { read.add_planes(own); holds.add(own.held.from.to_i64().to_u64()); holds.add(own.held.until.to_i64().to_u64()) }
+        record.hour.read_again(on, nothing, wishes, record.file.RunHour { run: run.directory.run, hour: last }, mut planes)
+        for own in planes { read.add_planes(own) }
+        // Forwards to the end and back again: the way back goes by what each step says of the one before it.
+        let alone = record.hour.read(on, nothing, wishes, [record.file.RunHour { run: run.directory.run, hour: middle }])
+        for at in 0..stepped.len() {
+            let (walker, moved) = (stepped[at].start.clone(), record.hour.Moved.nothing())
+            if !walker.step(stepped[at], stepped[at].through, mut moved) || !walker.step(stepped[at], middle, mut moved) { continue }
+            let (walked, there): (Digest, Digest) = (Digest { sum: 0 }, Digest { sum: 0 })
+            walked.add_cells(walker)
+            there.add_cells(alone[at])
+            if walked.sum != there.sum { say("STEP WRONG|$number|${name_of(walker.table)}|$first..${stepped[at].through}|$middle")? }
+            walks_told += 1
+        }
+        let names = std.text.join([name_of(wish.table) for wish in wishes], " ")
+        say("TELL|$number|${run.directory.run}|$first..$last|$names|start ${starts.sum}|steps ${ways.sum}|read ${read.sum}|held ${holds.sum}")?
+        for sum in [starts.sum, ways.sum, read.sum] { all.add(sum) }
+        // Dice of its own: what is asked at the next place does not hang on it.
+        let own_dice = Dice { state: mixed(seed + 1_000_003 * (number + 1)) }
+        swept += tell_sweeps(on, run, number, mut own_dice, mut unpacker)?
+    }
+    say("HELD|$ends_told ends of hours looked at, $walks_told tables walked to the end and back, $swept swept")?
+    say("TOLD|$count places, $steps_told steps|${all.sum}")?
+}

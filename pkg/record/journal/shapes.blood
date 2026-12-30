@@ -14,3 +14,49 @@ pub fn store_shapes(unpacked: [record.tables.Table]) -> Vec<record.columnar.stor
     }
     shapes
 }
+
+/// The journal and the fixed Rust comparison rows both predate these appended columns.
+pub fn first_added_column(table: record.tables.Table) -> str {
+    match table {
+        .MarketContractTerms => "delivered"
+        .IntelligenceAgencies => "completed_operations"
+        .Raids => "risk"
+        .States => "controller_weights"
+        .Divisions => "standing_turn"
+        .RailwayGunCounterInputs => "range_index"
+        .StateBuildingInputs => "energy_sources"
+        .NuclearStrikes => "impact_order"
+        .MapEvents => "bombardment_order"
+        _ => ""
+    }
+}
+
+/// Inserts carry one value for every column, without a count. Select the whole schema by the capture's identity
+/// before reading a manifest or rebuilding an open run. A short section alone is never evidence of an older schema.
+pub fn capture_columns(mut store: record.columnar.store.Store, schema: [u8; 32]) -> Vec<u64> fails { record.Invalid } {
+    let kinds: Vec<Vec<record.rows.Kind>> = [held.shape.kinds.clone() for held in store.tables]
+    if record.columnar.section.schema_digest(kinds) != schema {
+        // Undo the extensions in reverse order. Each earlier recorder wrote a complete layout.
+        for table in [record.tables.Table.WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids] {
+            if table == .WarLendLeaseHistories {
+                kinds[table.id().to_u64()] = [.I64, .I64, .I64, .I64]
+            } else if table.column_place(first_added_column(table)) is .Some(width) { kinds[table.id().to_u64()].truncate(width) }
+            if record.columnar.section.schema_digest(kinds) == schema { break }
+        }
+        if record.columnar.section.schema_digest(kinds) != schema {
+            for id in 0..kinds.len() {
+                let table: record.tables.Table = std.arena.Ordinal.of(id)
+                let added = first_added_column(table)
+                if !added.is_empty() && table.column_place(added) is .Some(width) { kinds[id].truncate(width) }
+            }
+            if record.columnar.section.schema_digest(kinds) != schema { fail record.Invalid { why: "The journal was written with an unknown table layout" } }
+        }
+        let shapes: Vec<record.columnar.store.TableShape> = [held.shape.clone() for held in store.tables]
+        for id in 0..shapes.len() {
+            shapes[id].columns.truncate(kinds[id].len())
+            shapes[id].kinds = std.mem.take(mut kinds[id])
+        }
+        store = record.columnar.store.Store.new(shapes)
+    }
+    [held.shape.kinds.len() for held in store.tables]
+}

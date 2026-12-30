@@ -114,6 +114,8 @@ priv const QUIET: Face = Face { role: .Label, ink: .TextSecondary }
 priv const STATE: Face = Face { role: .Label, ink: .TextPrimary, is_strong: true }
 
 fn to_32nd(x: f32) -> f32 { (x * 32.0).round() / 32.0 }
+/// Matches egui's `round_to_pixels(scale).round_ui()` used by `ScrollArea` for its content rect.
+priv fn round_to_pixel_ui(x: f32, scale: f32) -> f32 { to_32nd((x * scale).round() / scale) }
 fn Page.words(mut p: Page, at: At, line: Line, x: f32, y: f32) { if y <= p.s.clip.y1 && y + line.height >= p.s.clip.y0 { p.s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: line.id, ink: at.look.ink(.TextPrimary) })) } }
 /// Says a text that stands by itself.
 priv fn Page.say_words(mut p: Page, key: draw.marks.Key, rect: draw.marks.Rect, words: str) { p.said.push((ui.route.Place { key, rect, sense: ui.route.Sense.HOVER }, ui.spoken.words(.Label, words))) }
@@ -245,7 +247,18 @@ priv fn Page.flag(mut p: Page, at: At, flag: Option<tray.state.FlagId>, country:
         let (width, height) = ((rect.width() * look.scale).round().max(1.0).to_u32(), (rect.height() * look.scale).round().max(1.0).to_u32())
         if !p.pictures.any({ one => one.0 == own && one.1 == width && one.2 == height }) { p.pictures.push((own, width, height)) }
         let corners = corners_of(look.c.flag_radius)
-        p.s.add(.Box(draw.shapes.Box { rect, fill: draw.shapes.Ink.of(255, 255, 255, 255), picture: .Some(draw.shapes.Picture { texture: picture_number(own, width, height), part: draw.marks.Rect { x1: 1.0, y1: 1.0 } }) }))
+        let white = draw.shapes.Ink.of(255, 255, 255, 255)
+        // Draw the flag as an unsnapped textured quad (matching egui's `painter.image`) so fractional coordinates at 150% scale do not shift texture sampling by half a pixel.
+        p.s.add(.Mesh(draw.shapes.Mesh {
+            texture: picture_number(own, width, height)
+            corners: [
+                draw.shapes.Corner { x: rect.x0, y: rect.y0, u: 0.0, v: 0.0, ink: white }
+                draw.shapes.Corner { x: rect.x1, y: rect.y0, u: 1.0, v: 0.0, ink: white }
+                draw.shapes.Corner { x: rect.x0, y: rect.y1, u: 0.0, v: 1.0, ink: white }
+                draw.shapes.Corner { x: rect.x1, y: rect.y1, u: 1.0, v: 1.0, ink: white }
+            ]
+            order: [0, 1, 2, 2, 1, 3]
+        }))
         p.s.add(.Box(draw.shapes.Box { rect, corners, line: draw.shapes.Line { width: hairline, ink: look.ink(look.frame.art_edge) }, side: .Inside }))
     } else {
         let corners = corners_of(look.tokens.radius.get(.Mark).min(rect.height() / 2.0))
@@ -269,7 +282,7 @@ fn picture_number(flag: tray.state.FlagId, width: u32, height: u32) -> u64 { std
 /// A dot beside a text of this height, or something that turns. Answers how wide it is.
 priv fn Page.dot(mut p: Page, at: At, dot: Dot, x: f32, y: f32, height: f32) -> f32 {
     if dot is .Spin {
-        p.spinners.push(Spinner { rect: draw.marks.Rect.from_size(x, y + to_32nd((height - SPINNER) / 2.0), SPINNER, SPINNER), clip: p.s.clip, fade: p.s.fade })
+        p.spinners.push(Spinner { rect: draw.marks.Rect.from_size(x, y + (height - SPINNER) / 2.0, SPINNER, SPINNER), clip: p.s.clip, fade: p.s.fade })
         return SPINNER
     }
     let ink = at.look.ink(match dot { .Red => .TextNegative, .Green => .TextPositive, _ => at.look.c.quiet_ink })
@@ -279,16 +292,19 @@ priv fn Page.dot(mut p: Page, at: At, dot: Dot, x: f32, y: f32, height: f32) -> 
 /// A dot with a word in heavy letters, and perhaps more beside it.
 priv fn Page.state(mut p: Page, at: At, mut letters: draw.shapes.Letters, dot: Dot, state: str, beside: Option<str>, x: f32, face: Face) needs { glyph.shape.HarfBuzz } {
     let line = at.line(mut letters, state, face)
-    let left = x + p.dot(at, dot, x, p.y, line.height) + LINE_GAP * 2.0
-    p.words(at, line, left, p.y)
+    let dot_h = letters.row_height(at.style(face), at.look.scale)
+    let row_h = dot_h.max(line.height)
+    let left = x + p.dot(at, dot, x, p.y, dot_h) + LINE_GAP * 2.0
+    let y = p.y + (row_h - line.height) / 2.0
+    p.words(at, line, left, y)
     let spoken = state.clone()
     if beside is .Some(more) {
         let own = at.line(mut letters, more, QUIET)
-        p.words(at, own, left + line.width + LINE_GAP * 2.0, p.y + to_32nd((line.height - own.height) / 2.0))
+        p.words(at, own, left + line.width + LINE_GAP * 2.0, p.y + (row_h - own.height) / 2.0)
         spoken = "$state $more"
     }
-    p.say_words(draw.marks.Key.of("state").child(p.said.len()), draw.marks.Rect.from_size(left, p.y, line.width, line.height), spoken)
-    p.y += line.height
+    p.say_words(draw.marks.Key.of("state").child(p.said.len()), draw.marks.Rect.from_size(left, y, line.width, line.height), spoken)
+    p.y += row_h
 }
 
 // Status boxes.
@@ -492,7 +508,8 @@ priv fn Page.card_row(mut p: Page, at: At, mut letters: draw.shapes.Letters, own
     let is_below = false
     if when is .Some(date) { is_below = SPINNER + LINE_GAP * 2.0 + state.width + LINE_GAP * 2.0 + at.line(mut letters, date, QUIET).width > room }
     let size: Option<str> = if own.size is .Some(bytes) { .Some("On Disk ${tray.state.size_text(bytes)}") } else { .None }
-    let high = title.height + LINE_GAP + state.height
+    let state_h = letters.row_height(at.style(STATE), at.look.scale).max(state.height)
+    let high = title.height + LINE_GAP + state_h
     if is_below { high += LINE_GAP + at.line(mut letters, own.when.clone() ?? "", QUIET).height }
     if size is .Some(words) { high += LINE_GAP + at.line(mut letters, words, QUIET).height }
     let height = high.max(FLAG.1).ceil()
@@ -873,9 +890,9 @@ priv fn Page.settings(mut p: Page, at: At, mut letters: draw.shapes.Letters) nee
     let right = row.x1
     if model.can.changes_folders { right = p.button(at, mut letters, a_button("Change", .Secondary), right, true, row.centre().y, key.child("folder"), true, .Choose(.Recordings)).x0 - at.gap() }
     let short = at.shortened(mut letters, folder_name(shown.recordings_folder), 110.0 * at.grown)
-    let named = at.line(mut letters, short, QUIET)
+    let named = lay(at.look, mut letters, draw.shapes.Text { align: .End, ..draw.shapes.Text.plain(short, at.style(QUIET), draw.shapes.INFINITE) })
     let place = draw.marks.Rect.from_size(right - named.width, row.y0 + to_32nd((row.height() - named.height) / 2.0), named.width, named.height)
-    p.words(at, named, place.x0, place.y0)
+    p.words(at, named, right, place.y0)
     p.places.push(ui.route.Place { key: key.child("folder name"), rect: place, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
     p.say_words(key.child("folder name"), place, shown.recordings_folder)
     p.tip(key.child("folder name"), tip)
@@ -934,8 +951,10 @@ priv fn Page.version_line(mut p: Page, at: At, mut letters: draw.shapes.Letters,
     let indent: f32 = if row.is_busy { SPINNER + LINE_GAP * 2.0 } else { 0.0 }
     let told = at.wrapped(mut letters, status, QUIET, room - indent)
     let blocked = at.wrapped(mut letters, row.blocked.clone() ?? "", Face { role: .Label, ink: c.notice_ink }, room)
+    let dot_h = letters.row_height(at.style(QUIET), at.look.scale)
+    let status_h = if row.is_busy { dot_h.max(told.height) } else { told.height }
     let high = name.height
-    if is_whole { high += LINE_GAP + told.height }
+    if is_whole { high += LINE_GAP + status_h }
     if is_whole && row.blocked.is_some() { high += LINE_GAP + blocked.height }
     high = high.ceil()
     let height = (high.max(at.button_height()) + at.look.tokens.space.get(.Sm) * 2.0).max(ROW_HEIGHT * at.grown)
@@ -950,9 +969,9 @@ priv fn Page.version_line(mut p: Page, at: At, mut letters: draw.shapes.Letters,
     p.say_words(draw.marks.Key.of("version"), draw.marks.Rect.from_size(p.left, y, name.width, name.height), if !is_whole { title.clone() } else if row.blocked is .Some(why) { "$title, $status. $why" } else { "$title, $status" })
     if is_whole {
         y += name.height + LINE_GAP
-        if row.is_busy { let _ = p.dot(at, .Spin, p.left, y, told.height) }
-        p.words(at, told, p.left + indent, y)
-        if row.blocked.is_some() { p.words(at, blocked, p.left, y + told.height + LINE_GAP) }
+        if row.is_busy { let _ = p.dot(at, .Spin, p.left, y, dot_h) }
+        p.words(at, told, p.left + indent, y + (status_h - told.height) / 2.0)
+        if row.blocked.is_some() { p.words(at, blocked, p.left, y + status_h + LINE_GAP) }
     }
     p.y = top + height
 }
@@ -970,7 +989,11 @@ priv fn Page.recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters) n
 }
 /// What waits, what could not be read and what is saved, in a part of the page that scrolls.
 priv fn Page.whole_list(mut p: Page, at: At, mut letters: draw.shapes.Letters, list: tray.state.Recordings) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
-    let (top, around, most) = (p.y, p.s.clip, LIST_HEIGHT * at.grown)
+    let scale = at.look.scale
+    let (left, right) = (p.left, p.right)
+    let (top, around, most) = (round_to_pixel_ui(p.y, scale), p.s.clip, LIST_HEIGHT * at.grown)
+    p.left = round_to_pixel_ui(left, scale)
+    p.right = round_to_pixel_ui(right, scale)
     p.s.clip = draw.marks.Rect { x0: around.x0, y0: top.max(around.y0), x1: around.x1, y1: (top + most).min(around.y1) }
     p.y = top - at.scrolled
     let (begun, first) = (p.y, p.places.len())
@@ -994,6 +1017,8 @@ priv fn Page.whole_list(mut p: Page, at: At, mut letters: draw.shapes.Letters, l
     let seen = whole.min(most)
     let shown = draw.marks.Rect { x0: p.left, y0: top, x1: p.right, y1: top + seen }
     p.faded_edges(at, shown, whole, at.scrolled)
+    p.left = left
+    p.right = right
     p.s.clip = around
     p.y = top + seen
     p.list = .Some((shown, whole))
@@ -1045,8 +1070,10 @@ priv fn Page.saved(mut p: Page, at: At, mut letters: draw.shapes.Letters, row: t
     let key = draw.marks.Key.of("saved").child(row.path)
     let name = display_name(row.path)
     let full = if folder is .Some(own) { "$name in $own" } else { name.clone() }
+    let meta = if folder is .Some(own) { "$own \u{b7} ${saved_meta(row)}" } else { saved_meta(row) }
     if rect.y1 < p.s.clip.y0 || rect.y0 > p.s.clip.y1 {
         p.list(key, rect, true, .Some(.Open(.Recording(row.path.clone()))), ui.spoken.button(full, .Open))
+        p.say_words(key.child("name"), rect, "$name, $meta")
         p.list(key.child("more"), at.icon_place(rect.x1, rect.centre().y), true, .Some(.RowMenu(.Some(row.path.clone()))), ui.spoken.button("More", .Open))
         return
     }
@@ -1059,7 +1086,7 @@ priv fn Page.saved(mut p: Page, at: At, mut letters: draw.shapes.Letters, row: t
     p.list(key, rect, true, .Some(.Open(.Recording(row.path.clone()))), ui.spoken.button(full, .Open))
     p.tip(key, "$full\nOpen In BattlePlan")
     let more = p.icon(at, .More, "More", rect.x1, rect.centre().y, key.child("more"), true, .RowMenu(if is_open { .None } else { .Some(row.path.clone()) }))
-    p.recording(at, mut letters, draw.marks.Rect { x1: more.x0, ..rect }, row.flag, name, if folder is .Some(own) { "$own \u{b7} ${saved_meta(row)}" } else { saved_meta(row) }, key)
+    p.recording(at, mut letters, draw.marks.Rect { x1: more.x0, ..rect }, row.flag, name, meta, key)
     if is_open { p.menu_rect = .Some(rect) }
 }
 /// The menu of a recording, above everything else.
@@ -1078,9 +1105,13 @@ priv fn Page.row_menu(mut p: Page, at: At, mut letters: draw.shapes.Letters) nee
 fn draw_page(at: At, mut letters: draw.shapes.Letters) -> (Page, f32) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
     let c = at.look.c
     let stroke = c.control_stroke
+    let scale = at.look.scale
     let whole = draw.marks.Rect.from_size(0.0, 0.0, at.width, at.height)
-    let inside = whole.inset(stroke)
-    let p = Page { s: ui.controls.Sketch.new(inside), left: stroke, right: at.width - stroke, y: stroke - at.offset }
+    let left = round_to_pixel_ui(stroke, scale)
+    let right = round_to_pixel_ui(at.width - stroke, scale)
+    let start_y = round_to_pixel_ui(stroke, scale)
+    let inside = draw.marks.Rect { x0: left, y0: start_y, x1: right, y1: round_to_pixel_ui(at.height - stroke, scale) }
+    let p = Page { s: ui.controls.Sketch.new(inside), left, right, y: start_y - at.offset }
     p.light = at.model.snapshot.light()
     p.header(at, mut letters)
     p.left += BODY_PAD
@@ -1093,7 +1124,7 @@ fn draw_page(at: At, mut letters: draw.shapes.Letters) -> (Page, f32) needs { gl
         if model.is_asking() { p.next(mut is_first); p.card(at, mut letters) } else { p.prompt_failure(at, mut letters, mut is_first) }
     } else if model.view is .Recordings { p.recordings(at, mut letters) } else if model.view is .Settings && model.settings.is_some() { p.settings(at, mut letters) } else { p.front(at, mut letters) }
     p.y += BODY_PAD
-    let height = (p.y + at.offset + stroke).ceil()
+    let height = (p.y - start_y + at.offset + 2.0 * stroke).ceil()
     // Only on a screen too low for the panel is there more of it than is seen.
     if height > at.height { p.faded_edges(at, inside, height - 2.0 * stroke, at.offset) }
     p.s.clip = whole

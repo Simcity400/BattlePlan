@@ -19,7 +19,6 @@
   ["app", "wait", "--seconds", "1"],
   {"keep": "east"},
   ["app", "hover", "at:1263,586"],
-  ["app", "wait", "--seconds", "1"],
-  {"keep": "east-card"}
+  {"keep": "east-card", "still": true}
  ]
 }

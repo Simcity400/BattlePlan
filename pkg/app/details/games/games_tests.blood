@@ -104,6 +104,20 @@ test "what rests under the pointer is tried out until something is chosen" {
     assert s.stops(regions, true, true) == [Hit.Close, .DesignButton, .Region(0), .Region(1)] && s.stops(regions, false, false) == [Hit.Region(0), .Region(1), .Region(2)]
 }
 
+test "a disabled Save reads its price on edit and reset, and keeps a withheld price blank" {
+    let hover = map.windows.host.Hover { title: "Save as a new custom design", body: .Some("Duplicate this design first.") }
+    let save = map.windows.host.Region { path: "save_button", rect: [0.0, 0.0, 123.0, 36.0], hover: .Some(hover), is_disabled: true }
+    for caption in ["Save 0", "Save 10", "Save 0", "Save", "Rename"] {
+        save.label = .Some(caption.clone())
+        assert region_name(save, "Equipment Designer") == caption
+        assert region_value(save) == .Some("unavailable, Duplicate this design first.") && !can_act(save)
+    }
+    save.label = .Some("")
+    assert region_name(save, "Equipment Designer") == "Save as a new custom design"
+    save.label = .None
+    assert region_name(save, "Equipment Designer") == "Save as a new custom design"
+}
+
 test "a control says what it is" {
     let hover = map.windows.host.Hover { title: "\u{11}HGun\u{11}!", body: .Some("Attack \u{12}icon 5"), detail: .Some(" ") }
     let gun = map.windows.host.Region { hover: .Some(hover), is_disabled: true, ..button("slot", .Show("x")) }

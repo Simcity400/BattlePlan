@@ -3,14 +3,14 @@
 /// `parity_m1 hours GAME USER CACHE OUT RECORDING HOURS NAMES`  the rules about an hour, at each `RUN HOUR` of the file HOURS. NAMES
 ///                                                is what R7's `parity-r7 words` writes: the game's modifiers.
 /// `parity_m1 uploads GAME USER CACHE OUT`        made-up pictures of every form, put on the card and read back.
-/// `parity_m1 relief GAME USER CACHE OUT QUALITY DXC`  the ground's pictures, read back from the card.
-/// `parity_m1 beside GAME USER CACHE OUT QUALITY DXC`  the same, loaded beside a task that draws.
-/// `parity_m1 load GAME USER CACHE OUT 0 DXC`      ours alone: what the load list does with made-up parts and real shaders. CACHE is new.
+/// `parity_m1 relief GAME USER CACHE OUT QUALITY`  the ground's pictures, read back from the card.
+/// `parity_m1 beside GAME USER CACHE OUT QUALITY`  the same, loaded beside a task that draws.
+/// `parity_m1 load GAME USER CACHE OUT 0`      ours alone: what the load list does with made-up parts and real shaders. CACHE is new.
 /// `parity_m1 changed GAME USER CACHE OUT`      ours alone: what a load does when a file of the mod `moving` is written meanwhile.
 /// `parity_m1 opening GAME USER CACHE OUT`      what each reader of the basis costs, one after the other, and the camera's arithmetic.
 /// `parity_m1 cost GAME USER CACHE OUT RECORDING HOURS NAMES`  what the rules about an hour cost.
-/// `parity_m1 shaders GAME USER CACHE OUT 0 DXC`  what a start with a filled cache pays for the shaders of the map's files. CACHE is new.
-/// `parity_m1 ground GAME USER CACHE OUT QUALITY DXC`  what the whole basis and the ground's pictures cost.
+/// `parity_m1 shaders GAME USER CACHE OUT 0`  what a start with a filled cache pays for the shaders of the map's files. CACHE is new.
+/// `parity_m1 ground GAME USER CACHE OUT QUALITY`  what the whole basis and the ground's pictures cost.
 namespace parity_m1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -19,9 +19,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|beside|load|changed|opening|cost|shaders|ground GAME USER CACHE OUT ...")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         if args[0] == "load" { provide { Trial } { written(args) } } else { provide { map.world.PartReader.Own } { written(args) } }
-    } }
+    }
 }
 
 priv fn written(args: Vec<str>) -> u8 needs { All } {
@@ -60,7 +60,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     }
     if args[0] == "load" { return load_list(args, ask, stop, mut out)? }
     if args[0] == "shaders" { return shaders_cost(args, ask, stop, mut out)? }
-    let shaders = shade.Store.open(if args.len() == 7 { args[6] } else { "" }, .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     if args[0] == "opening" {
         let costs = try opening(args, look, ask, shaders, stop, mut out)
         if costs is .Err(broken) {

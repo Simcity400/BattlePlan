@@ -27,7 +27,7 @@ priv fn Site.cost_factor(site: Site, made: Ingredients) -> i64 fails { content.R
 priv fn Site.source_word(site: Site, token: u32) -> str fails { content.Refused } { site.word(token) ?? fail refused("Unrecorded source token $token") }
 priv fn Site.module_rows(site: Site, id: u64) -> Vec<record.tables.domains.economy.VariantModuleRow> fails { content.Refused } { rows_of_design(site.given.frame, id)? }
 /// Whether the game would let the design be built as it is.
-priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefinitionRow) -> bool fails { content.Refused } {
+priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefinitionRow, mut kept_: Kept) -> bool fails { content.Refused } {
     let key = site.source_word(row.equipment_token)?
     site.given.files.withheld.key(key)?
     let .Some(at) = site.database.get(key) else { fail refused("Unknown source equipment $key") }
@@ -43,7 +43,7 @@ priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefi
         }
         assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(site.source_word(own.slot)?), module, active: own.definition_active != 0 })
     }
-    site.database.validate_modules(equipment, assignments)?.problems.is_empty()
+    site.database.validate_more(equipment, assignments, mut kept_.allowances)?.problems.is_empty()
 }
 /// The design that a line of designs began with. None: a parent is not recorded, or they go in a circle.
 priv fn Site.root_of(site: Site, id: u64, mut kept_: Kept) -> Option<u64> {
@@ -65,9 +65,9 @@ priv fn Site.conversion_source(site: Site, design: Design, mut kept_: Kept) -> O
     let own: view record.tables.domains.economy.VariantDefinitionRow = site.hour.design
     let .Some(state) = site.hour.state() else { fail refused("Conversion requires the original design") }
     let numbers: Vec<u32> = match site.hour.links { .Ok(held) => held.clone(), .Err(why) => fail refused(why) }
-    if site.is_valid(own)? {
+    if site.is_valid(own, mut kept_)? {
         if design.edit.is_edited() { return .Some(own.to_owned()) }
-        if state.parent is .Some(id) && kept_.variant(site, id) is .Some(parent) && numbers.contains(parent.creator_link) { if site.is_valid(parent)? { return .Some(parent) } }
+        if state.parent is .Some(id) && kept_.variant(site, id) is .Some(parent) && numbers.contains(parent.creator_link) { if site.is_valid(parent, mut kept_)? { return .Some(parent) } }
     }
     let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
     let family = site.root_of(own.id, mut kept_)
@@ -83,7 +83,7 @@ priv fn Site.conversion_source(site: Site, design: Design, mut kept_: Kept) -> O
             let .Some(candidate) = kept_.variant(site, id) else { continue }
             let is_related = family is .Some(root) && site.root_of(id, mut kept_) == .Some(root)
             if !is_related && !site.is_listed(equipment, design.at, candidate) { continue }
-            if !site.is_valid(candidate)? { continue }
+            if !site.is_valid(candidate, mut kept_)? { continue }
             if candidate.classifier_flags == design.categories { return .Some(candidate) }
             if fallback is .None { fallback = .Some(candidate) }
         }

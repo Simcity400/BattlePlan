@@ -218,6 +218,32 @@ test "the orders of kept armies are those of one walk over all of them, whatever
         assert walked < 1200
     }
 }
+test "switching between whole and kept orders matches a fresh walk after a lost front and a smaller roster" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for whole_first in [true, false] {
+            let field = Battlefield.new()
+            let orders = Orders.new()
+            for hour in 0..8u64 {
+                field.mend()
+                field.list_armies(if hour == 2 || hour == 3 { 1 } else { MOST })
+                field.list_fronts(if hour == 4 { 0 } else { FRONTS })
+                field.ground.half(way(0, 0, 0), 1 + hour.to_u32())
+                if hour == 1 || hour == 5 { field.hole = .Some((way(0, 0, 0), 8)) }
+                provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(field.image()) } {
+                    if (hour % 2 == 0) == whole_first {
+                        orders.each_picture() { mut picture => picture.begins_alone() }
+                        orders.read_groups()
+                        orders.read()
+                    } else { look(mut orders) }
+                    assert_all(orders)
+                    assert (orders.outcome() is .Unavailable(_)) == field.hole.is_some()
+                }
+                orders.each_picture() { mut picture => picture.settled() }
+            }
+        }
+    }
+}
+
 /// Holds every answer against the readers that know of no picture.
 priv fn assert_all(orders: Orders) needs { engine.memory.Game } {
     let roots: Vec<engine.army.OrdersGroupRoot> = []

@@ -7,9 +7,9 @@ priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
 
 test "every signature of the host can be called as its example says" {
     if std.u64.black_box(0) == 1 {
-        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } {
             every_example()
-        } }
+        }
     }
 }
 
@@ -34,7 +34,7 @@ priv fn every_example() needs { map.world.Loading, sys.maths.C64 } {
 priv fn with_host(host: Host, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let texts: content.texts.localisation.Localisation = sys.missing()
     let art = host.window_art(.None, 1.0)
-    let given = host.given(texts, art)
+    let given = host.given(sys.missing(), texts, art)
     let refusal = RefusalWindow.new()
     let _ = refusal.show(given, "Event", no_window("EventWindow").why(), WindowView {}) catch { why => fail Bad { why: why.why() } }
     let form = Form.new()
@@ -59,7 +59,7 @@ priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.
     if still is .Some(own) { host.keep_only([own]) }
     if move flags is .Some(own) {
         let named_art = host.window_art(.Some(own), 1.0)
-        look_at(host.given(given.texts, named_art).pictures.flags is .Some(_))
+        look_at(host.given(given.interface, given.texts, named_art).pictures.flags is .Some(_))
         own.release(mut host)
     }
     let form = Form.new()

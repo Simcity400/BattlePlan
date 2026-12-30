@@ -239,7 +239,8 @@ priv const EXTENT_BYTES: u64 = 40
 priv fn Writer.end_takes(writer: Writer, container: record.file.Container) -> u64 {
     let forms = container.root.forms.clone()
     let root = encode_root(record.file.Root { revision: 1, facts: writer.facts.clone(), forms, finished: .None, open: [], named: writer.named.clone() })
-    root.len() + record.file.FOOTER_BYTES + encode_run_list(container.runs).len() + 4 * EXTENT_BYTES
+    let runs: Vec<record.file.RunRef> = [record.file.RunRef { directory: if run.directory is .Some(_) { .Some(nowhere()) } else { .None }, page: .None, ..run } for run in container.runs]
+    root.len() + record.file.FOOTER_BYTES + encode_run_list(runs).len() + 4 * EXTENT_BYTES
 }
 
 /// How large a recording may get that the Rust app packs to `plain` bytes.

@@ -5,8 +5,8 @@ priv const FIRST: u64 = collector.production.GROUND + 0x4_1000
 priv const SECOND: u64 = collector.production.GROUND + 0x4_2000
 priv const NEW: u64 = collector.production.GROUND + 0x4_3000
 priv const LISTS: u64 = collector.production.GROUND + 0x4_4000
-priv const QUEUED: u64 = 0x150
-priv const POINTS: u64 = 0x134
+priv const QUEUED: u64 = engine.production.IndustrialOrganisationDetails.QUEUED
+priv const POINTS: u64 = engine.production.IndustrialOrganisationDetails.POINTS
 priv const TASKS: u64 = engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset
 
 /// An organisation with a name and a trait that waits.
@@ -15,15 +15,15 @@ priv fn put(mut ground: collector.production.Ground, at: u64, number: u64, waiti
     ground.word(at + 8, number << 32 | 79)
     ground.text(at + 0x60, LISTS + 0x800, b"Rheinmetall-Borsig")
     ground.text(at + 0x80, 0, b"icon")
-    ground.word(at + 0x140, at + 0x300)
-    for i in 0u64..3 { ground.word(at + 0x300 + i * 8, at + 0x300) }
-    ground.byte(at + 0x319, 1)
+    for (address, word) in engine.memory.made_row(at + engine.production.IndustrialOrganisationDetails.UNLOCKED, at + 0x300, []) {
+        ground.word(address, word)
+    }
     ground.list(at + QUEUED, at + 0x400, 1)
     ground.half(at + 0x408, waiting)
     let variables = at + engine.production.IndustrialOrganisationDetails.VARIABLES.offset
     ground.table(variables, exe.Rva { at: 0x2853318 })
     ground.half(variables + engine.equipment.Variables.SEED.offset, 1)
-    ground.table(variables + 0x18, exe.Rva { at: 0x30fd1a0 })
+    ground.table(variables + engine.equipment.Variables.EMPTY_AT, engine.equipment.Variables.EMPTY_TABLE)
     ground.table(at + engine.production.IndustrialOrganisationDetails.FLAGS.offset, exe.Rva { at: 0x29d9d98 })
 }
 priv fn game() -> collector.production.Ground {
@@ -44,11 +44,17 @@ priv const FLAGS: collector.timing.Watch = collector.observe.changes.world_input
 priv const ROSTERS: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_ROSTERS
 priv const POLICIES: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_POLICIES
 
-priv fn hour(mut organisations: Organisations, ground: collector.production.Ground, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+priv fn hour(mut organisations: Organisations, ground: collector.production.Ground, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } { hour_of(mut organisations, ground.image(), hour) }
+priv fn hour_of(mut organisations: Organisations, image: engine.memory.Image, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
     let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(hour) }
-    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
-        organisations.read(at, VARIABLES, FLAGS)
-        organisations.tell(collector.projection.Stretch.from_hour(1, 0), at)
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.Recorded(image.clone()) } {
+            organisations.each_picture() { mut picture => picture.compare_by_reading() }
+            organisations.read(at, VARIABLES, FLAGS)
+        }
+        let tables = organisations.tell(collector.projection.Stretch.from_hour(1, 0), at)
+        organisations.each_picture() { mut picture => picture.settled() }
+        tables
     }
 }
 /// The waiting traits that a day told, by organisation.
@@ -91,6 +97,12 @@ test "what nobody has touched is taken over from the day before, and what a hook
         let other = hour(mut organisations, ground, 80)
         assert waiting(other.details) == [(4u64, 11u32)]
         if other.details is .Changed { gone, .. } { assert gone.len() == 1 } else { assert false }
+
+        // A new one of which the state can't be read: the next day it is read whole, although nobody has touched it since.
+        put(mut ground, NEW, 5, 50)
+        let funds = engine.production.IndustrialOrganisationDetails.STATE[1]
+        assert hour_of(mut organisations, ground.torn(NEW + funds.from, funds.length), 104).details is .Unavailable(_)
+        assert waiting(hour(mut organisations, ground, 128).details) == [(2u64, 21u32), (4, 11), (5, 50)]
         collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
     }
 }
@@ -116,21 +128,248 @@ test "without the hooks all is read, and what is broken costs its own table and 
     }
 }
 
-test "jobs together tell what one alone would" {
-    let one = Found.nothing()
-    one.bytes = b"ab".to_vec()
-    let span = engine.equipment.TextSpan { start: 0, len: 2 }
-    let row = engine.production.IndustrialOrganisationRow { reference: 1, country: 1, ordinal: 0, owner: 1, token: 0, name: span, icon: engine.equipment.TextSpan { start: 2, len: 0 } }
-    one.organisations.push(row)
-    one.has_country = true
-    let two = Found.nothing()
-    two.bytes = b"cde".to_vec()
-    two.organisations.push(engine.production.IndustrialOrganisationRow { reference: 2, ..row })
-    two.details_refusal = .Some("second")
-    let three = Found.nothing()
-    three.details_refusal = .Some("third")
-    one.add(move two)
-    one.add(move three)
-    assert one.organisations.len() == 2 && collector.production.text_of(one.bytes, one.organisations[1].name) == b"cd" && one.details_refusal == .Some("second") && one.refusal.is_none()
-    assert one.outcome(one.details_refusal, 9) == .Unavailable("second") && one.outcome(.None, 9) == .Rows(9)
+priv const TABLE_AT: u64 = engine.production.IndustrialOrganisation.HISTORY.offset
+/// A table with two buckets and three places behind them, and a design in each of the first `count`.
+priv fn put_designs(mut ground: collector.production.Ground, at: u64, count: u64, units: u32) {
+    ground.word(at + TABLE_AT, at + 0x600)
+    ground.half(at + TABLE_AT + 8, count.to_u32())
+    ground.half(at + TABLE_AT + 12, 1)
+    ground.byte(at + TABLE_AT + 16, 3)
+    for i in 0u64..5 {
+        ground.byte(at + 0x600 + i * 0x40 + 4, if i < count { 1 } else { 0 })
+        ground.word(at + 0x600 + i * 0x40 + 8, (i + 1) << 32 | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64())
+        ground.half(at + 0x600 + i * 0x40 + 0x38, units)
+    }
+}
+/// It works on a line with this number, or on nothing.
+priv fn put_task(mut ground: collector.production.Ground, at: u64, line: u64) {
+    ground.list(at + TASKS, at + 0x800, if line == 0 { 0 } else { 1 })
+    ground.table(at + 0x800, exe.Rva { at: 0x28648a8 })
+    ground.word(at + 0x810, at + 0x900)
+    ground.table(at + 0x900, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    ground.word(at + 0x908, line)
+}
+priv const FIRMS: u64 = 12
+priv const COUNTRIES: u64 = 3
+priv fn firm_at(which: u64) -> u64 { collector.production.GROUND + 0x5_0000 + which * 0x1000 }
+priv fn status_of(country: u64) -> u64 { collector.production.GROUND + 0x7_0000 + country * 0x1000 }
+/// Whose organisations these are, in this order.
+priv fn list_firms(mut ground: collector.production.Ground, country: u64, firms: [u64]) {
+    let places: Vec<u64> = [firm_at(which) for which in firms]
+    ground.pointers(status_of(country) + engine.equipment.ProductionStatus.ORGANISATIONS.offset, status_of(country) + 0x800, places)
+}
+/// The policies of a country: this many, one behind the other.
+priv fn policy_at(country: u64, which: u64) -> u64 { status_of(country) + 0x900 + which * 0x80 }
+priv fn put_policies(mut ground: collector.production.Ground, country: u64, count: u64) {
+    let places: Vec<u64> = [policy_at(country, i) for i in 0..count]
+    ground.pointers(status_of(country) + engine.equipment.ProductionStatus.POLICIES.offset, status_of(country) + 0x8c0, places)
+    for i in 0..count {
+        ground.table(policy_at(country, i), engine.equipment.ProductionStatus.POLICY_VTABLE_RVA)
+        ground.half(policy_at(country, i) + engine.equipment.ProductionStatus.POLICY_TOKEN, (country * 10 + i).to_u32())
+        ground.text(policy_at(country, i) + 0x10, 0, b"thrift")
+        ground.half(policy_at(country, i) + 0x30, country.to_u32())
+    }
+}
+/// What somebody has who keeps up with what is told of a table.
+priv struct Reader<K, R> { rows: std.BTreeMap<K, R>, why: str, told: u64 }
+priv fn hears<R: record.rows.Row + std.Clone>(mut reader: Reader<uint.U128, R>, told: collector.projection.Told<R>) {
+    reader.why = ""
+    match told {
+        .Whole(rows) => {
+            reader.rows = std.BTreeMap.new()
+            for row in rows { reader.rows.insert(record.rows.Row.key(row), row.clone()) }
+        }
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = reader.rows.remove(key) }
+            for row in rows { reader.rows.insert(record.rows.Row.key(row), row.clone()) }
+            reader.told += rows.len()
+        }
+        .Unavailable(why) => {
+            reader.rows = std.BTreeMap.new()
+            reader.why = why.clone()
+        }
+        _ => {}
+    }
+}
+priv struct Readers {
+    firms: Reader<uint.U128, record.tables.domains.economy.IndustrialOrganisationRow>
+    history: Reader<uint.U128, record.tables.domains.economy.IndustrialOrganisationHistoryRow>
+    details: Reader<uint.U128, record.tables.domains.economy.IndustrialOrganisationDetailsRow>
+    policies: Reader<uint.U128, record.tables.domains.economy.IndustrialOrganisationPoliciesRow>
+}
+priv fn nobody<R>() -> Reader<uint.U128, R> { Reader { rows: std.BTreeMap.new(), why: "", told: 0 } }
+priv fn Readers.new() -> Readers { Readers { firms: nobody(), history: nobody(), details: nobody(), policies: nobody() } }
+priv fn Readers.hear(mut readers: Readers, tables: OrganisationTables) {
+    hears(mut readers.firms, tables.organisations)
+    hears(mut readers.history, tables.history)
+    hears(mut readers.details, tables.details)
+    hears(mut readers.policies, tables.policies)
+}
+
+/// Found by look-recorder-3: the piece of the last one stayed, and vouched for one of whom nothing was known.
+test "the last organisation of a share goes and comes back unchanged, and is told as it is" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let kept = Organisations.new()
+        let ground = game()
+        let roster = STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset
+        ground.pointers(roster, LISTS, [FIRST])
+        assert waiting(hour(mut kept, ground, 8).details) == [(1u64, 10u32)]
+        ground.pointers(roster, LISTS, [])
+        let empty = hour(mut kept, ground, 32)
+        assert empty.details is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        ground.pointers(roster, LISTS, [FIRST])
+        let again = hour(mut kept, ground, 56)
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        assert waiting(again.details) == [(1u64, 10u32)]
+        assert again.organisations is .Changed { rows, .. } && rows.len() == 1 && rows[0].organisation == (1u64 << 32 | 79)
+    }
+}
+
+test "what is told of the organisations day after day is what a unit tells that has kept nothing, whatever happens to them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let ground = collector.production.Ground.new(COUNTRIES)
+        for country in 1..=COUNTRIES {
+            ground.word(collector.production.country_at(country) + engine.country.Country.PRODUCTION_STATUS.offset, status_of(country))
+            ground.table(status_of(country), engine.equipment.ProductionStatus.VTABLE_RVA)
+            ground.word(status_of(country) + engine.equipment.ProductionStatus.COUNTRY.offset, collector.production.country_at(country))
+        }
+        for which in 0..FIRMS { put(mut ground, firm_at(which), which + 1, which.to_u32()) }
+        let owned: Vec<Vec<u64>> = [[], [0, 1, 2, 3], [4, 5, 6], [7, 8, 9]]
+        for country in 1..=COUNTRIES {
+            list_firms(mut ground, country, owned[country])
+            put_policies(mut ground, country, 2)
+        }
+        let (kept, reader) = (Organisations.new(), Readers.new())
+        let (seed, days, refused, walked) = (17u64, 0u64, 0u64, 0u64)
+        for day in 0i32..200 {
+            for _ in 0u64..2 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (kind, which, some) = ((seed >> 33) % 13, (seed >> 40) % FIRMS, (seed >> 50) % 1000)
+                let firm = firm_at(which)
+                match kind {
+                    0 | 1 => ground.half(firm + POINTS, some.to_u32())
+                    2 => put_designs(mut ground, firm, some % 4, some.to_u32())
+                    3 => put_task(mut ground, firm, some % 3)
+                    // A hook tells of this one.
+                    4 => {
+                        ground.half(firm + 0x408, some.to_u32())
+                        ROSTERS.touch_also(firm)
+                    }
+                    5 => ground.byte(LISTS + 0x800 + some % 10, 65 + (some % 20).to_u8())
+                    // Another one at the same address, with a queue that nobody has told of.
+                    6 => {
+                        put(mut ground, firm, which * 1000 + 100 + some, some.to_u32())
+                        put_designs(mut ground, firm, 1, 7)
+                    }
+                    // It goes to another country, or to nobody; it comes again, in front or behind.
+                    7 | 8 => {
+                        for country in 1..=COUNTRIES { owned[country] = [one for one in owned[country] if one != which] }
+                        if some % 4 != 0 { if some % 2 == 0 { owned[some % 4].push(which) } else { owned[some % 4].insert(0, which)? } }
+                        for country in 1..=COUNTRIES { list_firms(mut ground, country, owned[country]) }
+                    }
+                    9 => ground.half(firm + engine.parts.IndustrialOrganisation.OWNER.offset, some.to_u32())
+                    // What a policy costs nobody tells of, but of its score. There may be one more or less.
+                    10 => ground.half(policy_at(1 + some % COUNTRIES, some % 2) + 0x48, some.to_u32())
+                    11 => put_policies(mut ground, 1 + some % COUNTRIES, some % 4)
+                    12 => {
+                        ground.half(policy_at(1 + some % COUNTRIES, some % 2) + 0x50, some.to_u32())
+                        POLICIES.touch_also(status_of(1 + some % COUNTRIES))
+                    }
+                    _ => {}
+                }
+            }
+            // Now and then one can't be read, or its designs, or its tasks.
+            let image = if day % 19 == 18 { ground.torn(firm_at(day.to_u64() % FIRMS) + [0u64, 0x600, 0x800][day.to_u64() / 19 % 3], 0x40) } else { ground.image() }
+            let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(day * 24 + 8) }
+            let is_lost = day % 41 == 40
+            let (fresh, other) = (Organisations.new(), Readers.new())
+            provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+                provide { engine.memory.Memory.Recorded(image) } {
+                    kept.each_picture() { mut picture => picture.compare_by_reading() }
+                    kept.read(at, VARIABLES, FLAGS)
+                    fresh.each_picture() { mut picture => picture.compare_by_reading() }
+                    fresh.read(collector.projection.At { is_forced: true, ..at }, VARIABLES, FLAGS)
+                }
+                // The gate is open.
+                reader.hear(kept.tell(collector.projection.Stretch.from_hour(1, 0), at))
+                other.hear(fresh.tell(collector.projection.Stretch.from_hour(1, 0), at))
+            }
+            assert reader.firms.why == other.firms.why && reader.history.why == other.history.why && reader.details.why == other.details.why && reader.policies.why == other.policies.why
+            // The day and the tables that differ, if any: 1 the organisations, 2 their designs, 4 the details, 8 the policies.
+            let differ = (if reader.firms.rows != other.firms.rows { 1u64 } else { 0 }) + (if reader.history.rows != other.history.rows { 2u64 } else { 0 }) + (if reader.details.rows != other.details.rows { 4u64 } else { 0 }) + (if reader.policies.rows != other.policies.rows { 8u64 } else { 0 })
+            assert differ * (day.to_u64() * 100 + 100 + differ) == 0
+            days += 1
+            if reader.firms.why != "" || reader.history.why != "" || reader.details.why != "" { refused += 1 }
+            let cost: Vec<u64> = [0]
+            kept.each_picture() { mut picture => cost[0] += picture.cost().walked }
+            walked += cost[0]
+            if is_lost {
+                kept.forget()
+                reader = Readers.new()
+            } else { kept.each_picture() { mut picture => picture.settled() } }
+        }
+        assert refused >= 3 && refused < 40 && walked < days * 3 && reader.firms.told < days * 3 && reader.details.told < days * 3 && reader.details.told > 20 && reader.history.told > 10 && reader.policies.told > 10
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
+}
+
+test "a firm moves between countries in different shares and the same share" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let kept = Organisations.new()
+        let ground = collector.production.Ground.new(33)
+        let base = collector.production.GROUND + 0x8_0000
+        for country in 1u64..=33 {
+            let status = base + country * 0x1000
+            ground.word(collector.production.country_at(country) + engine.country.Country.PRODUCTION_STATUS.offset, status)
+            ground.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+            ground.word(status + engine.equipment.ProductionStatus.COUNTRY.offset, collector.production.country_at(country))
+        }
+        let firm = base + 0x3_0000
+        put(mut ground, firm, 1, 10)
+        let roster = base + engine.equipment.ProductionStatus.ORGANISATIONS.offset
+        let previous = 0u64
+        let now = 8i32
+        let reader = Readers.new()
+        for country in [2u64, 33, 1, 33] {
+            if previous != 0 { ground.pointers(roster + previous * 0x1000, base, []) }
+            ground.pointers(roster + country * 0x1000, base, [firm])
+            let fresh = Organisations.new()
+            let expected = hour(mut fresh, ground, now)
+            assert waiting(expected.details) == [(1u64, 10u32)]
+            let other = Readers.new()
+            other.hear(expected)
+            let actual = hour(mut kept, ground, now)
+            reader.hear(actual)
+            assert reader.firms.rows == other.firms.rows
+            assert reader.details.rows == other.details.rows
+            assert reader.history.rows == other.history.rows
+            reader.hear(hour(mut kept, ground, now + 24))
+            assert reader.details.rows == other.details.rows
+            previous = country
+            now += 48
+        }
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
+}
+
+test "an all-ones organisation pointer refuses the tables until the list is readable" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let organisations = Organisations.new()
+        let ground = game()
+        assert !(hour(mut organisations, ground, 8).organisations is .Unavailable(_))
+        ground.word(LISTS, std.u64.MAX)
+        for day in [32i32, 56] {
+            let told = hour(mut organisations, ground, day)
+            assert told.organisations is .Unavailable(_) && told.details is .Unavailable(_) && told.history is .Unavailable(_) && told.policies is .Unavailable(_)
+        }
+        ground.word(LISTS, FIRST)
+        let restored = hour(mut organisations, ground, 80)
+        assert restored.organisations is .Whole(_)
+        assert waiting(restored.details) == [(1u64, 10u32), (2, 20)]
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
 }

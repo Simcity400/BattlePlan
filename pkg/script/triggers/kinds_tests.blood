@@ -47,7 +47,7 @@ priv fn fuller_rows() -> Rows {
     rows.simulation_features.push(features)
     rows.country_civil_wars.push(blank(11, 0))
     rows.country_civil_wars[0].target = 13
-    let project: record.tables.domains.projects.ProjectRow = blank(11, 1)
+    let project: ProjectRow = blank(11, 1)
     project.definition_id = token_called("dam")
     project.completed = 1
     rows.projects.push(project)

@@ -41,3 +41,15 @@ test "every kept picture is called by the tables that it is for, as the recordin
     }
     assert count > 20 && wrong == []
 }
+
+test "parts that begin behind others give no number a second time" {
+    let config = config()?
+    let counts = record.tables.domains.events.EventFeedCounts { acquired: 12, settled: 12, failed: 2, rejected: 1 }
+    let last = collector.spool.LastNumbers { feed: .Some(11), feed_counts: counts, market: .Some(5), air_losses: .Some(0), bombing: .None, strikes: .Some(3), naval_results: .Some(9), completions: .Some(7), map_events: (3, 8), power_epoch: 4, first_world: 1 }
+    let first = Parts.new(.Full, config, last)?
+    let told = first.last_numbers()
+    // Two epochs were begun with the recording, and the numbers stand where they stood.
+    assert told == collector.spool.LastNumbers { power_epoch: 6, ..last }
+    assert Parts.new(.Full, config, told)?.last_numbers() == collector.spool.LastNumbers { power_epoch: 8, ..last }
+    assert Parts.new(.Full, config, no_numbers())?.last_numbers() == collector.spool.LastNumbers { power_epoch: 2, ..no_numbers() }
+}

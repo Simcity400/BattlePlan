@@ -1,6 +1,12 @@
-/// The interface of the game that lies over the ground of one view: icons and counters, the map's own buttons, the window that is open, a question and the tooltip (Rust: viewer-playback/src/
+/// The interface of the game that lies over the ground of one view: icons and counters, the map's own buttons, open windows, a question and the tooltip (Rust: viewer-playback/src/
 /// overlay.rs and the middle of crates/viewer/src/app.rs).
 namespace map.input
+
+/// The game keeps the strategic air view separately from the window of a state, sea region or battle.
+const MAIN_WINDOW: u64 = 0
+const AIR_WINDOW: u64 = 1
+fn window_of(selection: map.reads.combat.Selection) -> u64 { if selection is .AirRegion(_) { AIR_WINDOW } else { MAIN_WINDOW } }
+fn window_pane(slot: u64) -> map.windows.land_combat.host.Pane { if slot == AIR_WINDOW { .Air } else { .Window } }
 
 linear struct Overlay {
     /// One, once the still map has its pictures.
@@ -12,13 +18,14 @@ linear struct Overlay {
     intel: map.raids.IntelWindows
     canvas: map.raids.RaidCanvas
     controls: map.windows.controls.ControlsView
-    window: map.windows.land_combat.host.CombatWindow
+    windows: [map.windows.land_combat.host.CombatWindow; 2]
+    tip_source: u64 = MAIN_WINDOW
     question: map.windows.controls.Confirmation
     stack: map.windows.land_combat.host.Stack
     looks: map.gui.sprites.Looks
     walk: map.gui.files.Walk
-    /// The numbers that our windows have in the painter's batch: the controls', the open window's, the question's and the tooltip's.
-    views: [u32; 4] = [0u32; 4]
+    /// Controls, each window in slot order, the question and the tooltip each own their batch keys.
+    views: [u32; 5] = [0u32; 5]
     /// What the tooltip could not show.
     tip_notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
     tip: Option<TipHeld> = .None
@@ -26,6 +33,8 @@ linear struct Overlay {
     laid: u64 = 0
     /// Whether a free camera saw it, and how the picture was that it was laid for.
     is_free: bool = false
+    /// A question or a list can stay open while the interface is hidden. Only visible panes need another picture.
+    has_windows: bool = true
     at: Option<LaidFor> = .None
     /// Whether it is another one than the picture that was sent last.
     is_new: bool = false
@@ -43,7 +52,7 @@ fn Overlay.new() -> Overlay {
     Overlay {
         painters: Vec.new_linear<map.gui.sprites.Painter>(), counters: map.counters.base.CountersView.new(), marks: map.names.ModeIconsShown.new(), labels: map.names.LabelsShown.new()
         raids: map.raids.RaidWindows.new(), intel: map.raids.IntelWindows.new(), canvas: map.raids.RaidCanvas.new(), controls: map.windows.controls.ControlsView.new()
-        window: map.windows.land_combat.host.CombatWindow.new(), question: map.windows.controls.Confirmation.new(), stack: map.windows.land_combat.host.Stack.new(), looks: map.gui.sprites.Looks.new()
+        windows: [map.windows.land_combat.host.CombatWindow.new(), map.windows.land_combat.host.CombatWindow.new()], question: map.windows.controls.Confirmation.new(), stack: map.windows.land_combat.host.Stack.new(), looks: map.gui.sprites.Looks.new()
         walk: map.gui.files.Walk.new()
     }
 }
@@ -53,14 +62,14 @@ fn Overlay.close(move own: Overlay) needs { wgpu.Gpu } {
 }
 fn Overlay.open_painter(mut own: Overlay, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let painter = map.gui.sprites.Painter.open(card, passes, art, format)?
-    own.views = [painter.batch.new_view(), painter.batch.new_view(), painter.batch.new_view(), painter.batch.new_view()]
+    for place in mut own.views { place = painter.batch.new_view() }
     own.tip = .None
     own.painters.push_linear(move painter)
 }
 /// Another recording, or an interface that was read for another size: everything that was made of the old one goes.
 fn Overlay.clear(mut own: Overlay) {
     own.counters.clear()
-    own.window.resized()
+    for window in mut own.windows { window.resized() }
     own.marks = map.names.ModeIconsShown.new()
     own.labels = map.names.LabelsShown.new()
     own.raids.clear()
@@ -82,9 +91,6 @@ struct LayGiven {
     /// Whether buttons, windows and tooltips are shown, and whether somebody may point at an icon. The icons themselves always are.
     has_windows: bool
     wants_hits: bool
-    /// The hour jumped, so nothing counts as shown before.
-    jumps: bool
-    pointed: Option<u32>
     details: Option<view map.raids.RaidDetails>
     raid: Option<u32>
     /// The text of the tooltip, if one is shown, and how large its texts are to be.
@@ -116,10 +122,12 @@ fn Overlay.lay(mut own: Overlay, now: LayGiven, seen: map.view.Shown, mut glides
     own.laps.lap(.Counters)
     if now.has_windows {
         let below = own.controls.paint(.BelowWindow, own.views[0], 0, own.stack, sprites.art, mut own.painters[0].batch)
-        own.window.paint(own.views[1], below, sprites.art, mut own.painters[0].batch)
-        let above = own.controls.paint(.AboveWindow, own.views[0], below + WINDOW_PLACES, own.stack, sprites.art, mut own.painters[0].batch)
-        let _ = above
-        own.question.paint(own.views[2], sprites.art, mut own.painters[0].batch)
+        let order = own.window_order()
+        let next = own.windows[order[0]].paint_above(own.views[1 + order[0]], below, sprites.art, mut own.painters[0].batch)
+        if own.both_open() { next = own.controls.paint(.BetweenWindows, own.views[0], next, own.stack, sprites.art, mut own.painters[0].batch) }
+        let above = own.windows[order[1]].paint_above(own.views[1 + order[1]], next, sprites.art, mut own.painters[0].batch)
+        let _ = own.controls.paint(.AboveWindow, own.views[0], above, own.stack, sprites.art, mut own.painters[0].batch)
+        own.question.paint(own.views[3], sprites.art, mut own.painters[0].batch)
         own.lay_tooltip(now, art, if made.countries is .Some(_) { .Some(made.versions[0]) } else { .None }, extent)
     }
     own.painters[0].batch.done()
@@ -132,9 +140,6 @@ fn Overlay.lay(mut own: Overlay, now: LayGiven, seen: map.view.Shown, mut glides
     own.laps.lap(.Places)
     own.is_new = true
 }
-/// How many layers the open window may take: itself, its charts and its list.
-priv const WINDOW_PLACES: u64 = 64
-
 /// Marks of the mode, raids, agents and the names of towns lie between the bases and the counters.
 fn Overlay.lay_between(mut own: Overlay, now: LayGiven, seen: map.view.Shown, made: map.layers.counters.Made, art: map.gui.sprites.WindowArt, extent: [i32; 2]) needs { sys.maths.C, sys.maths.C64 } {
     let basis = now.given.world.basis()
@@ -153,7 +158,7 @@ fn Overlay.lay_between(mut own: Overlay, now: LayGiven, seen: map.view.Shown, ma
     if seen.layers.out(.Scripts) is .Some(out) && !out.scripts.is_empty() { own.raids.present(picture, out.scripts[0].raid_icons, map.raids.RaidShown { details: now.details, hovered: now.raid }, mut own.painters[0].batch, mut own.canvas) }
     if seen.layers.out(.IntelIcons) is .Some(out) && !out.intel_icons.is_empty() { own.intel.present(picture, out.intel_icons[0].icons, mut own.painters[0].batch, mut own.canvas) }
     if seen.layers.out(.Labels) is .Some(out) && !out.labels.is_empty() {
-        own.labels.paint(out.labels[0], icons, given, now.pointed, now.jumps, { province => is_in_view(basis, seen.admission, province) }, mut own.walk, mut own.painters[0].batch)
+        own.labels.paint(out.labels[0], icons, given, { province => is_in_view(basis, seen.admission, province) }, mut own.walk, mut own.painters[0].batch)
     }
 }
 fn resources_in(seen: map.view.Shown) -> Option<view map.names.ResourceIcons> from { seen } {
@@ -173,9 +178,9 @@ fn Overlay.lay_tooltip(mut own: Overlay, now: LayGiven, art: map.gui.sprites.Win
     let basis = now.given.world.basis()
     if now.tip is .None && !own.tip_notes.is_empty() { own.tip_notes = std.BTreeMap.new() }
     let .Some(place) = now.tip else { return }
-    let defines = map.gui.sprites.TooltipDefines.read(basis.rules) catch { _ => return }
+    let defines = map.gui.sprites.TooltipDefines.read(basis.drawing_rules()) catch { _ => return }
     let given = map.gui.files.Given.of(now.given.world.interface(), basis.texts, art)
-    let text = own.window.tip_text()
+    let text = own.windows[own.tip_source].tip_text()
     let (world, scale) = (now.given.world.version(), now.text.scale)
     let stands = before is .Some(last) && !last.laid.runs && last.text == text && last.world == world && last.art == art.art.version && last.flags == flags && last.scale == scale
     let held: TipHeld = if before is .Some(last) && stands { last } else {
@@ -185,7 +190,7 @@ fn Overlay.lay_tooltip(mut own: Overlay, now: LayGiven, art: map.gui.sprites.Win
     }
     let shown = now.text.tooltip(place, [extent[0].to_f32(), extent[1].to_f32()])
     let at = held.laid.at(shown.position, shown.extent, defines)
-    let key = map.gui.sprites.WindowKey { view_: own.views[3], id: 0 }
+    let key = map.gui.sprites.WindowKey { view_: own.views[4], id: 0 }
     let batch: map.gui.sprites.Batch = std.mem.replace(mut own.painters[0].batch, map.gui.sprites.Batch.new())
     batch.at_layer(map.gui.sprites.TOOLTIP_LAYER)
     batch.at_anchor(.None)
@@ -224,10 +229,46 @@ fn Overlay.hit(mut own: Overlay, world: map.world.World, art: map.gui.sprites.Wi
 
 /// Whether something of it looks different in the next picture although nobody does anything.
 fn Overlay.is_running(own: Overlay) -> bool {
-    own.counters.is_running() || own.marks.is_running() || own.labels.is_running() || own.raids.is_running() || own.intel.is_running() || own.controls.is_active() || own.window.is_active() || own.question.is_active()
+    own.counters.is_running() || own.marks.is_running() || own.labels.is_running() || own.raids.is_running() || own.intel.is_running() ||
+        own.has_windows && (own.controls.is_active() || own.windows[MAIN_WINDOW].is_active() || own.windows[AIR_WINDOW].is_active() || own.question.is_active())
+}
+/// Nothing of it is drawn any more. What slides or fades away then would stand still and ask for pictures until it is drawn again.
+fn Overlay.let_go(mut own: Overlay) {
+    own.has_windows = false
+    for window in mut own.windows { window.let_go() }
+    own.controls.let_go()
+    own.question.let_go()
 }
 /// Settles which panes are open, before the controls are laid out.
 fn Overlay.settle(mut own: Overlay) {
-    let (has_window, has_modes, has_search) = (own.window.is_open(), own.controls.is_open(.Modes), own.controls.is_open(.Find))
-    own.stack.settle({ pane => match pane { .Window => has_window, .Modes => has_modes, .Find => has_search } })
+    let (main, air) = own.open_windows()
+    let (modes, search) = (own.controls.is_open(.Modes), own.controls.is_open(.Find))
+    own.stack.settle({ pane => match pane { .Window => main, .Air => air, .Modes => modes, .Find => search } })
+}
+fn Overlay.open_windows(own: Overlay) -> (bool, bool) { (own.windows[MAIN_WINDOW].is_open(), own.windows[AIR_WINDOW].is_open()) }
+fn Overlay.both_open(own: Overlay) -> bool { own.windows[MAIN_WINDOW].is_open() && own.windows[AIR_WINDOW].is_open() }
+fn Overlay.any_open(own: Overlay) -> bool { own.windows[MAIN_WINDOW].is_open() || own.windows[AIR_WINDOW].is_open() }
+fn Overlay.loading_art(own: Overlay) -> bool { own.windows[MAIN_WINDOW].is_loading_art() || own.windows[AIR_WINDOW].is_loading_art() }
+fn Overlay.loading_hour(own: Overlay) -> bool { own.windows[MAIN_WINDOW].is_loading() || own.windows[AIR_WINDOW].is_loading() }
+fn Overlay.open_window(mut own: Overlay, selection: map.reads.combat.Selection, point: Option<[f32; 2]>) {
+    let slot = window_of(selection)
+    // CCountryView::open shows the state without the BringToFront call made by Find.
+    let keep_find = !own.stack.compact && selection is .State(_) && own.stack.top() == .Some(.Find)
+    own.windows[slot].open(selection, point)
+    own.settle()
+    own.stack.raise(window_pane(slot))
+    if keep_find { own.stack.raise(.Find) }
+}
+/// From the bottom up, with closed windows that are still leaving behind the open ones.
+fn Overlay.window_order(own: Overlay) -> [u64; 2] {
+    if own.windows[AIR_WINDOW].is_open() && (!own.windows[MAIN_WINDOW].is_open() || own.stack.above(.Air, .Some(.Window))) { [MAIN_WINDOW, AIR_WINDOW] } else { [AIR_WINDOW, MAIN_WINDOW] }
+}
+fn Overlay.window_at(own: Overlay, point: [f32; 2]) -> Option<u64> {
+    let order = own.window_order()
+    if own.windows[order[1]].contains(point) { return .Some(order[1]) }
+    if own.windows[order[0]].contains(point) { .Some(order[0]) } else { .None }
+}
+fn Overlay.dragging(own: Overlay) -> Option<u64> {
+    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.windows[slot].dragging { return .Some(slot) } }
+    .None
 }

@@ -38,6 +38,8 @@ pub struct Points {
     is_damaged: bool
     /// The slots whose lines are drawn (`look_only_at`). None: all.
     only: Option<Vec<u32>> = .None
+    /// Whether the step that the hours break off in counts as one of theirs, for whoever goes on with the hours behind them.
+    keeps_rest: bool = false
 }
 /// A line where the drawing has come to: what it holds since an hour, and what the hours of the running step before that one came to.
 @derive(Copy)
@@ -170,7 +172,6 @@ priv fn fill(mut drawn: Drawn, mut sums: [Sum], mut whys: [u32], until: i32, fir
     let held = Sum.held(drawn.now)
     let why = match drawn.now {
         .Missing(reason) => reason
-        .AtLeast { why, .. } => if shift == 0 { why } else { NO_REASON }
         _ => NO_REASON
     }
     let step = step_of(drawn.since, shift)
@@ -193,6 +194,17 @@ priv fn Drawn.add(mut drawn: Drawn, held: Sum, why: u32) {
     drawn.sum = drawn.sum.then(held)
     if why == NO_REASON { return }
     if drawn.why == NO_REASON { drawn.why = why } else if drawn.why != why { drawn.sum.flags |= VARIED }
+}
+/// Reckons in the hours from `begins` up to `ends` of a line that is absent in those before them: they are, or belong to, one step of this drawing and came to `sum`. `base`: the first step of the block that is added up now.
+fn Points.add_step(mut points: Points, line: u64, begins: i32, ends: i32, sum: Sum, why: u32, base: i64, shift: u32) {
+    if points.drawn[line].since < begins { fill(mut points.drawn[line], mut points.sums[line], mut points.whys[line], begins, base, shift) }
+    let drawn = points.drawn[line]
+    drawn.sum = drawn.sum.then(sum)
+    if why != NO_REASON && sum.flags & value.series.MISSING != 0 { if drawn.why == NO_REASON { drawn.why = why } else if drawn.why != why { drawn.sum.flags |= VARIED } }
+    drawn.since = ends
+    let step = step_of(begins, shift)
+    if step_start(step + 1, shift) == ends.to_i64() { drawn.close(mut points.sums[line][(step - base).to_u64()], mut points.whys[line][(step - base).to_u64()]) }
+    points.drawn[line] = drawn
 }
 /// The end of a step. One in which the line was absent throughout stays empty.
 priv fn Drawn.close(mut drawn: Drawn, mut sum: Sum, mut why: u32) {
@@ -222,7 +234,7 @@ fn Points.block_through(points: Points, hour: i32) -> i32 {
     std.num.min(step_start(step_of(hour, shift + BLOCK_STEPS) + 1, shift + BLOCK_STEPS) - 1, std.i32.MAX.to_i64()).to_i32()
 }
 /// Packs the steps of the block that is added up now, and begins with the next one.
-priv fn Points.close_block(mut points: Points) {
+fn Points.close_block(mut points: Points) {
     let shift = points.shift ?? 0
     let end = std.num.min(points.block_end, points.last.saturating_add(1).to_i64()).to_i32()
     if points.order.len() != points.keys.len() {
@@ -233,14 +245,15 @@ priv fn Points.close_block(mut points: Points) {
     let base = points.at << BLOCK_STEPS.to_i64()
     let low = std.num.max(base, step_of(points.first, shift))
     // A step that the hours break off in is no whole one.
-    let high = std.num.max(std.num.min(base + (1 << BLOCK_STEPS.to_i64()), step_of(end, shift)), low)
+    let rest = points.keeps_rest && step_start(step_of(end, shift), shift) != end.to_i64()
+    let high = std.num.max(std.num.min(base + (1 << BLOCK_STEPS.to_i64()), step_of(end, shift) + (if rest { 1 } else { 0 })), low)
     let (from, to) = ((low - base).to_u64(), (high - base).to_u64())
     let block = Block.new(points.at, shift, low, to - from, points.lights_from(std.num.max(step_start(low, shift), points.first.to_i64()).to_i32(), points.block_end))
     for place in 0..points.order.len() {
         let line = points.order[place]
         let drawn = points.drawn[line]
         // Most lines hold one thing throughout. What came to nothing before it is no reason to look at each step.
-        if drawn.sum.is_empty() && drawn.since.to_i64() <= std.num.max(step_start(base, shift), points.first.to_i64()) && !(drawn.now is .AtLeast { .. }) {
+        if drawn.sum.is_empty() && drawn.since.to_i64() <= std.num.max(step_start(base, shift), points.first.to_i64()) {
             points.drawn[line].since = end
             if to > from && drawn.now != .Absent { block.add_even(points.keys[line], Sum.held(drawn.now), if drawn.now is .Missing(reason) { reason } else { NO_REASON }) }
             // A step that the hours break off in is begun, though no more is drawn.
@@ -250,6 +263,7 @@ priv fn Points.close_block(mut points: Points) {
             fill(mut points.drawn[line], mut points.sums[line], mut points.whys[line], end, base, shift)
             points.drawn[line].since = end
         }
+        if rest { let at = (step_of(end, shift) - base).to_u64(); points.drawn[line].close(mut points.sums[line][at], mut points.whys[line][at]) }
         if !points.sums[line].any({ sum => sum.flags != 0 }) { continue }
         if points.sums[line].view_of()[from..to].any({ sum => sum.flags != 0 }) { block.add(points.keys[line], points.sums[line].view_of()[from..to], points.whys[line].view_of()[from..to]) }
         for step in 0..points.sums[line].len() {
@@ -295,7 +309,6 @@ pub fn Points.rows(points: Points, scales: [value.number.Scale], at: record.file
             .Absent => continue
             .Value(units) => .Known(units)
             .Missing(why) => Figure.missing(points.reasons[why.to_u64()])
-            .AtLeast { units, why } => .Incomplete { units, remark: .AtLeast, why: points.reasons[why.to_u64()].clone() }
         }
         answer.keys.push(RowKey { high: points.keys[line] >> 32, low: points.keys[line] & 0xffff_ffff })
         answer.ids.push(.Number(points.keys[line] & 0xffff_ffff))

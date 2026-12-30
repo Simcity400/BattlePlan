@@ -1,21 +1,21 @@
-/// `parity_x4 facts GAME USER WORK DXC OUT`  every technique of the files in WORK/files.txt, in the words of the Rust side's `x4.rs`.
-/// `parity_x4 read GAME USER WORK DXC OUT`   the same with a store that keeps its answers in WORK/read, for a second start.
-/// `parity_x4 wgsl GAME USER WORK DXC OUT`   the same, and the final words of every form of every program below OUT.spv.
+/// `parity_x4 facts GAME USER WORK OUT`  every technique of the files in WORK/files.txt, in the words of the Rust side's `x4.rs`.
+/// `parity_x4 read GAME USER WORK OUT`   the same with a store that keeps its answers in WORK/read, for a second start.
+/// `parity_x4 wgsl GAME USER WORK OUT`   the same, and the final words of every form of every program below OUT.spv.
 /// `parity_x4 source CASES OUT`              made-up texts, and what the compiler gets of them.
-/// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
-/// `parity_x4 effects GAME USER WORK DXC OUT` effects with a visual mod over the recording's files, and what they fall back to.
-/// `parity_x4 card GAME USER WORK DXC OUT`   makes every form of every pass on the graphics card.
-/// `parity_x4 draws GAME USER WORK DXC OUT THEIRS` draws every program in every form and compares with the pictures of the Rust side;
+/// `parity_x4 order GAME USER WORK OUT`  what a first load has to compile, and with how much text.
+/// `parity_x4 effects GAME USER WORK OUT` effects with a visual mod over the recording's files, and what they fall back to.
+/// `parity_x4 card GAME USER WORK OUT`   makes every form of every pass on the graphics card.
+/// `parity_x4 draws GAME USER WORK OUT THEIRS` draws every program in every form and compares with the pictures of the Rust side;
 ///                                           ours lie in OUT.px where they differ.
 /// `parity_x4 vertices CASES OUT`            made-up vertices, packed for a stage.
-/// `parity_x4 cost GAME USER WORK DXC OUT`   what the package costs, in cycles of the thread.
-/// `parity_x4 grow GAME USER WORK DXC OUT`   what one store holds after ten loads.
-/// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
+/// `parity_x4 cost GAME USER WORK OUT`   what the package costs, in cycles of the thread.
+/// `parity_x4 grow GAME USER WORK OUT`   what one store holds after ten loads.
+/// `parity_x4 passes GAME USER WORK OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
 namespace parity_x4
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         let done = try run(args)
         match done {
             .Ok(good) => if good { 0 } else { 1 }
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 2
             }
         }
-    } }
+    }
 }
 
 pub struct Broken { why: str }
@@ -43,39 +43,39 @@ priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Br
             true
         }
         "draws" => {
-            if args.len() != 7 { fail Broken { why: "usage: draws GAME USER WORK DXC OUT THEIRS" } }
+            if args.len() != 6 { fail Broken { why: "usage: draws GAME USER WORK OUT THEIRS" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
             let out = std.bytes.Bytes.new()
-            draws(mount.layers(), args[3], args[4], args[6], "${args[5]}.px", mut out)?
-            write(args[5], std.bytes.Bytes.into_vec(move out))?
+            draws(mount.layers(), args[3], args[5], "${args[4]}.px", mut out)?
+            write(args[4], std.bytes.Bytes.into_vec(move out))?
             true
         }
         "facts" | "wgsl" | "read" | "order" | "effects" | "card" | "cost" | "grow" => {
-            if args.len() != 6 { fail Broken { why: "usage: ${args[0]} GAME USER WORK DXC OUT" } }
+            if args.len() != 5 { fail Broken { why: "usage: ${args[0]} GAME USER WORK OUT" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
             let out = std.bytes.Bytes.new()
             let good = true
             match args[0] {
-                "cost" => cost(mount.layers(), args[3], args[4], mut out)?
-                "order" => order(mount.layers(), args[3], args[4], mut out)?
+                "cost" => cost(mount.layers(), args[3], mut out)?
+                "order" => order(mount.layers(), args[3], mut out)?
                 "effects" => {
                     with_look(mut mount, args[1], args[2], args[3])?
-                    effects(mount.layers().presentation(), args[3], args[4], mut out)?
+                    effects(mount.layers().presentation(), args[3], mut out)?
                 }
-                "card" => good = with_card(mount.layers(), args[3], args[4])?
-                "grow" => good = grow(mount.layers(), args[3], args[4])?
-                _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, if args[0] == "read" { .Some("${args[3]}/read") } else { .None }, mut out)?
+                "card" => good = with_card(mount.layers(), args[3])?
+                "grow" => good = grow(mount.layers(), args[3])?
+                _ => facts(mount.layers(), args[3], if args[0] == "wgsl" { .Some("${args[4]}.spv") } else { .None }, if args[0] == "read" { .Some("${args[3]}/read") } else { .None }, mut out)?
             }
-            write(args[5], std.bytes.Bytes.into_vec(move out))?
+            write(args[4], std.bytes.Bytes.into_vec(move out))?
             good
         }
         "passes" => {
-            if args.len() != 7 { fail Broken { why: "usage: passes GAME USER WORK DXC OUT ASKS" } }
+            if args.len() != 6 { fail Broken { why: "usage: passes GAME USER WORK OUT ASKS" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
-            passes(mount.layers(), args[4], args[6], args[5])?
+            passes(mount.layers(), args[5], args[4])?
         }
         _ => fail Broken { why: "no comparison called ${args[0]}" }
     }

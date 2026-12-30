@@ -6,16 +6,14 @@ priv const PART_UNRECORDED: str = "Not recorded at some of these hours."
 priv const PART_ABSENT: str = "Absent at some of these hours."
 priv const NONE_RECORDED: str = "Not recorded at any of these hours."
 priv const NONE_HELD: str = "Absent at all of these hours."
-priv const PART_PARTIAL: str = "Some readings in these hours are partial."
 priv const PLOTTED: str = "The chart holds only the plotted position of these hours, not their recorded values."
 priv const PARTLY_ABSENT: str = "Absent where recorded; not recorded at some of these hours."
 priv const PARTLY_MISSING: str = "Listed without a recorded value at some of these hours; not recorded at some of these hours."
 priv const LEFT_WITHIN: str = "It left the listing at some hour in"
 priv const NONE_MIXED: str = "Listed without a recorded value at some of these hours and absent at the others."
 
-/// `at`: since when. `span`: the hours it was read out of, where only a summary is known. `is_gap`: the words are those of a
-/// recording gap and not a figure.
-pub struct Said { pub name: value.format.Formatted, pub at: i32, pub span: Option<(i32, i32)> = .None, pub text: value.format.Formatted, pub measured: Option<value.number.Fixed> = .None, tone: widget.core.Tone = .Default, pub is_gap: bool = false }
+/// `at`: since when. `span`: the hours it was read out of, where only a summary is known.
+pub struct Said { pub name: value.format.Formatted, pub at: i32, pub span: Option<(i32, i32)> = .None, pub text: value.format.Formatted, pub measured: Option<value.number.Fixed> = .None, tone: widget.core.Tone = .Default }
 
 pub fn TimeChart.printed(c: TimeChart, figure: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } { value.format.printed(figure, c.spec.format) }
 priv fn line_name(c: TimeChart, line: u64) -> value.format.Formatted needs { value.missing.Met } { widget.family.name_text(c.lines[line].name) }
@@ -35,7 +33,6 @@ priv fn held_text(c: TimeChart, sum: value.series.Summary, exact: Option<(value.
         let words: Vec<str> = []
         if partly || is_missing { words.push(PART_UNRECORDED.clone()) }
         if !partly && is_absent { words.push(PART_ABSENT.clone()) }
-        if sum.is_partial() { words.push(PART_PARTIAL.clone()) }
         if exact is .None { words.push(PLOTTED.clone()) }
         if !words.is_empty() { value.missing.met_here(std.text.join(words, " "), .None, .None) }
         let range = a_range(low.exact, high.exact)
@@ -60,13 +57,7 @@ pub fn TimeChart.said_at(c: TimeChart, line: u64, hour: i32) -> Option<Said> nee
             if onset.0 != onset.1 { why = value.Reason.explaining("${reason.text()} $LEFT_WITHIN ${value.date.format_date_range(onset.0, onset.1)}.") ?? reason }
             .Some(Said { name: line_name(c, line), at: onset.0, text: c.printed(value.not_applicable(why)) })
         }
-        .Dark { first, last, kind, reason } => {
-            if !kind.is_gap() { return .Some(Said { name: line_name(c, line), at: first, text: c.printed(value.not_recorded(reason)) }) }
-            value.missing.met_here("${reason.text()}", .None, .Some(first))
-            let words = "${value.missing.NOT_RECORDED} · ${value.date.format_hour_span(first, last)}"
-            let text = value.format.Formatted { look: .NotRecorded, drawn: value.missing.BLANK.clone(), unabbreviated: value.missing.BLANK.clone(), exact: words.clone(), spoken: words }
-            .Some(Said { name: line_name(c, line), at: first, text, is_gap: true })
-        }
+        .Dark { first, reason, .. } => .Some(Said { name: line_name(c, line), at: first, text: c.printed(value.not_recorded(reason)) })
         .Held { first, last, sum, exact, partly } => {
             let .Some(text) = held_text(c, sum, exact, partly) else { return .None }
             .Some(Said { name: line_name(c, line), at: first, span: .Some((first, last)), text })
@@ -120,20 +111,14 @@ priv fn hour_before(c: TimeChart, hour: i32) -> i32 { std.num.max(hour.saturatin
 
 pub fn Said.shown(said: Said) -> widget.family.Shown { widget.family.Shown.of(said.text.look) }
 pub fn Said.row(said: Said) -> widget.core.TipRow {
-    let row = if said.is_gap { widget.core.TipRow { label: said.name.drawn.clone(), tip: .Text(said.text.spoken.clone()) } } else { widget.core.TipRow.of(said.name.drawn, said.text) }
+    let row = widget.core.TipRow.of(said.name.drawn, said.text)
     row.hour = .Some(said.at)
     row.tone = said.tone
     row
 }
-fn spoken_value(text: value.format.Formatted) -> str {
-    if !text.spoken.is_empty() { return text.spoken.clone() }
-    match text.look {
-        .NotApplicable => "Not Applicable"
-        _ => value.missing.NOT_RECORDED.clone()
-    }
-}
 /// All of it, to be read out.
 pub fn Said.spoken(said: Said) -> str {
     let when = if said.span is .Some(own) { value.date.format_date_range(own.0, own.1) } else { value.date.format_date_time(said.at) }
-    "${said.name.spoken}, $when: ${spoken_value(said.text)}"
+    let label = "${said.name.spoken}, $when"
+    if said.text.spoken.is_empty() { label } else { "$label: ${said.text.spoken}" }
 }

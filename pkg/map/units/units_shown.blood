@@ -230,6 +230,7 @@ fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureS
     let counts: [u16; 0x26] = [0; 0x26]
     for at in first..end {
         let own = shown.candidates[at]
+        if glides.is_absent(own.unit) { continue }
         let kind = own.kind.to_u64()
         if kind >= STACK_KINDS || counts[kind] == MOST_OF_A_KIND { continue }
         counts[kind] = counts[kind] + 1
@@ -569,10 +570,21 @@ fn UnitsShown.glide(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) 
         let made = Glide { unit: own.unit, base: own.at, at: spot.at, turn: 0.0, scale: 1.0 }
         if spot.drawn is .Some(there) {
             // Between the places of two hours a unit goes straight and keeps its turn.
-            if !spot.is_between && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
+            if (!spot.is_between || spot.at == there.at) && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
             if there.scale is .Some(size) && own.scale > 0.0f32 { made.scale = size / own.scale }
         }
         shown.glides.push(made)
+    }
+    // A stale layer may still use a departed unit's model for a surviving stack.
+    // Only drop that model when its current leader is gone too.
+    if glides.has_absences() {
+        let places = shown.places.view_of()
+        shown.figures.retain { figure =>
+            let unit = figure.standing.unit
+            if !glides.is_absent(unit) { return true }
+            let at = places.partition_point({ own => own.unit < unit })
+            at < places.len() && places[at].unit == unit && !glides.is_absent(places[at].lead)
+        }
     }
 }
 fn UnitsShown.glide_of(shown: UnitsShown, unit: map.base.Unit) -> Option<Glide> {
@@ -583,15 +595,33 @@ fn UnitsShown.glide_of(shown: UnitsShown, unit: map.base.Unit) -> Option<Glide> 
 /// The leader and members behind a figure, with the place that was actually drawn.
 pub struct DrawnFigure { pub lead: map.base.Unit, pub province: u32, pub at: [f32; 3], pub first: u32, pub count: u32 }
 
-/// Adds the units of the figures to the flight's list, omitting figures that are going away.
-pub fn UnitsShown.drawn_units(shown: UnitsShown, mut members: Vec<map.base.Unit>, mut out: Vec<DrawnFigure>) {
+/// The flight compares formation origins. A hull is submitted at an offset from its formation,
+/// rotated and scaled with it. Remove that offset from the submitted position.
+priv fn ShownFigure.drawn_at(figure: ShownFigure, instance: map.models.Instance) -> [f32; 3] needs { sys.maths.C } {
+    if !figure.is_ship() { return instance.position }
+    let original = figure.standing.instance
+    let turn = instance.rotation - original.rotation
+    let (sin, cos) = (sys.maths.C.sin(turn), sys.maths.C.cos(turn))
+    let scale = instance.scale / original.scale
+    let offset = original.position
+    for axis in 0..3u64 { offset[axis] = (offset[axis] - figure.standing.origin[axis]) * scale }
+    [instance.position[0] - (offset[0] * cos - offset[2] * sin), instance.position[1] - offset[1], instance.position[2] - (offset[0] * sin + offset[2] * cos)]
+}
+
+/// Adds the submitted figures to the flight's list, omitting figures that are going away.
+pub fn UnitsShown.drawn_units(shown: UnitsShown, mut members: Vec<map.base.Unit>, mut out: Vec<DrawnFigure>) needs { sys.maths.C } {
     out.clear()
     let previous: Option<map.base.Unit> = .None
-    for index in 0..shown.figures.len() {
-        let figure = shown.figures[index]
+    let placed = 0u64
+    for figure in shown.figures {
+        // Placement keeps figure order but skips missing and refused models. Patrols follow the last formation.
+        if placed == shown.placed.len() { break }
+        let instance = shown.placed[placed].instance
+        if instance.identity != figure.identity { continue }
+        placed += 1
         let unit = figure.standing.unit
         // The figures of one unit stand beside each other.
-        if figure.is_shrinking || previous == .Some(unit) { continue }
+        if instance.scale == 0.0f32 || figure.is_shrinking || previous == .Some(unit) { continue }
         previous = .Some(unit)
         let place = shown.places.view_of().partition_point({ own => own.unit < unit })
         if place == shown.places.len() || shown.places[place].unit != unit { continue }
@@ -600,7 +630,7 @@ pub fn UnitsShown.drawn_units(shown: UnitsShown, mut members: Vec<map.base.Unit>
         if stood.stack.count < 2 { members.push(unit) } else {
             for member in stood.first..stood.first + stood.stack.count { members.push(shown.stacked[member.to_u64()]) }
         }
-        let at = if shown.glide_of(unit) is .Some(own) { own.at } else { stood.at }
+        let at = figure.drawn_at(instance)
         out.push(DrawnFigure { lead: stood.lead, province: figure.standing.province, at, first, count: members.len().to_u32() - first })
     }
 }

@@ -3,8 +3,16 @@
 namespace record.rows
 
 priv fn check_vectors<T: Row + std.Eq>(name: str) needs { std.sys.Fs, std.test.Asserts } fails { record.Invalid, std.sys.IoError, std.Malformed } {
+    check_vectors_added<T>(name, [])?
+}
+
+priv fn check_vectors_added<T: Row + std.Eq>(name: str, added: [str]) needs { std.sys.Fs, std.test.Asserts } fails { record.Invalid, std.sys.IoError, std.Malformed } {
+    let all = Row.columns<T>()
+    assert all.len() >= added.len()
+    let prefix = all.len() - added.len()
+    for i in 0..added.len() { assert all[prefix + i].name == added[i] }
     let shown: str = ""
-    for column in Row.columns<T>() {
+    for column in all[..prefix] {
         let step = if column.step is .Some(step) { "${step.raw} ${step.rounding.name()}" } else { "-" }
         shown.push("${column.name}\t${column.kind.name()}\t$step\n")
     }
@@ -17,27 +25,44 @@ priv fn check_vectors<T: Row + std.Eq>(name: str) needs { std.sys.Fs, std.test.A
         let length = record.codec.take_u32_le(file, mut at)?.to_u64()
         let stored = record.codec.take(file, mut at, length)?
         let read: u64 = 0
-        let rows: Vec<T> = take_rows(count, stored, mut read)?
+        let rows: Vec<T> = take_rows_prefix(count, prefix, stored, mut read)?
         assert read == length && (count > 200 || Row.key_bits<T>() == 0)
         let again = std.bytes.Bytes.new()
-        put_rows(rows, mut again)?
+        put_rows_prefix(rows, prefix, mut again)?
         assert again.view_of() == stored
         tables.push(move rows)
     }
     let length = record.codec.take_u32_le(file, mut at)?.to_u64()
     let changes = record.codec.take(file, mut at, length)?
     let written = std.bytes.Bytes.new()
-    assert put_changes_from(tables[1], tables[0], mut written)?
+    assert put_changes_from_prefix(tables[1], tables[0], prefix, mut written)?
     assert written.view_of() == changes
-    let new = tables.pop() catch { std.NotFound {} => [] }
-    let old = tables.pop() catch { std.NotFound {} => [] }
+    let new = tables.pop() catch { std.NotFound {} => fail record.Invalid { why: "missing vector table" } }
+    let old = tables.pop() catch { std.NotFound {} => fail record.Invalid { why: "missing vector table" } }
     let applied: u64 = 0
-    assert take_changes_onto(move old, changes, mut applied)? == new
+    assert take_changes_onto_prefix(move old, prefix, changes, mut applied)? == new
     assert applied == length
 }
 
 test "supply node rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.SupplyNodeRow>("supply_node")? } }
-test "division rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.DivisionRow>("division")? } }
+test "division rows have the Rust app's bytes" {
+    provide { std.sys.Host } {
+        check_vectors_added<record.tables.domains.land.DivisionRow>("division", ["standing_turn", "figure_clock"])?
+        let before = [record.tables.domains.land.DivisionRow {
+            id: 7, roster_owner: 1, logical_owner: 1, expeditionary_owner: 0, province: 100, template: 5, hit_points: 10_000, organisation: 20_000, orders_group: 0, reveal_skip: 0
+            theatre: .Value(.Some(2)), standing_turn: .Value(.Some(0x3f80_0000)), figure_clock: .Value(.Some(record.tables.domains.land.FigureClock { name: 11, variation: 1, age: 42, position: 99 }))
+        }]
+        let after = [record.tables.domains.land.DivisionRow { standing_turn: .Value(.None), ..before[0] }]
+        let packed = std.bytes.Bytes.new()
+        put_rows(before, mut packed)?
+        let at: u64 = 0
+        assert take_rows<record.tables.domains.land.DivisionRow>(1, packed, mut at)? == before && at == packed.len()
+        let delta = std.bytes.Bytes.new()
+        assert put_changes_from(after, before, mut delta)?
+        let read: u64 = 0
+        assert take_changes_onto(move before, delta, mut read)? == after && read == delta.len()
+    }
+}
 test "ship rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.ShipRow>("ship")? } }
 test "combat participant rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.NavalCombatParticipantRow>("combat_participant")? } }
 

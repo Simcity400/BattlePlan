@@ -87,7 +87,7 @@ priv fn answer_among(text: str, country: u32, scripted: [(str, str)], read: bool
         own.scripted_effects = .Some(script.triggers.Part.of_value(content.names.scripted_effects.ScriptedEffects { bodies }))
     }
     let operands = Operands.nothing()
-    let text_content = script.texts.Content.empty("english", 10)
+    let text_content = script.texts.Content.minimal("english", 10)
     let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country, viewer: .None }
     let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", country)
     let effects = script.triggers.sample_items(text)
@@ -294,7 +294,7 @@ priv fn render(facts: script.triggers.Facts, text: str, country: u32, scripted: 
         own.doctrines = .Some(script.triggers.Part.of_value(doc))
     }
     let operands = Operands.nothing()
-    let text_content = script.texts.Content.empty("english", 10)
+    let text_content = script.texts.Content.minimal("english", 10)
     let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country, viewer: .None }
     let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", perspective)
     let d = Describer.new()

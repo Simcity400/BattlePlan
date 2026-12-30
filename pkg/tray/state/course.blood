@@ -33,6 +33,10 @@ pub struct Course {
     is_game_running: bool = false
     /// What stays below everything else until a recording begins or somebody has seen it.
     sticky: Option<Notice> = .None
+    /// What was left out of the recording that ended last.
+    omissions: Vec<publish.session.Omission> = []
+    /// A new attachment can succeed before the panel opens on a recovered session.
+    recovery: Option<Notice> = .None
     /// A recording that could not be gone on with, told when the next one begins.
     refused: Option<recorder.session.NotContinued> = .None
     loaded: Option<recorder.session.CampaignLoad> = .None
@@ -70,13 +74,15 @@ pub fn Course.snapshot(course: Course) -> view Snapshot from { course } { course
 fn Course.publish(mut course: Course, before: Snapshot) {
     course.shown.is_launching = course.is_launching
     course.shown.prompt = course.prompts.pending(course.live_session())
+    if course.shown.problem.is_none() { course.shown.problem = course.recovery.clone() }
     course.shown.revision = before.revision
     if course.shown != before {
         course.shown.revision += 1
         if course.shown.prompt != before.prompt { course.prompt_revision = course.shown.revision }
     }
-    if course.is_panel_open && (course.is_result || course.sticky.is_some()) { course.is_seen = true }
+    if course.is_panel_open && (course.is_result || course.sticky.is_some() || course.shows_recovery()) { course.is_seen = true }
 }
+priv fn Course.shows_recovery(course: Course) -> bool { course.recovery.is_some() && course.shown.problem == course.recovery }
 /// The session that somebody could stop now.
 fn Course.live_session(course: Course) -> Option<u64> { if course.is_capturing && course.shown.is_live() { course.shown.session_key } else { .None } }
 
@@ -200,6 +206,7 @@ pub fn Course.begins(mut course: Course, loaded: Option<recorder.session.Campaig
         next.saved_bytes = bytes_of(file)
     }
     course.shown = move next
+    if opening.is_some() { course.new_session() }
     course.publish(before)
 }
 /// The next try to connect is far off, or there is none: nobody waits for one any more.
@@ -210,7 +217,7 @@ pub fn Course.ends_trying(mut course: Course) {
     course.publish(before)
 }
 
-// The four of `recorder.session.Owner`.
+// What `recorder.session.Owner` tells of the attachment and the recording.
 pub fn Course.connecting(mut course: Course) {
     let before = course.shown.clone()
     if course.shown.phase is .WaitingForCampaign { course.shown.phase = .Connecting }
@@ -271,7 +278,8 @@ pub fn Course.launched(mut course: Course, fault: Option<Fault>) {
 priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: Option<FileNow>, at: u64) {
     let live = Live.of(now)
     course.names = now.names.clone()
-    if live.campaign.is_some() && (!(course.shown.phase is .Recording) || course.shown.campaign != live.campaign) { course.new_session() }
+    let changed = course.shown.session is .Some(session) && session != now.places.session
+    if live.campaign.is_some() && (course.shown.session_key.is_none() || course.shown.campaign != live.campaign || changed) { course.new_session() }
     course.shown.session = .Some(now.places.session.clone())
     if live.campaign is .Some(campaign) {
         if !(course.shown.phase is .Recording) {
@@ -294,6 +302,7 @@ priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: 
     } else if course.shown.phase is .Connecting { course.shown.phase = .WaitingForCampaign }
     if live.build_warning.is_some() { course.shown.build_warning = live.build_warning.clone() }
     course.shown.begun_by = now.begun_by.clone()
+    course.shown.content_incomplete = if now.content is .Some(.Incomplete(why)) { .Some(why.clone()) } else { .None }
     course.shown.settings_differ = if now.content is .Some(.Differs(why)) { .Some(why.clone()) } else { .None }
     course.shown.content_unknown = if now.content is .Some(.Unknown(why)) { .Some(why.clone()) } else { .None }
     course.shown.behind = live.behind
@@ -326,16 +335,19 @@ pub fn Course.set_aside(mut course: Course, waiting: Option<Vec<recorder.session
     }
     course.publish(before)
 }
-pub fn Course.saving(mut course: Course) {
+/// `left`: so many hours still wait, when that takes a while.
+pub fn Course.saving(mut course: Course, left: Option<u64>) {
     let before = course.shown.clone()
+    course.shown.behind = left
     course.shown.phase = .Saving
     course.shown.problem = .None
     course.publish(before)
 }
-/// `record` has returned. `saved`: the recording of the campaign that is shown, or the last one, as it lies on the disk, and whose it is.
+/// `record` has returned. `saved`: the recording of the campaign that is shown (or the last one when none is shown), as it lies on the disk, and whose it is.
 pub fn Course.ended(mut course: Course, ended: recorder.session.Ended, saved: Option<(Saved, Option<str>)>) {
     let before = course.shown.clone()
     course.is_unloading = ended.leaving.is_some()
+    course.shown.behind = .None
     let was_shown = course.shown.phase
     course.is_capturing = false
     course.places = .None
@@ -362,8 +374,11 @@ priv fn Course.discarded(mut course: Course, captured: recorder.session.Captured
 priv fn Course.captured(mut course: Course, captured: recorder.session.Captured, saved: Option<(Saved, Option<str>)>) {
     let waits = if course.shown.campaign is .Some(campaign) { captured.waiting.contains(campaign) } else { false }
     let kept: Option<Notice> = if captured.undiscarded is .Some(why) { .Some(nothing_discarded(why)) } else if !captured.concerns.is_empty() { .Some(interrupted(captured.concerns)) } else { .None }
-    course.shown.omitted = Omitted.of(captured.omitted)
-    if saved is .Some(own) && !waits {
+    course.omissions = captured.omitted.clone()
+    course.shown.omitted = Omitted.of(course.omissions)
+    if captured.is_adding && !captured.discarded { course.shown.behind = .Some(captured.hours_adding ?? 0) }
+    let matches = if saved is .Some(own) { course.shown.campaign.is_none() || own.1 == course.shown.campaign } else { false }
+    if saved is .Some(own) && matches && !waits {
         course.is_result = true
         course.shown.phase = .Saved
         if own.1.is_some() { course.shown.campaign = own.1.clone() }
@@ -384,12 +399,44 @@ priv fn Course.captured(mut course: Course, captured: recorder.session.Captured,
         course.shown.problem = course.sticky.clone()
     }
 }
+/// The recording was saved while hours of it waited, and so many are left. Says something as long as that recording is shown.
+pub fn Course.adding(mut course: Course, left: Option<u64>) {
+    if !course.is_result || course.shown.behind.is_none() { return }
+    let before = course.shown.clone()
+    course.shown.behind = .Some(left ?? 0)
+    course.publish(before)
+}
+/// Every hour is in it but `omitted`: those of loads that weren't let in. `saved`: as `ended` has it.
+pub fn Course.added(mut course: Course, saved: Option<(Saved, Option<str>)>, omitted: [publish.session.Omission]) {
+    if !course.is_result || course.shown.behind.is_none() { return }
+    let before = course.shown.clone()
+    course.shown.behind = .None
+    for own in omitted { course.omissions.push(own.clone()) }
+    course.shown.omitted = Omitted.of(course.omissions)
+    if saved is .Some(own) && own.1 == course.shown.campaign {
+        course.shown.name = file_stem(own.0.path)
+        course.shown.recording = .Some(own.0.path.clone())
+        course.shown.first_hour = own.0.first_hour
+        if own.0.last_hour.is_some() { course.shown.hour = own.0.last_hour }
+        course.shown.saved_bytes = .Some(own.0.bytes)
+    }
+    course.publish(before)
+}
+/// They are not in it yet, and the recorder tries once more. Nothing is lost.
+pub fn Course.not_added(mut course: Course, why: str) {
+    let before = course.shown.clone()
+    if course.is_result { course.shown.behind = .None }
+    let notice = Notice { reason: .Some("They are kept, and the recorder adds them by itself."), details: worth_showing(why), ..Notice.warning("Last Hours Not Added Yet") }
+    course.sticky = .Some(notice.clone())
+    course.shown.problem = .Some(notice)
+    course.publish(before)
+}
 priv fn Course.failed(mut course: Course, failed: recorder.session.Failed, has_started: bool, was_shown: Phase) {
     // Whoever quits the game in its main menu knows that nothing was recorded.
     let has_left = !course.is_trying && was_shown is .WaitingForCampaign && failed.is_game_left()
     let is_quiet = has_left || (course.given_up.is_some() && !has_started)
     course.sticky = if is_quiet { .None } else { .Some(Notice.of_recording(failed)) }
-    course.is_trying = failed.tries_again() && !is_quiet
+    course.is_trying = failed.begins_anew() && !is_quiet
     course.shown.phase = .NotRecording
     course.shown.problem = course.sticky.clone()
     course.shown.is_trying = course.is_trying
@@ -427,8 +474,14 @@ pub fn Course.has_left(mut course: Course, refusal: Option<str>) {
 pub fn Course.has_recovered(mut course: Course, concerns: [str]) {
     if concerns.is_empty() { return }
     let before = course.shown.clone()
-    course.sticky = .Some(interrupted(concerns))
-    if course.shown.problem.is_none() { course.shown.problem = course.sticky.clone() }
+    if course.shows_recovery() { course.shown.problem = .None }
+    let messages: Vec<str> = []
+    if course.recovery is .Some(earlier) {
+        if earlier.reason is .Some(reason) { messages.push(reason.clone()) }
+        if earlier.details is .Some(details) { messages.push(details.clone()) }
+    }
+    for concern in concerns { messages.push(concern.clone()) }
+    course.recovery = .Some(interrupted(messages))
     course.is_seen = false
     course.publish(before)
 }
@@ -444,5 +497,6 @@ pub fn Course.flag_found(mut course: Course, campaign: str, flag: Option<FlagId>
 pub fn Course.seen(mut course: Course) {
     course.is_seen = false
     course.is_result = false
+    if course.shows_recovery() { course.recovery = .None }
     if !course.is_trying { course.sticky = .None }
 }

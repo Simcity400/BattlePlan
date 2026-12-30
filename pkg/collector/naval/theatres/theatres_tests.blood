@@ -24,20 +24,35 @@ test "an army is told again when something in it differs, its name too, and not 
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let theatres = Theatres.new(.Full)
         theatres.names = bytes("1. Armee2. Armee")
-        theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x1000), army(6, .None, 0x2000)])
+        theatres.takes_battle(battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x1000), army(6, .None, 0x2000)]))
         let first = told(mut theatres, 1, true)
         assert first.orders_groups is .Whole(rows) && rows.len() == 2 && rows[0].name == .Value(.Some(bytes("1. Armee"))) && rows[1].name == .Value(.None)
         assert first.land is .Unavailable(_) && first.land_groups == .NotRead && first.air_members == .NotRead
-        theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x9000), army(6, .None, 0x2000)])
+        theatres.takes_battle(battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x9000), army(6, .None, 0x2000)]))
         let second = told(mut theatres, 2, true)
         assert second.orders_groups == .Same { on: 1 } && second.orders_group_members == .Same { on: 1 }
+        // While nobody has read another one its rows aren't gone through.
+        theatres.battle = battle([army(5, .None, 0x9000)])
+        assert told(mut theatres, 3, true).orders_groups == .Same { on: 2 }
         // Another name for the one, and an empty one for the other.
-        theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 8, length: 8 }), 0x1000), army(6, .Some(engine.memory.Span { start: 0, length: 0 }), 0x2000)])
-        let third = told(mut theatres, 3, true)
+        theatres.takes_battle(battle([army(5, .Some(engine.memory.Span { start: 8, length: 8 }), 0x1000), army(6, .Some(engine.memory.Span { start: 0, length: 0 }), 0x2000)]))
+        let third = told(mut theatres, 4, true)
         assert third.orders_groups is .Changed { rows, .. } && rows.len() == 2 && rows[1].name == .Value(.Some([]))
-        theatres.battle = .Err(engine.memory.Refused { why: "torn" })
-        let fourth = told(mut theatres, 4, true)
+        theatres.takes_battle(.Err(engine.memory.Refused { why: "torn" }))
+        let fourth = told(mut theatres, 5, true)
         assert fourth.orders_groups is .Unavailable(why) && why == "torn" && fourth.orders_group_members is .Unavailable(_)
+    }
+}
+
+test "a refused list of armies is named and never told on" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let theatres = Theatres.new(.Full)
+        theatres.takes_battle(battle([army(5, .None, 0x1000)]))
+        assert told(mut theatres, 1, true).orders_groups is .Whole(_)
+        assert told(mut theatres, 2, true).orders_groups == .Same { on: 1 }
+        let times = collector.timing.TableTimes.new()
+        theatres.read(collector.sorties.hour_of(3), [], .Unavailable("no list"), mut times)
+        assert told(mut theatres, 3, true).orders_groups is .Unavailable(why) && why == "no list"
     }
 }
 

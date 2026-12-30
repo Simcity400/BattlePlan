@@ -1,0 +1,29 @@
+{
+ "about": "One continuous wheel gesture over the Idea Timeline stays with its list at both edges of a scrollable page.",
+ "from": [],
+ "recordings": {"campaign": "uk8"},
+ "stack": "uk",
+ "steps": [
+  {"pages": {"ideas": [
+    {"view": "idea-timeline/default", "cell": ["0", 0, "2/3", 5], "options": {"country": {"Country": "GER"}}},
+    {"view": "army-size/table", "cell": ["0", 6, "2/3", 7]},
+    {"view": "factories/race", "cell": ["0", 15, "1/2", 10]}]}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"seek": 60800060}, 2, "settle",
+    {"until-snapshot": {"at": "/dashboard/widgets/0/body", "is": "picture", "seconds": 600}}, 2,
+    {"snapshot": "first"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": -8}}, 18, {"snapshot": "middleRows"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": -150}}, 18, {"snapshot": "bottom"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": -6}}, 18, {"snapshot": "past"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": 6}}, 18, {"snapshot": "back"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": 150}}, 18, {"snapshot": "start"},
+    {"wheel": {"x": 470, "y": 240, "unit": "line", "dy": 6}}, 24],
+   "points": true, "size": "1280x800", "with": ["--game", "$(game)", "--user", "$(user)"],
+   "so": [
+    "rows = lambda seen: [part.name for part in parts(seen, 1, 'ListItem') if part.shown[3] > part.shown[1]]",
+    "rows(first) and rows(middleRows) and rows(bottom) and rows(first) != rows(middleRows) != rows(bottom)",
+    "rows(bottom)[-1] == rows(past)[-1] and rows(back) != rows(past)",
+    "rows(start)[0] == rows(first)[0] and rows(it) == rows(first)",
+    "all(widget(seen, place).shown == widget(first, place).shown for seen in (middleRows, bottom, past, back, start, it) for place in (1, 2))"]}
+ ]
+}

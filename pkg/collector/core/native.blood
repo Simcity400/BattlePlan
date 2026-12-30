@@ -101,8 +101,10 @@
 /// - A callback that traps or refuses while it is played costs its family, like one that runs in the hook. The notes behind it are played on, but for those of that family.
 ///
 /// **The order of events.** A note is told later than it happened. So each event, played or not, first has the processor's clock in place of its number, and behind the shut gate they are put
-/// in the order of their clocks and numbered then (`core_events_number`). One thread's clock never goes back, and on the same clock the order of arrival stands. A processor whose clocks don't
-/// run evenly and alike on all cores (CPUID says so; none of the last fifteen years) gets Windows' own clock, and there events are never noted on the short way. The world of a played event is the
+/// in the order of their clocks and numbered then (`core_events_number`). One thread's clock never goes back, and its events on the same clock keep their order. Whoever tells takes no lock and
+/// waits for nobody, for the game works some things out on all its threads at once, a faction's shares for one: each thread adds to a list of its own (`Telling`, core.h), and the reader takes from the other end of it. The reader waits only for
+/// whoever stands between his clock and the end of telling: he may only look, so no shut gate holds him, and his event may be from before the hour's end. A processor whose clocks don't
+/// run evenly and alike on all cores (CPUID says so; none of the last fifteen years) gets Windows' own clock, and there events are never noted on the short way. That clock stands still for 100 ns at a time, so who tells an event himself waits for a moment that nothing else of his thread has. Of a writer that the reader goes past, all events wait with its notes. The world of a played event is the
 /// one there was at its clock (`voids`).
 ///
 /// **A thread's own.** The game gives each of its threads a block of variables, and a script's temporary ones lie there. With an OWN line a call for those passes the hook before anything else is asked: no gate, no note, no
@@ -120,16 +122,19 @@
 /// for nothing only makes its thread look once more.
 ///
 /// **Nobody waits for ever.** Our reader may stand still for seconds: Windows has no memory and fetches a page, or gives it no processor. So whoever of the game waits for it looks every 50 ms whether it gets on,
-/// and once it hasn't for 750 ms he goes on without it (`go_without`); until the reader is back nobody waits for it again (`goes_without`). **Slowness is no reason:** a reading that gets on is waited for however long it
+/// and once it hasn't for 750 ms he goes on without it (`go_without`); until the reader is back nobody waits for it again (`goes_without`) but whoever begins the next update or load, once, and only while it gets on (`until_it_is_back`): behind 100 ms without a step he goes on. So a reader that was only held up costs no hour, and one that stands costs the game those 100 ms, once. **Slowness is no reason:** a reading that gets on is waited for however long it
 /// takes, for the next one would take as long and nobody would ever get through. It gets on when `moves` goes up, which counts the jobs of the pictures and of the crew, the marks of each table and the pieces of notes, or when one of the reading threads
 /// has had a processor since. With the second alone he waits six seconds, so a loop without an end holds nobody for ever. Each time the reader stood so long that the game went on, it gets twice the time, until a reading is through: a disk that needs a second for every page
 /// would let none through otherwise. A look that comes late counts for 100 ms at the most, because a computer that stands still altogether says nothing about our reader.
 ///
+/// Halfway through that time and at its end he writes down how our reading threads stand (stood.c), and `progress` tells it once the reader is back, a line for each: `state` 5 waits, with `reason` 2, 9, 11 or 18 for a page that Windows fetches, and 1 or 3 has no processor; `switches` is how often it had
+/// a turn in the second half. So the next recording that says `reading_cut_short` also says why.
+///
 /// If it was telling, nothing else happens: the hooks are heard as before, and an hour that the
-/// next update writes over is lost by count and by name. If it was reading, the gate opens under it, and what it reads from then on is worth nothing (`is_torn`). Then the world counts as another
+/// next update writes over is lost by count and by name. If it was reading, the gate opens under it, and what it reads from then on is worth nothing (`is_torn`). Blood hears so from `reading_is_over`, before it tells or settles anything: the events that it was handed come again, and so must the texts that they name. Then the world counts as another
 /// one and no hook is heard (`core_lapsed`): Blood and the notes have to be left alone while the reader may stand in the middle of them. Only a call whose beginning was heard is heard to its end, for a
 /// unit may count who is under way. Once the reader is back the world counts as another one again, everything is marked and the hooks are heard, so the next hour is read whole, on nothing that was
-/// told before. The last hour that ended is read then, late, if no update has begun since; those before it are lost. **For the recording it is the same world all the time** (`Capture.played`): no save was loaded, so the lost hours
+/// told before. The last hour that ended is read then, late, if no update has begun since, and the next update waits for a reader that is on its way; those before it are lost. **For the recording it is the same world all the time** (`Capture.played`): no save was loaded, so the lost hours
 /// stand by their clocks in the branch that goes on. A world of which an hour was read isn't read once more without a new hour, for a branch has each hour once. What the players did meanwhile counts as one loss (`lapses`).
 /// While the reader waits for a writer of the game to come out it has an end of its own, half a second, and the hour says so. A stop has its own end (stand.c), and where no thread of ours reads the game's own thread does, so nobody can go on without it. No recorder has a part in any of
 /// this: the game waits for none, dead, asleep or busy.
@@ -170,7 +175,12 @@
 /// Whoever had begun a call before is still asked behind it, so that what a pair of callbacks keeps for its thread is put back. Three things still end the recording: a trap in a
 /// family without which no hour is right, one for want of memory, for that hits the next as well, and an exception of the game.
 ///
-/// **A trap on a thread of ours** ends the recording by name: in reading, telling, writing and in the status. Only the thread that answers the recorder goes on (`core_outlives_trap`), unless memory was
+/// **A trap in the reading or the telling of an hour** (`core_outlives_reading`) costs that hour, by count and by name, and everything that the reader kept; the run goes on. It is the same in whichever job of the crew it happens, also in one that a job has dealt out itself, for whoever asked for a round traps with it (`Crew.map`). The events that were handed to it go with the hour, because one of them may be what it trapped on. The next hour is read
+/// by a new reader that knows nothing (`collector.capture`, `begin_anew`), so all of it is whole. If the frame was staged already, the hour is in it and isn't lost. `progress` has a line for each, `capture.readings_broken` their count. The third in a row, without an hour that was told in between, ends the recording by name:
+/// then it isn't the hour. So does the fourth in all, for each leaves the memory of a reader behind in the game, some hundred MB late in a campaign, that only goes with the DLL. The recorder then begins anew by itself.
+/// An allocation refused while reading follows the same rule. The failing thread reports the hour and size in progress, and writes a failure witness if the refusal ends the session.
+///
+/// **A trap on another thread of ours** ends the recording by name: in writing and in the status. Only the thread that answers the recorder goes on (`core_outlives_trap`), unless memory was
 /// refused or the list of the hours that wait is spoilt. What a thread held of a `Root` when it trapped is spoilt with it, and whoever waits for that very value traps as well. So where memory was refused
 /// somewhere, one who trapped for another reason lets the other speak first, for a second. If he stops the recording after all, for the other one's disk is slow, the witness is still written, as long as the
 /// recording ran when memory was refused (`core_refused_while_running`): the recorder always hears that memory was the cause. `missing` is for those who find the value spoilt later.
@@ -284,6 +294,33 @@ priv struct GateReport {
     fences: u64 = 0
     /// How often the game went on before a reading was over (`core_lapsed`).
     without: u64 = 0
+    /// How many readings a trap has broken off, that the recording went on behind.
+    broken: u64 = 0
+}
+
+/// The large blocks that go round in our own heap (`native/heap.c`): how many were taken again since the DLL came, and what lies there for the next hour.
+@repr(C)
+@derive(Copy, std.Json)
+priv struct HeapReport { reused: u64 = 0, kept_bytes: u64 = 0 }
+
+/// How often the reader's and the writer's threads gave way to the game behind an hour, and what raised them again (`native/side.c`).
+@repr(C)
+@derive(Copy, std.Json)
+priv struct SideReport {
+    gave_way: u64 = 0
+    /// An hour was over, and its gate was shut. The rest had to be raised before that.
+    raised_for_the_gate: u64 = 0
+    /// Another hour was over before the one before it was told.
+    raised_for_the_next_hour: u64 = 0
+    /// Somebody waited for a lock, or was about to take the heap's while one of the two was in it.
+    raised_for_a_lock: u64 = 0
+    /// Half a second went by.
+    raised_for_time: u64 = 0
+    raised_for_the_end: u64 = 0
+    /// Hours at which the writer was so far behind that it didn't give way.
+    hours_behind: u64 = 0
+    /// Hours in which nobody gave way, because others left no processor idle.
+    hours_starved: u64 = 0
 }
 
 /// The hourly update's own hook, of which every call is timed: which hour's was the longest, and how all are spread. The first of the steps ends at `first_step_ns`, each other at twice the one before.
@@ -329,7 +366,7 @@ pub struct Account {
 /// held), the lock on the replay folder, the recording, the failure witness with its detail, and the steps.
 @derive(Copy)
 @repr(u32)
-priv enum Held { Ready, Detach, Done, Idle, Name, Output, Recording, Witness, Detail, Progress }
+priv enum Held { Ready, Detach, Done, Idle, Name, Output, Recording, Witness, Detail, Progress, Rests }
 
 @derive(Copy)
 @repr(u32)
@@ -361,6 +398,8 @@ pub shareable extern service Core {
     /// How many were refused so far.
     priv fn refusals() -> u32 = "core_refusals"
     priv fn is_watched(table: u32) -> u32 = "core_is_watched"
+    /// 0 for a hook that isn't asked before and after for `WhileAsLong`, after for `WhileNoLocal`, or before for the other two, and for one that marks rows or leaves notes.
+    priv fn idle(hook: u32, argument: u32, offset: i64, what: Idle) -> u32 = "core_idle"
     /// Whether its hooks were built and may stand in the game, or have stood there. For one that was refused `family_refused`
     /// says so.
     priv fn family_stands(family: u32, yes: u32) = "core_family_stands"
@@ -371,6 +410,8 @@ pub shareable extern service Core {
     priv fn times_start() = "core_times_start"
     /// 0 while the clock hasn't run long enough to tell how fast it is.
     priv fn times(family: u32, mut out: Times) -> u32 = "core_times"
+    /// How many calls of this hook were timed, and how many nanoseconds of ours they took together.
+    priv fn hook_times(hook: u32, mut ns: u64) -> u64 = "core_hook_times"
     /// Calls that wrote a note on the short way. They are in `traffic`, and never timed.
     priv fn noted(family: u32) -> u64 = "core_noted"
     /// The first event number, and the first number of a world, that nothing has used.
@@ -423,6 +464,8 @@ pub shareable extern service Core {
     /// Lets captures read. `batches`: whether every batch is seen.
     priv fn admit(batches: u32) = "core_admit"
     priv fn gate_report(mut out: GateReport) = "core_gate_report"
+    priv fn side_report(mut out: SideReport) = "core_side_report"
+    priv fn heap_report(mut out: HeapReport) = "core_heap_report"
     /// Copies the stack of another thread, to walk out of it frame by frame (`native/walk.c`).
     priv fn walk(thread: u64) -> u32 = "core_walk"
     priv fn walk_at() -> u64 = "core_walk_at"
@@ -437,8 +480,8 @@ pub shareable extern service Core {
     priv fn spool_start() -> u32 = "core_spool_start"
     priv fn wake_spool() = "core_wake_spool"
     priv fn captures(mut out: Captures) = "core_captures"
-    /// Opens the gate of the capture that is under way on this thread, and no other. A second time it does nothing.
-    priv fn reading_is_over() = "core_reading_is_over"
+    /// Opens the gate of the capture that is under way on this thread, and no other. A second time it only answers again. 0: the game has gone on in the middle of it.
+    priv fn reading_is_over() -> u32 = "core_reading_is_over"
     priv fn marks_open(table: u32, rows: u64) -> u32 = "core_marks_open"
     priv fn marks_take(table: u32, mut words: [u64]) -> u32 = "core_marks_take"
     /// Fills `out`, oldest first, with the hours up to the capture at hand that are in no frame, and answers how many stretches there are. That capture's own hour is among them. Without a capture it is all that are left.

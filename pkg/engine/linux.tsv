@@ -120,12 +120,19 @@ army.ArmyLeader	0x105c	0xf5c	recorder-linux/src/native/game/air/raids/targets.rs
 army.ArmyLeader	0x1070	0xf70	recorder-linux/src/native/game/politics/leaders.rs:214
 army.ArmyLeader	0x10b0	0xfb0	recorder-linux/src/native/game/land/combat/details.rs:27
 army.CATEGORY_MODIFIER_KEY	0x60	0x60	recorder-linux/src/native/game/land/templates.rs:258
+army.CLIP_TIME	0x68	0x68	hoi4:0x30ad306
+army.CURRENT_STATE	0x48	0x48	hoi4:0x30ad810
 army.CombatTactic	0x10	0x10	recorder-linux/src/native/game/land/combat/details.rs:330
 army.CombatTactic	0x90	0x90	recorder-linux/src/native/game/land/combat/details.rs:329
 army.CombatTactic	0x98	0x98	recorder-linux/src/native/game/land/combat/details.rs:156
 army.CombatTactic	0x174	0x16c	recorder-linux/src/native/game/land/combat/details.rs:28
 army.CombatTactic.DATABASE_ENTRIES	0x10	0x10	hoi4:0x1c20e9d
 army.CountryNode	0x10	0x10	recorder-linux/src/native/game/land/combat/progress.rs:158
+army.DEFINITION	0x40	0x40	hoi4:0x30ad718
+army.ENTITY_PATH_COUNT	0x14	0x14	hoi4:0x158e02f
+army.ENTITY_TARGET	0x50	0x50	hoi4:0x158db5a
+army.ENTITY_TURN	0x3c	0x3c	hoi4:0x158dff1
+army.FIGURES	0xc00	0xc00	hoi4:0x1572d52
 army.FexAir	0x8	0x8	recorder-linux/src/native/game/naval/details/aircraft.rs:158
 army.FexAir	0x10	0x10	recorder-linux/src/native/game/naval/details/aircraft.rs:148
 army.FexAir	0x18	0x18	recorder-linux/src/native/game/naval/details/aircraft.rs:149
@@ -216,6 +223,7 @@ army.NameGroupMember	0x88	0x88	recorder-linux/src/native/game/land/status.rs:474
 army.NameGroupMember	0x98	0x90	recorder-linux/src/native/game/land/status.rs:474
 army.NameGroupMember	0xa8	0xa8	recorder-linux/src/native/game/land/status.rs:469
 army.NameGroupMember	0xa9	0xa9	recorder-linux/src/native/game/land/status.rs:470
+army.OCCUPIED	0xd30	0xd30	hoi4:0x1572d5a
 army.OrdersGroup	0x8	0x8	recorder-linux/src/native/game/land/orders.rs:44
 army.OrdersGroup	0x38	0x38	recorder-linux/src/native/game/land/orders.rs:156
 army.OrdersGroup	0x39	0x39	recorder-linux/src/native/game/land/orders.rs:39
@@ -247,6 +255,11 @@ army.PORTRAIT_TEXTS	0xc0	0xc0	engine-native/src/cunit_leader.rs:1028
 army.PORTRAIT_TEXTS	0xe0	0xe0	engine-native/src/cunit_leader.rs:1028
 army.PORTRAIT_TEXTS	0x100	0x100	engine-native/src/cunit_leader.rs:1028
 army.REGISTERED_PART	0x10	0x10	recorder-linux/src/native/game/land/railway.rs:148
+army.REPRESENTATIVE	0x20	0x20	hoi4:0x1572d25
+army.SLOT_STRIDE	0x50	0x50	hoi4:0x1572d05
+army.STATES	0x138	0x138	hoi4:0x30b2389
+army.STATE_AGE	0x70	0x70	hoi4:0x30ad5ba
+army.STATE_STRIDE	0x278	0x278	hoi4:0x30b2390
 army.SaveAllocationCounters.LAND_COMBAT_ID	0x748	0x738	recorder-linux/src/native/game/features.rs:15
 army.SaveAllocationCounters.NAVY_ID	0x74c	0x73c	recorder-linux/src/native/game/features.rs:16
 army.SubUnitDefinition	0x8	0x8	recorder-linux/src/native/game/land/templates.rs:149
@@ -546,6 +559,7 @@ country.FactionSystem	0x8	0x8	recorder-linux/src/native/game/diplomacy/accounts.
 country.FactionSystem	0x20	0x20	recorder-linux/src/native/game/diplomacy.rs:347
 country.FactionSystem	0x38	0x38	recorder-linux/src/native/game/diplomacy/factions.rs:122
 country.FactionUpgradeDefinition	0x8	0x8	recorder-linux/src/native/game/diplomacy/accounts.rs:131
+country.FactionUpgradeDefinition	0x68	0x60	hoi4:0x21e922f
 country.FactionUpgradeNode	0x4	0x4	recorder-linux/src/native/game/diplomacy/accounts.rs:128
 country.FactionUpgradeNode	0x8	0x8	recorder-linux/src/native/game/diplomacy/accounts.rs:129
 country.FactionUpgradeNode	0x10	0x10	recorder-linux/src/native/game/diplomacy/accounts.rs:130
@@ -1266,6 +1280,7 @@ intel.CountryOperationTokenManager	0x8	0x8	recorder-linux/src/native/game/intel/
 intel.CountryOperationTokenManager	0x10	0x10	recorder-linux/src/native/game/intel/sources.rs:62
 intel.CountryOperationTokenManager	0x28	0x28	recorder-linux/src/native/game/intel/operations.rs:510
 intel.DENSE_STRIDE	0x20	0x20	engine-intelligence/src/intel_sources.rs:32
+intel.DONE_COUNT	0x40	0x38	recorder-linux/src/native/game/intel/operations.rs:566
 intel.DONE_DATA	0x38	0x30	recorder-linux/src/native/game/intel/operations.rs:616
 intel.DONE_MASK	0x44	0x3c	recorder-linux/src/native/game/intel/operations.rs:567
 intel.DONE_OPERATION	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:618
@@ -1364,6 +1379,7 @@ intel.Subnetwork.STRIDE	0xd8	0xd8	recorder-linux/src/native/game/intel/networks.
 intel.TARGETS_COUNT	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:630
 intel.TARGETS_COUNTRY	0x4	0x4	recorder-linux/src/native/game/intel/operations.rs:625
 intel.TARGETS_DATA	0x8	0x0	recorder-linux/src/native/game/intel/operations.rs:565
+intel.TARGETS_LENGTH	0x10	0x8	recorder-linux/src/native/game/intel/operations.rs:566
 intel.TARGETS_MASK	0x14	0xc	recorder-linux/src/native/game/intel/operations.rs:567
 intel.TARGETS_OVERFLOW	0x18	0x10	recorder-linux/src/native/game/intel/operations.rs:568
 intel.TARGETS_STRIDE	0xc	0xc	recorder-linux/src/native/game/intel/operations.rs:623
@@ -2443,11 +2459,8 @@ production.RocketLine	0x38	0x38	hoi4:0x2742db3
 production.RocketLine	0x40	0x40	hoi4:0x2742c6a
 production.RocketLine	0x60	0x60	recorder-linux/src/native/game/production/deliveries.rs:333
 production.SPEED_STAT	0x3e	0x3e	recorder-linux/src/native/game/air/raids/instances/speed.rs:19
-production.SUPPLY_BASE_LEVEL	0x15	0x15	engine-railways/src/sprovince_supply_data.rs:14
-production.SUPPLY_CAPITAL	0x12	0x12	engine-railways/src/sprovince_supply_data.rs:12
 production.SUPPLY_CONTROLLER	0x10	0x10	engine-railways/src/sprovince_supply_data.rs:11
 production.SUPPLY_FLAGS	0x18	0x18	engine-railways/src/sprovince_supply_data.rs:15
-production.SUPPLY_NODE_LEVEL	0x14	0x14	engine-railways/src/sprovince_supply_data.rs:13
 production.SpeedBonus.DIRECT_STATS	0x38	0x38	recorder-linux/src/native/game/equipment/designs/bonuses.rs:123
 production.SpeedBonus.NAMED_STATS	0x40	0x40	recorder-linux/src/native/game/equipment/designs/bonuses.rs:88
 production.SpeedBonus.NAMED_STRIDE	0xc8	0xc8	recorder-linux/src/native/game/equipment/designs/bonuses.rs:74
@@ -3051,6 +3064,7 @@ world.Building	0x42	0x42	recorder-linux/src/native/game/buildings.rs:83
 world.Building	0x48	0x48	recorder-linux/src/native/game/buildings.rs:97
 world.Building	0x1d8	0x1b8	recorder-linux/src/native/game/buildings.rs:13
 world.Building	0x1e0	0x1c0	recorder-linux/src/native/game/buildings.rs:14
+world.CATEGORY_DISPLAY	0xb8	0xb8	hoi4:0x2b55128
 world.CATEGORY_HAS_OVERRIDES	0x10	0xc	recorder-linux/src/native/game/buildings/infrastructure.rs:27
 world.CATEGORY_OF_STATE_TOKEN	0x8	0x8	recorder-linux/src/native/game.rs:1044
 world.CATEGORY_OVERRIDES	0x128	0x110	recorder-linux/src/native/game/buildings/infrastructure.rs:28
@@ -3061,6 +3075,8 @@ world.CONSTRUCTION_LEVEL	0x48	0x48	recorder-linux/src/native/game/air/missions/b
 world.CONTINENTS	0x58	0x58	recorder-linux/src/native/game/cores/territory.rs:12
 world.CONTINENT_IDENTITY	0x28	0x28	recorder-linux/src/native/game/cores/territory.rs:36
 world.CONVERSION	0x94	0x94	recorder-linux/src/native/game/air/missions/bases.rs:18
+world.CONVERSION_FROM	0x3c0	0x3c0	hoi4:0x885c7c
+world.CONVERSION_TO	0x3c8	0x3c8	hoi4:0x885c83
 world.COOLDOWN_DAYS	0x38	0x38	recorder-linux/src/native/game/air/raids.rs:202
 world.COOLDOWN_SCOPE	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:201
 world.COOLDOWN_STRIDE	0x40	0x40	recorder-linux/src/native/game/air/raids.rs:187
@@ -3171,6 +3187,8 @@ world.GameState	0x988	0x968	recorder-linux/src/native/game/appearance.rs:31
 world.GameState	0x9a0	0x980	recorder-linux/src/native/game/air/rosters.rs:21
 world.INFRASTRUCTURE_DEFINITIONS	0x280	0x280	recorder-linux/src/native/game/buildings/infrastructure.rs:15
 world.INFRASTRUCTURE_OF_DATABASE	0x3b0	0x3b0	recorder-linux/src/native/game.rs:934
+world.LOCAL_LEVEL	0x398	0x370	hoi4:0x89b617
+world.LOCAL_TERRAIN_LEVELS	0x3b8	0x390	hoi4:0x8acb8b
 world.MAXIMUM_BONUS	0x1e8	0x1c8	recorder-linux/src/native/game/buildings/infrastructure.rs:26
 world.Modifier	0x10	0x10	recorder-linux/src/native/game/diplomacy/factions.rs:459
 world.Modifier	0x58	0x58	recorder-linux/src/native/game/diplomacy/factions.rs:456
@@ -3182,6 +3200,8 @@ world.ModifierDefinition	0x68	0x68	recorder-linux/src/native/game/modifiers.rs:6
 world.ModifierDefinition	0x70	0x70	recorder-linux/src/native/game/modifiers.rs:61
 world.ModifierDefinition	0x74	0x74	recorder-linux/src/native/game/modifiers.rs:68
 world.ModifierDefinition.STRIDE	0x78	0x78	recorder-linux/src/native/game/modifiers.rs:18
+world.NATIONAL_LEVEL	0x394	0x36c	hoi4:0x89b6b4
+world.NATIONAL_TERRAIN_LEVELS	0x3a0	0x378	hoi4:0x8acb6b
 world.PROVINCE_MAXIMUM	0x2bc	0x294	recorder-linux/src/native/game/buildings/infrastructure.rs:19
 world.Province	0x38	0x38	recorder-linux/src/native/game.rs:1196
 world.Province	0x40	0x40	recorder-linux/src/native/game.rs:1168
@@ -3289,6 +3309,7 @@ world.StrategicRegionTemplate	0x144	0x13c	recorder-linux/src/native/game/naval/d
 world.StrategicResourcePool.VALUES	0x8	0x8	recorder-linux/src/native/game/resources.rs:103
 world.StrategicResourcePool.VALUE_STRIDE	0x10	0x10	recorder-linux/src/native/game/resources.rs:103
 world.TECHNOLOGY_LIMITS	0x58	0x58	recorder-linux/src/native/game/buildings/infrastructure.rs:34
+world.TERRAIN_OVERRIDES	0x1d8	0x1b8	hoi4:0x25018c0
 world.TRAIN_ENTRY_STRIDE	0x18	0x18	recorder-linux/src/native/game/supply/network.rs:298
 world.TYPE_ADJUSTER	0x168	0x158	recorder-linux/src/native/game/naval/details/weapons/location.rs:19
 world.TerrainDatabase	0x40	0x40	recorder-linux/src/native/game/naval/details.rs:55

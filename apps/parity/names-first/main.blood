@@ -5,13 +5,15 @@ struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 const USAGE: str = "cost RECORDING HOUR GAME USER CACHE\n    how long each step takes until the names of a page of the feed and those of scripts are there
 steps RECORDING HOUR[,HOUR] GAME USER CACHE [LOG ..]
-    every log, or these, as a page has it: with the rows that are seen first named first, then whole, then with names that stayed when more of the game's files came, each held against all names given in one go by somebody who had told nothing"
+    every log, or these, as a page has it: with the rows that are seen first named first, then whole, then with names that stayed when more of the game's files came, each held against all names given in one go by somebody who had told nothing
+begins RECORDING HOUR[,HOUR] GAME USER CACHE [LOG ..]
+    the same for a page that is searched for a word or has the order of a text, each page the first of an app that has read nothing but what every page begins with"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-            if args.len() == 6 && args[0] == "cost" { cost(args[1], number_of(args[2])?.to_i32(), places_of(args[3], args[4], args[5]))? } else if args.len() >= 6 && args[0] == "steps" { steps(args[1], args[2], places_of(args[3], args[4], args[5]), args[6..])? } else { fail failed(USAGE) }
+            if args.len() == 6 && args[0] == "cost" { cost(args[1], number_of(args[2])?.to_i32(), places_of(args[3], args[4], args[5]))? } else if args.len() >= 6 && (args[0] == "steps" || args[0] == "begins") { steps(args[1], args[2], places_of(args[3], args[4], args[5]), args[6..], args[0] == "begins")? } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -158,6 +160,18 @@ priv fn asks_of(dataset: facts.all.Dataset) -> Vec<Asking> {
         Asking { told: "oldest", ask: facts.kit.PageAsk { limit: 256, sift: oldest, moments } }
     ].to_vec()
 }
+/// Those that nobody can answer before all rows of the log are named: a word, and the order of each text.
+priv fn searches_of(dataset: facts.all.Dataset) -> Vec<Asking> {
+    let moments: Option<u32> = if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None }
+    let asks: Vec<Asking> = []
+    if !dataset.has_words() { return asks }
+    asks.push(Asking { told: "'the'", ask: facts.kit.PageAsk { limit: 256, sift: facts.kit.Sift { search: "the" }, moments } })
+    let columns = dataset.descriptor().columns
+    for at in 0..columns.len() {
+        if columns[at].kind == .Text { asks.push(Asking { told: "by ${columns[at].key}", ask: facts.kit.PageAsk { limit: 256, sift: facts.kit.Sift { order: .Some(facts.kit.LogOrder { column: at.to_u8(), descending: false }) }, moments } }) }
+    }
+    asks
+}
 /// What every page of the comparison is made from.
 @derive(Copy)
 priv struct Bench { beside: view campaign.open.Campaign, files: view campaign.content.Files, countries: view campaign.content.Countries, line: u64, stop: view content.layers.Stop }
@@ -165,7 +179,7 @@ priv struct Bench { beside: view campaign.open.Campaign, files: view campaign.co
 priv struct Came { part: Option<u64>, whole: u64, lacked: u64, waits: u64, wrong: Vec<str> }
 
 /// `PAGE|log|how|hour|rows|texts|ms until the first part|ms until all|ms in one go|texts that waited in the part|times something was lacking|SAME`, or what was wrong.
-priv fn steps(path: str, hours: str, places: content.layers.ResolveOptions, logs: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+priv fn steps(path: str, hours: str, places: content.layers.ResolveOptions, logs: [str], begins: bool) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     let beside = opened(path)?
     defer beside.close()
     let own = opened(path)?
@@ -191,8 +205,15 @@ priv fn steps(path: str, hours: str, places: content.layers.ResolveOptions, logs
         made?
         for own_hour in std.text.split(hours, ",") {
             let hour = number_of(own_hour)?.to_i32()
-            for asking in asks_of(dataset) {
-                let told = step_page(mut own, mut known, bench, dataset, asking, hour)?
+            let asks = if begins { searches_of(dataset) } else { asks_of(dataset) }
+            for asking in asks {
+                let told = if begins {
+                    // What an earlier page has read may not help this one.
+                    let little = campaign.content.Content.nothing(files)
+                    defer little.close()
+                    little.read(files, campaign.content.parts_to_begin_with([dataset]), stop) catch { failure => fail failed(failure.why) }
+                    step_page(mut own, mut little, bench, dataset, asking, hour)?
+                } else { step_page(mut own, mut known, bench, dataset, asking, hour)? }
                 pages += 1
                 if !told.ends_with("|SAME") { wrong += 1 }
                 say(told)?
@@ -335,7 +356,7 @@ priv fn compare(page: facts.kit.Page, seen: facts.kit.Names, right: facts.kit.Na
 }
 priv fn is_untold(text: Option<value.Value<value.Text>>) -> bool {
     match text {
-        .Some(.Absent { reason, .. }) | .Some(.Part { reason, .. }) => facts.rules.is_not_yet(reason.text())
+        .Some(.Absent { reason, .. }) => facts.rules.is_not_yet(reason.text())
         _ => false
     }
 }

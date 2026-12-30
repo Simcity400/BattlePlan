@@ -19,6 +19,13 @@ pub fn body_opacity(out: draw.marks.Out) -> f32 { if out.slot_transform(body_slo
 
 /// What a missing thing is filled with.
 pub fn Cx.missing_hatch(cx: Cx, radius: f32) -> draw.marks.Hatch { draw.marks.Hatch { ground: cx.ink(cx.styles.missing.hatch_ground), ..cx.hatch(cx.ink(cx.styles.missing.hatch_line), radius) } }
+/// A break in time covers the plot underneath it, even when an hour occupies less than a pixel.
+pub fn Cx.gap_hatch(cx: Cx) -> draw.marks.Hatch {
+    let paper = cx.ink(.GlassPanelFlat).with_alpha(1.0)
+    let ink = cx.ink(.TextPrimary)
+    let m = cx.styles.missing
+    draw.marks.Hatch { ground: mix(paper, ink, m.gap_ground_ratio), ..cx.hatch(mix(paper, ink, m.gap_line_ratio), 0.0) }
+}
 /// The closer hatch of a cell, where the cell is large enough for it.
 pub fn Cx.missing_cell_hatch(cx: Cx, rect: draw.marks.Rect, radius: f32) -> Option<draw.marks.Hatch> {
     let m = cx.styles.missing

@@ -19,7 +19,7 @@ priv const OWN_READS: [record.derive.Reads; 27] = [
     record.derive.Reads { table: .DesignOrganisationLiveness, columns: "*" }
     record.derive.Reads { table: .SubunitDesigns, columns: "*" }
     record.derive.Reads { table: .VariantBonusSnapshots, columns: "*" }
-    record.derive.Reads { table: .ResearchTechnologies, columns: "*" }
+    record.derive.Reads { table: .ResearchTechnologies, columns: "level researched" }
     record.derive.Reads { table: .CompletedFocuses, columns: "*" }
     record.derive.Reads { table: .TechnologyDefinitions, columns: "*" }
     record.derive.Reads { table: .CountryEquipmentModules, columns: "*" }
@@ -117,13 +117,30 @@ struct Hour {
     slot: Option<u32>
     /// The names of its technologies, in small letters.
     researched: Result<std.BTreeSet<str>, str>
-    definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str>
-    /// The place among them of the first of each name, in small letters.
-    modifiers: Map<str, u64>
 }
 fn Hour.state(hour: Hour) -> Option<view game.values.equipment.VariantDesignState<u64>> from { hour } { hour.state.get_view(0) }
 /// Why something of the state is not shown.
 fn Hour.no_state(hour: Hour) -> Option<str> { if hour.state.is_empty() { .Some("Not recorded: variant design state is not recorded in this recording.") } else { .None } }
+
+/// What the hour says to every design alike. Whoever holds the hour makes it once and lends it to each window: a third of the writing of a new one.
+pub struct HourLists {
+    definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str>
+    /// The place among them of the first of each name, in small letters.
+    modifiers: Map<str, u64>
+    countries: Vec<record.derive.names.ModelCountry>
+}
+/// The tables that they are made of: as long as none of these is another, they stand.
+pub const LIST_TABLES: [record.tables.Table; 10] = [.ModifierDefinitions, .LexicalTokens, .CountryLinks, .Countries, .CountryAppearance, .PoliticalParties, .Politics, .Factions, .FactionMembers, .States]
+pub fn HourLists.read(frame: record.derive.Frame) -> HourLists {
+    let definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str> = kept(try all_rows(frame))
+    let modifiers: Map<str, u64> = Map.new()
+    if definitions is .Ok(rows) { for place in 0..rows.len() { if map.windows.host.word_of(frame, rows[place].token) is .Some(word) {
+        let name = std.text.ascii_lower_str(word)
+        if !modifiers.contains(name) { modifiers.insert(name, place) }
+    } } }
+    let countries: Vec<record.derive.names.ModelCountry> = if frame.is_complete(.CountryLinks) { record.derive.names.model_countries(frame) catch { _ => [] } } else { [] }
+    HourLists { definitions, modifiers, countries }
+}
 
 /// Which equipment the design is and which designer it has. It fails where there is no window at all, in the app's words and order.
 fn Hour.read(given: EquipmentGiven, design: u64) -> Hour fails { map.windows.host.Unshown } {
@@ -148,20 +165,12 @@ fn Hour.read(given: EquipmentGiven, design: u64) -> Hour fails { map.windows.hos
     let archetype = if equipment.archetype is .Some(place) && (try database.equipment[place].name_str()) is .Ok(name) { name.clone() } else { map.windows.host.word_of(frame, own.archetype_token) ?? key.clone() }
     let slot = slot_of(frame, own.creator_link)
     let links = kept(try links_of(frame, own.creator_link))
-    let definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str> = kept(try all_rows(frame))
-    let modifiers: Map<str, u64> = Map.new()
-    if definitions is .Ok(rows) { for place in 0..rows.len() { if map.windows.host.word_of(frame, rows[place].token) is .Some(word) {
-        let name = std.text.ascii_lower_str(word)
-        if !modifiers.contains(name) { modifiers.insert(name, place) }
-    } } }
     let state: Vec<game.values.equipment.VariantDesignState<u64>> = if own.design is .Value(held) { [held.clone()] } else { [] }
     let researched = kept(try researched_by(frame, own.creator_link))
-    // All countries are gone through once for both.
-    let countries: Vec<record.derive.names.ModelCountry> = if frame.is_complete(.CountryLinks) { record.derive.names.model_countries(frame) catch { _ => [] } } else { [] }
-    let tag = tag_of(frame, own, countries)
-    let looks = ModelLooks.among(countries, slot)
+    let tag = tag_of(frame, own, given.lists.countries)
+    let looks = ModelLooks.among(given.lists.countries, slot)
     Hour {
-        design: own, state, key, at, archetype, kind, tag, looks, dlc_mask, slot, links, researched, definitions, modifiers
+        design: own, state, key, at, archetype, kind, tag, looks, dlc_mask, slot, links, researched
         stats: kept(try witnessed(frame, design)), modules: kept(try rows_of_design(frame, design)), upgrades: kept(try rows_of_design(frame, design))
         units: kept(try rows_of_country(frame, own.creator_link)), bonuses: kept(try rows_of_country(frame, own.creator_link))
     }
@@ -234,7 +243,7 @@ fn Site.has_dlc(site: Site, feature: u32) -> bool { if site.hour.dlc_mask is .Ok
 /// A modifier of the country by its name. `is_census`: the recorder looked through all modifiers of this kind, so one that isn't there is 0.
 fn Site.modifier(site: Site, name: str, is_census: bool) -> i64 fails { content.Refused } {
     let hour = site.hour
-    if hour.definitions is .Err(why) { fail refused("the country modifier $name, whose definition is missing at this hour ($why)") }
+    if site.given.lists.definitions is .Err(why) { fail refused("the country modifier $name, whose definition is missing at this hour ($why)") }
     let .Some(definition) = site.definition_of(name) else { fail refused("the country modifier $name, which the recording's modifier definitions do not name") }
     let country = hour.design.creator_link
     let found = site.country_modifier(country, definition.index) catch { content.Refused { why } => fail refused("the country's $name, missing at this hour ($why)") }
@@ -243,8 +252,8 @@ fn Site.modifier(site: Site, name: str, is_census: bool) -> i64 fails { content.
     fail refused("the country's $name, which this recording does not hold")
 }
 fn Site.definition_of(site: Site, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { site } {
-    let at = site.hour.modifiers.get_cloned(std.text.ascii_lower_str(name))?
-    if site.hour.definitions is .Ok(rows) { rows.get_view(at) } else { .None }
+    let at = site.given.lists.modifiers.get_cloned(std.text.ascii_lower_str(name))?
+    if site.given.lists.definitions is .Ok(rows) { rows.get_view(at) } else { .None }
 }
 priv fn Site.country_modifier(site: Site, country: u32, index: u32) -> Option<record.tables.domains.economy.DesignCountryModifierRow> fails { content.Refused } { site.given.frame.find<record.tables.domains.economy.DesignCountryModifierRow>(record.derive.pair_key(country, index)) catch { record.Invalid { why } => fail refused(why) } }
 
@@ -255,7 +264,7 @@ fn Site.cost_cap(site: Site) -> Option<Result<CostCap, str>> {
     let design: view record.tables.domains.economy.VariantDefinitionRow = site.hour.design
     let .Some(archetype) = site.word(design.archetype_token) else { return .Some(.Err("the design's archetype token ${design.archetype_token}, which has no recorded spelling")) }
     let modifier = "production_cost_max_$archetype"
-    if site.hour.definitions is .Ok(_) && site.definition_of(modifier) is .None && design.classifier_flags & game.values.native.equipment_type.SHIP_MASK == 0 { return .None }
+    if site.given.lists.definitions is .Ok(_) && site.definition_of(modifier) is .None && design.classifier_flags & game.values.native.equipment_type.SHIP_MASK == 0 { return .None }
     match (try site.modifier(modifier, false)) { .Ok(value) => .Some(.Ok(CostCap { modifier, value })), .Err(why) => .Some(.Err(why.why.clone())) }
 }
 /// What the country has of the kind of experience that a design costs.

@@ -37,8 +37,7 @@ fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, for
             top.children.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(UNSPLIT_USE), name: missing_words(NOT_SPLIT_BY_LINE), figure: top.part.figure.clone() } })
         }
     }
-    let (projects, log_gap) = listed_projects(on, mut work)?
-    if log_gap is .Some(gap) { tree.unaccounted = .Some(gap) }
+    let projects = listed_projects(on, mut work)?
     let details: Vec<(str, widget.breakdown.Detail)> = []
     for top in mut tree.parts {
         if top.part.key.text != CONSTRUCTION_USE { continue }
@@ -91,19 +90,17 @@ priv fn uses_below(names: facts.kit.Names, figures: [value.Value<value.number.Fi
 }
 /// What a use was given in all by an hour. Rust: `totals::ic_at`.
 fn given_by(answer: facts.kit.Answer, row: u64, hour: i32) -> value.Value<value.number.Fixed> {
-    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
-    let rate = if answer.is_nothing(facts.production.USE_IC, row) { nothing.clone() } else { answer.figure(facts.production.USE_IC, row) }
-    let banked = if answer.is_nothing(facts.production.USE_IC_SUM, row) { nothing } else { answer.figure(facts.production.USE_IC_SUM, row) }
-    let since: i32 = if answer.is_nothing(facts.production.USE_SINCE, row) { hour } else { answer.figures[facts.production.USE_SINCE].units[row].to_i32() }
-    let .Some(held) = banked.figure() else { return banked }
-    let hours = game.number.Wide.from_i64(std.num.max(hour.saturating_sub(since), 0).to_i64())
-    // Without a rate the hours since then are missing, whatever was missing before.
-    let lower: Option<value.Reason> = if rate is .Absent { reason, .. } { .Some(reason.clone()) } else if banked is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
-    let units = held.trunc()
-    if !rate.is_absent() && !answer.is_nothing(facts.production.USE_IC, row) { units = units.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(hours)) }
-    let given = views.shared.ic_of_hours(units)
-    if given is .Known(x) && lower is .Some(why) { return bounded(x, why, .AtLeast) }
-    given
+    let banked = answer.figure(facts.production.USE_IC_SUM, row)
+    let rate = answer.figure(facts.production.USE_IC, row)
+    let since = answer.figure(facts.production.USE_SINCE, row)
+    if rate.is_absent() { return rate }
+    if since.is_absent() { return since }
+    let hours = std.num.max(hour.to_i64() - answer.figures[facts.production.USE_SINCE].units[row], 0)
+    // A first measured stretch can stand alone. An idle stretch cannot price earlier work.
+    if banked.is_absent() && (hours == 0 || rate.is_zero() || !answer.figure(facts.production.USE_FACTORY_SUM, row).is_zero()) { return banked }
+    let before = if banked.figure() is .Some(held) { held.trunc() } else { game.number.Wide.ZERO }
+    let units = before.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(game.number.Wide.from_i64(hours)))
+    views.shared.ic_of_hours(units)
 }
 /// What construction spent takes the place of the factories that were set aside for it, split into new buildings and repairs. Where nobody
 /// recorded it, the factories stay and are called what they are.
@@ -132,35 +129,29 @@ priv fn put_construction(on: views.shared.Ground, options: views.shared.Options,
         for other in tree.parts { parts.push(other.clone()) }
         tree.parts = parts
     }
-    tree.whole = summed(tree.parts)
+    tree.whole = civilian_total(tree.parts)
+}
+/// Actual construction replaces its allocation. The adjusted whole needs the cost of every other use.
+fn civilian_total(parts: [views.shared.TreePart]) -> value.Value<value.number.Fixed> {
+    for own in parts { if own.part.figure.is_absent() { return own.part.figure.clone() } }
+    summed(parts)
 }
 
 /// A project of the country as the list beside its building shows it.
 struct ListedProject { building: Option<str>, new: Option<value.Value<value.number.Fixed>>, repair: Option<value.Value<value.number.Fixed>>, started: i32, born: i32, id: u64, cells: Vec<widget.breakdown.DetailCell> }
-/// A missing construction log is reported only to diagnostics, never on the breakdown itself.
-fn construction_log_gap(outcome: Result<(), views.shared.Fault>) -> Option<(str, str)> fails { views.shared.Fault } {
-    match outcome {
-        .Ok(_) => .None
-        .Err(.Blocked(.NotRecorded(why))) => .Some(("production.construction-log", why.why.clone()))
-        .Err(.Blocked(_)) => .None
+/// Earlier projects can still be listed when the latest hour is missing.
+priv fn listed_projects(on: views.shared.Ground, mut work: views.shared.Work) -> Vec<ListedProject> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = match (try work.page(0)) {
+        .Ok(page) => [row.first for row in page.rows]
+        .Err(.Blocked(_)) => return []
         .Err(.Rewritten(why)) => fail views.shared.Fault.Rewritten(why.clone())
     }
-}
-/// The same for a log that is there but does not know the hour itself: its older projects are listed all the same.
-fn construction_log_dark(page: facts.kit.Page) -> Option<(str, str)> { if page.light == .Lit { .None } else { .Some(("production.construction-log", views.shared.light_reason(page.light, page.reasons))) } }
-/// All projects of the page. Rust reads them anew at every hour too; a country has thousands late in a campaign.
-priv fn listed_projects(on: views.shared.Ground, mut work: views.shared.Work) -> (Vec<ListedProject>, Option<(str, str)>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    // A log that cannot be told only lacks its lists.
-    let fault_opt: Option<views.shared.Fault> = match (try work.page(0)) { .Ok(_) => .None, .Err(why) => .Some(why.clone()) }
-    if fault_opt is .Some(fault) { return ([], construction_log_gap(.Err(fault))?) }
-    let dark = construction_log_dark(work.page(0)?)
-    let rows: Vec<u32> = [row.first for row in work.page(0)?.rows]
-    if rows.is_empty() { return ([], dark) }
+    if rows.is_empty() { return [] }
     let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     let page = work.page(0)?
     let projects: Vec<ListedProject> = []
     for place in 0..page.rows.len() { projects.push(listed_project(page.answer, page.rows[place], names, place)) }
-    (projects, dark)
+    projects
 }
 priv fn listed_project(answer: facts.kit.Answer, own: facts.kit.PageRow, names: facts.kit.Names, place: u64) -> ListedProject {
     let row = own.first.to_u64()

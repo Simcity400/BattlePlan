@@ -89,6 +89,11 @@ priv fn NavalMovementDefines.read(defines: content.defines_values.Defines) -> Na
     let range_scale = defines.fixed5("NNavy", "NAVAL_RANGE_TO_INGAME_DISTANCE")?
     NavalMovementDefines { range_scale, use_home_base: told(try defines.boolean("NCountry", "NAVY_USE_HOME_BASE_FOR_RANGE")) }
 }
+/// The same for whoever tells how long a way takes: also what decides which of its rivers are small and large (`MovementGround.with_defines`) has to be known then.
+pub fn MovementDefines.read_with_rivers(defines: content.defines_values.Defines) -> MovementDefines fails { content.Failure } {
+    let _ = river_steps(defines)?
+    MovementDefines.read(defines)?
+}
 pub fn MovementDefines.read(defines: content.defines_values.Defines) -> MovementDefines fails { content.Failure } {
     MovementDefines {
         embark_distance: defines.fixed5("NMilitary", "AMPHIBIOUS_INVADE_MOVEMENT_COST")?
@@ -108,7 +113,8 @@ pub fn MovementDefines.read(defines: content.defines_values.Defines) -> Movement
 /// The definitions and the picture of a map whose provinces all have a kind the game knows.
 priv struct Provinces { raster: content.map.raster.ProvinceRaster, rows: Vec<content.map.DefinitionRow>, kinds: Vec<content.map.ProvinceKind> }
 priv fn Provinces.kind(provinces: Provinces, id: u32) -> content.map.ProvinceKind { if id.to_u64() < provinces.kinds.len() { provinces.kinds[id.to_u64()] } else { .Land } }
-priv fn Provinces.read(definitions: [u8], picture: [u8]) -> Provinces needs { std.tasks.Tasks } fails { content.Failure } {
+/// With what a walk along their borders says.
+priv fn Provinces.read(definitions: [u8], picture: [u8], once: content.map.raster.WalkedOnce) -> (Provinces, content.map.raster.Walked) needs { std.tasks.Tasks } fails { content.Failure } {
     let rows = content.map.definition_rows(definitions)?
     content.map.require_positions(rows)?
     let kinds: Vec<content.map.ProvinceKind> = Vec.with_capacity(rows.len())
@@ -120,9 +126,11 @@ priv fn Provinces.read(definitions: [u8], picture: [u8]) -> Provinces needs { st
     if rows.is_empty() { fail content.Failure.content("definition.csv declares no province records") }
     let bitmap = content.map.bitmap.NativeBitmap.decode(picture) catch { content.Failure { why, .. } => fail content.Failure.content("province bitmap: $why") }
     content.map.raster.require_native_side(bitmap.width, bitmap.height)?
+    if once.walked(definitions, picture) is .Some((raster, walked)) { return (Provinces { raster, rows, kinds }, walked) }
     let raster = content.map.raster.ProvinceRaster.read(rows, bitmap)?
     if raster.count > 65_536 { fail content.Failure.content("${raster.count} province records exceed the native u16 province IDs") }
-    Provinces { raster, rows, kinds }
+    let walked = content.map.raster.Walked { touching: raster.neighbours(), anchors: raster.anchors(), crossings: raster.crossings() }
+    (Provinces { raster, rows, kinds }, walked)
 }
 
 /// Where rivers lie.
@@ -220,28 +228,26 @@ priv fn read_map(layers: content.layers.Layers, terrain: Option<view content.scr
     let files = content.map.terrain.read_default_map(layers)?
     let (definitions_path, definitions) = file(layers, files, "definitions")?
     let (picture_path, picture) = file(layers, files, "provinces")?
-    let provinces = Provinces.read(definitions, picture) catch { failure => fail within(failure, "$definitions_path with $picture_path") }
-    if terrain is .Some(kinds) { return with_terrain(layers, files, provinces, kinds)? }
+    let (provinces, walked) = Provinces.read(definitions, picture, layers.mount.walked()) catch { failure => fail within(failure, "$definitions_path with $picture_path") }
+    if terrain is .Some(kinds) { return with_terrain(layers, files, provinces, walked, kinds)? }
     let read = content.map.terrain.read_definitions(layers)?
-    with_terrain(layers, files, provinces, read)?
+    with_terrain(layers, files, provinces, walked, read)?
 }
-priv fn with_terrain(layers: content.layers.Layers, files: content.script.terrain.DefaultMap, provinces: Provinces, kinds: content.script.terrain.TerrainDefinitions) -> MovementGround needs { content.Reading } fails { content.Failure } {
+priv fn with_terrain(layers: content.layers.Layers, files: content.script.terrain.DefaultMap, provinces: Provinces, move walked: content.map.raster.Walked, kinds: content.script.terrain.TerrainDefinitions) -> MovementGround needs { content.Reading } fails { content.Failure } {
     let (terrain_path, terrain_bytes) = file(layers, files, "terrain")?
     let terrain = content.map.bitmap.NativeBitmap.decode(terrain_bytes) catch { failure => fail within(failure, terrain_path) }
     let (rivers_path, rivers_bytes) = file(layers, files, "rivers")?
     let rivers = Rivers.read(rivers_bytes, provinces.raster.runs.width, provinces.raster.runs.height) catch { failure => fail within(failure, rivers_path) }
     let authored = content.map.adjacencies.read_authored(layers, files)?
-    derive(provinces, kinds, terrain, rivers, rivers_path, authored) catch { failure => fail within(failure, "movement map") }
+    derive(provinces, walked, kinds, terrain, rivers, rivers_path, authored) catch { failure => fail within(failure, "movement map") }
 }
 
-priv fn derive(provinces: Provinces, kinds: content.script.terrain.TerrainDefinitions, terrain: content.map.bitmap.NativeBitmap, rivers: Rivers, rivers_path: str, authored: [u8]) -> MovementGround fails { content.Failure } {
+priv fn derive(provinces: Provinces, move walked: content.map.raster.Walked, kinds: content.script.terrain.TerrainDefinitions, terrain: content.map.bitmap.NativeBitmap, rivers: Rivers, rivers_path: str, authored: [u8]) -> MovementGround fails { content.Failure } {
     let runs: view content.map.raster.ProvinceRuns = provinces.raster.runs
     let (width, height) = (runs.width, runs.height)
-    let lists = provinces.raster.neighbours()
+    let content.map.raster.Walked { touching: lists, anchors, crossings } = move walked
     let province_terrain = province_terrain(provinces, lists, kinds)
     let authored_kinds = content.map.adjacencies.append_authored(mut lists, authored)?
-    let anchors = provinces.raster.anchors()
-    let crossings = provinces.raster.crossings()
     let pixels = runs.pixels()
     let costs = content.map.terrain.costs(kinds)
     let wanted: Vec<(u32, u32)> = []

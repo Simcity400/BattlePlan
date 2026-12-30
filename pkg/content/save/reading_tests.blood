@@ -197,6 +197,8 @@ test "air bases, wings, aces and statistics" {
     // A ring of days that cannot be read is told and loses nothing else.
     assert air.statistics[1].channels[0] == 0 && air.daily_errors == ["AAA region 5: air daily history has invalid native capacity or cursor"]
     let wing = held(save.air_wings, handle(1, 48))?
+    assert wing.executing_mission == .Some(bytes("made_mission")) && wing.effective_planes_count == .Some(19)
+    assert wing.period == .None && wing.aggressiveness == 0
     assert wing.owner == bytes("AAA") && wing.country_override == bytes("BBB") && wing.air_base == handle(1, 2) && wing.mission_mask == 4_294_967_294 && wing.region_change_penalty == .Some(25_000) && wing.transfer_progress == .Some(50_000) && wing.pool_ordinal == 0
 }
 
@@ -289,6 +291,18 @@ test "fuel, trade, supply and the market" {
     assert !terms[0].request && terms[0].levels[0].variant == handle(1, 70) && terms[0].levels[0].level == bytes("high") && told_of(terms[0].subsidies[0].targets) == "EEE" && terms[0].subsidies[1].trigger == .Some(bytes("made_trigger"))
     assert runtime.period_days == 30 && runtime.variables.len() == 1 && runtime.variable_state == .Some([7, 8]) && runtime.history_collected.raw == 600_000 && runtime.route_length == 6
     assert terms[1].request && terms[1].runtime is .None && terms[1].seller == bytes("CCC")
+}
+
+test "sparse market requests retain the data block and reject competing payloads" {
+    let text = made_save().replace("index=1 value={", "index=1 data={")
+    let save = content.save.parse(text)?
+    let terms = only(save.economy.market_terms)?
+    assert terms.len() == 2 && terms[1].request && terms[1].id == handle(3, 90)
+    assert terms[1].seller == bytes("CCC") && terms[1].buyer == bytes("AAA")
+    let both = text.replace("requests={ 2 { index=1 data={", "requests={ 2 { index=1 value={ } data={")
+    assert refusal(try content.save.parse(both)) == "economy save tables: market request has both data and value"
+    let outside = text.replace("requests={ 2 { index=1 data={", "requests={ 2 { index=2 data={")
+    assert refusal(try content.save.parse(outside)) == "economy save tables: market request index outside sparse array"
 }
 
 test "politics, focuses, research and decisions" {

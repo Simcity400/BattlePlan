@@ -190,8 +190,186 @@ test "looks come back out of their section as they were" {
     // Looks of other settings, or of a run that has other hours by now, are none.
     assert decode(raw, directory, Rules { supply_low: 35_001, ..SOME_RULES })? is .None
     assert decode(raw, directory, Rules { organisation_die: 5, ..SOME_RULES })? is .None
+    // Direct single-hour decode matches full decode + plane_at across first, mid and last hours for every look.
+    for hour in [0i32, 4, 9, 60, 129] {
+        let .Some(direct) = decode_at_hour(raw, directory, hour, LOOKS, SOME_RULES)? else { assert false; return }
+        assert direct.len() == LOOKS.len()
+        for idx in 0..LOOKS.len() {
+            let look = LOOKS[idx]
+            let full = plane_at(back.trace(look), look, hour)?
+            assert direct[idx].kind == full.kind && direct[idx].len() == full.len()
+            for row in 0..full.len() {
+                assert direct[idx].state(row) == full.state(row)
+                if full.kind == .Bytes && full.state(row) == .Value {
+                    assert direct[idx].bytes(row) == full.bytes(row)
+                } else {
+                    assert direct[idx].numbers[row] == full.numbers[row]
+                }
+            }
+        }
+    }
     directory.through = 130
     assert decode(raw, directory, SOME_RULES)? is .None
+}
+
+/// The looks of some hours of these rows, as they are known at the end of them.
+priv fn looks_between(cells: [Vec<Cell>], few: [Vec<Cell>], from: u64, to: u64) -> Looks fails { record.file.Refused } {
+    let looks = Looks { run: 4, first: from.to_i32(), through: to.to_i32() - 1, traces: [], unread: [[], [], [], [], []] }
+    for look in LOOKS {
+        if look == .Countries {
+            let row = RowLook.nothing()
+            for (hour, list) in [(0u64, "ab"), (4, ""), (9, "ab"), (60, "cde"), (129, "abcdefgh")] {
+                if hour >= to { continue }
+                let cell = row.cell_of(std.bytes.of_str(list))
+                row.put(from.to_i32(), std.num.max(hour, from).to_i32(), cell)
+            }
+            looks.traces.push(trace_of([RowLook.nothing(), row], .Bytes, from.to_i32(), to.to_i32() - 1)?)
+            continue
+        }
+        // Rows that nobody has seen by the end of a part are not in it.
+        let known: Vec<Vec<Cell>> = [own.clone() for own in if look == .Colour { few } else { cells }]
+        while to < 130 && known.len() > 0 && known[known.len() - 1].view_of()[..to].all({ cell => cell == GONE }) { let _ = known.try_pop() }
+        looks.traces.push(trace_over(known, from, to)?)
+    }
+    looks
+}
+
+test "looks in parts are those of the whole run" {
+    let random = std.rand.seeded(11)
+    let (cells, few) = (made_rows(40, 130, mut random), made_rows(12, 130, mut random))
+    let whole = looks_between(cells, few, 0, 130)?
+    for cuts in [[0u64, 50, 51, 130], [0, 1, 60, 130], [0, 64, 129, 130]] {
+        let parts: Vec<Looks> = []
+        for at in 0..3u64 { parts.push(looks_between(cells, few, cuts[at], cuts[at + 1])?) }
+        let all = joined(parts, [whole.traces[0].rows(), whole.traces[1].rows(), whole.traces[2].rows(), whole.traces[3].rows(), whole.traces[4].rows()])?
+        assert all.first == 0 && all.through == 129
+        // Byte for byte, so the numbers of the cells are the same too.
+        assert all.encode(SOME_RULES) == whole.encode(SOME_RULES)
+    }
+}
+
+/// Looks of these hours in a run whose tables have no row.
+priv fn empty_part(first: i32, through: i32) -> Looks fails { record.file.Refused } {
+    let looks = Looks { run: 0, first, through, traces: [], unread: [[], [], [], [], []] }
+    for look in LOOKS { looks.traces.push(trace_of([], look.kind(), first, through)?) }
+    looks
+}
+/// A run from hour 100 to 299 with a part behind the last hour of each, as the recorder writes them.
+priv fn write_looks(path: str, parts: [(i32, i32)], rules: Rules) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let names = [record.write.FoundName { name: PARTS_NAME.clone(), version: VERSION.to_u32() }]
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare_parts(at, names)?
+    let next: u64 = 0
+    for hour in 100i32..300 {
+        writer.end_hour(at, hour)?
+        if next < parts.len() && std.num.min(parts[next].1, 299) == hour {
+            writer.put_parts(at, names, [record.write.FoundPart { finding: 0, number: next, is_last: false, bytes: empty_part(parts[next].0, parts[next].1)?.encode(rules) }])?
+            writer.commit()?
+            next += 1
+        }
+    }
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+/// The hours of the parts that are taken for the hours from `first` to `through`.
+priv fn taken(path: str, first: i32, through: i32) -> Vec<(i32, i32)> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    [(part.first, part.through) for part in parts_of(on, 0, SOME_RULES, first, through)]
+}
+
+test "of looks that the recorder wrote in parts those are taken that hold the hours" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let parts = [(100i32, 149i32), (150, 199), (200, 249)]
+        write_looks("whole", parts, SOME_RULES)?
+        assert taken("whole", 100, 299)? == [(100i32, 149i32), (150, 199), (200, 249)]
+        assert taken("whole", 160, 160)? == [(150i32, 199i32)] && taken("whole", 149, 150)? == [(100i32, 149i32), (150, 199)]
+        // Behind the last part nobody has any, and the hours are worked out.
+        assert taken("whole", 250, 299)?.is_empty()
+        // One is missing in between, or was made with other settings of the game.
+        write_looks("gap", [(100i32, 149i32), (200, 249)], SOME_RULES)?
+        assert taken("gap", 100, 299)?.is_empty() && taken("gap", 120, 130)? == [(100i32, 149i32)]
+        write_looks("others", parts, Rules { supply_low: 35_001, ..SOME_RULES })?
+        assert taken("others", 100, 299)?.is_empty()
+    }
+}
+
+/// A run from hour 100 to 299 with parts up to `last`, and railways that are told anew in every hour from 200 on. It is saved at 149, 199 and 249, and at its end.
+priv fn write_tail(path: str, last: i32) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let names = [record.write.FoundName { name: PARTS_NAME.clone(), version: VERSION.to_u32() }]
+    let .Value(column) = input(.RailCooldowns, "selection_hour", .ThisHour).column.field else { assert false; return }
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.hours.recorded_tables(.Full)[record.tables.Table.RailCooldowns.id().to_u64()].declared.clone())?
+    let _ = writer.declare_parts(at, names)?
+    let random = std.rand.seeded(7)
+    let next: u64 = 0
+    for hour in 100i32..300 {
+        if hour >= 200 {
+            for key in 0..64u64 {
+                let row = writer.runs[at].states[0].born(record.file.Key { high: 0, low: key + 1 })?
+                writer.runs[at].states[0].set(row, column, .Number(random.below(1 << 40).to_i64()))?
+            }
+        }
+        writer.end_hour(at, hour)?
+        if hour % 50 != 49 { continue }
+        if hour <= last {
+            writer.put_parts(at, names, [record.write.FoundPart { finding: 0, number: next, is_last: false, bytes: empty_part(hour - 49, hour)?.encode(SOME_RULES) }])?
+            next += 1
+        }
+        writer.commit()?
+    }
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+/// What is asked of `fits` for the looks of these hours when there are `room` bytes, and the hours of the looks that come.
+priv fn asked_with(path: str, hours: (i32, i32), rules: Rules, room: u64) -> (Vec<u64>, Option<(i32, i32)>) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.write.NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let asked: Vec<u64> = []
+    let looks = of_hours_if(on, 0, hours.0, hours.1, rules, record.write.Stop.new(), mut unpacker, .None) { bytes =>
+        asked.push(bytes)
+        bytes <= room
+    }?
+    (asked, if looks is .Some(own) { .Some((own.first, own.through)) } else { .None })
+}
+
+test "a last map part outside the run cannot hide the cost of the missing hours" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_looks("outside", [(100i32, 199i32), (300, 350)], SOME_RULES)?
+        let (_, hours) = asked_with("outside", (100, 120), SOME_RULES, std.u64.MAX)?
+        assert hours == .Some((100i32, 120i32))
+        assert taken("outside", 100, 299)?.is_empty()
+    }
+}
+
+test "looks in parts are taken only with room for the hours behind the last part" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_tail("tail", 199)?
+        let whole = std.u64.MAX
+        // The parts, and then with them what the hours from 200 on are made of. They come with whatever is asked for.
+        let (asked, all) = asked_with("tail", (100, 120), SOME_RULES, whole)?
+        assert asked.len() == 2 && asked[1] > 10 * asked[0] && all == .Some((100i32, 299i32))
+        // One byte short of that. Hours in the parts come by themselves, for less.
+        let (early, own) = asked_with("tail", (100, 120), SOME_RULES, asked[1] - 1)?
+        assert early.len() == 3 && early[1] == asked[1] && early[2] < asked[1] && own == .Some((100i32, 120i32))
+        // Hours behind them wait as those of a run without parts do, for as many bytes.
+        let (late, none) = asked_with("tail", (200, 299), SOME_RULES, asked[0])?
+        assert none is .None && late.len() == 3 && late[2] + asked[0] == asked[1]
+        // Without room for the parts nothing more is asked of them. With parts of other settings of the game the asked hours are worked out as well.
+        assert asked_with("tail", (100, 120), SOME_RULES, asked[0] - 1)? == ([asked[0], early[2]], .None)
+        assert asked_with("tail", (200, 299), Rules { supply_low: 35_001, ..SOME_RULES }, whole)? == ([asked[0], late[2]], .Some((200i32, 299i32)))
+        // Parts to the very end have no tail.
+        write_tail("whole", 299)?
+        assert asked_with("whole", (100, 120), SOME_RULES, whole)?.0.len() == 1
+    }
 }
 
 test "looks whose cells are not numbered as they come are refused" {

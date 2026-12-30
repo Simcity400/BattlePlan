@@ -184,6 +184,24 @@ pub fn Walker.let_go(mut walker: Walker) {
     walker.trace = Trace.new()
 }
 
+/// Goes to a section that `shelf` holds, so that the walk doesn't read it. Behind the walk `note` says what it has read itself.
+pub fn Walker.begin_on(mut walker: Walker, extent: Extent, shelf: Shelf) {
+    if walker.opened.at == .Some(extent) { return }
+    let .Some(raw) = shelf.bytes_of(extent) else { return }
+    walker.opened.at = .Some(extent)
+    walker.opened.size = raw.len()
+    if walker.opened.room.len() < raw.len() { walker.opened.room = raw.to_vec() } else {
+        let room = walker.opened.room.slice_mut(0, raw.len())
+        let _ = room.copy_from(raw)
+    }
+    walker.shared = .None
+}
+pub fn Walker.note(walker: Walker, extent: Extent, shelf: Shelf, mut unpacked: Unpacked) {
+    if !unpacked.used.is_empty() && unpacked.used[unpacked.used.len() - 1] == extent { return }
+    unpacked.used.push(extent)
+    if walker.opened.at == .Some(extent) && !shelf.holds(extent) && !unpacked.read.holds(extent) { unpacked.read.take(extent, walker.opened.raw().to_vec()) }
+}
+
 /// Takes `raw` for the section at `extent`, which the first part of an epoch lies in, or a later one. This is how the walk is tried
 /// on bytes that no writer made.
 pub fn Walker.replace(mut walker: Walker, extent: Extent, is_first: bool, move raw: Vec<u8>) {

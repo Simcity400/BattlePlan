@@ -2,6 +2,7 @@
 namespace tray.answers
 
 priv const PROFILE: str = "/home/a/.config/battleplan"
+priv const DATA: str = "/home/a/.local/share/battleplan"
 
 @derive(Copy)
 priv enum Way { Not, Over, Records, Fails }
@@ -9,7 +10,7 @@ priv enum Way { Not, Over, Records, Fails }
 priv layer Stands(begins: Way, ends: Option<tray.state.Snapshot>, fault: Option<tray.state.Fault>, is_last: bool): Standing {
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
 
-    fn place() -> Option<Place> { .Some(Place { profile: PROFILE, generation: "7" }) }
+    fn place() -> Option<Place> { .Some(Place { profile: PROFILE, data: DATA, generation: "7" }) }
     fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault } {
         asked.with { mut asked => asked.push("launch ${wish.game.clone() ?? "?"} ${wish.resumes} $waits") }
         if fault is .Some(own) { fail own.clone() }
@@ -31,12 +32,12 @@ priv layer Stands(begins: Way, ends: Option<tray.state.Snapshot>, fault: Option<
 /// What the pipe answers to this line.
 priv fn told(line: str) -> str needs { tray.state.Recorder, Standing, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let request = game.json.read(std.bytes.of_str(line)) ?? .Null
-    let own = Standing.place() ?? Place { profile: "", generation: "" }
+    let own = Standing.place() ?? Place { profile: "", data: "", generation: "" }
     let refusal = refused_at(request, own)
     let reply = if refusal is .Some(refused) { agent.Reply.failed(refused.clone()) } else { answer_native(request) }
     sys.json.text(reply.envelope(game.json.text_at(request, "command") ?? ""))
 }
-priv fn asked(command: str, args: str) -> str { "{\"command\":\"$command\",\"profile\":\"$PROFILE\",\"args\":$args}" }
+priv fn asked(command: str, args: str) -> str { "{\"command\":\"$command\",\"dataFolder\":\"$DATA\",\"profile\":\"$PROFILE\",\"args\":$args}" }
 priv fn live() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, campaign: .Some("c"), session: .Some("/r/sessions/1"), hour: .Some(30), recorded_hour: .Some(24), coverage: .Some("Most of it."), missed_hours: .Some(2), session_key: .Some(1) } }
 
 test "none of the native game's words exists at the Windows clock" {
@@ -54,15 +55,32 @@ test "none of the native game's words exists at the Windows clock" {
 test "another profile, another run and a recorder that ends are refused before anything is done" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
         provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase: .Discarded }), .None, false) } {
-            let other = told("{\"command\":\"record stop\",\"profile\":\"/other\",\"args\":{\"discard\":true}}")
+            let other = told("{\"command\":\"record stop\",\"profile\":\"/other\",\"dataFolder\":\"$DATA\",\"args\":{\"discard\":true}}")
             assert other.contains("\"code\":\"recorder.busy\"") && other.contains("\"class\":\"busy\"") && other.contains(PROFILE)
             assert told("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"code\":\"args.missing\"")
-            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"6\",\"args\":{}}").contains("was started again")
-            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"7\",\"args\":{}}").contains("\"ok\":true")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"dataFolder\":\"$DATA\",\"generation\":\"6\",\"args\":{}}").contains("was started again")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"dataFolder\":\"$DATA\",\"generation\":\"7\",\"args\":{}}").contains("\"ok\":true")
         }
         provide { Stands(Way.Not, .None, .None, true) } {
             for word in ["record start", "record launch", "record settings", "panel list", FOLLOW] { assert told(asked(word, "{}")).contains("\"code\":\"$LEAVING\"") }
             assert told(asked("record status", "{}")).contains("\"ok\":true")
+        }
+    } }
+}
+
+test "shared config with separate data folders refuses settings and discard as busy" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
+        provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase: .Discarded }), .None, false) } {
+            let change = told("{\"command\":\"record settings\",\"profile\":\"$PROFILE\",\"dataFolder\":\"/home/a/.local/share/B/battleplan\",\"args\":{\"set\":{\"autoSave\":\"off\"}}}")
+            assert change.contains("\"code\":\"recorder.busy\"") && change.contains("\"class\":\"busy\"") && change.contains(DATA)
+            let discard = told("{\"command\":\"record stop\",\"profile\":\"$PROFILE\",\"dataFolder\":\"/home/a/.local/share/B/battleplan\",\"args\":{\"discard\":true}}")
+            assert discard.contains("\"code\":\"recorder.busy\"") && discard.contains("\"class\":\"busy\"")
+            let missing_data = told("{\"command\":\"record settings\",\"profile\":\"$PROFILE\",\"args\":{\"set\":{\"autoSave\":\"off\"}}}")
+            assert missing_data.contains("\"code\":\"args.missing\"")
+            let own_change = told("{\"command\":\"record settings\",\"profile\":\"$PROFILE\",\"dataFolder\":\"$DATA\",\"args\":{\"set\":{\"autoSave\":\"off\"}}}")
+            assert own_change.contains("\"ok\":true") && own_change.contains("\"autoSave\":false")
+            let own_discard = told("{\"command\":\"record stop\",\"profile\":\"$PROFILE\",\"dataFolder\":\"$DATA\",\"args\":{\"discard\":true}}")
+            assert own_discard.contains("\"ok\":true") && own_discard.contains("\"discarded\":true")
         }
     } }
 }
@@ -151,7 +169,7 @@ test "stopping the listener ends a live panel feed even when the panel keeps rea
                 let serving = fork { serve_first(listeners, attendance) }
                 let ended = match move (try agent.channel.connect(name, 5 * SECOND, .None)) {
                     .Ok(panel) => {
-                        let request = game.json.object([("command", game.json.of_text(FOLLOW)), ("profile", game.json.of_text(PROFILE))])
+                        let request = game.json.object([("command", game.json.of_text(FOLLOW)), ("dataFolder", game.json.of_text(DATA)), ("profile", game.json.of_text(PROFILE))])
                         let _ = try agent.channel.write_frame(panel, request)
                         let first = try agent.channel.read_frame_within(mut panel, 2 * SECOND)
                         stopper.share().stop()

@@ -2,7 +2,7 @@
 namespace campaign.making
 
 /// The makers with a hand of their own on the file, as the app forks them.
-priv fn make_beside(known: campaign.open.Known, work: std.sync.Channel<Work>, out: std.sync.Channel<Told>, stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native } {
+priv fn make_beside(known: campaign.open.Known, work: std.sync.Channel<Work>, out: std.sync.Channel<Told>, stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
     let hand = campaign.open.Hand.open(known, stop) catch { _ => { assert false; return } }
     let (missing, names) = (campaign.open.Missing.nothing(known), Vec.new_linear<Named>())
     let clock = std.time.Timer.start()
@@ -13,7 +13,7 @@ priv fn make_beside(known: campaign.open.Known, work: std.sync.Channel<Work>, ou
 }
 test "the makers together make what one task makes alone, go on when the page is turned, and end when they are told" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native, sys.process.Native } {
         std.sys.Fs.write("made.battleplan", file)?
         let never = record.write.Stop.new()
         let own = campaign.open.Campaign.start(campaign.open.Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
@@ -48,12 +48,12 @@ test "the makers together make what one task makes alone, go on when the page is
             std.tasks.Task.join_ok(move making)
         }
         assert is_settled && is_right && sweeps > 0 && own.missing().left() == 0
-        for dataset in first { assert own.readiness(dataset) == alone.readiness(dataset) }
+        // The shown page (`second`) is made; datasets only on the left page (`first`) are not made ahead.
         for dataset in second { assert own.readiness(dataset) == alone.readiness(dataset) }
         let hour = own.lines[0].through()
         // What is only told of a run that has ended is made by neither: the app says so in its place.
-        let ready: Vec<facts.all.Dataset> = [dataset for dataset in [facts.all.Dataset.ProductionLines, .Raids, .Subjects, .PoliticalPower, .Factories, .Pacts] if own.readiness(dataset) == .Ready]
-        assert ready.len() >= 4
+        let ready: Vec<facts.all.Dataset> = [dataset for dataset in second if own.readiness(dataset) == .Ready && dataset != .LandBattlesLog && dataset != .FactionHistory]
+        assert ready.len() >= 2
         let (one, other) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
         let told = (try own.answers(0, hour, facts.all.Questions.of(ready), mut one)).is_ok() && (try alone.answers(0, hour, facts.all.Questions.of(ready), mut other)).is_ok()
         assert told && one.of.len() == ready.len()
@@ -72,6 +72,20 @@ priv fn charts_of(own: campaign.open.Campaign, datasets: [facts.all.Dataset], ho
     board.ask(asks)
     let _ = own.turn(0, campaign.open.PageHour { hour }, mut board)
     board.lines_job(own)
+}
+/// The lines behind the next choice in the chart of one country, for a page of which nothing is missing any more.
+priv fn ahead_of(own: campaign.open.Campaign, hour: i32) -> Option<campaign.open.LinesJob> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let board = campaign.open.Board.nothing()
+    board.lines_beside()
+    board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: .EquipmentStockpile, reach: facts.kit.Reach { across: 256 }, which: facts.kit.Which.countries([1]) }] } }])
+    let _ = own.turn(0, campaign.open.PageHour { hour }, mut board)
+    let shown = board.lines_job(own)?
+    let (job, told) = (shown, std.sync.Channel.unbounded<facts.all.DrawnChart>())
+    let _ = try job.draw(own.recording, record.write.Stop.new(), told)
+    while move told.try_recv() is .Ok(chart) { let _ = board.take_lines(own, campaign.open.DrawnLines.of(job.of_state(), move chart)) }
+    told.release()
+    let _ = own.turn(0, campaign.open.PageHour { hour }, mut board)
+    board.lines_ahead(own)
 }
 /// As the tests of `campaign.open` open it: the run's start stands in its table of the campaign.
 priv fn followed(mut unpacker: record.file.Unpacker) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotOpened } {
@@ -99,7 +113,7 @@ test "charts of a page that is opened while those of another are drawn come whol
     defer files.close()
     let parts = campaign.content.Content.nothing(files)
     defer parts.close()
-    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native, sys.process.Native } {
         std.sys.Fs.write("r", file)?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
@@ -111,7 +125,10 @@ test "charts of a page that is opened while those of another are drawn come whol
         let .Some(shown) = charts_of(own, [.Factories, .PoliticalPower, .EquipmentStockpile], hour) else { assert false; return }
         let counts = (left.count(), shown.count())
         let (charts, out, hurry) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>(), record.write.Stop.new())
-        let (came, last): (Vec<u64>, Vec<u64>) = ([], [])
+        let work = std.sync.Channel.unbounded<Work>()
+        let (came, last, behind, ahead_charts): (Vec<u64>, Vec<u64>, Behind, std.sync.Channel<ChartWork>) = ([], [], Behind.new(), std.sync.Channel.unbounded<ChartWork>())
+        // The jobs of this test go by nobody who counts them.
+        for _ in 0..2u64 { behind.wait() }
         // The recording alone: a campaign has a shelf that only one may close, so it isn't lent to another task.
         let on: view record.file.Recording = own.recording
         // Both replacements must reach the worker with a chart still in its queue.
@@ -121,7 +138,7 @@ test "charts of a page that is opened while those of another are drawn come whol
             send_chart(charts, .Names(move names))
         }
         scope {
-            let drawing = fork { draw_all(on, charts, hurry, Setting {}, out) }
+            let drawing = fork { draw_all(on, charts, ahead_charts, hurry, work, behind, false, Setting {}, out) }
             // Again and again, wherever the drawing is: nothing is lost by it and nothing comes twice.
             for _ in 0..20 { hurry.ask(); let _ = try std.tasks.sleep(std.time.millis(1)) }
             send_chart(charts, .Lines { ticket: 2, job: move shown })
@@ -143,8 +160,94 @@ test "charts of a page that is opened while those of another are drawn come whol
         }
         charts.close_drain { move one => one.discard() }
         out.release()
+        // Each of the two is over once, however often the first was put off.
+        let over: u64 = 0
+        while move work.try_recv() is .Ok(own) { match move own { .Drawn => over += 1, left => left.discard() } }
+        assert over == 2
         came.sort()
         last.sort()
         assert counts == (2u64, 3u64) && last == [1u64, 2] && came == [1u64, 1, 2, 2, 2]
+        // What nobody waits for has a lane of its own and begins when nobody waits for anything any more, wherever it was when somebody did.
+        let .Some(wanted) = charts_of(own, [.EquipmentStockpile, .PoliticalPower], hour) else { assert false; return }
+        let .Some(ahead) = ahead_of(own, hour) else { assert false; return }
+        let (shown_now, told) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>())
+        let order: Vec<u64> = []
+        assert behind.wanted.load(.Acquire) == 0
+        if move ahead_charts.try_recv() is .Ok(word) { word.discard() } else { assert false }
+        behind.wait()
+        send_chart(ahead_charts, .Lines { ticket: 4, job: move ahead })
+        scope {
+            let behind_them = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, Setting {}, told) }
+            // As long as somebody waits it isn't begun, whatever comes.
+            let _ = try std.tasks.sleep(std.time.millis(50))
+            send_chart(ahead_charts, .Free)
+            let _ = try std.tasks.sleep(std.time.millis(50))
+            if told.try_recv() is .Ok(_) { order.push(0) }
+            send_chart(shown_now, .Lines { ticket: 3, job: move wanted })
+            let drawing = fork { draw_all(on, shown_now, ahead_charts, hurry, work, behind, false, Setting {}, told) }
+            while order.len() < 3 {
+                let next = try told.recv()
+                let .Ok(one) = move next else { break }
+                if move one is .Drew { ticket, .. } { order.push(ticket) }
+            }
+            send_chart(shown_now, .Stop)
+            hurry.ask()
+            send_chart(ahead_charts, .Stop)
+            behind.hurry.ask()
+            std.tasks.Task.join_ok(move drawing)
+            std.tasks.Task.join_ok(move behind_them)
+        }
+        shown_now.close_drain { move one => one.discard() }
+        while move work.try_recv() is .Ok(own) { match move own { .Drawn => over += 1, left => left.discard() } }
+        work.close_drain { move one => one.discard() }
+        assert over == 4
+        ahead_charts.close_drain { move one => one.discard() }
+        told.release()
+        assert order == [3u64, 3, 4]
+    }
+}
+
+test "a finished chart queued behind a live save cannot free the new worker" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = followed(mut unpacker)?
+        defer own.close()
+        own.prepare([.Factories])?
+        let hour = own.lines[0].stretches[0].first + 3_000
+        for before in [true, false] {
+            let .Some(job) = charts_of(own, [.Factories], hour) else { assert false; return }
+            let work = std.sync.Channel.unbounded<Work>()
+            let out = std.sync.Channel.unbounded<Told>()
+            let (names, missing) = (Vec.new_linear<Named>(), own.missing())
+            let next = own.known()
+            next.revision.number += 1
+            send(work, Work.make(move next, own.missing()))
+            if before { send(work, .Drawn) }
+            send(work, Work.lines(3, move job))
+            if !before { send(work, .Drawn) }
+            send(work, .Stop)
+            let stop = record.write.Stop.new()
+            let later = make_all(own.recording, mut missing, mut names, work, Setting {}, stop, out)
+            assert later is .Some(_)
+            let jobs = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
+            let ahead = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
+            let charts = std.sync.Channel.unbounded<ChartWork>()
+            let ahead_charts = std.sync.Channel.unbounded<ChartWork>()
+            let (fresh, hours) = (Behind.new(), record.hour.HoursShelf.new())
+            let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, hours, charts, ahead_charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
+            let pending = fresh.wanted.load(.Acquire)
+            jobs.close_drain { move left => discard_job(move left) }
+            ahead.close_drain { move left => discard_job(move left) }
+            charts.close_drain { move left => left.discard() }
+            ahead_charts.close_drain { move left => left.discard() }
+            hours.close()
+            work.close_drain { move left => left.discard() }
+            out.release()
+            for one in move names { one.close() }
+            assert ended is .None && pending == 1
+        }
     }
 }

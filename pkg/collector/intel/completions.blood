@@ -7,7 +7,7 @@ struct Completions {
     /// The highest number that a row has.
     priv last: u64
     /// The highest event that was heard.
-    priv heard: Option<u64>
+    heard: Option<u64>
     priv interval: collector.observe.events.interval.Interval
     priv rows: Vec<record.tables.domains.intelligence.OperationCompletionRow>
     /// Why the operations of this hour aren't all.

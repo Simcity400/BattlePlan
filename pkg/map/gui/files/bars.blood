@@ -39,16 +39,13 @@ fn Range.snap(range: Range, value: i64) -> i64 {
     if value >= range.high { return range.high }
     if value <= range.low { return range.low }
     if range.step == 100 { return value }
-    let (best, distance, point) = (range.low, distance_of(value, range.low), range.low)
-    for _ in 0..std.num.max(range.count, 0) {
-        let own = distance_of(value, point)
-        if own < distance {
-            best = point
-            distance = own
-        }
-        point += range.step
-    }
-    best
+    // The game tries every step in turn and keeps the first of the nearest. A file's step can be a hundred thousandth of a pixel.
+    if range.step <= 0 || range.count <= 1 { return range.low }
+    let way = value - range.low
+    let steps = std.num.min(way / range.step, range.count.to_i64() - 1)
+    let beyond = way - steps * range.step
+    let nearest = if steps + 1 < range.count.to_i64() && range.step - beyond < beyond { steps + 1 } else { steps }
+    range.low + nearest * range.step
 }
 fn Range.clamp(range: Range, value: i64) -> i64 { if value < range.low { range.low } else if value > range.high { range.high } else { value } }
 /// Where a thumb stands that can run so far.

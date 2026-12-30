@@ -105,6 +105,7 @@ priv fn play(mut game: Game, mut pass: Pass, mut picture: Picture, hours: u64, b
             game.objects.push(new)
         }
         if by_reading { picture.compare_by_reading() } else { pass.over(1, mut picture) }
+        if picture.is_beside { picture.is_due() }
         // Where no object came or went, half of the hours ask for none by name.
         if hour % 7 != 0 && hour % 2 == 0 {
             if picture.again({ object, mut log => walk_object(mut log, object) }) is .Some(others) {
@@ -144,13 +145,13 @@ priv fn new_game() -> Game needs { Real } {
 
 test "rows from the kept picture are those of a walk from the beginning, hour after hour" {
     provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
-        for (by_reading, walks_everything) in [(false, false), (true, false), (false, true)] {
+        for (by_reading, walks_everything, is_beside) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true), (false, true, true)] {
             let game = new_game()
-            let picture = Picture.new("Objects")
+            let picture = if is_beside { Picture.beside("Objects") } else { Picture.new("Objects") }
             let pass = Pass.new()
             if walks_everything { pass.walks_everything() }
             let (wrong, said) = play(mut game, mut pass, mut picture, 400, by_reading)?
-            assert wrong == 0 && said[0] > 30_000 && said[1] > 200 && said[2] > 1_000 && game.again > 100
+            assert wrong == 0 && said[0] > 30_000 && said[1] > 200 && said[2] > 1_000 && (game.again > 100) == !is_beside
             assert picture.unlike().is_empty() && pass.watched() == 0 && pass.facts().doubted == 0
         }
     }
@@ -452,6 +453,27 @@ test "who has left out pieces for an hour is told to ask for each, and not that 
 }
 priv fn ask_for(mut picture: Picture, objects: [u64]) needs { engine.memory.Memory } { for object in objects { let _ = picture.piece(object) { mut log => { let _ = log.take(object, 8, 1) } } } }
 
+test "in whatever order pieces are asked for each has its own bytes, and one that was gone is new again" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let objects = [block(64) for _ in 0u64..5]
+        for i in 0u64..5 { put(objects[i], 100 + i) }
+        let picture = Picture.new("Objects")
+        let pass = Pass.new()
+        // The second one is left out for an hour, and then stands behind the first as it did, with a new one that wants its place.
+        let orders: Vec<Vec<u64>> = [[0, 1, 2, 3], [0, 2, 3], [0, 1, 4, 2, 3], [3, 1, 0, 4, 2], [4, 0, 1, 2, 3]]
+        for hour in 0..orders.len() {
+            pass.over(1, mut picture)
+            for i in orders[hour] {
+                let seen = picture.piece(objects[i]) { mut log => { let _ = log.take(objects[i], 8, 1) } }
+                assert (seen == .Same) == (hour > 0 && !(hour == 2 && (i == 1 || i == 4)))
+            }
+            for i in orders[hour] { assert std.bytes.load_u64_le(picture.bytes(objects[i])?, 0) == 100 + i }
+            pass.settles(mut picture)
+            assert picture.len() == orders[hour].len()
+        }
+    }
+}
+
 test "a piece can be read as if it were the game" {
     provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
         let first = block(64)
@@ -553,6 +575,48 @@ test "a picture in turns costs the pass only the pieces that are asked for" {
     }
 }
 
+/// Behind the pass each piece is asked for that differs, as a unit does it.
+priv fn asks_others(mut picture: Picture, places: [u64]) -> Vec<(u64, Seen)> needs { engine.memory.Memory } {
+    if picture.again({ key, mut log => { let _ = log.take(places[key], 8, 1) } }) is .Some(others) { return others.clone() }
+    for i in 0..places.len() { let _ = picture.piece(i) { mut log => { let _ = log.take(places[i], 8, 1) } } }
+    []
+}
+test "what hooks tell of is compared, a slow walk goes over the others, and one that changed unheard is named and ends the rest" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let places = [block(64) for _ in 0u64..600]
+        for walks_everything in [false, true] {
+            let picture = Picture.vouched("Heard")
+            let pass = Pass.new()
+            if walks_everything { pass.walks_everything() }
+            let found: Vec<(u64, u64)> = []
+            for hour in 0u64..700 {
+                // One is heard of in every fifth hour, and another changes in hour 300 without a word.
+                let heard: Vec<u64> = if hour % 5 == 1 { [hour * 7 % 600] } else { [] }
+                for key in heard { put(places[key], hour) }
+                if hour == 300 { put(places[599], 1) }
+                // A key that nobody has says nothing, and in hour 20 nobody can say who it was.
+                heard.push(10_000)
+                picture.asks_heard(if hour == 20 { .None } else { .Some(move heard) })
+                pass.over(1, mut picture)
+                // Somebody writes behind the gate: what the pass has found isn't what is read.
+                if hour == 41 { put(places[287], 77) }
+                for (key, _) in asks_others(mut picture, places) { found.push((hour, key)) }
+                let cost = picture.cost().compared
+                if hour != 0 && !walks_everything && picture.unheard().is_empty() { assert cost == (if hour == 20 || hour == 42 { 600u64 } else { std.num.min(cost, 4) }) && (hour < 2 || cost >= 2) }
+                if hour == 41 { put(places[287], 41) }
+                pass.settles(mut picture)
+                if picture.unheard().is_empty() { assert picture.unlike().is_empty() }
+            }
+            assert pass.facts().doubted >= 1 && picture.unheard() == [599u64] && picture.cost().compared == 600
+            // All of it is what it is, also what changed unheard.
+            for i in 0u64..600 { assert std.bytes.load_u64_le(picture.bytes(i)?, 0) == get(places[i]) }
+            let hour_found = [one.0 for one in found if one.1 == 599 && one.0 >= 300]
+            assert hour_found.len() == 1 && hour_found[0] <= 300 + SLOWLY && (!walks_everything || hour_found[0] == 300)
+            put(places[599], 0)
+        }
+    }
+}
+
 test "a place that is written once isn't compared, and the double build names one that changes all the same" {
     provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
         let there = block(256)
@@ -597,6 +661,80 @@ test "a piece is walked again when the list can't know what it holds" {
     }
 }
 
+test "a picture beside the list costs nothing in an hour in which nobody asks, and one that isn't asked for among others is gone" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let there = block(64 * 10)
+        let picture = Picture.beside("Daily")
+        let pass = Pass.new()
+        for hour in 0u64..30 {
+            put(there + hour % 10 * 64, hour)
+            pass.over(1, mut picture)
+            let is_due = hour % 8 == 0
+            let count: u64 = if hour == 16 { 9 } else { 10 }
+            let walked: u64 = 0
+            if is_due { picture.is_due() }
+            if is_due { for i in 0..count {
+                let seen = picture.piece(i) { mut log => { let _ = log.read<u64>(there + i * 64, 1) } }
+                if seen == .Walked { walked += 1 }
+                assert std.bytes.load_u64_le(picture.bytes(i)?, 0) == get(there + i * 64)
+                // What the game wrote in the hours between is held against what was there the last time.
+                let before = picture.bytes_before(i)
+                assert before.is_some() == (seen == .Walked && hour != 0 && !(hour == 24 && i == 9))
+            } }
+            let cost = picture.cost()
+            assert cost.compared == (match hour { 8 => 10u64, 16 | 24 => 9, _ => 0 }) && pass.facts().lines == 0
+            // Eight places were written to since; at 16 one of them is the piece that is gone, and at 24 that one is new.
+            assert walked == (match hour { 0 => 10u64, 8 => 8, 16 => 7, 24 => 8, _ => 0 })
+            assert picture.gone() == (if hour == 16 { [9u64] } else { [] })
+            pass.settles(mut picture)
+            assert picture.len() == (if hour >= 16 && hour < 24 { 9u64 } else { 10 })
+        }
+        // All of them are gone, and one comes back as it was: nothing is known of it.
+        pass.over(1, mut picture)
+        picture.is_due()
+        assert picture.gone().len() == 10
+        pass.settles(mut picture)
+        assert picture.len() == 0
+        pass.over(1, mut picture)
+        picture.is_due()
+        assert picture.piece(3, { mut log => { let _ = log.read<u64>(there + 192, 1) } }) == .Walked
+    }
+}
+
+test "a doubt is counted once, for the picture in whose piece somebody has written, also when that has left the list since" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let (there, other) = (block(64), block(64))
+        let pictures = [Picture.new("Written"), Picture.new("Quiet"), Picture.in_turns("In turns")]
+        let pass = Pass.new()
+        let said: Vec<(u64, str, u64)> = []
+        let places: Vec<[u64; 5]> = []
+        for hour in 0u64..8 {
+            if hour == 2 || hour == 5 { put(there, hour) }
+            pass.begins(1)
+            for picture in mut pictures { pass.shows(mut picture) }
+            pass.runs()
+            for picture in mut pictures { pass.takes(mut picture) }
+            if hour == 2 || hour == 5 { put(there, 99) }
+            for i in 0u64..3 {
+                let place = if i == 1 { other } else { there }
+                let _ = pictures[i].piece(7) { mut log => { let _ = log.take(place, 8, 1) } }
+                let cost = pictures[i].cost()
+                if cost.doubted != 0 { said.push((hour, cost.name.clone(), cost.doubted)) }
+                for one in cost.places { places.push([one.key, one.address - there, one.found, one.read, one.read_number]) }
+            }
+            for picture in mut pictures { pass.keeps(mut picture) }
+            pass.joins()
+            for picture in mut pictures { picture.settled() }
+            if hour == 2 || hour == 5 { put(there, hour) }
+            // Another world comes behind the doubt, and the places in the list go.
+            if hour == 5 { for picture in mut pictures { picture.forget() } }
+        }
+        assert said == [(3u64, "Written", 1u64), (3, "In turns", 1), (6, "Written", 1), (6, "In turns", 1)] && pass.facts().doubted == 4
+        // There was 0 in the hour before, and the walk found 99. Behind another world nobody knows the piece any more.
+        assert places == [[7u64, 0, 0, 99, 0], [7, 0, 0, 99, 0]]
+    }
+}
+
 test "an hour whose frame was lost leaves nothing to the next one, and behind a load nothing is compared" {
     provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
         let (count, at) = (5_000u64, block(64 * 5_000))
@@ -604,8 +742,8 @@ test "an hour whose frame was lost leaves nothing to the next one, and behind a 
         let pass = Pass.new()
         for hour in 1u64..=6 {
             // The lost hour brings values where there was nothing, and the next one far more than any hour before.
-            let others = match hour { 2 => 0u64..50, 3 => 100u64..1_000, 6 => 0u64..3, _ => 0u64..0 }
-            for i in others { put(at + i * 64, hour) }
+            let (first, end) = match hour { 2 => (0u64, 50u64), 3 => (100, 1_000), 6 => (0, 3), _ => (0, 0) }
+            for i in first..end { put(at + i * 64, hour) }
             // Another world.
             if hour == 5 { picture.forget() }
             pass.over(1, mut picture)
@@ -656,5 +794,106 @@ test "what is walked again keeps its places in the list, for one piece and for a
         assert picture.len() == 8
         pass.over(1, mut picture)
         assert picture.again({ _, mut _ => { } }).is_none()
+    }
+}
+
+test "the all-ones key is compared, dropped and reused in both kinds of picture" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        for is_beside in [false, true] {
+            let there = block(64)
+            let picture = if is_beside { Picture.beside("Objects") } else { Picture.new("Objects") }
+            let pass = Pass.new()
+            for hour in 0u64..12 {
+                pass.over(1, mut picture)
+                if is_beside { picture.is_due() }
+                let _ = picture.piece(there) { mut log => { let _ = log.take(there, 16, 1) } }
+                // Three hours with it, three without.
+                let has_it = hour % 6 < 3
+                if has_it {
+                    let seen = picture.piece(std.u64.MAX) { mut log => { let _ = log.take(std.u64.MAX, 16, 1) } }
+                    assert seen == .Walked && picture.has_failed(std.u64.MAX, 1)? && picture.bytes(std.u64.MAX)?.is_empty()
+                }
+                assert picture.gone().len() == (if hour % 6 == 3 { 1u64 } else { 0 })
+                pass.settles(mut picture)
+                assert picture.len() == (if has_it { 2u64 } else { 1 })
+            }
+        }
+    }
+}
+
+test "fifty worlds behind each other leave nothing in the list, whatever has become of the pictures of those before" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let (count, there) = (4_000u64, block(64 * 8_000))
+        for i in 0..count * 2 { put(there + i * 64, i + 1) }
+        for how in 0u64..4 {
+            let pictures = [Picture.new("Shared"), Picture.in_turns("In turns")]
+            let pass = Pass.new()
+            let settled: u64 = 0
+            for hour in 0u64..150 {
+                pass.begins(1)
+                for picture in mut pictures { pass.shows(mut picture) }
+                pass.runs()
+                for picture in mut pictures { pass.takes(mut picture) }
+                // Each world lies elsewhere.
+                let from = there + hour / 3 % 2 * count * 64
+                for picture in mut pictures { for i in 0..count { let _ = picture.piece(from + i * 64) { mut log => { let _ = log.read<u64>(from + i * 64, 1) } } } }
+                let is_last = hour % 3 == 2
+                // The frame of the last hour is lost, or it is told and another world comes.
+                let is_lost = is_last && how == 3
+                if !is_lost {
+                    for picture in mut pictures { pass.keeps(mut picture) }
+                    pass.joins()
+                    for picture in mut pictures { picture.settled() }
+                    let facts = pass.facts()
+                    assert facts.lines == count * 2 && facts.compared == (if hour % 3 == 0 { 0 } else { count * 2 })
+                    if hour == 30 { settled = facts.bytes }
+                    assert hour < 30 || facts.bytes <= settled + settled / 4
+                }
+                if !is_last { continue }
+                // Emptied, emptied and then replaced by others, or replaced as they are.
+                if how != 2 { for picture in mut pictures { picture.forget() } }
+                if how != 0 { pictures = [Picture.new("Shared"), Picture.in_turns("In turns")] }
+            }
+            pass.close()
+        }
+    }
+}
+
+test "helpers find zero, few and many differences in a turn, and every piece matches a fresh walk" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let (count, at) = (2_400u64, block(64 * 2_400))
+        for i in 0..count { put(at + i * 64, i + 1) }
+        let picture = Picture.new("Shared")
+        let pass = Pass.new()
+        for hour in 0u64..6 {
+            if hour == 2 { for i in [5u64, 500, 1_500] { put(at + i * 64, 10_000 + i) } }
+            if hour == 3 { for i in 0u64..40 { put(at + i * 64, 20_000 + i) } }
+            if hour == 4 { for i in 1_000u64..1_025 { put(at + i * 64, 0) } }
+            if hour == 5 { for i in 1_000u64..1_025 { put(at + i * 64, 30_000 + i) } }
+            pass.begins(1)
+            pass.shows(mut picture)
+            pass.runs_shared({ jobs =>
+                assert jobs.len() >= 2 && jobs.len() <= 8
+                if hour % 2 == 1 {
+                    for job in jobs[1..] { do_share(job) }
+                    do_share(jobs[0])
+                } else {
+                    do_share(jobs[0])
+                    for job in jobs[1..] { do_share(job) }
+                }
+            })
+            pass.takes(mut picture)
+            let walked: u64 = 0
+            for i in 0..count {
+                let seen = picture.piece(i) { mut log => { let _ = log.read<u64>(at + i * 64, 1) } }
+                if seen == .Walked { walked += 1 }
+                assert std.bytes.load_u64_le(picture.bytes(i)?, 0) == get(at + i * 64)
+            }
+            let expected: u64 = match hour { 0 => count, 1 => 0, 2 => 3, 3 => 40, 4 => 25, _ => 25 }
+            assert walked == expected
+            pass.settles(mut picture)
+            assert pass.facts().doubted == 0
+        }
+        pass.close()
     }
 }

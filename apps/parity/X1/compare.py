@@ -1,9 +1,9 @@
 """X1's comparison: what pkg/wgpu makes of a card against what the wgpu crate and the app's own rules make of it.
 
     python compare.py --program X1 --oracle X1-ORACLE --out DIR [--card NAME/BACKEND ...] [--quick]
-        [--z5 Z5 --reference DIR --game DIR --compiler DXC]
+        [--z5 Z5 --reference DIR --game DIR]
 
-Each --card is a part of the adapter's name and vulkan, dx12 or gl; without one the card the app itself would take. Both
+Each --card is a part of the adapter's name and vulkan; without one the card the app itself would take. Both
 programs run there with the same environment. --quick leaves out the runs with freed memory overwritten and guarded.
 The cases come from cases.py, which knows nothing of either side. With --z5 the frames that the capturing viewer wrote
 (--reference as for Z5's run.py) are drawn as well: by the oracle, by z5 from the same inputs, and by z5 from SPIR-V of its
@@ -13,7 +13,7 @@ own, which the driver gets as it is and once more translated by the library. All
 except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
 the store of a program that is called otherwise. The Great Wall is a model, which `direct` does not draw.
 
-The program runs on wgpu-native, or on bgpu: on what lies in pkg/wgpu/lib, which is laid beside it first (`WGPU=bgpu python
+The program runs on wgpu-native, or on bgpu: on what lies in pkg/wgpu/lib, which is laid beside it first (`python
 tools/blood.py libs` lays bgpu there). It is the same program, tells which it is, and both are asked the same. What bgpu, a port of
 wgpu 31, may answer in other words than wgpu 30 stands in WORDS_OF_31, and what it holds more in memory_of_31; a released object ends a
 program on wgpu-native and is refused as a value by bgpu.
@@ -170,13 +170,13 @@ def on_card(ask, card, plans):
     compare_cases(theirs, our_answers(out / "ours"), where)
     finished(ask, where, env, out, plans)
     told, translated = run(ask.program, "card", **env), "finished shaders are translated by the graphics library"
-    say((translated in told.stdout) == ("dx12" in card), f"{where}: whether the driver takes finished shaders is said")
+    say(translated not in told.stdout, f"{where}: whether the driver takes finished shaders is said")
     told.stdout = "".join(line for line in told.stdout.splitlines(True) if translated not in line)
     for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), told):
         print(f"  {line}")
-    its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
+    its = run(ask.oracle, "memory", **env, WGPU_VALIDATION_INDIRECT_CALL="0")
     mine = run(ask.program, "memory", **env)
-    if ON_BGPU and "dx12" not in card:
+    if ON_BGPU:
         its.stdout = memory_of_31(its.stdout, mine.stdout, "llvmpipe" in card)
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, mine)))
     named = out / "named" / ask.oracle.name
@@ -198,8 +198,6 @@ def on_card(ask, card, plans):
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
             told_of_a_window(ask, where, env)
-            if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
-                checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
@@ -278,10 +276,10 @@ def finished(ask, where, env, out, plans):
     used = {at for case in cases for at in case["modules"]}
     shaders = [code if at in used else "@compute @workgroup_size(1) fn work() {}" for at, code in enumerate(sheet["shaders"])]
     (out / "drawn.json").write_text(json.dumps({**sheet, "cases": cases, "shaders": shaders}), encoding="utf-8", newline="\n")
-    made = run(ask.oracle, "spirv", out / "drawn.json", folder, "plain" if "dx12" in where else "points")
+    made = run(ask.oracle, "spirv", out / "drawn.json", folder, "points")
     say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(shaders), f"{where}: {len(used)} shaders are finished")
     drawn = {name: data for name, data in theirs.items() if isinstance(data, bytes)}
-    for way, note in (("1", "the library translates the shaders" if "dx12" in where else "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
+    for way, note in (("1", "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
         side = out / f"finished-{way}"
         side.mkdir(exist_ok=True)
         done = run(ask.program, "cases", out / "drawn.json", side, folder, **env, OWN_SPIRV=way)
@@ -305,7 +303,7 @@ def waiting(ask, where, env):
 def pictures(ask, where, env, out):
     for scene, camera in SCENES.items():
         inputs, found = ask.reference / "capture" / f"{scene}-inputs", {}
-        direct = ("direct", inputs, "OUT", ask.game, camera, ask.compiler)
+        direct = ("direct", inputs, "OUT", ask.game, camera)
         for side, program, words, way in (("theirs", ask.oracle, ("frame", inputs, "OUT"), "1"), ("ours", ask.z5, ("captured", inputs, "OUT"), "1"),
                                           ("direct", ask.z5, direct, "1"), ("translated", ask.z5, direct, "0")):
             if scene == "wall" and words is direct:
@@ -322,18 +320,16 @@ def pictures(ask, where, env, out):
             say(len(found["theirs"]) == 2 and found[side] == found["theirs"], f"{where}: {scene} {side}: bytes that differ {apart} of {[len(data) for data in found['theirs'].values()]}")
         viewer = (ask.reference / "first" / f"{scene}.rgba16f").read_bytes()
         same = found["theirs"].get("rgba16float.bin") == viewer
-        if "RTX 5090" in where and "dx12" not in where:
+        if "RTX 5090" in where:
             say(same, f"{where}: {scene}: the oracle's scene is the unmodified viewer's file")
         else:
             print(f"  {scene} on this card is {'the same as' if same else 'not the same as'} on the capture's")
 
 
 def choice(ask, plans):
-    """The rules by which the app takes a card, on made cards and on this computer's own, also where Vulkan has no driver: a window can
-    then not be made for it at all, and the app goes on to Direct3D 12."""
     nowhere = {"VK_DRIVER_FILES": str(ask.out / "no-driver.json")}
     for mode in ("card", "window") if os.name == "nt" else ("card",):
-        for more in ({}, {"WGPU_ADAPTER_NAME": "AMD Radeon"}, {"WGPU_ADAPTER_NAME": "Nobody's Card"}, {"WGPU_BACKEND": "vulkan"}, {"WGPU_BACKEND": "dx12,vulkan", "WGPU_POWER_PREF": "low"}):
+        for more in ({}, {"WGPU_ADAPTER_NAME": "AMD Radeon"}, {"WGPU_ADAPTER_NAME": "Nobody's Card"}, {"WGPU_BACKEND": "vulkan"}, {"WGPU_BACKEND": "vk", "WGPU_POWER_PREF": "low"}):
             told = run(ask.program, mode, **nowhere, **more)
             told.stdout = "".join(line for line in told.stdout.splitlines(True) if not line.startswith(("PASS", "lacks finished shaders")))
             its = run(ask.oracle, mode, **nowhere, **more)
@@ -341,7 +337,7 @@ def choice(ask, plans):
             say(told.returncode in (0, 1) and "trap" not in told.stderr, f"the {mode} without a driver for Vulkan, {more}: exit {told.returncode}")
     same_lines("which card is taken", run(ask.oracle, "choose", plans), run(ask.program, "choose", plans))
     for env in ({}, {"WGPU_ADAPTER_NAME": " "}, {"WGPU_ADAPTER_NAME": "Nobody's Card"}, {"WGPU_POWER_PREF": "LOW"}, {"WGPU_POWER_PREF": "none"}, {"WGPU_POWER_PREF": "most"},
-                {"WGPU_BACKEND": "D3D12, vk"}, {"WGPU_BACKEND": "metal"}, {"WGPU_BACKEND": "nothing"}, {"WGPU_BACKEND": "gl"}):
+                {"WGPU_BACKEND": "unused, vk"}, {"WGPU_BACKEND": "metal"}, {"WGPU_BACKEND": "nothing"}, {"WGPU_BACKEND": "gl"}):
         same_lines(f"the card taken with {env}", run(ask.oracle, "card", **env), run(ask.program, "card", **env))
 
 
@@ -349,7 +345,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("program", "oracle", "out"):
         parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve(), required=True)
-    for name in ("z5", "reference", "game", "compiler"):
+    for name in ("z5", "reference", "game"):
         parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve())
     parser.add_argument("--card", action="append")
     parser.add_argument("--quick", action="store_true")

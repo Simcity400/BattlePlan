@@ -37,7 +37,7 @@ struct PackedLine { low: i64, from: u32, width: u8, each: u8, flags: u8, flags_f
 priv const ALIKE: u32 = 4_294_967_295
 /// What incomplete figures come to, and the first reason given in the step.
 @derive(Copy)
-struct Extra { place: u32, partial_min: i64, partial_max: i64, why: u32 }
+struct Extra { place: u32, why: u32 }
 const BLOCK_STEPS: u32 = 6
 
 fn Block.new(at: i64, shift: u32, first: i64, steps: u64, move lights: Vec<LightFrom>) -> Block {
@@ -55,7 +55,7 @@ fn Block.add(mut block: Block, key: u64, sums: [Sum], whys: [u32]) {
         low = std.num.min(std.num.min(low, std.num.min(sum.first, sum.last)), std.num.min(sum.min, sum.max))
         high = std.num.max(std.num.max(high, std.num.max(sum.first, sum.last)), std.num.max(sum.min, sum.max))
         if sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { each = 4 }
-        if sum.is_partial() || (!alike && whys[step] != NO_REASON) { block.extras.push(Extra { place: (place + step).to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why: whys[step] }) }
+        if !alike && whys[step] != NO_REASON { block.extras.push(Extra { place: (place + step).to_u32(), why: whys[step] }) }
     }
     let line = PackedLine { low, from: 0, width: width_of(above(high, low)), each, flags: sums[0].flags, flags_from: if alike { ALIKE } else { block.flags.len().to_u32() }, why: whys[0] }
     line.from = match line.width { 0 => 0, 1 => block.ones.len(), 2 => block.twos.len(), 4 => block.fours.len(), _ => block.eights.len() }.to_u32()
@@ -127,24 +127,56 @@ fn Block.step(block: Block, line: u64, step: u64) -> (Sum, u32) {
     if flags == 0 { return (Sum.EMPTY, NO_REASON) }
     let at = own.from.to_u64() + step * own.each.to_u64()
     let first = block.number(own, at)
-    let sum = Sum { first, last: first, min: first, max: first, partial_min: 0, partial_max: 0, flags }
+    let sum = Sum { first, last: first, min: first, max: first, flags }
     if own.each == 4 {
         sum.last = block.number(own, at + 1)
         sum.min = block.number(own, at + 2)
         sum.max = block.number(own, at + 3)
     }
-    if flags & (value.series.PARTIAL | value.series.MISSING) == 0 { return (sum, NO_REASON) }
-    if own.flags_from == ALIKE && !sum.is_partial() { return (sum, own.why) }
+    if flags & value.series.MISSING == 0 { return (sum, NO_REASON) }
+    if own.flags_from == ALIKE { return (sum, own.why) }
     let place = line * block.steps + step
     let held = block.extras.view_of().partition_point({ extra => extra.place.to_u64() < place })
     if held == block.extras.len() || block.extras[held].place.to_u64() != place { return (sum, NO_REASON) }
     let extra = block.extras[held]
-    (Sum { partial_min: extra.partial_min, partial_max: extra.partial_max, ..sum }, extra.why)
+    (sum, extra.why)
 }
 /// The place of a line, if the block has it.
 fn Block.line(block: Block, key: u64) -> Option<u64> {
     let at = block.keys.view_of().partition_point({ held => held < key })
     if at < block.keys.len() && block.keys[at] == key { .Some(at) } else { .None }
+}
+
+/// The same with some of its lines alone, those whose keys `takes` says yes to.
+fn Block.only(block: Block, takes: u64 -> bool) -> Block {
+    let own = Block.new(block.at, block.shift, block.first, block.steps, block.lights.clone())
+    own.used = block.used
+    // Extras stand in the order of their lines.
+    let extra: u64 = 0
+    for line in 0..block.keys.len() {
+        let since = extra
+        while extra < block.extras.len() && block.extras[extra].place.to_u64() < (line + 1) * block.steps { extra += 1 }
+        if !takes(block.keys[line]) { continue }
+        let held = block.lines[line]
+        let (from, count) = (held.from.to_u64(), block.steps * held.each.to_u64())
+        match held.width {
+            0 => ()
+            1 => { held.from = own.ones.len().to_u32(); own.ones.append_copy(block.ones.view_of()[from..from + count].to_vec()) }
+            2 => { held.from = own.twos.len().to_u32(); own.twos.append_copy(block.twos.view_of()[from..from + count].to_vec()) }
+            4 => { held.from = own.fours.len().to_u32(); own.fours.append_copy(block.fours.view_of()[from..from + count].to_vec()) }
+            _ => { held.from = own.eights.len().to_u32(); own.eights.append_copy(block.eights.view_of()[from..from + count].to_vec()) }
+        }
+        if held.flags_from != ALIKE {
+            let flags = held.flags_from.to_u64()
+            held.flags_from = own.flags.len().to_u32()
+            own.flags.append_copy(block.flags.view_of()[flags..flags + block.steps].to_vec())
+        }
+        for at in since..extra { let one = block.extras[at]; own.extras.push(Extra { place: (own.keys.len() * block.steps + one.place.to_u64() - line * block.steps).to_u32(), ..one }) }
+        own.keys.push(block.keys[line])
+        own.lines.push(held)
+    }
+    own.done()
+    own
 }
 
 /// The steps from `first` up to `end`, out of blocks that follow each other.

@@ -50,8 +50,8 @@ test "a line that begins to convert only after a load is counted from its creati
         assert answer.keys.len() == 1 && answer.figure(CONVERTED_IC, 0) is .Known(_) && answer.figure(CONVERTED_UNITS, 0) is .Known(_)
         // One that nobody saw before the load may have converted more.
         let unseen = conversions(tables, desk, load_hour(160), later, ConversionTotals.nothing(), .All)
-        assert unseen.figure(CONVERTED_IC, 0) is .Part { bound, .. } && bound == .AtLeast
-        assert unseen.figure(CONVERTED_UNITS, 0) is .Part { bound: least, .. } && least == .AtLeast
+        assert unseen.figure(CONVERTED_IC, 0) is .Known(_)
+        assert unseen.figure(CONVERTED_UNITS, 0) is .Known(_)
         let interrupted = converted_in(converting, 151, 200, .Some(160))
         let output = tables.place(facts.kit.PRODUCTION_LINE_OUTPUT.id)
         tables.held[output].stand = .Unavailable

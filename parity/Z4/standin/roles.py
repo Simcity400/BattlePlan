@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
-from recordings import TABLES
+from z4_recordings import TABLES
 
 COLLECTOR = Path(__file__).resolve().parents[3] / "pkg" / "collector"
 HOOKS = (COLLECTOR / "native" / "hooks.def").read_text(encoding="utf-8") + 'FAMILY(nobodys_changes, "nobodys_changes", OPTIONAL)\n'
@@ -365,7 +365,12 @@ def record_whole(out, user, flavour, fault):
             time.sleep(11)
     session.step("done")
     hours = recorded(made.held["histories"][-1])
-    session.status(state="detached", drain_complete=not is_trapped, hours=hours, **{**said, "dropped_frames": int(FAULT == "loses"), "error": "hourly: trap: index out of bounds" if is_trapped else None})
+    ordinary_hours = max(0, hours - whole["hours"])
+    said["reading"]["ordinary"] = {"hours": ordinary_hours}
+    said["reading"]["midnight"] = {"hours": 0}
+    stage_calls = whole["hours"] + ordinary_hours
+    hour_stages = {"totals": [{"stage": s, "calls": stage_calls} for s in sorted(game.SHIP_HOUR_STAGES)]}
+    session.status(state="detached", drain_complete=not is_trapped, hours=hours, hour_stages=hour_stages, **{**said, "dropped_frames": int(FAULT == "loses"), "error": "hourly: trap: index out of bounds" if is_trapped else None})
     session.write("completed.json", json.dumps({"issues": []}))
     return claim is None
 
@@ -491,8 +496,10 @@ def dev_record(words):
         session.write("bin/collector.error.txt", why)
     session.step("done")
     looks = {} if FAULT == "untold" else {"looks": {"count": len(made)}, "looks_unread": [0, 0, 3 if FAULT == "unlooked" else 0, 0, 0]}
+    hour_stages = {"totals": [{"stage": s, "calls": max(1, ended)} for s in sorted(game.SHIP_HOUR_STAGES)]}
     session.status(state="detached", **looks, drain_complete=not trapped, error=why if trapped and FAULT != "silent" else None,
                    capture={"beside": len(made), "hours_late": int(FAULT == "pace-late" and flavour == "ship" and "warm" not in out.name)}, failed_hook_families=families,
+                   hour_stages=hour_stages,
                    hook_timing={"families": {"political_status_changes": {"calls": moved, "escaped": 0}}})
     session.write("completed.json", json.dumps({"issues": [game.NO_JOURNAL]}))
     if FAULT == f"crash after {flavour}":

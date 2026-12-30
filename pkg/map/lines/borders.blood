@@ -44,6 +44,8 @@ pub struct Borders {
     vertices: Vec<wgpu.Buffer>
     straits: Vec<wgpu.Buffer>
     strait_corners: u32
+    /// What lays the lists of a view.
+    program: map.base.Program
 }
 
 const BORDER_FILE: str = "gfx/FX/border.shader"
@@ -59,12 +61,58 @@ pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let basis: view map.world.Basis = given.basis
     let effect = given.effect(map.world.ProgramAsk { file: BORDER_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader borders: 1 refused pass: $why" } }
     let strait_effect = given.effect(map.world.ProgramAsk { file: STRAIT_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader straits: 1 refused pass: $why" } }
-    let read = basis.layers().artwork("borders") { stack => try read_border_files(basis, stack) }
+    let ((read, ground), opened) = map.world.beside(
+        { => map.world.beside({ => basis.layers().artwork("borders") { stack => try read_border_files(basis, stack) } }, { => try BorderGround.held(basis) }) }
+        { => try open_strip_program(given.card) }
+    )
     let files: BorderFiles = match move read {
         .Ok(own) => own
-        .Err(failure) => fail failure
+        .Err(failure) => {
+            if move opened is .Ok(prog) { prog.release() }
+            fail failure
+        }
     }
     if files.colors.theatre is .Err(why) { notes.push("Faction-theatre hover outline is unavailable: $why") }
+    let BorderGround { laid, are_dry, one_pixel_provinces, strait_vertices, strait_indices } = match move ground {
+        .Ok(own) => own
+        .Err(failure) => {
+            if move opened is .Ok(prog) { prog.release() }
+            fail failure
+        }
+    }
+    if !one_pixel_provinces.is_empty() { notes.push("${one_pixel_provinces.len()} provinces cover a single pixel of map/provinces.bmp; the game reports these too and no border is traced through them.") }
+    let program = (move opened)?
+    let on_land = Vec.from_fn(laid.on_land) { at => BorderStrip { provinces: laid.provinces[at], is_impassable: at >= laid.open } }
+    let largest: u32 = 0
+    for pair in laid.provinces { largest = std.num.max(largest, pair[1]) }
+    let borders = Borders {
+        colors: files.colors.clone(), one_pixel_provinces, effect, strait_effect, pictures: [], on_land, are_dry, laid, provinces: largest.to_u64() + 1, vertices: [], straits: [], strait_corners: 0, program
+    }
+    errdefer borders.release()
+    for at in 0..files.pictures.len() {
+        let is_strait = at == BORDER_CLASSES.len()
+        let label = if is_strait { "strait" } else { "border_${BORDER_CLASSES[at].name()}" }
+        borders.pictures.push(uploads.picture(given.card, label, files.pictures[at], if is_strait { .Linear } else { .Srgb })?)
+    }
+    if !borders.laid.vertices.is_empty() { borders.vertices.push(uploads.buffer(given.card, "border strips", borders.laid.vertices, wgpu.BufferUsage.VERTEX)?) }
+    // The card has them now, and nobody reads them again.
+    borders.laid.vertices = []
+    if !strait_indices.is_empty() {
+        borders.straits.push(uploads.buffer(given.card, "native strait vertices", strait_vertices, wgpu.BufferUsage.VERTEX)?)
+        borders.straits.push(uploads.buffer(given.card, "native strait indices", strait_indices, wgpu.BufferUsage.INDEX)?)
+        borders.strait_corners = (strait_indices.len() / 2).to_u32()
+    }
+    borders
+}
+
+/// What is worked out from the game's files alone, in the card's own form: the longest that the first picture waited for, so an opening leaves it for the next one.
+@derive(Eq, content.kept.Keep)
+pub struct BorderGround { laid: BorderStrips, are_dry: Vec<bool>, one_pixel_provinces: Vec<u32>, strait_vertices: Vec<u8>, strait_indices: Vec<u8> }
+/// What an earlier opening has kept, or made now. The numbers that are no file's stand in the form: with another width the strips are others.
+pub fn BorderGround.held(basis: map.world.Basis) -> BorderGround needs { content.Reading } fails { content.Failure } {
+    basis.layers().recorded_only().kept_after("borders", "3 ${basis.camera.border_width.to_bits()}", ["provinces", "land", "regions", "states", "adjacencies"], { _ => try BorderGround.of(basis) })?
+}
+pub fn BorderGround.of(basis: map.world.Basis) -> BorderGround needs { std.tasks.Tasks } fails { content.Failure } {
     let rules = BorderRules.of(basis.provinces, basis.states.definitions(), basis.regions, basis.adjacencies)
     // The graph of the provinces has it, but for a map without definitions: there it goes by numbers of its own.
     let known: Vec<Vec<u32>> = []
@@ -76,32 +124,10 @@ pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let land = map.base.ProvinceMap.of(basis.provinces)
     land.validate()?
     let found = ProvincePieces.of(land)
-    let one_pixel_provinces = found.one_pixel_provinces()
-    if !one_pixel_provinces.is_empty() { notes.push("${one_pixel_provinces.len()} provinces cover a single pixel of map/provinces.bmp; the game reports these too and no border is traced through them.") }
     let laid = BorderStrips.of(land, found, rules, basis.heights(), basis.camera.border_width)?
-    let on_land = Vec.from_fn(laid.on_land) { at => BorderStrip { provinces: laid.provinces[at], is_impassable: at >= laid.open } }
-    let are_dry = [is_marked(rules.dry, strip.provinces[0]) && is_marked(rules.dry, strip.provinces[1]) for strip in on_land]
-    let largest: u32 = 0
-    for pair in laid.provinces { largest = std.num.max(largest, pair[1]) }
-    let borders = Borders {
-        colors: files.colors.clone(), one_pixel_provinces, effect, strait_effect, pictures: [], on_land, are_dry, laid, provinces: largest.to_u64() + 1, vertices: [], straits: [], strait_corners: 0
-    }
-    errdefer borders.release()
-    for at in 0..files.pictures.len() {
-        let is_strait = at == BORDER_CLASSES.len()
-        let label = if is_strait { "strait" } else { "border_${BORDER_CLASSES[at].name()}" }
-        borders.pictures.push(uploads.picture(given.card, label, files.pictures[at], if is_strait { .Linear } else { .Srgb })?)
-    }
-    if !borders.laid.vertices.is_empty() { borders.vertices.push(uploads.buffer(given.card, "border strips", borders.laid.vertices, wgpu.BufferUsage.VERTEX)?) }
-    // The card has them now, and nobody reads them again.
-    borders.laid.vertices = []
-    if !corners.is_empty() {
-        let (vertices, indices) = strait_bytes(corners)
-        borders.straits.push(uploads.buffer(given.card, "native strait vertices", vertices, wgpu.BufferUsage.VERTEX)?)
-        borders.straits.push(uploads.buffer(given.card, "native strait indices", indices, wgpu.BufferUsage.INDEX)?)
-        borders.strait_corners = (indices.len() / 2).to_u32()
-    }
-    borders
+    let are_dry = [is_marked(rules.dry, laid.provinces[at][0]) && is_marked(rules.dry, laid.provinces[at][1]) for at in 0..laid.on_land]
+    let (strait_vertices, strait_indices) = strait_bytes(corners)
+    BorderGround { laid, are_dry, one_pixel_provinces: found.one_pixel_provinces(), strait_vertices, strait_indices }
 }
 
 priv fn read_border_files(basis: map.world.Basis, stack: content.layers.Layers) -> BorderFiles needs { map.world.Loading } fails { content.Failure } {
@@ -153,6 +179,7 @@ pub fn Borders.release(part: Borders) needs { wgpu.Gpu } {
     for picture in part.pictures { picture.release() }
     for buffer in part.vertices { buffer.release() }
     for buffer in part.straits { buffer.release() }
+    part.program.release()
 }
 
 /// A strip whose class an hour can change: the two provinces that it parts, the smaller number first, and whether the land there is

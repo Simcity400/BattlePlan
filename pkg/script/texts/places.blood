@@ -7,8 +7,33 @@ pub fn Texts.state_name(texts: Texts, id: u32) -> str fails { content.Refused } 
     let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("state $id: states: ${texts.gap(.States)}") }
     if texts.given_state_name(rows.states[at])? is .Some(name) { return name }
-    let .Some(key) = texts.content.state_names.get_cloned(id) else { fail refused("GetName: state $id has no recorded-content template") }
-    match key { .Ok(own) => texts.localised(own)?, .Err(why) => fail refused(why.clone()) }
+    texts.state_template_name(id)?
+}
+/// As `state_name`, checking the line's state oracle before reading hourly `.States` rows.
+fn Texts.state_name_in(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
+    if texts.oracle is .Some(oracle) {
+        if oracle.state_at(id, texts.given.world.rows.hour, texts.oracle_run) is .Some((renamed, held)) {
+            let name: str = if renamed is .Some(own) {
+                if !own.custom.is_empty() { texts.stored(own.custom, "GetName of state $id: the custom name")? }
+                else if !own.owner.is_empty() { texts.stored(own.owner, "GetName of state $id: the owner name")? }
+                else { texts.state_template_name(id)? }
+            } else { texts.state_template_name(id)? }
+            x.oracle_held = x.oracle_held.and(held)
+            return name
+        }
+    }
+    texts.state_name(id)?
+}
+priv fn Texts.state_template_name(texts: Texts, id: u32) -> str fails { content.Refused } {
+    if texts.content.state_names.get_cloned(id) is .Some(key) {
+        return match key { .Ok(own) => texts.localised(own)?, .Err(why) => fail refused(why.clone()) }
+    }
+    if texts.states is .Some(states) {
+        if states.definitions().get_view(id) is .Some(state) {
+            return match state.name_key { .Ok(own) => texts.localised(own)?, .Err(why) => fail refused(why.clone()) }
+        }
+    }
+    fail refused("GetName: state $id has no recorded-content template")
 }
 /// The name that was given to the state while playing.
 priv fn Texts.given_state_name(texts: Texts, row: record.tables.domains.world.StateRow) -> Option<str> fails { content.Refused } {
@@ -51,7 +76,7 @@ fn Texts.state_capital_name(texts: Texts, mut x: Expander, id: u32) -> str fails
     let place = std.num.max(index, 0).to_u64()
     if place >= members.len() { fail refused("GetCapitalVictoryPointName: cached province index is outside the state") }
     let text = texts.province_name(mut x, members[place])?
-    if text.is_empty() { texts.state_name(id)? } else { text }
+    if text.is_empty() { texts.state_name_in(mut x, id)? } else { text }
 }
 /// Which of the provinces has the most victory points: the first of equal ones, and -1 without any.
 priv fn Texts.best_place(texts: Texts, members: [u32]) -> i32 fails { content.Refused } {
@@ -80,7 +105,7 @@ pub fn Texts.province_name(texts: Texts, mut x: Expander, id: u32) -> str fails 
     let place = texts.victory_point_name(mut x, id)?
     if !place.is_empty() { return place }
     let .Some(at) = script.triggers.at_number(rows.provinces, id) else { fail refused("province $id: provinces: ${texts.gap(.Provinces)}") }
-    if rows.provinces[at].state != 0 { return texts.state_name(rows.provinces[at].state)? }
+    if rows.provinces[at].state != 0 { return texts.state_name_in(mut x, rows.provinces[at].state)? }
     fail refused("province $id effect display fallback needs unrecorded province strategic-region pointer/nullness and region instance name")
 }
 /// The name of the place for the country whose land it is. Empty: it has none.

@@ -82,7 +82,7 @@ fn Lanes.send(mut lanes: Lanes, mut page: dash.page.Page, own: campaign.open.Cam
             if lanes.pages.is_empty() {
                 tally.ticket += 1
                 let asking = std.time.Timer.start()
-                let wanted = page.search_job(ROLE, own, tally.ticket, false)
+                let wanted = page.search_job(ROLE, own, tally.ticket)
                 lanes.asked += asking.elapsed_ns()
                 if move wanted is .Some((job, held)) {
                     let (searcher, clock) = (held, std.time.Timer.start())

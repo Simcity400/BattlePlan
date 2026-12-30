@@ -23,6 +23,8 @@ struct GroundKey {
     sea_bed: bool = false
     trees: bool = false
     water: bool = false
+    /// Whether it looks at the sea bed.
+    looks_at_bed: bool = false
     hatch: bool = false
 }
 
@@ -33,8 +35,8 @@ struct OverKey {
     cameras: u32 = 0
     ribbons: bool = false
     labels: bool = false
-    /// Radar, how far planes reach, and planes on their way to another base.
-    signs: [bool; 3] = [false; 3]
+    /// Radar, air ranges, transfers, deployed generals and railway gun ranges.
+    signs: [bool; 5] = [false; 5]
     arrows: bool = false
     texts: bool = false
     smoke: bool = false
@@ -59,6 +61,8 @@ struct Drawing {
     targets: view Targets
     constants: view map.base.Constants
     key: ListKey
+    /// Whose times are noted on the way (`Mark`).
+    clock: Option<CardClock> = .None
 }
 
 /// Writes the commands of the key down into a list of their own.
@@ -68,44 +72,52 @@ fn Drawing.record(drawing: Drawing, card: wgpu.Card, finishes: bool) -> wgpu.Com
     encoder.finish()?
 }
 
-/// Writes them down behind what stands in `encoder`. Each list costs the library and the driver a tenth of a millisecond before anything lies in it, so a picture has as few as it can. `finishes`: with
+/// Writes them down behind what stands in `encoder`. Each list costs the library and the driver a tenth of a millisecond before anything lies in it, so what is finished ahead has one, and a picture that two threads write has two (`write_lists`). `finishes`: with
 /// the passes of the finish behind them. Their number follows from the hour, so commands that are finished ahead come without.
 fn Drawing.write(drawing: Drawing, mut encoder: wgpu.Encoder, finishes: bool) needs { wgpu.Gpu } {
-    match drawing.key.half {
-        .Whole => {
-            drawing.shadows(mut encoder)
-            drawing.sea_bed(mut encoder)
-            let pass = drawing.targets.scene_pass("map world", .Clear, mut encoder)
-            drawing.ground(mut pass)
-            drawing.over(mut pass)
-            pass.end()
-            drawing.targets.resolve(mut encoder)
-        }
-        .First => {
-            drawing.shadows(mut encoder)
-            drawing.sea_bed(mut encoder)
-            let pass = drawing.targets.scene_pass("map world", .Clear, mut encoder)
-            drawing.ground(mut pass)
-            pass.end()
-        }
-        .Rest => {
-            let pass = drawing.targets.scene_pass("map world", .Load, mut encoder)
-            drawing.over(mut pass)
-            pass.end()
-            drawing.targets.resolve(mut encoder)
-        }
+    drawing.write_before(mut encoder)
+    drawing.write_scene(mut encoder, finishes)
+}
+/// What the picture itself looks at: shadows and the sea bed.
+priv fn Drawing.write_before(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if drawing.key.half is .Rest { return }
+    note(drawing.clock, .Head, mut encoder)
+    drawing.cast(mut encoder)
+    note(drawing.clock, .Cast, mut encoder)
+    drawing.shadowed(mut encoder)
+    note(drawing.clock, .Shadowed, mut encoder)
+    if drawing.key.ground.receives && drawing.key.ground.blurs && !drawing.passes.finish.is_empty() && !drawing.world.parts.finish.is_empty() { drawing.passes.finish[0].blur_shadows(drawing.world.parts.finish[0], drawing.targets, mut encoder) }
+    note(drawing.clock, .Blurred, mut encoder)
+    drawing.sea_bed(mut encoder)
+    note(drawing.clock, .SeaBed, mut encoder)
+}
+priv fn Drawing.write_scene(drawing: Drawing, mut encoder: wgpu.Encoder, finishes: bool) needs { wgpu.Gpu } {
+    let half = drawing.key.half
+    let pass = drawing.targets.scene_pass("map world", if half is .Rest { .Load } else { .Clear }, mut encoder)
+    if !(half is .Rest) { drawing.ground(mut pass) }
+    if !(half is .First) { drawing.over(mut pass) }
+    pass.end()
+    if !(half is .First) {
+        drawing.targets.resolve(mut encoder)
+        note(drawing.clock, .Resolved, mut encoder)
     }
     if finishes { drawing.finish(mut encoder) }
 }
 
 /// What makes colours for the screen of the light of the scene.
-fn Drawing.finish(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { if !drawing.world.parts.finish.is_empty() && !drawing.passes.finish.is_empty() { drawing.passes.finish[0].draw(drawing.world.parts.finish[0], drawing.targets, mut encoder) } }
+fn Drawing.finish(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { if !drawing.world.parts.finish.is_empty() && !drawing.passes.finish.is_empty() { drawing.passes.finish[0].draw(drawing.world.parts.finish[0], drawing.targets, drawing.clock, mut encoder) } else { note_finish(drawing.clock, mut encoder) } }
 
 /// An open list, and the memory for what was written for the card.
 linear struct Head { encoder: wgpu.Encoder, piece: wgpu.Piece }
 /// What stands before the first pass: what was written for the card goes over, and what the card works out itself. `computes`: not again behind the first half of a picture.
 @derive(Copy)
-struct Heading { writes: view map.base.Writes, computes: bool, has_stripes: bool }
+struct Heading { writes: view map.base.Writes, names: view map.names.Names, labels: view map.names.GroundTexts, computes: bool, has_stripes: bool }
+/// What an hour says anew of borders is laid by the card, and the letters of names and orders are written once, straight into the memory that the card copies from.
+fn write_direct_lists(world: map.world.World, passes: PassSet, names: map.names.Names, labels: map.names.GroundTexts, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    passes.lines.run(map.lines.LinesOf.of(world), mut encoder)
+    for own in passes.names { own.write_direct(names, mut piece, mut encoder) }
+    for own in passes.labels { own.write_direct(labels, mut piece, mut encoder) }
+}
 /// Everything that is worked out on the card before the first pass: snow, the fog of war, colours and stripes.
 fn compute(world: map.world.World, passes: PassSet, has_stripes: bool, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     let parts: view map.world.Parts = world.parts
@@ -117,24 +129,46 @@ fn compute(world: map.world.World, passes: PassSet, has_stripes: bool, mut encod
     if !parts.intel.is_empty() { for own in passes.fog { own.run(parts.intel[0], mut encoder) } }
 }
 
-/// Goes on in the list that `heads` holds, with all of the picture, and finishes it into `lists`: on another thread, which can be given and give what has to be closed only through a channel. The memory comes back through `pieces`.
-/// `turns` hears when it begins and when it has ended. Answers what went wrong, if something did.
-fn Drawing.go_on_in(drawing: Drawing, heading: Heading, heads: std.sync.Channel<Head>, pieces: std.sync.Channel<wgpu.Piece>, lists: std.sync.Channel<wgpu.CommandBuffer>, turns: std.sync.Channel<bool>) -> Option<wgpu.CardFault> needs { wgpu.Gpu } {
-    let _ = turns.send(true)
-    let .Ok(head) = move heads.try_recv() else { return .None }
-    let Head { encoder, piece } = move head
-    heading.writes.write_down(mut piece, mut encoder)
-    if heading.computes { compute(drawing.world, drawing.passes, heading.has_stripes, mut encoder) }
-    match move pieces.send(move piece) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() }
-    drawing.write(mut encoder, true)
-    let fault: Option<wgpu.CardFault> = match move (try encoder.finish()) {
-        .Ok(commands) => {
-            match move lists.send(move commands) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => wgpu.CommandBuffer.discard(move item) }
-            .None
+/// The two lists of a picture that nobody has written down yet, in the order in which the card gets them: what comes before the picture itself, and the picture.
+linear enum ListDue { Before(Head), Scene(wgpu.Encoder) }
+/// Where the lists of a picture are taken from and laid: whoever comes takes the next one. `pieces`: the memory, for which nobody has a use behind that.
+@derive(Copy)
+struct ListDesk { due: view std.sync.Channel<ListDue>, before: view std.sync.Channel<wgpu.CommandBuffer>, scene: view std.sync.Channel<wgpu.CommandBuffer>, pieces: view std.sync.Channel<wgpu.Piece> }
+fn ListDesk.put(desk: ListDesk, move list: ListDue) needs { wgpu.Gpu } { match move desk.due.send(move list) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => drop_due(move item) } }
+fn drop_due(move list: ListDue) needs { wgpu.Gpu } {
+    match move list {
+        .Before(head) => {
+            let Head { encoder, piece } = move head
+            piece.discard()
+            drop_open(move encoder)
         }
-        .Err(why) => .Some(why)
+        .Scene(encoder) => drop_open(move encoder)
     }
-    let _ = turns.send(true)
+}
+priv fn lay_down(move commands: wgpu.CommandBuffer, on: std.sync.Channel<wgpu.CommandBuffer>) needs { wgpu.Gpu } { match move on.send(move commands) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => wgpu.CommandBuffer.discard(move item) } }
+
+/// Writes down one list after the other for as long as nobody else has taken them. The thread that draws does this and somebody beside it, on the same desk: it begins at once, whoever comes takes what is left, and where nobody comes
+/// it does both. So a picture never waits for a thread that has yet to wake, which takes up to a third of a millisecond, and on busy threads much longer. Answers what went wrong, if something did.
+fn Drawing.write_lists(drawing: Drawing, heading: Heading, desk: ListDesk) -> Option<wgpu.CardFault> needs { wgpu.Gpu } {
+    let fault: Option<wgpu.CardFault> = .None
+    while move desk.due.try_recv() is .Ok(list) {
+        match move list {
+            .Before(head) => {
+                let Head { encoder, piece } = move head
+                heading.writes.write_down(mut piece, mut encoder)
+                write_direct_lists(drawing.world, drawing.passes, heading.names, heading.labels, mut piece, mut encoder)
+                if heading.computes { compute(drawing.world, drawing.passes, heading.has_stripes, mut encoder) }
+                match move desk.pieces.send(move piece) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() }
+                drawing.write_before(mut encoder)
+                match move (try encoder.finish()) { .Ok(commands) => lay_down(move commands, desk.before), .Err(why) => fault = .Some(why) }
+            }
+            .Scene(encoder) => {
+                let own = move encoder
+                drawing.write_scene(mut own, true)
+                match move (try own.finish()) { .Ok(commands) => lay_down(move commands, desk.scene), .Err(why) => fault = .Some(why) }
+            }
+        }
+    }
     fault
 }
 /// Commands that nobody goes on with.
@@ -147,7 +181,7 @@ fn drop_open(move encoder: wgpu.Encoder) needs { wgpu.Gpu } {
 priv const WHITE: wgpu.Color = wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 priv const FULL_LIGHT: wgpu.Color = wgpu.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
 
-priv fn Drawing.shadows(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+priv fn Drawing.cast(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     let key = drawing.key.ground
     if key.lights_up {
         let lit = encoder.render("shadow buffer (clear value)", [wgpu.ColorAttachment { view: drawing.targets.picture(.Unshadowed).view_, load: .Clear, clear: FULL_LIGHT }], .None)
@@ -164,13 +198,16 @@ priv fn Drawing.shadows(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgp
         }
         pass.end()
     }
+}
+
+priv fn Drawing.shadowed(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let key = drawing.key.ground
     if !key.receives { return }
     let depth = wgpu.DepthAttachment { view: drawing.targets.picture(.ShadowDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }) }
     let pass = encoder.render("shadow buffer", [wgpu.ColorAttachment { view: drawing.targets.picture(.Shadow).view_, load: .Clear, clear: FULL_LIGHT }], .Some(depth))
     if key.trees { drawing.passes.trees[0].draw_shadowed(drawing.world.parts.trees[0], drawing.constants, mut pass) }
     if drawing.has_ground() { drawing.passes.ground[0].draw_shadowed(drawing.world.parts.ground[0], drawing.constants, mut pass) }
     pass.end()
-    if key.blurs && !drawing.passes.finish.is_empty() && !drawing.world.parts.finish.is_empty() { drawing.passes.finish[0].blur_shadows(drawing.world.parts.finish[0], drawing.targets, mut encoder) }
 }
 
 priv fn Drawing.has_ground(drawing: Drawing) -> bool { !drawing.world.parts.ground.is_empty() && !drawing.passes.ground.is_empty() }
@@ -194,37 +231,48 @@ priv fn Drawing.ground(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu
     for copy in 0u32..key.copies {
         if has_ground { passes.ground[0].draw_land(parts.ground[0], constants, copy, mut pass) }
         if has_ground && key.hatch { passes.ground[0].draw_hatch(copy, false, mut pass) }
+        if copy == 0 { note_within(drawing.clock, .Land, mut pass) }
         passes.lines.draw_on_land(lines, constants, copy, mut pass)
+        if copy == 0 { note_within(drawing.clock, .LandLines, mut pass) }
         if key.trees { passes.trees[0].draw_trees(parts.trees[0], constants, copy, mut pass) }
+        if copy == 0 { note_within(drawing.clock, .Trees, mut pass) }
         if has_ground && key.water {
             passes.ground[0].draw_water(parts.ground[0], constants, copy, mut pass)
             if key.hatch && passes.ground[0].water_shows_snow { passes.ground[0].draw_hatch(copy, true, mut pass) }
         }
+        if copy == 0 { note_within(drawing.clock, .Water, mut pass) }
         passes.lines.draw_on_sea(lines, constants, copy, mut pass)
+        if copy == 0 { note_within(drawing.clock, .SeaLines, mut pass) }
     }
+    note_within(drawing.clock, .Copies, mut pass)
 }
 
 /// Everything behind the ground.
 priv fn Drawing.over(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     let key = drawing.key.over
     drawing.ribbons(.Main, .Main, mut pass)
-    for kind in 0..3 { if key.signs[kind] { drawing.passes.signs[kind][0].draw(drawing.constants, mut pass) } }
+    for kind in 0..key.signs.len() { if key.signs[kind] { drawing.passes.signs[kind][0].draw(drawing.constants, mut pass) } }
+    note_within(drawing.clock, .Ribbons, mut pass)
     let arts = drawing.arts()
     for camera in 0u32..key.cameras {
         if key.arrows { drawing.passes.moving[0].draw(camera, drawing.constants, mut pass) }
         drawing.figures.models.draw(drawing.figures.solid_lists[camera.to_u64()], arts, drawing.constants, mut pass)
     }
     if key.person { drawing.figures.models.draw(drawing.figures.person.solid_list, arts, drawing.constants, mut pass) }
+    note_within(drawing.clock, .Figures, mut pass)
     for camera in 0u32..key.cameras {
         drawing.figures.models.draw(drawing.figures.clear_lists[camera.to_u64()], arts, drawing.constants, mut pass)
         if key.texts { let _ = drawing.passes.texts[0].draw(camera, drawing.constants, mut pass) }
         if key.smoke { drawing.passes.weather[0].draw_particles(drawing.world.parts.weather[0], drawing.constants, camera, mut pass) }
     }
     if key.person { drawing.figures.models.draw(drawing.figures.person.clear_list, arts, drawing.constants, mut pass) }
+    note_within(drawing.clock, .Clear, mut pass)
     drawing.ribbons(.Seethrough, .Seethrough, mut pass)
     drawing.ribbons(.Late, .Late, mut pass)
     if key.names { drawing.passes.names[0].draw(drawing.constants, mut pass) }
+    note_within(drawing.clock, .Names, mut pass)
     if key.sky && drawing.has_ground() { drawing.passes.ground[0].draw_sky(drawing.world.parts.ground[0], drawing.constants, mut pass) }
+    note_within(drawing.clock, .Sky, mut pass)
 }
 
 /// The ribbons of a turn with the words beside them.

@@ -1,0 +1,31 @@
+name: Windows Vulkan for tests
+description: Draw on the hosted runner with Chrome's software Vulkan driver
+inputs:
+  program-folder:
+    description: Folder containing the programs to test
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare the software graphics device
+      shell: pwsh
+      env:
+        PROGRAM_FOLDER: ${{ inputs.program-folder }}
+      run: |
+        $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application'
+        $version = Get-ChildItem -LiteralPath $chrome -Directory |
+          Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+          Sort-Object { [version]$_.Name } -Descending |
+          Select-Object -First 1
+        if (!$version) { throw "Chrome is missing on the Windows runner" }
+        $driver = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'test-vulkan')
+        foreach ($file in 'vk_swiftshader.dll', 'vk_swiftshader_icd.json') {
+          Copy-Item -LiteralPath (Join-Path $version.FullName $file) -Destination $driver.FullName
+        }
+        $manifest = Join-Path $driver.FullName 'vk_swiftshader_icd.json'
+        "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
+        "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+        # bgpu uses LOAD_LIBRARY_SEARCH_DEFAULT_DIRS. The loader must be beside the program.
+        $programs = Get-Item -LiteralPath $env:PROGRAM_FOLDER
+        $loader = Join-Path $version.FullName 'vulkan-1.dll'
+        [IO.File]::Copy($loader, (Join-Path $programs.FullName 'vulkan-1.dll'))

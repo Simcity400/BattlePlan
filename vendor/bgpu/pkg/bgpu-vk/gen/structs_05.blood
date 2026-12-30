@@ -123,26 +123,6 @@ pub fn Win32KeyedMutexAcquireReleaseInfoKHR.set_release_keys(mut s: Win32KeyedMu
     pub name: U16Ptr = U16Ptr {}
 }
 
-/// `VkD3D12FenceSubmitInfoKHR`.
-@derive(Copy) @repr(C) pub struct D3D12FenceSubmitInfoKHR {
-    pub s_type: StructureType = StructureType.D3D12_FENCE_SUBMIT_INFO_KHR
-    pub p_next: Ptr = Ptr {}
-    pub wait_semaphore_values_count: u32 = 0
-    pub p_wait_semaphore_values: U64Ptr = U64Ptr {}
-    pub signal_semaphore_values_count: u32 = 0
-    pub p_signal_semaphore_values: U64Ptr = U64Ptr {}
-}
-/// Points `p_wait_semaphore_values` at `xs` and sets `wait_semaphore_values_count`. A `Vec` needs a `keep` after the call that takes `s`.
-pub fn D3D12FenceSubmitInfoKHR.set_wait_semaphore_values(mut s: D3D12FenceSubmitInfoKHR, xs: [u64]) needs { At } {
-    s.wait_semaphore_values_count = xs.len().to_u32()
-    s.p_wait_semaphore_values = At.u64_slice(xs)
-}
-/// Points `p_signal_semaphore_values` at `xs` and sets `signal_semaphore_values_count`. A `Vec` needs a `keep` after the call that takes `s`.
-pub fn D3D12FenceSubmitInfoKHR.set_signal_semaphore_values(mut s: D3D12FenceSubmitInfoKHR, xs: [u64]) needs { At } {
-    s.signal_semaphore_values_count = xs.len().to_u32()
-    s.p_signal_semaphore_values = At.u64_slice(xs)
-}
-
 /// `VkSemaphoreGetWin32HandleInfoKHR`.
 @derive(Copy) @repr(C) pub struct SemaphoreGetWin32HandleInfoKHR {
     pub s_type: StructureType = StructureType.SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR

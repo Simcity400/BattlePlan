@@ -1,12 +1,18 @@
 #include "core.h"
 
-enum { CHUNK = 0x8000, SLACK = 0x1000, NEAR_SLOTS = 64, NEAR_AT = 0x1480, KEPT_SPARE = 256, MANY = 64, VOIDS_KEPT = 256 };
+enum { CHUNK = 0x8000, SLACK = 0x1000, NEAR_SLOTS = 64, NEAR_AT = 0x1480, KEPT_SPARE = 256, LIE_READY = 16, MANY = 64, VOIDS_KEPT = 256 };
 #define BY_SHELL (1ull << 63)
 #define BY_NO_WRITER (1ull << 62)
 typedef struct Chunk { struct Chunk *next; u64 end; u32 thread; } Chunk;
 _Static_assert(sizeof(Chunk) <= 64, "the first note begins behind the head");
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_cursor, 8, ".quad 0")
+WIN_TLS_PTR(u64, core_cursor)
+#define core_cursor (*win_tls_at_core_cursor())
+#else
 __declspec(thread) u64 core_cursor;
+#endif
 #ifdef _WIN32
 extern ULONG _tls_index;
 #endif
@@ -26,6 +32,13 @@ u64 core_clock(void) {
     QueryPerformanceCounter(&t);
     return (u64)t.QuadPart;
 }
+u64 core_clock_alone(void) {
+    u64 before = core_clock(), clock = before;
+    if (is_steady) return clock;
+    while (clock == before) clock = core_clock();
+    while (core_clock() == clock) _mm_pause();
+    return clock;
+}
 static int has_steady_clock(void) {
     static const u32 highest = 0x80000000, power = 0x80000007;
     enum { STEADY = 1 << 8 };
@@ -36,19 +49,36 @@ static int has_steady_clock(void) {
     return (words[3] & STEADY) != 0;
 }
 
-typedef u64 __attribute__((address_space(256))) OfTheThread;
 enum { NOTE_HOOK, NOTE_CALLER, NOTE_ARGUMENTS };
-static u64 cursor(void) { return near_at ? *(OfTheThread *)(u64)near_at : core_cursor; }
+static u64 cursor(void) {
+    if (!near_at) return core_cursor;
+    u64 at;
+    __asm__("movq %%gs:(%1), %0" : "=r"(at) : "r"((u64)near_at));
+    return at;
+}
 static SRWLOCK pausing = SRWLOCK_INIT;
 static _Atomic(u32) batches_open;
 static u32 has_due;
-void core_cursor_is(Thread *t) { t->cursor_at = near_at ? (volatile LONG64 *)((u64)NtCurrentTeb() + near_at) : (volatile LONG64 *)&core_cursor; }
+#if defined(_WIN32) && !defined(__clang__)
+static inline u64 read_gs_64(u32 off) {
+    u64 v;
+    __asm__("movq %%gs:(%1), %0" : "=r"(v) : "r"((u64)off));
+    return v;
+}
+#endif
+void core_cursor_is(Thread *t) {
+#if defined(_WIN32) && !defined(__clang__)
+    t->cursor_at = near_at ? (volatile LONG64 *)(read_gs_64(0x30) + near_at) : (volatile LONG64 *)&core_cursor;
+#else
+    t->cursor_at = near_at ? (volatile LONG64 *)((u64)NtCurrentTeb() + near_at) : (volatile LONG64 *)&core_cursor;
+#endif
+}
 void core_cursor_goes(Thread *t) {
     AcquireSRWLockExclusive(&pausing);
     t->cursor_at = NULL;
     ReleaseSRWLockExclusive(&pausing);
 }
-static __declspec(noinline) u64 close_cursor(Thread *t) {
+static COLLECTOR_NOINLINE u64 close_cursor(Thread *t) {
     u64 at;
     while ((at = (u64)*t->cursor_at)) {
         atomic_store(&t->paused_at, at);
@@ -56,12 +86,20 @@ static __declspec(noinline) u64 close_cursor(Thread *t) {
     }
     return at;
 }
+#ifdef _WIN32
+int32_t sys_guarded(void (*what)(void *of), void *of, int (*refused)(const EXCEPTION_RECORD *fault, const void *of));
+typedef struct { Thread *thread; u64 at; } PauseCursor;
+static void pause_cursor_run(void *of) { PauseCursor *p = of; p->at = close_cursor(p->thread); }
+static int pause_cursor_any(const EXCEPTION_RECORD *fault, const void *of) { (void)fault; (void)of; return EXCEPTION_EXECUTE_HANDLER; }
 static u64 pause(Thread *t) {
-    u64 at = 0;
     if (!t->cursor_at) return 0;
-    __try { at = close_cursor(t); } __except (EXCEPTION_EXECUTE_HANDLER) { t->cursor_at = NULL; }
-    return at;
+    PauseCursor p = {t, 0};
+    if (!sys_guarded(pause_cursor_run, &p, pause_cursor_any)) { t->cursor_at = NULL; return 0; }
+    return p.at;
 }
+#else
+static u64 pause(Thread *t) { return t->cursor_at ? close_cursor(t) : 0; }
+#endif
 static u64 stands_at(const Thread *t) { return *(const volatile u32 *)&t->is_short ? atomic_load(&t->paused_at) : 0; }
 void core_pause_others(const Thread *own, int is_due) {
     if (!has_due && !atomic_load(&batches_open)) return;
@@ -94,8 +132,11 @@ int core_wrote_since(void) {
     }
     return wrote;
 }
-static void set_cursor(u64 at) { if (near_at) *(OfTheThread *)(u64)near_at = at; else core_cursor = at; }
-static __declspec(noinline) void close_own(Thread *t) {
+static void set_cursor(u64 at) {
+    if (!near_at) { core_cursor = at; return; }
+    __asm__("movq %0, %%gs:(%1)" : : "r"(at), "r"((u64)near_at) : "memory");
+}
+static COLLECTOR_NOINLINE void close_own(Thread *t) {
     AcquireSRWLockExclusive(&pausing);
     atomic_store(&t->paused_at, t->cursor);
     set_cursor(0);
@@ -112,18 +153,12 @@ static void open_short(Thread *t) {
 #ifdef _WIN32
 typedef struct Way { u32 near_at, index, offset, is_steady; u64 fault; } Way;
 EXCEPTION_DISPOSITION core_note_fault(EXCEPTION_RECORD *fault, void *frame, CONTEXT *context, DISPATCHER_CONTEXT *there);
-#endif
-void core_notes_begin(u32 no_slot) {
-    void core_note_rules(void);
-    core_note_rules();
-    is_steady = has_steady_clock();
-    slot = no_slot ? TLS_OUT_OF_INDEXES : TlsAlloc();
-    if (slot != TLS_OUT_OF_INDEXES && slot >= NEAR_SLOTS) { TlsFree(slot); slot = TLS_OUT_OF_INDEXES; }
-    near_at = slot == TLS_OUT_OF_INDEXES ? 0 : NEAR_AT + 8 * slot;
-}
-#ifdef _WIN32
 void core_note_way(Way *out) {
+#if defined(_WIN32) && !defined(__clang__)
+    u64 block = ((const u64 *)read_gs_64(0x58))[_tls_index];
+#else
     u64 block = ((const u64 *)__readgsqword(0x58))[_tls_index];
+#endif
     *out = (Way){near_at, _tls_index, (u32)((u64)&core_cursor - block), is_steady, (u64)core_note_fault};
 }
 #endif
@@ -137,12 +172,17 @@ static Chunk *add_chunk(void) {
     atomic_fetch_add(&chunks_made, 1);
     return (Chunk *)(at + CHUNK);
 }
-static Chunk *take_chunk(void) {
+static Chunk *take_spare(u32 stay) {
     AcquireSRWLockExclusive(&spare_lock);
-    Chunk *chunk = spare;
+    Chunk *chunk = spare_count > stay ? spare : NULL;
     if (chunk) { spare = chunk->next; spare_count--; }
     ReleaseSRWLockExclusive(&spare_lock);
-    return chunk ? chunk : add_chunk();
+    return chunk;
+}
+static Chunk *take_chunk(void) {
+    Chunk *chunk = take_spare(LIE_READY);
+    if (!chunk) chunk = add_chunk();
+    return chunk ? chunk : take_spare(0);
 }
 static void drop_chunk(Chunk *chunk) {
     AcquireSRWLockExclusive(&spare_lock);
@@ -150,6 +190,16 @@ static void drop_chunk(Chunk *chunk) {
     if (keep) { chunk->next = spare; spare = chunk; spare_count++; }
     ReleaseSRWLockExclusive(&spare_lock);
     if (!keep) VirtualFree((uint8_t *)chunk - CHUNK, 0, MEM_RELEASE);
+}
+void core_notes_lie_ready(void) { for (u32 i = 0; i < LIE_READY; i++) { Chunk *chunk = add_chunk(); if (chunk) drop_chunk(chunk); } }
+void core_notes_begin(u32 no_slot) {
+    core_notes_lie_ready();
+    void core_note_rules(void);
+    core_note_rules();
+    is_steady = has_steady_clock() && !core_reach(AT_COARSE_CLOCK);
+    slot = no_slot ? TLS_OUT_OF_INDEXES : TlsAlloc();
+    if (slot != TLS_OUT_OF_INDEXES && slot >= NEAR_SLOTS) { TlsFree(slot); slot = TLS_OUT_OF_INDEXES; }
+    near_at = slot == TLS_OUT_OF_INDEXES ? 0 : NEAR_AT + 8 * slot;
 }
 static int next_chunk(Thread *t, u64 at) {
     Chunk *chunk = take_chunk();
@@ -214,6 +264,7 @@ void core_short_off(Thread *t) {
 }
 void core_batch_begins(Call *call) {
     core_moment_comes();
+    core_word_batch_begins();
     call->thread->batch_stack = call->stack;
     atomic_store_explicit(&call->thread->in_batch, 1, memory_order_release);
     atomic_fetch_add(&batches_open, 1);
@@ -224,6 +275,7 @@ void core_batch_ends(Thread *t) {
     if (!atomic_load_explicit(&t->in_batch, memory_order_relaxed)) return;
     atomic_store_explicit(&t->in_batch, 0, memory_order_release);
     atomic_fetch_sub(&batches_open, 1);
+    core_word_batch_ends();
 }
 u32 core_notes_wait(void) { return atomic_load_explicit(&more_chunks, memory_order_relaxed) >= MANY; }
 
@@ -304,8 +356,8 @@ static u64 world_at(u64 clock, u64 now) {
 }
 
 typedef struct List { Thread *thread; Chunk *chunk; u64 at, end; } List;
-static List *lists, *now;
-static u32 list_room, list_count;
+static List first_lists[256], *lists = first_lists, *now;
+static u32 list_room = ARRAYSIZE(first_lists), list_count;
 static Call *under_way;
 static int is_playing;
 static u32 played_hook;
@@ -338,8 +390,20 @@ static List *choose(void) {
     }
     return first;
 }
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_played_clock, 8, ".quad 0")
+WIN_TLS_PTR(u64, collector_played_clock)
+#define played_clock (*win_tls_at_collector_played_clock())
+WIN_TLS_STORAGE_LOCAL(collector_played_thread, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_played_thread)
+#define played_thread (*win_tls_at_collector_played_thread())
+WIN_TLS_STORAGE_LOCAL(collector_played_by_no_writer, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_played_by_no_writer)
+#define played_by_no_writer (*win_tls_at_collector_played_by_no_writer())
+#else
 static __declspec(thread) u64 played_clock;
 static __declspec(thread) u32 played_thread, played_by_no_writer;
+#endif
 u64 core_played(u32 *thread, u32 *by_no_writer) {
     if (played_clock) { *thread = played_thread; *by_no_writer = played_by_no_writer; }
     return played_clock;
@@ -412,19 +476,23 @@ int core_notes_play(void) {
     if (count > list_room) {
         List *more = core_zeroed(2 * count * sizeof *more);
         if (!more) { core_stop(NO_MEMORY, "the notes", "no memory to play them"); return 0; }
-        core_free(lists);
+        if (lists != first_lists) core_free(lists);
         lists = more;
         list_room = 2 * count;
     }
     list_count = 0;
     int all = 1;
-    for (Thread *t = atomic_load(&core_threads); t && list_count < list_room; t = t->next)
-        if (core_reads_past(t) && atomic_load(&t->inside)) all = 0;
-        else if (t->first && (t->first != t->last || t->cursor != first_of(t->first))) {
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
+        int is_passed = core_reads_past(t) && atomic_load(&t->inside);
+        int has_notes = !is_passed && t->first && (t->first != t->last || t->cursor != first_of(t->first));
+        t->notes_wait = is_passed || (has_notes && list_count == list_room);
+        if (t->notes_wait) all = 0;
+        else if (has_notes) {
             List *l = &lists[list_count++];
             *l = (List){t, t->first, first_of(t->first), 0};
             l->end = end_of(l);
         }
+    }
     now = NULL;
     under_way = NULL;
     is_playing = 1;

@@ -162,7 +162,7 @@ priv fn workgroups_of(e: bgpu_types.PassthroughShaderEntryPoint) -> bgpu_hal.Num
 priv fn State.check_passthrough(s: State, desc: bgpu_types.CreateShaderModuleDescriptorPassthrough) fails { CreateShaderModuleError } {
     if !s.valid { fail CreateShaderModuleError.Device(.Lost) }
     if s.lacks(bgpu_types.Features.PASSTHROUGH_SHADERS) is .Some(m) { fail CreateShaderModuleError.MissingFeatures(m) }
-    if (desc.dxil.is_some() || desc.glsl.is_some()) && desc.entry_points.len() != 1 { fail CreateShaderModuleError.IncorrectPassthroughEntryPointCount }
+    if desc.glsl.is_some() && desc.entry_points.len() != 1 { fail CreateShaderModuleError.IncorrectPassthroughEntryPointCount }
 }
 
 priv fn Device.make_passthrough(d: Device, hal: bgpu_hal.Device, flags: u32, desc: bgpu_types.CreateShaderModuleDescriptorPassthrough) -> bgpu_hal.ShaderModule needs { bgpu_hal.Gpu, std.Log } fails { CreateShaderModuleError } {
@@ -172,8 +172,6 @@ priv fn Device.make_passthrough(d: Device, hal: bgpu_hal.Device, flags: u32, des
     let backend = hal.backend()
     try {
         if backend is .Vulkan && desc.spirv is .Some(words) { return hal.create_shader_module(hal_desc, .SpirV(words))? }
-        if backend is .Dx12 && desc.dxil is .Some(bytes) { return hal.create_shader_module(hal_desc, .Dxil(bytes))? }
-        if backend is .Dx12 && desc.hlsl is .Some(text) { return hal.create_shader_module(hal_desc, .Hlsl(text))? }
         if backend is .Gles && desc.glsl is .Some(text) { return hal.create_shader_module(hal_desc, .Glsl(text))? }
     } catch { e => match e {
         .Device(x) => fail CreateShaderModuleError.Device(d.hal_failed(x)),

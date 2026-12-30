@@ -6,6 +6,8 @@
 ///
 /// Whoever makes a part of the picture has laps of its own and is joined by who called it, so that nobody has to be handed those of another. Off they cost a comparison for each part, on one call to the
 /// system, a third of a microsecond.
+///
+/// The clock goes beside the cycles, `clocks hear 9100 state 2300 ..` in nanoseconds: a part whose clock runs further than its cycles has waited, for a lock, the card, memory of the system or a processor.
 namespace sys.marks
 
 @derive(Copy, Eq, std.arena.Ordinal)
@@ -24,7 +26,7 @@ fn Part.name(part: Part) -> str {
 }
 
 @derive(Copy)
-pub struct Laps { priv is_on: bool = false, priv at: u64 = 0, priv spent: [u64; 38] = [0u64; 38] }
+pub struct Laps { priv is_on: bool = false, priv at: u64 = 0, priv seen: u64 = 0, priv spent: [u64; 38] = [0u64; 38], priv clocks: [u64; 38] = [0u64; 38] }
 
 /// Off, until `begin`.
 pub fn Laps.none() -> Laps { Laps {} }
@@ -37,38 +39,53 @@ priv fn worked() -> u64 needs { sys.process.Native } {
 pub fn Laps.begin(mut laps: Laps, is_on: bool) needs { sys.process.Native } {
     if !is_on && !laps.is_on { return }
     laps = Laps { is_on }
-    if is_on { laps.at = worked() }
+    if is_on {
+        laps.at = worked()
+        laps.seen = std.perf.now_ns()
+    }
 }
 pub fn Laps.is_on(laps: Laps) -> bool { laps.is_on }
 /// What was worked since the last lap, or the beginning, belongs to `part`.
 pub fn Laps.lap(mut laps: Laps, part: Part) needs { sys.process.Native } {
     if !laps.is_on { return }
-    let now = worked()
-    laps.spent[std.arena.Ordinal.index(part)] += now.saturating_sub(laps.at)
+    let (now, clock, place) = (worked(), std.perf.now_ns(), std.arena.Ordinal.index(part))
+    laps.spent[place] += now.saturating_sub(laps.at)
+    laps.clocks[place] += clock.saturating_sub(laps.seen)
     laps.at = now
+    laps.seen = clock
 }
 /// Takes over what somebody has counted who was called since the last lap, and goes on where he ended. He begins anew.
 pub fn Laps.join(mut laps: Laps, mut other: Laps) {
     if !laps.is_on || !other.is_on { return }
-    for at in 0..PARTS { laps.spent[at] += other.spent[at] }
+    for at in 0..PARTS {
+        laps.spent[at] += other.spent[at]
+        laps.clocks[at] += other.clocks[at]
+    }
     laps.at = std.num.max(laps.at, other.at)
+    laps.seen = std.num.max(laps.seen, other.seen)
     other = Laps {}
 }
 /// The same for somebody who worked inside of what is counted here as `around` already: his work is taken out of that part.
 pub fn Laps.join_inside(mut laps: Laps, mut other: Laps, around: Part) {
     if !laps.is_on || !other.is_on { return }
-    let whole: u64 = 0
+    let (whole, clock): (u64, u64) = (0, 0)
     for at in 0..PARTS {
         laps.spent[at] += other.spent[at]
+        laps.clocks[at] += other.clocks[at]
         whole += other.spent[at]
+        clock += other.clocks[at]
     }
     let place = std.arena.Ordinal.index(around)
     laps.spent[place] = laps.spent[place].saturating_sub(whole)
+    laps.clocks[place] = laps.clocks[place].saturating_sub(clock)
     other = Laps {}
 }
 /// The parts that cost something.
-pub fn Laps.told(laps: Laps) -> str {
-    let out = "parts"
-    for at in 0..PARTS { if laps.spent[at] != 0 { out.push(" ${std.arena.Ordinal.of<Part>(at).name()} ${laps.spent[at]}") } }
+pub fn Laps.told(laps: Laps) -> str { by_name("parts", laps.spent) }
+/// How long they took by the clock.
+pub fn Laps.told_clocks(laps: Laps) -> str { by_name("clocks", laps.clocks) }
+priv fn by_name(what: str, by_part: [u64; 38]) -> str {
+    let out = what.clone()
+    for at in 0..PARTS { if by_part[at] != 0 { out.push(" ${std.arena.Ordinal.of<Part>(at).name()} ${by_part[at]}") } }
     out
 }

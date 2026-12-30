@@ -241,3 +241,13 @@ test "single cells without their rows, and a column added up" {
     assert held.sum(slots, everything.0, everything.1) == .Some(10) && held.sum(slots, record.file.Key { high: 0, low: 4 }, record.file.Key { high: 0, low: 5 }) == .Some(2)
     assert held.sum(tags, everything.0, everything.1) is .None
 }
+
+test "Held.damage finds damaged values without copying columns" {
+    let row: record.tables.domains.politics.StateFlagRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    let whole = Held.of_rows([row], .Complete, .None)?
+    assert whole.damage().is_none()
+    let last = whole.columns.len() - 1
+    assert (try whole.columns[last].put_bytes(0, [9])).is_ok()
+    assert whole.damage() is .Some(why) && why.starts_with("row 7 column border_conflict_countries: ")
+    assert Held.without(.StateFlags, .Unavailable { reason: "x" }).damage().is_none()
+}

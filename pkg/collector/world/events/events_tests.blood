@@ -26,7 +26,7 @@ priv fn row_at(mut held: MapEvents, since: i32, at: collector.projection.At, eve
     let told = held.tell(collector.projection.Stretch.from_hour(1, since), at, events, stands, mut times)
     if told is .Whole(rows) && rows.len() == 1 { rows[0].clone() } else {
         assert false
-        record.tables.domains.events.MapEventsRow { epoch: 0, from_hour: 0, to_hour: 0, first_sequence: 0, next_sequence: 0, health: [NOT_THERE; 8], events: [] }
+        record.tables.domains.events.MapEventsRow { epoch: 0, from_hour: 0, to_hour: 0, first_sequence: 0, next_sequence: 0, health: [NOT_THERE; 8], events: [], bombardment_order: .NotRecorded }
     }
 }
 priv fn new_events(epoch: u64, last: u64) -> MapEvents { MapEvents.new(epoch, last) catch { engine.memory.Refused { .. } => {
@@ -207,10 +207,24 @@ test "an event of a world that has ended is never told by the next one, and a wa
         let held = new_events(0, 0)
         let first = row_at(mut held, 6, at_hour(3, 6), [], ALL)
         held.settled()
-        let old = row_at(mut held, 6, at_hour(3, 7), [coast(3, 7, 77)], ALL)
+        let event = coast(3, 7, 77)
+        event.number = 42
+        let old = row_at(mut held, 6, at_hour(3, 7), [event], ALL)
+        assert old.bombardment_order == .Value([42])
+        let out = std.bytes.Bytes.new()
+        record.rows.put_rows([old.clone()], mut out)?
+        let offset: u64 = 0
+        let read: Vec<record.tables.domains.events.MapEventsRow> = record.rows.take_rows(1, out, mut offset)?
+        assert read[0] == old && offset == out.len()
+        let cells = record.rows.Cells.new()
+        record.rows.put_row_cells(old, std.u64.MAX, mut cells)?
+        cells.states[cells.len() - 1] = .Unrecorded
+        let prior: record.tables.domains.events.MapEventsRow = record.rows.row_from_cells(uint.U128.ZERO, std.u64.MAX, cells)?
+        assert prior.bombardment_order is .NotRecorded && prior.events == old.events
         assert old.events.len() == 1 && old.continues(first)
         held.settled()
         let loaded = row_at(mut held, 6, at_hour(4, 8), [coast(3, 7, 77)], ALL)
+        assert loaded.bombardment_order == .Value([])
         assert loaded.events.is_empty() && !loaded.continues(old) && loaded.epoch == old.epoch + 1 && loaded.first_sequence == 2 && loaded.next_sequence == 3
         for health in loaded.health { assert health.faults.contains(.ObservationStart) }
         held.settled()

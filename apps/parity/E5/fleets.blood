@@ -221,7 +221,7 @@ priv fn push_terms(ship: u64, task: engine.ship.TaskForceFields, own: Option<eng
     } else { out.push(" -") }
     if memo.weather() is .Some(weather) {
         out.push(" ${weather.area()} ${weather.night_factor()}")
-        weather.province_weather_unchanged(memo).e5_cells(mut out)
+        weather.province_weather_unchanged(mut memo).e5_cells(mut out)
     } else { out.push(" -") }
     if memo.read_pride(memo.country() ?? 0) is .Some(pride) { all(mut out, pride) } else { out.push(" -") }
     out.push("\n")

@@ -69,6 +69,7 @@ static u32 tells_after(Call *call) {
 }
 u32 core_both_before(Call *call) { return tells_before(call); }
 u32 core_both_after(Call *call) { return tells_after(call); }
+u32 core_passes_before(Call *call) { return tells_before(call); }
 u32 core_turned_before(Call *call) { return tells_before(call); }
 u32 core_turned_after(Call *call) { return tells_after(call); }
 u32 core_middle_before(Call *call) { return tells_before(call); }
@@ -118,8 +119,7 @@ u32 core_read(Capture *capture) {
     int whole = (int)crew_run(CREW_READERS, reads_part, parts, ARRAYSIZE(parts)) && sys_read_64((u64)&world.hour, &row.seen);
     row.events = core_events_take(events, ARRAYSIZE(events));
     row.torn = atomic_load(&torn);
-    core_reading_is_over();
-    if (!whole) return UNREADABLE;
+    if (!core_reading_is_over() || !whole) return UNREADABLE;
     return core_frame_stage((const uint8_t *)&row, sizeof row) ? STAGED : 0;
 }
 u32 core_write(const uint8_t *bytes, size_t length) { trapped = 0; return core_append(bytes, length, 1); }

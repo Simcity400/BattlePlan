@@ -213,7 +213,6 @@ priv fn draw_plot(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut mov
     if l.hover is .Some(hover) { let x = hover.at - l.origin; put_place(l, mut out, .Hour(hover.hour), draw.marks.Rect.of(x, plot.y0, x + 1.0 / l.px_per_hour, plot.y1)) }
     put_place(l, mut out, .Plot, draw.marks.Rect.of(l.window.0.min(l.window_next.0) - l.origin - 1.0, plot.y0, l.window.1.max(l.window_next.1) - l.origin + 1.0, plot.y1))
     widget.core.back_to_body(mut out)
-    draw_gaps(c, l, mut out, cx)
     if l.playback is .Some(at) {
         let x = l.x_of(at.1).round()
         out.part(part_key(l, "future"), draw.marks.Stamp.of((x, plot))) { out =>
@@ -223,6 +222,7 @@ priv fn draw_plot(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut mov
     }
     if l.is_unread { draw_unread(l, mut out, cx) }
     draw_history(c, l, mut out, cx)
+    if !l.gaps.is_empty() { draw_gaps(c, l, mut out, cx) }
     out.set_clip(draw.marks.ClipId.SHEET)
     if c.spec.ruled && !l.markers.is_empty() { draw_rules(c, l, mut out, cx) }
     draw_dots(c, l, mut out, cx)
@@ -330,7 +330,7 @@ priv fn draw_gaps(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: wid
             let name = c.gaps[own.gap].name()
             let key = draw.marks.Key.of((space.clone(), "gap", name.clone()))
             let before = begin_place(l, mut out, .Gap(name), draw.marks.Reach.EXACT)
-            out.hatch(key, draw.marks.Rect.of(own.x.0 - l.origin, plot.y0, own.x.1 - l.origin, plot.y1), cx.missing_hatch(0.0))
+            out.hatch(key, draw.marks.Rect.of(own.x.0 - l.origin, plot.y0, own.x.1 - l.origin, plot.y1), cx.gap_hatch())
             if own.label is .Some(line) { out.text(key.child("words"), draw.marks.Point { x: own.x.0 - l.origin, y: (plot.y0 + st.gap_label_gap + line.ascent).round() }, line, cx.ink(st.missing_ink)) }
             end_place(l, mut out, before)
         }
@@ -401,7 +401,7 @@ priv fn draw_markers(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: 
         for own in l.marker_gaps {
             let name = "m${c.marker_gaps[own.gap].name()}"
             let before = begin_place(l, mut out, .MarkerGap(name.clone()), draw.marks.Reach.EXACT)
-            out.hatch(draw.marks.Key.of((space.clone(), "mgap", name.clone())), draw.marks.Rect.of(own.x.0 - l.origin, lane.y0, own.x.1 - l.origin, lane.y1), cx.missing_hatch(0.0))
+            out.hatch(draw.marks.Key.of((space.clone(), "mgap", name.clone())), draw.marks.Rect.of(own.x.0 - l.origin, lane.y0, own.x.1 - l.origin, lane.y1), cx.gap_hatch())
             end_place(l, mut out, before)
         }
         if c.spec.ruled { return }
@@ -653,7 +653,7 @@ priv fn say_chart(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out) needs {
 priv fn say_point(c: TimeChart, l: ChartLayout, line: u64, said: Said, when: str, bounds: draw.marks.Rect, chart: draw.marks.NodeId, mut out: draw.marks.Out) {
     let who: str = ""
     if l.place_of_line(line) is .Some(i) { who = l.lines[i].said.name.clone() }
-    let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((name_space(l.within), "point")), role: .Point, bounds, name: "$who, $when", value: .Some(draw.acts.SpokenValue { printed: said.text.drawn.clone(), spoken: spoken_value(said.text) }), hour: .At(said.at) }, chart)
+    let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((name_space(l.within), "point")), role: .Point, bounds, name: "$who, $when", value: .Some(draw.acts.SpokenValue { printed: said.text.drawn.clone(), spoken: said.text.spoken.clone() }), hour: .At(said.at) }, chart)
 }
 priv fn say_lines(c: TimeChart, l: ChartLayout, name: str, mut out: draw.marks.Out) -> draw.marks.NodeId {
     let key = draw.marks.Key.of((name_space(l.within), "chart"))
@@ -690,9 +690,15 @@ priv fn draw_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.
             out.rect(draw.marks.Key.of((space.clone(), "month-hover")), band, draw.marks.RectStyle.filled(cx.ink(st.crosshair).with_alpha(st.month_hover_opacity)))
         }
     }
-    for i in 0..m.slots.len() { draw_month(c, l, m, i, bars, mut out, mut moves, cx) }
+    for i in 0..m.slots.len() { draw_month(l, m, i, bars, mut out, mut moves, cx) }
     widget.core.back_to_body(mut out)
     if l.is_unread { draw_unread(l, mut out, cx) }
+    for gap in l.gaps {
+        let name = c.gaps[gap.gap].name()
+        let before = begin_place(l, mut out, .Gap(name), draw.marks.Reach.EXACT)
+        out.hatch(draw.marks.Key.of((space.clone(), "month-gap", gap.gap)), plot.with_x(gap.x.0, gap.x.1), cx.gap_hatch())
+        end_place(l, mut out, before)
+    }
     out.set_clip(draw.marks.ClipId.SHEET)
     draw_month_labels(l, m, mut out, cx)
     for i in 0..m.totals.len() {
@@ -720,7 +726,7 @@ priv fn month_stamp(l: ChartLayout, m: MonthsPlace, i: u64) -> draw.marks.Stamp 
     for part in bar.parts { draw.marks.Keyed.feed((part.low, part.high, part.colour, part.opacity), mut d) }
     d.stamp()
 }
-priv fn draw_month(c: TimeChart, l: ChartLayout, m: MonthsPlace, i: u64, bars: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
+priv fn draw_month(l: ChartLayout, m: MonthsPlace, i: u64, bars: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
     let st = cx.styles.time_chart
     let (plot, space) = (l.plot, name_space(l.within))
     let slot = m.slots[i]
@@ -729,14 +735,7 @@ priv fn draw_month(c: TimeChart, l: ChartLayout, m: MonthsPlace, i: u64, bars: d
     let (dark, is_empty) = slot_look(m, i)
     moves.part(mut out, draw.marks.Key.of((space.clone(), "g", "month", months)), month_stamp(l, m, i)) { out, moves =>
         let key = draw.marks.Key.of((space.clone(), "month", months.0, months.1))
-        if dark is .Some(gap) {
-            widget.core.back_to_body(mut out)
-            let before = begin_place(l, mut out, .Gap(c.gaps[gap].name()), draw.marks.Reach.EXACT)
-            out.hatch(key.child("gap"), draw.marks.Rect.of(slot.x.0, plot.y0, slot.x.1, plot.y1), cx.missing_hatch(0.0))
-            end_place(l, mut out, before)
-            return
-        }
-        if is_empty { widget.core.back_to_body(mut out); return }
+        if dark is .Some(_) || is_empty { widget.core.back_to_body(mut out); return }
         let _ = out.select_slot(bars)
         let opacity: f32 = if bar.is_open { st.month_partial_opacity } else { 1.0 }
         for n in 0..bar.parts.len() {
@@ -775,11 +774,6 @@ priv fn say_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.m
     if m.bars.is_empty() { return }
     let space = name_space(l.within)
     let chart = say_lines(c, l, "${c.spec.measure}: ${l.lines.len()} series, ${bars_title(m.bars[0], m.bars[m.bars.len() - 1], m.columns)}", mut out)
-    for i in 0..m.slots.len() {
-        if !m.is_unread(i) { continue }
-        let slot = m.slots[i]
-        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "unread-node", m.bars[slot.bars.0].month)), role: .Point, bounds: draw.marks.Rect.of(slot.x.0, l.plot.y0, slot.x.1, l.plot.y1), name: slot_title(m, i), value: .Some(draw.acts.SpokenValue { printed: value.missing.BLANK.clone(), spoken: value.missing.NOT_RECORDED.clone() }) }, chart)
-    }
     let .Some(hover) = l.hover else { return }
     let .Some(i) = m.slot_of(hover.hour) else { return }
     let slot = m.slots[i]
@@ -787,7 +781,7 @@ priv fn say_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.m
     if m.drills() {
         let .Some(total) = m.bars[slot.bars.0].total() else { return }
         let text = c.printed(total)
-        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "point")), role: .Point, bounds, name: slot_title(m, i), value: .Some(draw.acts.SpokenValue { printed: text.drawn.clone(), spoken: spoken_value(text) }), hour: .At(m.hour_of(i)) }, chart)
+        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "point")), role: .Point, bounds, name: slot_title(m, i), value: .Some(draw.acts.SpokenValue { printed: text.drawn.clone(), spoken: text.spoken.clone() }), hour: .At(m.hour_of(i)) }, chart)
         return
     }
     let line = hover.nearest

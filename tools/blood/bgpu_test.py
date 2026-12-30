@@ -45,7 +45,7 @@ class Library(unittest.TestCase):
         return self.answer
 
     def make(self):
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(blood.glibc, "check_file", return_value=0):
             return bgpu.built()
 
     def test_it_is_built_once_for_each_state_of_its_sources(self):
@@ -66,6 +66,20 @@ class Library(unittest.TestCase):
         self.assertEqual(list((self.folder / "shared" / "libs").glob("bgpu-*")), [])
         self.answer = 0
         self.assertTrue((self.make() / NAME).is_file())
+
+    def test_linux_tests_link_the_same_shared_library_as_the_app(self):
+        with mock.patch.object(blood, "compiler", wraps=self.compile) as compiler, mock.patch.object(blood.glibc, "check_file", return_value=0):
+            self.answer = 1
+            with self.assertRaises(bgpu.Refused):
+                bgpu.built("linux")
+            self.answer = 0
+            folder = bgpu.built("linux")
+            command, words = compiler.call_args.args
+            self.assertEqual((command, words[:3]), ("build", ["pkg/bgpu-c", "--emit", "cdylib"]))
+            self.assertEqual(words[words.index("--target") + 1], blood.LINUX_TARGET)
+            self.assertEqual((folder / "libwgpu_native.so").read_text(), "bgpu, build 2")
+            self.assertEqual(bgpu.built("linux"), folder)
+            self.assertEqual(compiler.call_count, 2)
 
     def test_a_linux_library_asking_for_newer_glibc_is_refused(self):
         import glibc_test
@@ -122,6 +136,7 @@ class Library(unittest.TestCase):
             self.assertEqual((self.make(), bgpu.proven(), len(self.built)), (made, 0, 6), "a new test is proven and makes no new library")
 
     def test_the_word_decides_which_library_lies_there(self):
+        self.enterContext(mock.patch.object(blood.glibc, "check_file", return_value=0))
         self.write("libs/wgpu-native.toml", 'into = "pkg/wgpu/lib"\npatches = []\n[cargo]\n')
         self.write("pkg/wgpu/calls.blood", "")
         native = self.folder / "native"
@@ -130,18 +145,21 @@ class Library(unittest.TestCase):
             (native / name).write_text("wgpu-native")
         self.enterContext(mock.patch.object(cargo_lib, "built", lambda manifest, pin: native))
         self.enterContext(mock.patch.object(cargo_lib, "mark", lambda manifest, pin: "of wgpu-native"))
-        self.enterContext(mock.patch.object(libs, "stand_in", lambda: ""))
+        self.enterContext(mock.patch.object(blood, "setting", lambda name: ""))
 
         def lay(word=None):
             with mock.patch.dict(os.environ, {"WGPU": word} if word else {}), contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
                 code = libs.main()
             return code, said.getvalue(), *((self.tree / "pkg/wgpu/lib" / name).read_text() for name in (NAME, "webgpu.h"))
 
-        self.assertEqual(lay()[2:], ("wgpu-native", "wgpu-native"))
-        self.assertEqual(self.built, [], "nobody builds bgpu who did not ask for it")
-        self.assertEqual(lay("bgpu")[2:], ("bgpu, build 1", "wgpu-native"))
+        folder = self.tree / "pkg/wgpu/lib"
+        self.assertEqual((lay("wgpu-native")[2:], bgpu.lies_in(folder)), (("wgpu-native", "wgpu-native"), False))
+        self.assertEqual(self.built, [], "nobody builds bgpu who asked for the other")
+        self.assertEqual((lay()[2:], bgpu.lies_in(folder)), (("bgpu, build 1", "wgpu-native"), True))
         self.assertIn("wgpu-native: is there", lay("bgpu")[1])
-        self.assertEqual(lay()[2:], ("wgpu-native", "wgpu-native"))
+        (folder / NAME).write_text("old library with the same exports")
+        self.assertEqual(lay()[2], "bgpu, build 1")
+        self.assertEqual((lay("wgpu-native")[2:], bgpu.lies_in(folder)), (("wgpu-native", "wgpu-native"), False))
         code, said, *_ = lay("dawn")
         self.assertEqual(code, 1)
         self.assertIn("and not dawn", said)

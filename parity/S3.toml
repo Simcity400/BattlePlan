@@ -2128,7 +2128,8 @@ sha256.simp_chinese = { "1" = "b4d66cbfa0912786174ec279becdcac079e447028e2109671
 
 [[allowed]]
 where = "long8 7/60821858 country 1, political.33.t and political.33.desc"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 why = """Rust refuses both texts in each language because the older recording lacks CountryFactories.sinks.
 00_war_propaganda_scripted_loc.txt:176-185 seeds the film choice with controlled factories, which only uses recorded
 civilian, military and naval levels. Blood draws Panorama. See bugs-found.md, effect-texts. Keep all six visible."""

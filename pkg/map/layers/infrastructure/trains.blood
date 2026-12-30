@@ -27,7 +27,7 @@ pub fn Trains.build(mut out: Trains, given: map.layers.run.LayerGiven) needs { m
     out.refused = .None
     out.room.gather(tables, viewer.ours, basis.geometry.end().to_u64())?
     let rows = HourTrains.of(tables, out.room, viewer, railways.network)
-    let made = try out.plan.make(trains, rails, basis.heights(), railways.network, rows, viewer.ours)
+    let made = try out.plan.make(trains, rails, basis.heights(), railways.network, rows, viewer.ours, given.shares_threads())
     // The plan is empty then, and keeps the ways that it has worked out for the hours to come.
     if move made is .Err(refused) { out.refused = .Some(refused.why.clone()) }
 }

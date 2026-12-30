@@ -1,0 +1,109 @@
+/// What the game's score counts as a part that rests, beside the same part called in every hour.
+namespace collector.air.scores
+
+priv const KEEPER: u64 = 0x350_0000
+/// Two wars in the air, of which country 1 has the first.
+priv const WAR: u64 = 0x360_0000
+
+/// What an hour says of both tables: how each is told, on which hour it stands, and its rows.
+@derive(Eq)
+priv struct Says { how: [u32; 2], since: [i32; 2], rows: Vec<record.tables.domains.wars.CountryGameScoreInputRow>, gone: u64, weights: Vec<record.tables.domains.wars.GameScoreMultiplierRow> }
+priv fn how(given: record.frame.TableGiven) -> (u32, i32) {
+    match given {
+        .Same { since } => (1u32, since)
+        .Changed { since, .. } => (2u32, since)
+        .Whole(_) => (3u32, 0i32)
+        .NotRead => (4u32, 0i32)
+        _ => (5u32, 0i32)
+    }
+}
+priv fn says(hour: collector.spool.Hour) -> Says {
+    let (counts, weights) = (how(hour.given(.CountryGameScoreInputs)), how(hour.given(.GameScoreMultipliers)))
+    let told = Says { how: [counts.0, weights.0], since: [counts.1, weights.1], rows: [], gone: 0, weights: [] }
+    match hour.given(.CountryGameScoreInputs) {
+        .Changed { rows: .CountryGameScoreInputs(rows), gone, .. } => {
+            told.rows = rows.clone()
+            told.gone = gone.len()
+        }
+        .Whole(.CountryGameScoreInputs(rows)) => told.rows = rows.clone()
+        _ => {}
+    }
+    match hour.given(.GameScoreMultipliers) {
+        .Changed { rows: .GameScoreMultipliers(rows), .. } => told.weights = rows.clone()
+        .Whole(.GameScoreMultipliers(rows)) => told.weights = rows.clone()
+        _ => {}
+    }
+    told
+}
+priv struct Unit { counts: Countries, resting: collector.capture.sampling.Resting, may_rest: bool, goes_by_watch: bool, slept: u64 }
+priv fn Unit.new(may_rest: bool, goes_by_watch: bool) -> Unit { Unit { counts: Countries.new(), resting: collector.capture.sampling.Resting.new(), may_rest, goes_by_watch, slept: 0 } }
+priv fn lets_rest(mut resting: collector.capture.sampling.Resting, counts: Countries, at: collector.projection.At, goes_by_watch: bool) -> bool needs { collector.timing.Marking } {
+    resting.lets_rest(.Scores, at, collector.sorties.since(5)) { mut ground => if goes_by_watch { counts.goes_by(mut ground) } else { ground.picture(counts.picture) } }
+}
+priv fn Unit.play(mut unit: Unit, at: collector.projection.At) -> Says needs { collector.core.Reading } {
+    let times = collector.timing.TableTimes.new()
+    let withheld = collector.memory.Withheld.nothing()
+    let rests = collector.capture.sampling.Rests.nobody()
+    unit.counts.picture.compare_by_reading()
+    let is_resting = unit.may_rest && lets_rest(mut unit.resting, unit.counts, at, unit.goes_by_watch)
+    if is_resting {
+        rests.add(.Scores)
+        unit.counts.goes_on()
+        unit.slept += 1
+    } else { unit.counts.read(at, true, true, mut withheld, mut times) }
+    let hour = collector.spool.Hour.new(collector.spool.Head { campaign: b"one".to_vec(), hour: at.hour, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, .Full)
+    unit.resting.carry(rests, mut hour)
+    let Told { countries, multipliers } = if is_resting { Told.untold() } else { unit.counts.tell(at, collector.sorties.since(5), .Full, true) }
+    hour.tell(.CountryGameScoreInputs, move countries, { move rows => .CountryGameScoreInputs(rows) })
+    hour.tell(.GameScoreMultipliers, move multipliers, { move rows => .GameScoreMultipliers(rows) })
+    unit.resting.told(rests, hour)
+    unit.counts.picture.settled()
+    says(hour)
+}
+
+test "what the score counts is recorded as if it were read in every hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.core.Core } {
+        let watch = collector.observe.changes.raids.AIR_SITES
+        assert collector.timing.Marking.open(watch.number(), 64) != 0
+        defer collector.timing.Marking.close(watch.number())
+        let made = collector.sorties.Made.new()
+        made.countries(6, 0x1500)
+        made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, KEEPER)
+        made.object(KEEPER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+        for i in 0u64..2 { made.object(WAR + i * 0x10000, 0x4000, engine.world.StrategicAir.VTABLE_RVA) }
+        made.longs(KEEPER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, KEEPER + 0x1000, [0, WAR, 0, 0, 0, 0])
+        for weight in [engine.air.GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA, engine.air.GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA, engine.air.GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA, engine.air.GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA, engine.air.GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA, engine.air.GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA] { made.global(weight, 7) }
+        let (called, sleeper, deaf) = (Unit.new(false, true), Unit.new(true, true), Unit.new(true, false))
+        let seed: u64 = 23
+        let woken: Vec<u64> = Vec.filled(4, 0)
+        let heard: u64 = 0
+        for hour in 5i32..405 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let (kind, some) = ((seed >> 33) % 8, (seed >> 40) % 60)
+            match kind {
+                0 => made.i32(collector.sorties.country_at(1 + some.to_u32() % 5) + engine.country.Country.DIVISIONS_COUNT.offset, some.to_i32())
+                // The country's war in the air is made anew elsewhere, or it has none.
+                1 => made.longs(KEEPER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, KEEPER + 0x1000, [0, if some % 3 == 0 { 0 } else { WAR + some % 2 * 0x10000 }, 0, 0, 0, 0])
+                2 => made.global(engine.air.GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA, some)
+                3 => watch.touch_also(some)
+                _ => {}
+            }
+            let at = collector.sorties.hour_of(hour)
+            at.look = collector.timing.Marking.look()
+            at.is_forced = hour == 5
+            let slept = sleeper.slept
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                let expected = called.play(at)
+                assert sleeper.play(at) == expected
+                if kind < 3 && expected.how != [1u32, 1] { woken[kind] += 1 }
+                let _ = deaf.play(at)
+            }
+            // A touch wakes it, whatever has become of the site.
+            if kind == 3 {
+                assert sleeper.slept == slept
+                heard += 1
+            }
+        }
+        assert woken[0] > 0 && woken[2] > 0 && heard > 0 && sleeper.slept > 80 && deaf.slept > sleeper.slept
+    }
+}

@@ -23,6 +23,10 @@ fn Wrote.has_file(wrote: Wrote) -> bool { wrote.fd.is_some() }
 fn Wrote.hold(mut wrote: Wrote, file: std.os.Fd) needs { publish.Outside } fails { Failed } {
     let found = sys.opened.read_again(file)
     let again: std.os.Fd = if move found is .Some(fd) { fd } else { std.sys.Fs.open(wrote.path, .Read) catch { error => fail .Unopened(.File(error)) } }
+    if !sys.opened.are_same(file, again) {
+        std.sys.Fs.close_quiet(move again)
+        fail .Unopened(.File(std.sys.io(.NotFound, wrote.path)))
+    }
     if std.mem.replace(mut wrote.fd, .Some(move again)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
 }
 

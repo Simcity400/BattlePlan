@@ -250,16 +250,19 @@ priv fn told_pixels(own: Vec<u8>, theirs: Vec<u8>) -> str {
     "filled $filled DIFFERENT $wrong, the first at ${at % SIDE.to_u64()}, ${at / SIDE.to_u64()}: ${std.text.join(values, " ")}"
 }
 
-fn draws(layers: content.layers.Layers, work: str, library: str, theirs: str, ours: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+fn draws(layers: content.layers.Layers, work: str, theirs: str, ours: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
     let ask = wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
     let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     defer wgpu.Card.close(move card)
     std.sys.Stdio.eprintln("${card.about.name}, own words ${card.has(wgpu.Feature.OWN_SPIRV)}")
     let files = files_of(work)?
-    let store = shade.Store.open(library, .None)
+    let store = shade.Store.open(.None)
     let passes = shade.Passes.open()
     let _ = try std.sys.Fs.make_dir_all(ours)
     draw_all(mut card, passes, store, layers, files, theirs, ours, mut out)
+    let told = store.told()
+    std.sys.Stdio.eprintln("${told.compiled} stages made")
+    for line in told.log { std.sys.Stdio.eprintln(line) }
     shade.Passes.close(move passes)
     shade.Store.close(move store)
 }
@@ -351,7 +354,7 @@ priv fn draw_all(mut card: wgpu.Card, passes: shade.Passes, store: shade.Store, 
                             .Err(fault) => "!${one_line(fault.why)}"
                             .Ok(bytes) => if other is .Ok(file) { told_pixels(bytes, file) } else { "filled ? without a picture of the other side" }
                         }}\n")
-                        if picture is .Ok(bytes) && other is .Ok(file) && bytes != file { let _ = try std.sys.Fs.write("$ours/$name.$form.$set.bin", bytes) }
+                        if picture is .Ok(bytes) && (other is .Err(_) || other is .Ok(file) && bytes != file) { let _ = try std.sys.Fs.write("$ours/$name.$form.$set.bin", bytes) }
                     }
                 }
             }

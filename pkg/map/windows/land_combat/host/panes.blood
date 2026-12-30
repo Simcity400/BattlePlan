@@ -3,24 +3,33 @@ namespace map.windows.land_combat.host
 
 /// What opens over the map: the window of a battle, state or region, the list of map modes, the search.
 @derive(Copy, Eq, Hash)
-pub enum Pane { Window, Modes, Find }
+pub enum Pane { Window, Air, Modes, Find }
 
 /// The open panes, the topmost last.
 @derive(Eq)
-pub struct Stack { order: Vec<Pane> = [] }
+pub struct Stack { order: Vec<Pane> = [], pub compact: bool = false }
 pub fn Stack.new() -> Stack { Stack {} }
-/// Drops those that are closed and puts new ones on top.
+/// Showing the modes list leaves Find in front. In small views the newest pane wins.
 pub fn Stack.settle(mut stack: Stack, open: (Pane) -> bool) {
     let kept: Vec<Pane> = []
-    for pane in stack.order { if open(pane) { kept.push(pane) } }
-    for pane in [Pane.Window, Pane.Modes, Pane.Find] { if open(pane) && !kept.contains(pane) { kept.push(pane) } }
+    for pane in stack.order { if open(pane) { put_pane(mut kept, pane, stack.compact) } }
+    for pane in [Pane.Window, Pane.Air, Pane.Modes, Pane.Find] {
+        if open(pane) && !kept.contains(pane) { put_pane(mut kept, pane, stack.compact) }
+    }
     stack.order = kept
 }
-/// Puts an open pane on top.
+priv fn put_pane(mut order: Vec<Pane>, pane: Pane, compact: bool) {
+    if !compact && pane == .Modes && order.find_index({ one => one == .Find }) is .Some(at) {
+        let _ = try order.insert(at, pane)
+    } else {
+        order.push(pane)
+    }
+}
+/// Puts a pressed pane in front, respecting Find's order.
 pub fn Stack.raise(mut stack: Stack, pane: Pane) {
     if !stack.order.contains(pane) { return }
     stack.order.retain { own => own != pane }
-    stack.order.push(pane)
+    put_pane(mut stack.order, pane, stack.compact)
 }
 pub fn Stack.order(stack: Stack) -> [Pane] from { stack } { stack.order }
 pub fn Stack.top(stack: Stack) -> Option<Pane> { if stack.order.is_empty() { .None } else { .Some(stack.order[stack.order.len() - 1]) } }
@@ -34,7 +43,7 @@ pub fn Stack.above(stack: Stack, pane: Pane, under: Option<Pane>) -> bool {
 
 /// What the keyboard can rest on: one of M21's controls by its key, which stays the same from picture to picture (`slot:3`, `entry:supply`), or one of the open window's.
 @derive(Eq)
-pub enum FocusTarget { Control(str), Window(str) }
+pub enum FocusTarget { Control(str), Window(str), Air(str) }
 
 /// Controls that belong together: Tab goes from group to group, the arrows go through one.
 @derive(Copy, Eq, Ord, Hash)
@@ -86,6 +95,9 @@ pub fn Stop.is_unavailable(stop: Stop) -> bool { stop.held is .Some(.Unavailable
 
 /// All stops in the order of Tab: the map's own buttons as one reads them, then the panes from the topmost down (Rust: `focus::order`).
 pub fn focus_order(placed: [PlacedStop], window: [WindowTarget], stack: Stack) -> Vec<Stop> {
+    focus_with_air(placed, window, [], stack)
+}
+pub fn focus_with_air(placed: [PlacedStop], window: [WindowTarget], air: [WindowTarget], stack: Stack) -> Vec<Stop> {
     let fixed: Vec<Ranked> = []
     // By pane, in the order in which the panes come first.
     let panes: Vec<(Pane, Vec<Ranked>)> = []
@@ -104,13 +116,15 @@ pub fn focus_order(placed: [PlacedStop], window: [WindowTarget], stack: Stack) -
         panes[at].1.push(ranked)
     }
     let out = in_reading_order(fixed)
-    if window.len() > 0 {
+    for (pane, targets) in [(Pane.Window, window), (Pane.Air, air)] {
+        if targets.is_empty() { continue }
         let stops: Vec<Ranked> = []
-        for own in window {
+        for own in targets {
             let shortcut: Option<str> = if own.key == CLOSE { .Some("Escape") } else { .None }
-            stops.push(Ranked { rank: 0, stop: Stop { target: .Window(own.key.clone()), rect: own.rect, group: .Window, pane: .Some(.Window), name: own.name.clone(), held: .None, shortcut, opens: .None, opens_secondary: .None, has_secondary: false } })
+            let target: FocusTarget = if pane == .Air { .Air(own.key.clone()) } else { .Window(own.key.clone()) }
+            stops.push(Ranked { rank: 0, stop: Stop { target, rect: own.rect, group: .Window, pane: .Some(pane), name: own.name.clone(), held: .None, shortcut, opens: .None, opens_secondary: .None, has_secondary: false } })
         }
-        panes.push((Pane.Window, stops))
+        panes.push((pane, stops))
     }
     for at in 0..panes.len() { panes[at].1.sort_by_key { own => (own.stop.group, own.rank) } }
     let taken: Vec<Pane> = []

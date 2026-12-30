@@ -16,7 +16,7 @@ extern int blood_cdylib_last_trap(void);
 extern const char *blood_last_trap_msg(void);
 extern void core_gate_take(void), core_gate_give(void);
 extern uint32_t core_ask(void *function, void *argument, uint64_t *anchor);
-extern __declspec(noreturn) void core_give_up(uint64_t *anchor);
+extern COLLECTOR_NORETURN void core_give_up(uint64_t *anchor);
 extern int core_stop(uint32_t cause, const char *what, const char *text);
 extern void core_stay(const uint8_t *text, size_t length);
 extern void core_panicked(const char *what, const char *text);
@@ -26,21 +26,43 @@ void *hooks_zeroed(size_t size) { return core_zeroed(size); }
 void hooks_free(void *block) { core_free(block); }
 void hooks_goes_on(void) { core_gate_give(); }
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_anchor, 8, ".quad 0")
+WIN_TLS_PTR(uint64_t, core_anchor)
+#define core_anchor (*win_tls_at_core_anchor())
+_Atomic(uint32_t) core_gone;
+WIN_TLS_STORAGE_LOCAL(collector_has_fallen, 4, ".long 0")
+WIN_TLS_PTR(uint32_t, collector_has_fallen)
+#define has_fallen (*win_tls_at_collector_has_fallen())
+WIN_TLS_STORAGE_LOCAL(collector_holds_the_game, 4, ".long 0")
+WIN_TLS_PTR(uint32_t, collector_holds_the_game)
+#define holds_the_game (*win_tls_at_collector_holds_the_game())
+#else
 __declspec(thread) uint64_t core_anchor;
 _Atomic(uint32_t) core_gone;
 static __declspec(thread) uint32_t has_fallen, holds_the_game;
+#endif
 void core_fall_on(void) { if (has_fallen && core_anchor) core_give_up(&core_anchor); }
 void core_turn_away(void) {
     if (!atomic_load(&core_gone) || !core_anchor) return;
     has_fallen = 1;
     core_give_up(&core_anchor);
 }
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(uint32_t, core_idles)
+#define core_idles (*win_tls_at_core_idles())
+#else
+extern __declspec(thread) uint32_t core_idles;
+#endif
+extern void core_side_rises(uint32_t cause);
+enum { BY_A_LOCK = 2 };
 LONG NTAPI RtlWaitOnAddress(volatile void *address, void *seen, size_t size, const LARGE_INTEGER *patience);
 BOOL WINAPI wait_or_fall(volatile void *address, void *seen, size_t size, DWORD patience) __asm__("WaitOnAddress");
 BOOL WINAPI wait_or_fall(volatile void *address, void *seen, size_t size, DWORD patience) {
     enum { LOOKS_AGAIN_MS = 50, UNITS_PER_MS = 10000 };
     for (DWORD left = patience;;) {
         core_turn_away();
+        if (!core_idles) core_side_rises(BY_A_LOCK);
         DWORD some = core_anchor && left > LOOKS_AGAIN_MS ? LOOKS_AGAIN_MS : left;
         LARGE_INTEGER then = {.QuadPart = -(int64_t)some * UNITS_PER_MS};
         LONG answer = RtlWaitOnAddress(address, seen, size, some == INFINITE ? NULL : &then);
@@ -75,9 +97,9 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, Group *groups, size_t families
     return h.outcome;
 }
 
-typedef struct Registers { uint64_t values[16]; } Registers;
-typedef struct JumpTail { void (*observer)(const Registers *, uint64_t); uint64_t tag, target; } JumpTail;
 enum { RETURN_SLOT = 25 };
+typedef struct Registers { uint64_t values[RETURN_SLOT + 1]; } Registers;
+typedef struct JumpTail { void (*observer)(const Registers *, uint64_t); uint64_t tag, target; } JumpTail;
 void hooks_jump_tail(Registers *registers, const JumpTail *tail) {
     registers->values[RETURN_SLOT] = tail->target;
     tail->observer(registers, tail->tag);
@@ -126,7 +148,7 @@ void core_has_fallen(uint64_t code, uint64_t address) {
     breaks_off("a fault in our own code", why);
 }
 
-__declspec(noreturn) void blood_cdylib_die(int32_t nested) {
+COLLECTOR_NORETURN void blood_cdylib_die(int32_t nested) {
     breaks_off(nested ? "a trap within a trap" : "a trap that nothing of ours stood around", blood_last_trap_msg());
     if (core_anchor) core_give_up(&core_anchor);
     for (;;) Sleep(INFINITE);

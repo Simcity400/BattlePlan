@@ -30,8 +30,11 @@ pub struct Raids {
     /// The keywords of the kinds, by the addresses of their definitions.
     priv kinds: Vec<u64>
     priv tokens: Map<u64, Result<u32, engine.memory.Refused>>
-    /// Counts the hours in which anything was another.
+    /// Count the hours in which anything was another, and those in which anything but a raid was. `told`: the first of them when the tables were put together last, and what that hour has added to `refusals`.
     priv changes: u64
+    priv country_changes: u64
+    priv told: Option<u64>
+    priv told_refusals: [u64; 8]
     /// How the reading ended, and what the player may plan. `.None` when it wasn't their hour.
     priv went: Option<Result<(), engine.memory.Refused>>
     priv player: Option<Result<engine.projects.PlayerStatus, engine.memory.Refused>>
@@ -42,7 +45,7 @@ pub struct Raids {
 pub fn Raids.new() -> Raids {
     Raids {
         countries: collector.projection.Rows.new(), raids: collector.projection.Rows.new(), targets: collector.projection.Rows.new(), cooldowns: collector.projection.Rows.new(), allowed_types: collector.projection.Rows.new()
-        picture: collector.raw.Picture.new("RaidCountries, Raids, RaidTargets, RaidCooldowns"), game: 0, known: collector.economy.Roster.nobody(), roster: engine.memory.List {}, parents: [], read: Map.new(), kinds: [], tokens: Map.new(), changes: 0, went: .None, player: .None, refusals: [0; 8], withheld: collector.memory.Withheld.nothing()
+        picture: collector.raw.Picture.new("RaidCountries, Raids, RaidTargets, RaidCooldowns"), game: 0, known: collector.economy.Roster.nobody(), roster: engine.memory.List {}, parents: [], read: Map.new(), kinds: [], tokens: Map.new(), changes: 0, country_changes: 0, told: .None, told_refusals: [0; 8], went: .None, player: .None, refusals: [0; 8], withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn Raids.each_picture(mut raids: Raids, visit: (mut collector.raw.Picture) -> ()) { visit(mut raids.picture) }
@@ -78,7 +81,7 @@ priv const PARENTS: u64 = 2
 priv const LACKS: u32 = 1
 /// Behind the closed gate, and behind the pass.
 priv fn Raids.look(mut raids: Raids) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let is_moved = false
+    let (is_moved, has_other_countries) = (false, false)
     if look_at_roster(mut raids.picture, raids.game)? is .Some(roster) {
         if roster != raids.roster && !raids.parents.is_empty() {
             // Every country was found by the old one.
@@ -86,21 +89,22 @@ priv fn Raids.look(mut raids: Raids) needs { engine.memory.Game } fails { engine
             let _ = look_at_roster(mut raids.picture, raids.game)?
         }
         raids.roster = roster
-        is_moved = true
+        has_other_countries = true
     }
     let roster = raids.roster
     // How many the game says there are isn't trusted with memory: the first that can't be read ends it.
     for ordinal in 0..roster.count {
         if raids.parents.len() == ordinal.to_u64() { raids.parents.push(.Err(engine.memory.Refused { why: "raid parent unreadable" })) }
-        if look_at_parent(mut raids.picture, raids.game, roster, ordinal, mut raids.parents[ordinal.to_u64()]) != .Same { is_moved = true }
+        if look_at_parent(mut raids.picture, raids.game, roster, ordinal, mut raids.parents[ordinal.to_u64()]) != .Same { has_other_countries = true }
         match raids.parents[ordinal.to_u64()] {
             .Ok(own) => { for address in own.instances { if look_at_raid_of(mut raids.picture, raids.game, address, mut raids.read) != .Same { is_moved = true } } }
             .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
         }
     }
-    if is_moved { raids.kinds = engine.air.RaidParent.kinds_of(raids.parents) }
-    for kind in raids.kinds { if look_at_kind(mut raids.picture, kind, mut raids.tokens) != .Same { is_moved = true } }
-    if is_moved { raids.changes += 1 }
+    if has_other_countries { raids.kinds = engine.air.RaidParent.kinds_of(raids.parents) }
+    for kind in raids.kinds { if look_at_kind(mut raids.picture, kind, mut raids.tokens) != .Same { has_other_countries = true } }
+    if has_other_countries { raids.country_changes += 1 }
+    if is_moved || has_other_countries { raids.changes += 1 }
     for key in raids.picture.gone() {
         let _ = raids.read.remove(key)
         let _ = raids.tokens.remove(key)
@@ -152,14 +156,25 @@ priv fn look_at_kind(mut picture: collector.raw.Picture, kind: u64, mut tokens: 
 pub fn Raids.tell(mut raids: Raids, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidTables {
     let tables = RaidTables { countries: .NotRead, raids: .NotRead, targets: .NotRead, cooldowns: .NotRead, allowed_types: .NotRead }
     let went = std.mem.replace(mut raids.went, .None)
-    if went is .Some(read) {
+    if went is .Some(.Ok(_)) && raids.is_as_told(at, stretch) {
+        let (changes, country_changes) = (raids.changes, raids.country_changes)
+        for i in 0u64..8 { raids.refusals[i] += raids.told_refusals[i] }
+        tables.countries = collector.projects.carried(mut raids.countries, country_changes, .RaidCountries, at, stretch)
+        tables.raids = collector.projects.carried(mut raids.raids, changes, .Raids, at, stretch)
+        tables.targets = collector.projects.carried(mut raids.targets, changes, .RaidTargets, at, stretch)
+        tables.cooldowns = collector.projects.carried(mut raids.cooldowns, country_changes, .RaidCooldowns, at, stretch)
+    } else if went is .Some(read) {
+        let before = raids.refusals
         let found = engine.air.RaidSystemRows {}
         let ended = if read is .Err(refused) { engine.air.RaidSystemWalk.refused(refused.why) } else { engine.air.RaidSystem.join(raids.parents, raids.tokens, raids.read, mut found) }
         for one in found.instances { raids.count_refusals(one) }
-        tables.countries = collector.projects.tell_kept(mut raids.countries, raids.changes, .RaidCountries, at, stretch, ended.parents, found.parents) { one => country_row(one, found.type_tokens) }
+        tables.countries = collector.projects.tell_kept(mut raids.countries, raids.country_changes, .RaidCountries, at, stretch, ended.parents, found.parents) { one => country_row(one, found.type_tokens) }
         tables.raids = collector.projects.tell_kept(mut raids.raids, raids.changes, .Raids, at, stretch, ended.instances, found.instances) { one => raid_row(one, found.show_for) }
         tables.targets = collector.projects.tell_kept(mut raids.targets, raids.changes, .RaidTargets, at, stretch, ended.instances, found.instances) { one => target_row(one) }
-        tables.cooldowns = collector.projects.tell_kept(mut raids.cooldowns, raids.changes, .RaidCooldowns, at, stretch, ended.cooldowns, found.cooldowns) { one => cooldown_row(one) }
+        tables.cooldowns = collector.projects.tell_kept(mut raids.cooldowns, raids.country_changes, .RaidCooldowns, at, stretch, ended.cooldowns, found.cooldowns) { one => cooldown_row(one) }
+        let is_whole = ended.parents is .Rows(_) && ended.instances is .Rows(_) && ended.cooldowns is .Rows(_)
+        raids.told = if is_whole { .Some(raids.changes) } else { .None }
+        for i in 0u64..8 { raids.told_refusals[i] = raids.refusals[i] - before[i] }
     }
     let player = std.mem.replace(mut raids.player, .None)
     if player is .Some(read) {
@@ -170,6 +185,10 @@ pub fn Raids.tell(mut raids: Raids, at: collector.projection.At, stretch: collec
         }
     }
     tables
+}
+/// Whether the four tables of the game's system are those that were told last: then nobody puts them together.
+priv fn Raids.is_as_told(raids: Raids, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool {
+    raids.told == .Some(raids.changes) && raids.countries.stands(stretch.at(.RaidCountries, at.hour)) && raids.raids.stands(stretch.at(.Raids, at.hour)) && raids.targets.stands(stretch.at(.RaidTargets, at.hour)) && raids.cooldowns.stands(stretch.at(.RaidCooldowns, at.hour))
 }
 pub fn Raids.settled(mut _raids: Raids) { }
 pub fn Raids.forget(mut raids: Raids) {
@@ -217,6 +236,9 @@ priv fn raid_row(one: engine.air.RaidInstanceRow, show_for: [u32]) -> record.tab
         end_hour: one.end_hour ?? .None
         completion_country: one.completion_country ?? .None
         completion_recorded: end_hour | country
+        risk: .Value(one.risk)
+        auto_launch: .Value(one.auto_launch)
+        launch_threshold: .Value(one.launch_threshold)
     }
 }
 priv fn target_row(one: engine.air.RaidInstanceRow) -> record.tables.domains.projects.RaidTargetRow {

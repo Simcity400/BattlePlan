@@ -49,7 +49,8 @@ being built. Ours reads the table. bugs-found.md."""
 
 [[allowed]]
 part = "state window owner flag and the headings above the owners and claims"
-approved = false
+approved = true
+agreed = "the lead, 29 December 2026 (map-click-5)"
 reason = """
 At 60760105 and 60815880 the game shows the US flag, State Owner and Foreign Claims in Virginia. Rust looks up a top-level
 positionType while countrystateview.gui declares it inside state_info_window. The game supplies OWNER and STATE_CLAIMS
@@ -58,10 +59,17 @@ for the flags. The container-only measurement dropped those entries. See panels-
 
 [[allowed]]
 part = "coastal buildings in the province strip of the state window"
-approved = false
+approved = true
+agreed = "the lead, 29 December 2026 (map-click-5)"
 reason = """
 Both Virginia pictures show a supply hub and a land fort on a mountain inland. Rust also offers the four coastal sites
 from common/buildings/00_buildings.txt. Use each type's only_costal and the province terrain flags for empty sites.
+The code says the same: the state view fills province_building_entries (0x1417e7b60) from the list of types for the place
+(0x1406cf880), and there are two for provinces: all types, and those without the byte +0x366 (0x1406cf1a0). That this byte is
+only_costal is not read from the code: the pictures of Virginia say so. In the
+comparison these are states 6521 and 11583 of long8: both provinces are inland in map/definition.csv, so two rows are right
+where the app has six. That is 18 of the 29 values that differ there; 10 are the headings and the flag of the entry above,
+and one is the line of the province, which has an entry of its own.
 See panels-4 in bugs-found.md."""
 
 [[case]]
@@ -97,3 +105,46 @@ approved = true
 reason = """
 The app gives up a whole block when one of its lines can't be told; ours tells the others and refuses that one. The app refuses every effect that chooses a building by a tag, because the order of the buildings were not
 recorded. It is: `ordinal` is where a building stands in the game's own list, and the game takes the first that has the tag (0x14032b870, 0x141207260). bugs-found.md."""
+
+[[allowed]]
+part = "the line of a province in the state's window"
+approved = true
+reason = """
+The game's pictures of Virginia at 60760105 and 60815880 say "Province: Mountain", the app "Virginia: mountain". The game asks for the province's own name without the state's
+(CProvince::GetDisplayName, 0x140ef0c90, with 0 in 0x1417e6820) and takes the text of the land's key (0x14066b710). pkg/map/windows/regions/regions_tests.blood holds it. bugs-found.md."""
+
+[[allowed]]
+part = "windows, lists of map modes and the question that close"
+approved = true
+reason = """
+The app takes a closed window away in the next picture and lets a new one come in for another state. The game has one window for all states and one for all sea regions (0x1417e5250), and hides
+them as their files say (CContainerWindow::Hide, 0x14233d810). Fades go by the clock and not by the number of pictures, and no picture
+moves one by more than a tenth of a second (0x1402b84f0). A window sounds when it opens and could not be seen before (0x1423353e0), so not at another size of the map. land_combat/host/state_tests.blood,
+controls/rules_tests.blood and input/input_tests.blood hold it. bugs-found.md."""
+
+[[allowed]]
+part = "changing the selection inside the air region and battle windows"
+approved = true
+reason = """
+The game sets the region on the existing strategic air view (0x140bbe060, 0x141915920) and sounds only when it first shows (0x1423353e0).
+The combat views each keep one window too (0x141678200, 0x14187e4f0). Keep the window, its place and any air chart while reading the next selection.
+pkg/map/input/input_tests.blood exercises all three through LiveMap. bugs-found.md."""
+
+[[allowed]]
+part = "the air region beside a state or battle, and the lines of its history"
+approved = true
+agreed = "the lead, 2026-12-28, 23:08"
+reason = """
+Rust viewer-combat/src/lib.rs:519 replaces its only selection. The game's strategic air view has its own lifetime (0x140bbc660).
+Rust air_menu/history.rs:322 takes only the chart's rectangle and clip. Follow details_wnd through its fade (0x142345ae0, 0x142343f90).
+The line shader uses RGB and height (0x1423a0f30), so we composite the lines together. The game's final blend needs film.
+pkg/map/input/input_tests.blood and pkg/map/gui/sprites/sprites_tests.blood. bugs-found.md."""
+
+[[allowed]]
+part = "opening an equipment or division designer"
+approved = true
+agreed = "the lead, 2026-12-28, 23:08"
+reason = """
+Rust shows the composed designer immediately. The game's designer containers specify a 500 ms fade. Use the loaded window's fade type, delay and time,
+including a mod's, once the designer is ready. The game adds each eased step to the previous opacity (0x142345ae0), with at most 100 ms per frame
+(0x1402b84f0). pkg/app/details/game_turn_tests.blood checks the clock, painted alpha and return to idle. bugs-found.md."""

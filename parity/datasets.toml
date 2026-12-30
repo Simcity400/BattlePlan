@@ -34,7 +34,8 @@ where = "research.slots, equipment shown as the technology being researched"
 ours = "the researching country's name for the single equipment unlock when defined, such as M3 Scout Car for USA armored_car2"
 rust = "the generic equipment name Basic Armored Car"
 why = "The paused game on 15 June 1942 shows M3 Scout Car with 45 days left. The recording has the owner, technology and localisation. See bugs-found.md, 27 December."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11"
 
 [[allowed]]
 where = "naval.losses and naval.sunk-classes by month, in the month of a load, for whoever lost or sank a ship in it before the load (long8, history 7, 60820082: Italy 1, Denmark 1, the USA 2)"
@@ -76,14 +77,16 @@ where = "Land Battles table selection when the complete log replaces its early p
 ours = "The table keeps the encoded battle key across pages. The window receives the occurrence in the current page."
 rust = "A row is identified by its birth hour and occurrence number."
 why = "A page made from the last run can number the same battle 0 before the joined log gives it 6948. The selection follows the battle. This changes only the table key, outside the dataset replies."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 where = "politics.decisions, selection cost when the recorded decision definition is withheld"
 ours = "Missing with the reason returned by the content reader"
 rust = "No selection cost"
 why = "crates/native-politics/src/feed_logs.rs price_cell discards the error from definitions.decision. A changed definition leaves the price unknown. Only a known decision without a price can establish that the choice is free."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 where = "the lists Land Battles and Naval Battles with a country chosen, for a battle that the country came into behind its first hour (long8, history 7, Germany: Normandy 29334626631742, Picardy 29454885716030, Normandy 29609504538686)"
@@ -111,7 +114,8 @@ where = "players.apm, players.player-apm and their lines, in hours of which the 
 ours = "Player orders were not recorded in this campaign."
 rust = "0 actions, as if somebody had looked and nobody had given an order"
 why = "Rust 5cab099c3a asks the recording's flag alone (crates/native-players/src/apm.rs step_into). Pull request #1949 (6b8980a4d9) asks each hour instead, Commands::orders_recorded in crates/dataset/src/commands.rs, for the native game on Linux tells the clock and no orders; this is its rule. Asked for by the lead, 28 December. The case: pkg/facts/players/played_tests.blood, `a clock only stretch with no players`."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 17:48"
 
 [[allowed]]
 where = "every name whose text today's files can't vouch for: a mod of the campaign that was updated or removed since, in names of equipment, ideas, characters, parties, places and all others that go through facts.kit.text_of"

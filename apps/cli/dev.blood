@@ -22,8 +22,10 @@ fn dev(words: [str]) -> u8 needs { Developing } {
         .Err(refused) => failed(if refused.command is .Some(command) { command.name() } else { "dev" }, refused.failure)
     }
 }
-/// Only `dev inspect --characters` runs in the small offline CLI; plain `dev inspect` and `--coverage` go to the recorder.
-fn uses_offline_inspect(args: [str]) -> bool { args.any({ word => word == "--characters" }) }
+/// Kept journals and character searches also work without a recorder installed.
+fn uses_offline_inspect(args: [str]) -> bool {
+    (args.len() == 1 && record.journal.is_kept_segment(args[0])) || args.any({ word => word == "--characters" })
+}
 
 priv fn overview() -> u8 needs { std.sys.Stdio } {
     let out = "battleplan-cli dev: developer tools (unstable: no JSON stability promise; replies carry \"unstable\": true).\n\n"
@@ -89,7 +91,7 @@ priv fn recording_now() -> Option<str> needs { Developing } {
     let stopper = (try agent.channel.Stopper.new()).ok()?
     let ending = stopper.share()
     let answer = std.sync.Channel.unbounded<Option<std.json.Value>>()
-    let result = scope {
+    let result = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let asking = fork {
             let reply: Option<std.json.Value> = try agent.channel.ask(name, status.wire(), 30_000_000_000, .Some(stopper))
             let _ = answer.send(reply)
@@ -98,7 +100,7 @@ priv fn recording_now() -> Option<str> needs { Developing } {
         ending.stop()
         std.tasks.Task.join_ok(move asking)
         heard
-    }
+    } }
     stopper.close()
     answer.release()
     let reply = result.ok()?

@@ -122,6 +122,7 @@ fn ScriptHour.catch_up(mut hour: ScriptHour, mut voice: Voice, given: CardGiven)
 
 /// What the files say to scripts, or why nobody has read it.
 fn Desk.files(desk: Desk) -> CardScripts from { desk } fails { content.Refused } {
+    check_vouched(desk.given.world)?
     if desk.given.scripts is .Err(why) { fail refused("$why") }
     let .Ok(own) = desk.given.scripts else { fail refused("") }
     own

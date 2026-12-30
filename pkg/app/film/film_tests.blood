@@ -157,7 +157,7 @@ test "a loop is packed as its quality asks, or as a limit wants it" {
     assert loop_kind(settings.export.ExportConfig { output: .Video, ..config }, .None) is .None
 }
 test "what is left of a film lies beside its place and says how far it goes" {
-    assert partial_name("C:/films/war.mp4", 60_000_123) == "C:/films/war (partial through hour 60000123).mp4"
+    assert partial_name("C:/films/war.mp4", 60_000_123) == game.text.join_path("C:/films", "war (partial through hour 60000123).mp4")
     assert megabytes_of(21_540_000.0) == "21.5 MB"
 }
 test "rows come back without room between them, and opaque" {
@@ -176,6 +176,60 @@ priv fn a_job(output: settings.export.Output) -> settings.export.Job {
     let config = settings.export.ExportConfig { output, size_limit: .Some(20.0), ..settings.export.ExportConfig.new(extent) }
     settings.export.Job { recording: settings.campaigns.RecordingId { text: "one" }, branch: 1, extent, target: .Map, config, destination: .None, framed: settings.export.Framed.new() }
 }
+test "a fixed film gives the map its framing on opening and on later pictures" {
+    let job = a_job(.Video)
+    job.config.width = 1920
+    job.config.height = 1080
+    job.framed.viewport = .Some([960, 540])
+    job.framed.projection_scale = .Some(0.5f32)
+    for starts in [true, false] {
+        let step = film_step(job, true, 24.0, starts)
+        assert step.viewport == job.framed.viewport && step.projection_scale == job.framed.projection_scale
+        assert step.starts == starts && step.hours_per_second == 24.0
+    }
+    assert film_step(job, false, 24.0, true).viewport is .None
+    job.framed.camera.mode = .Follow
+    let moving = film_step(job, true, 24.0, true)
+    assert moving.viewport is .None && moving.projection_scale is .None
+}
+test "an untouched map on an exported page fits the source view at every output size" {
+    let job = a_job(.Picture)
+    let page = settings.pages.PageId { text: "live" }
+    job.framed.viewport = .Some([1688, 954])
+    job.framed.projection_scale = .Some(0.5f32)
+    for target in [settings.export.Target.Page(page.clone()), settings.export.Target.Widget(page.clone(), settings.pages.PlacementId { number: 8 })] {
+        job.target = target.clone()
+        for width in [1600u32, 800u32, 1600u32] {
+            job.config.width = width
+            job.config.height = width * 3 / 4
+            for starts in [true, false] {
+                let step = film_step(job, false, 0.0, starts)
+                assert step.viewport == job.framed.viewport
+                assert step.projection_scale == job.framed.projection_scale
+            }
+        }
+    }
+}
+test "a tile with a late camera reopens even at the same size and hour" {
+    let job = a_job(.Picture)
+    job.target = .Page(settings.pages.PageId { text: "live" })
+    job.framed.viewport = .Some([1920, 900])
+    job.framed.projection_scale = .Some(0.5f32)
+    let tile = settings.pages.PlacementId { number: 8 }
+    let before = (job.framed.place, job.framed.projection_scale)
+    assert map_stays(true, .Some(tile), before, job)
+    job.framed.place = .Some(settings.map.Place { x: 100.0, z: 200.0, height: 300.0 })
+    assert !map_stays(true, .Some(tile), before, job)
+    assert map_stays(true, .None, before, job)
+    let pinned = (job.framed.place, job.framed.projection_scale)
+    assert map_stays(true, .Some(tile), pinned, job)
+    assert !map_stays(false, .Some(tile), pinned, job)
+    job.framed.projection_scale = .Some(1.0f32)
+    assert !map_stays(true, .Some(tile), pinned, job)
+    job.framed.projection_scale = .Some(0.5f32)
+    job.framed.place = .None
+    assert !map_stays(true, .Some(tile), pinned, job)
+}
 test "a need is measured once for all sizes, rates and qualities, and anew for other hours" {
     let job = a_job(.Video)
     let other = job.clone()
@@ -191,6 +245,17 @@ test "a need is measured once for all sizes, rates and qualities, and anew for o
     let free = job.clone()
     free.config.size_limit = .None
     assert need_key(free) is .None
+}
+test "the card of a map pinned in a gap needs neither the world nor its defines" {
+    let extent = game.time.Extent { first: 8, last: 20 }
+    let recorded = [game.time.Extent { first: 8, last: 13 }, game.time.Extent { first: 16, last: 20 }]
+    let whom = Whom { role: .None, follow: .Player, gaps: [game.time.Extent { first: 14, last: 15 }] }
+    let .Some(tile) = dash.kinds.Kinds.new().built().placement(dash.kinds.map_view(), settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+    for time in [settings.pages.TimeMode.Follow, .Campaign, .Pin(7), .Pin(13), .Pin(14), .Pin(15), .Pin(16), .Pin(21), .Range(settings.pages.Hours { from: 8, to: 14 })] {
+        tile.time = time
+        assert whom.shows_map(tile)
+        assert whom.needs_map(tile, extent) == !(tile_time(time, recorded) is .Absent(_))
+    }
 }
 test "a map in a widget goes with the film, stands at its own hour, or says that this one was not recorded" {
     let recorded = [game.time.Extent { first: 100, last: 200 }, game.time.Extent { first: 201, last: 300 }, game.time.Extent { first: 340, last: 400 }]

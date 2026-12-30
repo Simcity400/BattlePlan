@@ -55,6 +55,11 @@ fn Tokens.follow(mut own: Tokens, cut: Cut) -> Option<u64> {
     let (count, stay): (u64, u64) = (std.num.min(cut.rows.len(), own.len()), 0)
     while stay < count && own.stands_at(stay, cut.keys[cut.rows[stay].to_u64()].low, cells.bytes(cut.rows[stay].to_u64())) { stay += 1 }
     own.truncate(stay)
+    if stay == 0 {
+        own.numbers.reserve(cut.rows.len())
+        own.ends.reserve(cut.rows.len())
+        own.heap.reserve(cells.bytes_held())
+    }
     for at in stay..cut.rows.len() {
         let place = cut.rows[at].to_u64()
         own.add(cut.keys[place].low.to_u32(), cells.bytes(place))

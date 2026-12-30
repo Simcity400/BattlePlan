@@ -10,7 +10,7 @@ namespace campaign.open
 /// program, for any thread.
 pub struct SessionFindings { priv held: Mutex<Vec<Remembered>> }
 /// `swept`: the findings that stand in no file, by the number of their run.
-priv struct Remembered { revision: record.file.RevisionPlace, found: Vec<facts.all.Found>, swept: Vec<(u32, facts.all.Finding)> }
+priv struct Remembered { revision: record.file.RevisionPlace, found: Vec<facts.all.Found>, swept: Vec<(u32, facts.all.Finding)>, packed: Vec<PackedFinding> = [] }
 pub fn SessionFindings.nothing() -> SessionFindings { SessionFindings { held: Mutex.new<Vec<Remembered>>([]) } }
 /// At the end of the program.
 pub fn SessionFindings.close(move memory: SessionFindings) {
@@ -21,7 +21,10 @@ pub fn SessionFindings.close(move memory: SessionFindings) {
 pub fn SessionFindings.bytes(memory: SessionFindings) -> u64 { memory.held.with { mut held => bytes_held(held) } }
 priv fn bytes_held(held: [Remembered]) -> u64 {
     let bytes: u64 = 0
-    for own in held { for found in own.found { bytes += found.memory() } }
+    for own in held {
+        for found in own.found { bytes += found.memory() }
+        for packed in own.packed { bytes += packed.bytes.cap() }
+    }
     bytes
 }
 
@@ -33,9 +36,15 @@ pub fn SessionFindings.keep(memory: SessionFindings, mut campaign: Campaign, fre
     campaign.forget_temperatures()
     // The next opening begins at an hour of its own.
     for found in mut campaign.found { found.newest = []; found.parts = [] }
-    if campaign.swept.is_empty() { return }
+    if campaign.swept.is_empty() && campaign.packed.is_empty() { return }
+    for packed in campaign.packed {
+        if facts.all.place_of_run(campaign.found, packed.run) is .Some(place) && campaign.found[place].has(packed.finding) {
+            campaign.found[place].drop_finding(packed.finding)
+            campaign.swept.retain { own => own != (packed.run, packed.finding) }
+        }
+    }
     let revision = campaign.recording.container.revision()
-    let next = Remembered { revision, found: std.mem.replace(mut campaign.found, []), swept: std.mem.replace(mut campaign.swept, []) }
+    let next = Remembered { revision, found: std.mem.replace(mut campaign.found, []), swept: std.mem.replace(mut campaign.swept, []), packed: std.mem.replace(mut campaign.packed, []) }
     memory.held.with { mut held => put_last(mut held, move next, free) }
 }
 /// Puts it in the place of an older one of the same file, and lets go of the first ones until all fit into `free` bytes.
@@ -51,9 +60,10 @@ pub fn SessionFindings.give(memory: SessionFindings, mut campaign: Campaign) -> 
     let revision = campaign.recording.container.revision()
     let known: Option<Remembered> = memory.held.with { mut held => taken_out(mut held, revision) }
     let .Some(own) = move known else { return false }
-    let Remembered { found, swept, .. } = move own
+    let Remembered { found, swept, packed, .. } = move own
     for one in move found { if facts.all.place_of_run(campaign.found, one.run) is .Some(place) { campaign.found[place].take_in(move one) } }
     for one in swept { if !campaign.swept.contains(one) { campaign.swept.push(one) } }
+    for one in move packed { if !campaign.packed.any({ held => held.run == one.run && held.finding == one.finding }) { campaign.packed.push(move one) } }
     campaign.count_anew()
     true
 }

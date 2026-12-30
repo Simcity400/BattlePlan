@@ -474,7 +474,7 @@ pub fn topped(candidates: [u32], figures: std.BTreeMap<u32, value.Value<value.nu
     own.truncate(limit.to_u64())
     (own, nothing)
 }
-/// The sum of what goes through a country, with nothing counted twice. A lower bound where something is missing.
+/// The sum of what goes through a country, with nothing counted twice.
 pub fn traffic_of(amounts: [value.Value<value.number.Fixed>], unread: str) -> value.Value<value.number.Fixed> {
     let read: Vec<value.Value<value.number.Fixed>> = []
     let missing: Option<value.Reason> = .None
@@ -485,7 +485,7 @@ pub fn traffic_of(amounts: [value.Value<value.number.Fixed>], unread: str) -> va
     let sum = sum_or(read, unread)
     let .Some(why) = missing else { return sum }
     let .Some(x) = sum.figure() else { return sum }
-    if x.is_zero() { value.not_recorded(why) } else { .Part { value: x, reason: why.clone(), bound: .AtLeast } }
+    if x.is_zero() { value.not_recorded(why) } else { .Known(x) }
 }
 /// Puts the keys that were dragged into place first and leaves the others in their order: places in `keys`.
 pub fn arranged(keys: [str], by_hand: [str]) -> Vec<u64> {

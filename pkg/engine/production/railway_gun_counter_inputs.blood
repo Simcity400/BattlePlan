@@ -33,6 +33,7 @@ pub struct RailwayGunCounterInputsRow {
     pub subunit_token: u32
     pub current_strength: i64
     pub maximum_strength: i64
+    pub range_index: Option<i64>
     pub received_supply_ratio: i64
     pub railway_building_level: Option<i16>
     pub target: u32
@@ -183,7 +184,7 @@ fn GunWalk.read_gun(mut walk: GunWalk, pointer: u64, country: engine.memory.Coun
     let queued_actions = unit.read(engine.army.Unit.QUEUED_ACTION_COUNT)
     let reference_entry_count = take(gun, engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT, gun_words("railway gun reference entry count unreadable"))?
     let assignee_group = gun_assignee(pointer, mut walk.registry)?
-    let (subunit_token, maximum_strength) = gun_stats(unit)?
+    let (subunit_token, maximum_strength, range_index) = gun_stats(unit)?
     let current_strength = take(gun, engine.parts.RailwayGun.CURRENT_STRENGTH, gun_words("railway gun current strength unreadable"))?
     let received_supply_ratio = take(unit, engine.army.Unit.RECEIVED_SUPPLY_RATIO, gun_words("railway gun received supply ratio unreadable"))?
     let ordinary_start = guns.paths.len()
@@ -207,6 +208,7 @@ fn GunWalk.read_gun(mut walk: GunWalk, pointer: u64, country: engine.memory.Coun
         subunit_token
         current_strength
         maximum_strength
+        range_index
         received_supply_ratio
         railway_building_level
         target: motion.target
@@ -305,11 +307,11 @@ priv fn registered_group(group: u64, mut registry: engine.equipment.HeaderResolv
     handle
 }
 
-/// The keyword and the full strength of the kind of gun.
-priv fn gun_stats(unit: engine.memory.Object<engine.army.Unit>) -> (u32, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The keyword, full strength and range index of the gun. An unreadable index costs only the range.
+priv fn gun_stats(unit: engine.memory.Object<engine.army.Unit>) -> (u32, i64, Option<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let stats = the<engine.army.SubUnitDefinition>(live(engine.memory.read<u64>(plus(unit.address, engine.army.Unit.STAT_BLOCK.offset, GUN_OVERFLOW)?), "railway gun stat block pointer unreadable or null")?)
     if stats.read(engine.army.SubUnitDefinition.VTABLE_FIELD) != .Some(site(engine.army.SubUnitDefinition.VTABLE_RVA, "railway gun stat block module overflow")?) { return refuse("railway gun stat block vtable mismatch")? }
     let token = take(stats, engine.army.SubUnitDefinition.TOKEN, gun_words("railway gun subunit token unreadable"))?
     let maximum = take(stats, engine.army.SubUnitDefinition.MAXIMUM_STRENGTH, gun_words("railway gun maximum strength unreadable"))?
-    (token, maximum)
+    (token, maximum, stats.read(engine.army.SubUnitDefinition.RAILWAY_GUN_RANGE_INDEX))
 }

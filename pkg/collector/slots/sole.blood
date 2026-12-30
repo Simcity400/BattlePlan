@@ -54,6 +54,11 @@ pub fn Sole.give_back<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>, 
     sole.slot.store(handle)
 }
 
+/// Whether a trap has kept the value. Only for the one thread that takes it.
+pub fn Sole.is_lost<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>) -> bool needs { Native } { sole.slot.load() == TAKEN }
+/// Closes it when it is lost, so that another value can be put there. By that same thread.
+pub fn Sole.close_lost<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>) needs { Native } { let _ = sole.slot.replace(TAKEN, 0) }
+
 /// The value for whoever ends it. `.None` when it was closed already, or is lost.
 pub fn Sole.close<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>) -> Option<T> needs { Native } {
     let handle = sole.slot.swap(0)

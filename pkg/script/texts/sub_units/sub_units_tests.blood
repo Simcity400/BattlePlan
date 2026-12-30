@@ -93,3 +93,19 @@ test "a second definition keeps what it does not name" {
     assert unit.sheet.words == [("affects_speed", "no"), ("abbreviation", "J")]
     assert reasons(unit) == "essential: sub-unit inf: essential is not a list"
 }
+
+test "kept sub-units round-trip without re-serializing equipment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-units-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = small_content(folder.join("small")?)?
+        let out = std.bytes.Bytes.new()
+        content.kept.Keep.put(own.kept_units(), mut out)
+        let at: u64 = 0
+        let back: KeptUnits = content.kept.Keep.take(out.view_of(), mut at)?
+        assert at == out.len()
+        let restored = Content.from_kept(move back, own.equipment.clone())
+        assert restored.len() == own.len() && restored.units() == own.units() && restored.dropped == own.dropped
+        assert restored.subunit("infantry") == own.subunit("infantry") && restored.subunit("cavalry") == own.subunit("cavalry")
+    }
+}

@@ -34,6 +34,9 @@ pub fn Campaign.into_hand(move companion: Campaign) -> Hand {
 /// What questions go through, from the one to the other.
 priv fn swap_weight(mut one: Campaign, mut other: Campaign) {
     std.mem.swap(mut one.found, mut other.found)
+    // Which of them stand in no file goes with them: whoever is lent some for a search of his own (`missing_of`) would work them out of the whole recording again.
+    std.mem.swap(mut one.swept, mut other.swept)
+    std.mem.swap(mut one.packed, mut other.packed)
     std.mem.swap(mut one.kept, mut other.kept)
     std.mem.swap(mut one.entries, mut other.entries)
     std.mem.swap(mut one.places, mut other.places)
@@ -65,6 +68,9 @@ pub fn Campaign.go_along(mut campaign: Campaign, mut companion: Campaign) {
     companion.named = campaign.named
     companion.called = campaign.called
     companion.moves = campaign.moves
+    if is_other || companion.landings != campaign.landings { companion.landed = campaign.landed.clone() }
+    companion.landings = campaign.landings
+    companion.lines_landed = campaign.lines_landed
     companion.came_from = campaign.came_from
     companion.anew_from = campaign.anew_from
     swap_weight(mut campaign, mut companion)

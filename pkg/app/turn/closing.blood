@@ -475,6 +475,9 @@ pub fn App.finish(mut a: App, inbox: Inbox, within: f64) -> Vec<str> needs { Dra
     for one in a.books.unconfirmed { wrong.push("${app.bars.ABOUT_UNCONFIRMED}: the ${one.0}: ${one.1}") }
     wrong
 }
+/// An open recording reads on until everything of the game that it can name is there, with every processor, and whoever closes it waits for that. An app that ends needs none of it: a hidden
+/// session on a war campaign took 8 s and 24 s of a processor to stop until 28 December.
+pub fn App.reads_no_more(a: App) { for held in a.own.held { for at in 0..held.reached.len() { held.reached[at].quiet() } } }
 /// The end of a window's app, before anything else of it ends: the windows go at once, and whatever the user has set is saved. Behind it only what was being read is still at work, a map or the
 /// game's files for some seconds, and nobody loses anything when that is cut off (`app.start.end_in_time`). Once; without a window nothing.
 pub fn App.go_away(mut a: App, around: Around) needs { Drawing } {
@@ -485,9 +488,9 @@ pub fn App.go_away(mut a: App, around: Around) needs { Drawing } {
     if around.script_desk is .Some(sdesk) { sdesk.shut() }
     a.answer_door(around, around.door.waiting())
     for own in [CONTROLS, MAIN, POPOUT] { Errands.ask(.Hide(own)) }
+    if !a.own.screen.is_empty() { Errands.throw_away(.Pipelines { card: a.own.screen[0].card.again(), data: a.places.data.clone() }) }
     if around.leaves is .Some(to) { let _ = to.send(true) }
-    // An open recording reads on until everything of the game that it can name is there, with every processor.
-    for held in a.own.held { for at in 0..held.reached.len() { held.reached[at].quiet() } }
+    a.reads_no_more()
     let wrong = a.finish(around.inbox, settings.app.FINISH_SECONDS)
     if around.saved is .Some(to) { let _ = to.send(wrong.clone()) }
     a.gone.push(wrong)
@@ -580,7 +583,7 @@ pub fn App.close(move a: App) needs { Drawing } {
     a.end_films()
     a.films_lose_card()
     a.close_live()
-    let Owned { held, opening, lending, awaiting, windows_done, screen, paper, waiting, popped, windows, maps, stage, films, line, art, text } = owned_by(move a)
+    let Owned { held, opening, lending, awaiting, windows_done, screen, paper, waiting, popped, windows, maps, stage, films, line, art, text, kit, .. } = owned_by(move a)
     maps.close()
     stage.close()
     films.close()
@@ -589,12 +592,13 @@ pub fn App.close(move a: App) needs { Drawing } {
     for one in move opening { one.give_up() }
     for one in move lending { one.drop() }
     for one in move awaiting { one.discard() }
-    for one in move windows_done { one.discard() }
+    for (done, _) in move windows_done { done.discard() }
     for one in move paper { one.close() }
     for one in move waiting { one.close() }
     windows.close()
     art.close()
     for one in move popped { one.close() }
     for one in move screen { one.close() }
+    for one in move kit { one.release() }
     text.close()
 }

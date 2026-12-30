@@ -64,6 +64,26 @@ test "steps are refused by planes that they were not read for" {
     }
 }
 
+test "a stretch that ends before it begins is refused, and says so" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let over = steps(on, Kept.nothing(), [stock(.All), stock(.Rows([2]))], 1, 8_600, 8_599)
+        assert over.len() == 2
+        for own in over {
+            assert own.start.standing == .Unavailable { reason: "hours 8600 to 8599 were asked, which end before they begin" }
+            assert own.start.len() == 0 && own.start.columns.is_empty() && own.columns.is_empty() && own.alive.steps.is_empty() && own.start.table == .Recorded(200)
+        }
+        let planes = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 8_600 }])
+        let moved = Moved.nothing()
+        assert !planes[0].step(over[0], 8_600, mut moved)
+        // One hour is a stretch.
+        assert steps(on, Kept.nothing(), [stock(.All)], 1, 8_600, 8_600)[0].start.standing.has_values()
+    }
+}
+
 test "planes that were stepped can be brought behind the end of the stretch" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -219,7 +239,7 @@ test "tables that are read hour after hour are read ahead, and tell what a read 
         assert ahead > hours.len() * wishes.len() / 2
         // Another run begins anew.
         assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 2, hour: 9_793 })
-        assert own.tables.all({ held => held.ahead.is_empty() && held.keys.is_empty() })
+        assert own.tables.all({ held => held.ahead.is_empty() })
     }
 }
 

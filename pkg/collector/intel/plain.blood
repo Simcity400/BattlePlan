@@ -74,6 +74,11 @@ struct PlainTables {
     priv subjects: Plain<record.tables.domains.politics.SubjectRow>
     priv autonomy: Plain<record.tables.domains.politics.AutonomyRow>
     priv agencies: Plain<record.tables.domains.intelligence.IntelligenceAgencyRow>
+    /// Saved repeat counts change on completion. They are outside the agency picture
+    /// so ordinary hours never compare the operation managers' history maps.
+    priv completed: Map<u32, i64>
+    read_history: bool = true
+    priv history_changed: bool = false
     priv upgrades: Plain<record.tables.domains.intelligence.AgencyUpgradeLevelRow>
     priv buffers: Plain<record.tables.domains.intelligence.AgencyOperationBuffersRow>
     priv operatives: Plain<record.tables.domains.intelligence.OperativeMembershipRow>
@@ -97,7 +102,7 @@ struct PlainTables {
 }
 fn PlainTables.new() -> PlainTables {
     PlainTables {
-        capitulation: Plain.new(), subjects: Plain.new(), autonomy: Plain.new(), agencies: Plain.new(), upgrades: Plain.new(), buffers: Plain.new(), operatives: Plain.new()
+        capitulation: Plain.new(), subjects: Plain.new(), autonomy: Plain.new(), agencies: Plain.new(), completed: Map.new(), upgrades: Plain.new(), buffers: Plain.new(), operatives: Plain.new()
         captured: Plain.new(), missions: collector.projection.Held.new(), cryptology: Plain.new(), operations: Plain.new(), assignments: Plain.new(), tokens: Plain.new(), actions: Plain.new()
         reads: PlainReads {}, seen: Seen.nothing(), effects: Effects.new(), root_out: engine.intel.OperativeMissions.root_out_key(), speed: engine.intel.AgencyOperationBuffers.speed_key()
         surrender: engine.intel.ModifierKeys.new(), catalog: engine.intel.AgencyUpgradeLevelsCatalog.new(), withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
@@ -108,6 +113,8 @@ fn PlainTables.forget(mut tables: PlainTables) {
     tables.subjects.forget()
     tables.autonomy.forget()
     tables.agencies.forget()
+    tables.read_history = true
+    tables.completed = Map.new()
     tables.upgrades.forget()
     tables.buffers.forget()
     tables.operatives.forget()
@@ -139,6 +146,18 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given, grounds: collector.go
     let (game, number) = (given.at.game, grounds.number)
     if given.is_due(.Subjects) { times.timed(.Subjects) { mut _within => withheld.reading(.Subjects, { => look_at_subjects(mut seen.subjects, number, game) }) } }
     if given.is_due(.Autonomy) { times.timed(.Autonomy) { mut _within => withheld.reading(.Autonomy, { => look_at_autonomy(mut seen.autonomy, number, game) }) } }
+    if given.is_due(.IntelligenceAgencies) {
+        if tables.read_history {
+            tables.completed = times.timed(.IntelligenceAgencies) { mut _within =>
+                withheld.reading(.IntelligenceAgencies, { => completed_by(game) })
+            }
+            tables.history_changed = true
+            tables.read_history = false
+        } else if (!given.hooks.operation_outcomes || !given.keeps(.OperationCompletions)) && !tables.completed.is_empty() {
+            tables.completed = Map.new()
+            tables.history_changed = true
+        }
+    }
     tables.walk_agencies(given, number, mut seen, mut reads, mut times, mut withheld)
     tables.walk_operations(given, number, mut seen, mut reads, mut times, mut withheld)
     tables.seen = move seen
@@ -363,12 +382,23 @@ priv fn capitulation_row(row: engine.country.CapitulationRow, recipients: [u32],
         surrender_limit_modifier: .Value(input.modifiers[0]), forced_surrender_limit_modifier: .Value(input.modifiers[1]), max_surrender_limit_offset: .Value(input.modifiers[2]), selected_collaboration: .Value(input.collaboration)
     }
 }
-priv fn agency_row(row: engine.intel.IntelligenceAgencyRow, names: [u8]) -> record.tables.domains.intelligence.IntelligenceAgencyRow {
+/// A damaged history withholds just this owner's total.
+priv fn completed_by(game: u64) -> Map<u32, i64> needs { engine.memory.Game } {
+    let totals: Map<u32, i64> = Map.new()
+    let .Ok(countries) = try engine.country.CountryReader.new(game) else { return totals }
+    for slot in 1..countries.count() {
+        let .Ok(.Some(country)) = try countries.at(slot) else { continue }
+        if (try engine.intel.CountryOperationManager.completed(country.pointer)) is .Ok(count) { totals.insert(country.id, count) }
+    }
+    totals
+}
+priv fn agency_row(row: engine.intel.IntelligenceAgencyRow, names: [u8], completed: Option<i64>) -> record.tables.domains.intelligence.IntelligenceAgencyRow {
     record.tables.domains.intelligence.IntelligenceAgencyRow {
         country: row.country, upgrade_progress_raw: row.upgrade_progress_raw, defense_raw: row.defense_raw, active_count: row.active_count, admission_ceiling: row.admission_ceiling
         unknown_f0: row.unknown_f0, name: text_of(names, row.name), created: row.created, upgrade_token: .Value(row.upgrade.upgrade_token), upgrade_branch_token: .Value(row.upgrade.branch_token)
         upgrade_level: .Value(row.upgrade.level), upgrade_identity_status: .Value(row.upgrade.identity_status), upgrade_time_modifier_raw: .Value(row.upgrade.time_modifier_raw)
         upgrade_factory_use_raw: .Value(row.upgrade.factory_use_raw), upgrade_factories_available: .Value(row.upgrade.factories_available), upgrade_shared_slots: .Value(row.upgrade.shared_slots)
+        completed_operations: .Value(completed)
     }
 }
 priv fn buffer_row(row: engine.intel.AgencyOperationBuffersRow, entries: [engine.intel.AgencyOperationBuffersEntry]) -> record.tables.domains.intelligence.AgencyOperationBuffersRow {
@@ -512,7 +542,9 @@ priv fn PlainTables.tell_agencies(mut tables: PlainTables, at: collector.project
     if !tables.seen.agencies.take_look() { return }
     let is_other = tables.seen.agencies.is_other()
     let .Some(read) = tables.seen.agencies.found() else { return }
-    told.agencies = tables.agencies.tell_kept(stretch.at(.IntelligenceAgencies, at.hour), is_other, read.agencies.outcome, read.agencies.rows, read.agencies.parts) { row, names => agency_row(row, names) }
+    let completed: view Map<u32, i64> = tables.completed
+    told.agencies = tables.agencies.tell_kept(stretch.at(.IntelligenceAgencies, at.hour), is_other || tables.history_changed, read.agencies.outcome, read.agencies.rows, read.agencies.parts) { row, names => agency_row(row, names, completed.get_cloned(row.country)) }
+    tables.history_changed = false
     told.agency_upgrades = tables.upgrades.tell_kept(stretch.at(.AgencyUpgradeLevels, at.hour), is_other, read.upgrades.outcome, read.upgrades.rows, read.upgrades.parts) { row, _none =>
         record.tables.domains.intelligence.AgencyUpgradeLevelRow { country: row.country, ordinal: row.ordinal, definition_pointer: row.definition_pointer, branch_pointer: row.branch_pointer, upgrade_token: row.upgrade_token, branch_token: row.branch_token, level: row.level, identity_status: row.identity_status }
     }

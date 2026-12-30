@@ -34,20 +34,16 @@ fn pairs_in_order(rows: PairRows, is_cut: bool) -> (Vec<u64>, bool) {
     order.sort_by({ a, b => value.compare_shown(rows.shown[a], rows.called[a], rows.bars[a].key, rows.shown[b], rows.called[b], rows.bars[b].key, .Descending) })
     (order, is_nothing)
 }
-/// Why the ranking is not whole: rows without a country, figures that are not known, or that may be larger than they seem.
+/// Why the ranking is not whole: rows without a country or a figure.
 fn pairs_unranked(population: value.missing.Population, rows: PairRows) -> Option<str> {
     if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
     if population.unplaced > 0 { return .Some(widget.bars.incomplete(population.unplaced.to_u64(), "not placed")) }
     let unread: u64 = 0
-    let known: Vec<value.Value<value.number.Fixed>> = []
     for at in 0..rows.shown.len() {
         let own = rows.shown[at][0].clone()
         if own is .Absent { gap, .. } { if !(gap is .NotApplicable) { unread += 1 } }
-        if rows.has_row[at] { known.push(own) }
     }
-    if unread > 0 { return .Some(widget.bars.incomplete(unread, "not recorded")) }
-    let open = widget.bars.lower_bounds(known)
-    if open > 0 { .Some(widget.bars.incomplete(open, widget.bars.LOWER_BOUND)) } else { .None }
+    if unread > 0 { .Some(widget.bars.incomplete(unread, "not recorded")) } else { .None }
 }
 
 /// The butterfly of question 0. In a frame: nothing while the answer stands; else a bar for each country, whose name the page has already.
@@ -67,8 +63,13 @@ fn pairs_picture(options: views.shared.Options, on: views.shared.Ground, look: P
     }
     if look.has_ratio && options.toggle(views.shared.RATIO) { spec.ratio = .Some(views.shared.RATIO_DECIMALS) }
     if is_nothing { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
+    bars_made(on.hour(), spec, rows.ordered(order))?
+}
+/// Like paired_bars::sides_row, these bars use the country for the label only.
+fn PairRows.ordered(rows: PairRows, order: [u64]) -> Vec<widget.bars.BarRow> {
     let bars = [rows.bars[at].clone() for at in order]
-    bars_made(on.hour(), spec, bars)?
+    for bar in mut bars { bar.without_history() }
+    bars
 }
 /// Bars out of rows that stand in their order, with the widget's fault as ours.
 fn bars_made(hour: i32, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> views.shared.Picture fails { views.shared.Fault } {
@@ -155,9 +156,6 @@ fn bombing_picture(options: views.shared.Options, on: views.shared.Ground, form:
     }
     let tree = views.shared.parts_tree(on, options, look, 0, facts.air.BOMBING_VALUE, mut work)?
     tree.format = .Number(value.format.NumberFormat { decimals: 2 })
-    if tree.empty is .None && is_unseen(tree.whole, tree.parts.is_empty()) { tree.empty = .Some(if is_dealt { "Nothing Seen \u{b7} Damage Inflicted" } else { "Nothing Seen \u{b7} Damage Suffered" }) }
     .Breakdown(Box.new(views.shared.breakdown_of(on, options, look, tree)?))
 }
 const CHOOSE_BOMBED: str = "Choose a country to see its bombing damage."
-/// Nothing was seen, but some hours were not: that is not the same as no damage.
-fn is_unseen(whole: value.Value<value.number.Fixed>, has_no_parts: bool) -> bool { has_no_parts && whole is .Part { .. } && whole.is_nothing() }

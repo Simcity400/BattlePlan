@@ -12,14 +12,12 @@ priv struct WarPlan { moved: Vec<Lifetime>, retired: Vec<uint.U128>, gone: Vec<u
 /// Whether all wars of a country say the same of the casualties that nobody can place. The game counts these once for the
 /// country and shows them in each of its wars.
 @derive(Copy)
-priv struct Agreement { is_present: bool, is_zero: bool, delta: Option<i64>, is_valid: bool, highest_new: i64 }
+struct Agreement { delta: Option<i64>, is_valid: bool, highest_new: i64 }
 
-priv const NO_AGREEMENT: Agreement = Agreement { is_present: false, is_zero: true, delta: .None, is_valid: true, highest_new: 0 }
+const NO_AGREEMENT: Agreement = Agreement { delta: .None, is_valid: true, highest_new: 0 }
 
 /// Takes in one war, with what it said before if the hour follows on that.
-priv fn Agreement.add(mut own: Agreement, value: i64, previous: Option<i64>) {
-    own.is_present = true
-    own.is_zero = own.is_zero && value == 0
+fn Agreement.add(mut own: Agreement, value: i64, previous: Option<i64>) {
     let .Some(before) = previous else {
         own.is_valid = own.is_valid && value >= 0
         own.highest_new = std.num.max(own.highest_new, value)
@@ -30,19 +28,18 @@ priv fn Agreement.add(mut own: Agreement, value: i64, previous: Option<i64>) {
 }
 
 /// Takes in that another war of the country stayed as it was.
-priv fn Agreement.stay(mut own: Agreement) {
-    own.is_present = true
+fn Agreement.stay(mut own: Agreement) {
     if own.delta.is_none() { own.delta = .Some(0) } else if own.delta != .Some(0) { own.is_valid = false }
 }
 
-/// The country's sum after the hour. `is_seen` is whether it had one.
-priv fn Agreement.total(own: Agreement, is_seen: bool, total: Option<i64>) -> Option<i64> {
-    if !own.is_present { return total }
-    let zero: Option<i64> = if own.is_zero { .Some(0) } else { .None }
-    if !is_seen { return zero }
-    let .Some(step) = (if own.delta.is_some() { own.delta } else { zero }) else { return .None }
+/// RemoveFraction adds the same loss to every live war of the victim. With no continuing war,
+/// the longest-running new one includes all the shorter ones. Otherwise only the common rise counts.
+fn Agreement.total(own: Agreement, is_seen: bool, total: Option<i64>) -> Option<i64> {
+    let step = own.delta ?? own.highest_new
+    if !own.is_valid || own.highest_new > step { return .None }
+    if !is_seen { return .Some(step) }
     let .Some(before) = total else { return .None }
-    if own.is_valid && own.highest_new <= step { (try before.checked_add(step)).ok() } else { .None }
+    (try before.checked_add(step)).ok()
 }
 
 /// What the hour does to the sums of a country.
@@ -253,7 +250,7 @@ priv fn Casualties.apply(mut writer: Casualties, plan: WarPlan, whole: bool, has
         let before = held ?? [0i64, 0, 0, 0]
         writer.move_sums(war.key, before, war.counts)
         let sides = sides_of(war.key)
-        for side in 0u64..2 { touch(mut touched, sides[side], war.counts[2 + side], if held.is_some() && !has_gap { .Some(before[2 + side]) } else { .None }) }
+        for side in 0u64..2 { touch(mut touched, sides[side], war.counts[2 + side], if held.is_some() { .Some(before[2 + side]) } else { .None }) }
         out.set(.CasualtyLifetimes, war.key, [.Number(war.counts[0]), .Number(war.counts[1]), .Number(war.counts[2]), .Number(war.counts[3])])
     }
     writer.follow(plan, retired, moving, whole, mut touched)
@@ -263,7 +260,7 @@ priv fn Casualties.apply(mut writer: Casualties, plan: WarPlan, whole: bool, has
         let totals = out.table(.CasualtyTotals)
         let slot = totals.find(key)
         let is_seen = slot != derived.kit.NONE
-        let before: Option<i64> = if is_seen && !has_gap { derived.kit.number(totals, slot, UNKNOWN_AT) } else { .None }
+        let before: Option<i64> = if is_seen { derived.kit.number(totals, slot, UNKNOWN_AT) } else { .None }
         let is_partial = own.is_partial || (is_seen && (derived.kit.number(totals, slot, PARTIAL_AT) ?? 0) != 0)
         let sums = writer.sums.lookup(country) ?? WarSums { dealt: .Some(0), taken: .Some(0) }
         out.set(.CasualtyTotals, key, [derived.kit.maybe(sums.dealt), derived.kit.maybe(sums.taken), derived.kit.maybe(own.agreement.total(is_seen, before)), .Number(if is_partial { 1 } else { 0 })])

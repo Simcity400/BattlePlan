@@ -16,8 +16,7 @@ priv const REST: u64 = 8_000_000
 
 @derive(Copy, Eq)
 pub enum Manner {
-    /// The game runs: one thread, and the disk no faster than its share. No thread is ever lowered: on a computer that the game fills it
-    /// would hardly get a turn, and whoever waits for what it holds would wait as well.
+    /// The game runs: one thread, and the disk no faster than its share. The recorder's helper gives way to the game as a whole then (`sys.process.give_way`), and no longer once it has fallen behind.
     Background
     /// The same, but the recorder fell behind: more threads, as fast as they can.
     CatchUp
@@ -45,6 +44,8 @@ priv struct State {
     /// When the bytes that were asked for so far are paid.
     paid: u64
     timings: [Option<u64>; 5]
+    /// Hours taken from this session's journals, including declined loads. Unknown after a takeover.
+    taken: Option<u64> = .Some(0)
 }
 
 /// The two of our threads that work while the game runs.
@@ -65,14 +66,20 @@ pub struct Pace {
     /// When each hand has rested last.
     writer_rested: std.sync.Atomic<u64>
     beside_rested: std.sync.Atomic<u64>
+    word: GameWord
+    /// Somebody waits for hours, or has said something that nobody has heard yet: the game's word doesn't count until then.
+    is_wanted: std.sync.Atomic<bool>
+    is_called: std.sync.Atomic<bool>
+    wrote: std.sync.Atomic<u64>
 }
 
 pub fn Pace.new() -> Pace needs { std.sys.Clock } {
-    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), writer_rested: std.sync.Atomic.new(0u64), beside_rested: std.sync.Atomic.new(0u64) }
+    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), writer_rested: std.sync.Atomic.new(0u64), beside_rested: std.sync.Atomic.new(0u64), word: GameWord.nobody(), is_wanted: std.sync.Atomic.new(false), is_called: std.sync.Atomic.new(false), wrote: std.sync.Atomic.new(0u64) }
 }
 
 pub fn Pace.close(move pace: Pace) {
-    let Pace { state, .. } = move pace
+    let Pace { state, word, .. } = move pace
+    word.close()
     let _ = Mutex.into_inner(move state)
 }
 
@@ -105,9 +112,38 @@ pub fn Pace.promote(pace: Pace) needs { std.sys.Clock } {
     }
 }
 
+/// How many nanoseconds ago the game ended. Nothing while it runs.
+pub fn Pace.since_promoted(pace: Pace) -> Option<u64> needs { std.sys.Clock } {
+    let .Some(at) = pace.state.with({ mut state => state.promoted }) else { return .None }
+    .Some(std.sys.Clock.now().saturating_sub(at))
+}
+
+/// From now on the word of the session's collector counts: nothing is done while the game takes all that it can get.
+pub fn Pace.listen(pace: Pace, session: str) { pace.word.listen(session) }
+/// Whether the game waits by itself, as its collector says. Nothing where none does: then the recorder works beside the game, in small pieces.
+pub fn Pace.game_rests(pace: Pace) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } { pace.word.rests() }
+/// How soon that is worth asking again.
+pub fn Pace.asks_again_in(pace: Pace) -> u64 needs { std.sys.Clock } { pace.word.asks_again_in() }
+/// Whether hours are wanted whatever the game does.
+pub fn Pace.want(pace: Pace, is_wanted: bool) { pace.is_wanted.store(is_wanted, .Release) }
+/// Somebody has said something. Until it is `heard` nobody waits for the game.
+pub fn Pace.call(pace: Pace) { pace.is_called.store(true, .Release) }
+pub fn Pace.heard(pace: Pace) { pace.is_called.store(false, .Release) }
+/// Whether to do nothing now.
+pub fn Pace.holds_back(pace: Pace) -> bool needs { std.sys.Fs, std.sys.Clock } { !pace.is_wanted.load(.Acquire) && !pace.is_called.load(.Acquire) && pace.manner() == .Background && pace.game_rests() == .Some(false) }
+/// Waits until the game waits by itself, or somebody for us. `is_awaited`: another one of ours for whoever asks here.
+pub fn Pace.stand_back(pace: Pace, is_awaited: () -> bool) needs { std.sys.Fs, std.sys.Clock } { while !is_awaited() && pace.holds_back() { std.sys.Clock.sleep(std.time.nanos(pace.asks_again_in())) } }
+
 /// Asked between two pieces of work, as often as one likes: rests when that is due. Whether the hand has to do alone what is to be done, so that no more threads of ours
 /// stand in the game's way; once nothing is held back it is false, and nobody rests.
-pub fn Pace.step(pace: Pace, hand: Hand) -> bool needs { std.sys.Clock } {
+pub fn Pace.step(pace: Pace, hand: Hand) -> bool needs { std.sys.Fs, std.sys.Clock } { pace.step_unless(hand, { => false }) }
+/// The same for one that another of ours may wait for.
+pub fn Pace.step_unless(pace: Pace, hand: Hand, is_awaited: () -> bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if pace.manner() == .Background {
+        pace.stand_back(is_awaited)
+        // A game that waits needs no processor of ours back.
+        if pace.manner() == .Background && pace.game_rests() == .Some(true) { return true }
+    }
     let rested = match hand { .Writer => pace.writer_rested.load(.Relaxed), .Beside => pace.beside_rested.load(.Relaxed) }
     let has_worked = std.sys.Clock.now().saturating_sub(rested) >= STEP
     if pace.manner() != .Background { return false }
@@ -120,7 +156,7 @@ pub fn Pace.step(pace: Pace, hand: Hand) -> bool needs { std.sys.Clock } {
 }
 
 /// The same answer of the writer within an hour, which rests only in a run's first one.
-pub fn Pace.goes_on(pace: Pace, is_first: bool) -> bool needs { std.sys.Clock } { if is_first { pace.step(.Writer) } else { pace.manner() == .Background } }
+pub fn Pace.goes_on(pace: Pace, is_first: bool) -> bool needs { std.sys.Fs, std.sys.Clock } { if is_first { pace.step(.Writer) } else { pace.manner() == .Background } }
 
 /// How long it takes to pay for so many bytes.
 priv fn cost(bytes: u64) -> u64 { bytes / BYTES_A_SECOND * SECOND + bytes % BYTES_A_SECOND * SECOND / BYTES_A_SECOND }
@@ -147,12 +183,28 @@ pub fn Pace.piece(pace: Pace, length: u64) -> u64 { if pace.manner() == .Foregro
 /// Adds the time since `since` to a phase, as far as it lies after the game's end.
 pub fn Pace.count(pace: Pace, phase: Phase, since: u64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    pace.state.with { mut state =>
-        let .Some(promoted) = state.promoted else { return }
-        let at = std.arena.Ordinal.index(phase)
-        state.timings[at] = .Some((state.timings[at] ?? 0) + now.saturating_sub(std.num.max(since, promoted)))
-    }
+    let at = std.arena.Ordinal.index(phase)
+    pace.state.with { mut state => state.add(at, since, now) }
 }
+priv fn State.add(mut state: State, at: u64, since: u64, now: u64) {
+    let .Some(promoted) = state.promoted else { return }
+    let before = state.timings[at] ?? 0
+    state.timings[at] = .Some(before + now.saturating_sub(std.num.max(since, promoted)))
+}
+
+/// Count an hour once its journal record has advanced.
+pub fn Pace.took_hour(pace: Pace) {
+    pace.wrote.fetch_add(1, .Release)
+    pace.state.with { mut state => if state.taken is .Some(count) { state.taken = .Some(count + 1) } }
+}
+
+/// How many hours this writer has advanced in this process.
+pub fn Pace.wrote_hours(pace: Pace) -> u64 { pace.wrote.load(.Acquire) }
+
+/// A previous helper may have retired whole segments before we began counting.
+pub fn Pace.took_over(pace: Pace) { pace.state.with { mut state => state.taken = .None } }
+
+pub fn Pace.hours_taken(pace: Pace) -> Option<u64> { pace.state.with { mut state => state.taken } }
 
 /// How many nanoseconds each phase took. Nothing for one that did not happen after the game's end.
 pub fn Pace.timings(pace: Pace) -> [Option<u64>; 5] { pace.state.with { mut state => state.timings } }

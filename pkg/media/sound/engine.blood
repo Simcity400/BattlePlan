@@ -192,8 +192,8 @@ struct Instance {
 /// Something that began to play, for the log.
 pub struct Started { pub at: f64, pub hour: Option<i32>, pub effect: str, pub sound: str, pub position: [f32; 3], pub gain: f32 }
 
-/// A sound file: its samples once they are there.
-struct Sample { words: Vec<i16>, loaded: bool, asked: bool, failed: bool, used: f64 }
+/// A sound file: its samples once they are there, and its frame count remembered across mute.
+struct Sample { words: Vec<i16>, frames: u64, loaded: bool, asked: bool, failed: bool, used: f64 }
 
 /// The effects of a category are added up here before its compressor runs over them.
 struct Bus { sums: Vec<i32>, active: bool }
@@ -275,7 +275,7 @@ fn Run.empty(mut run: Run, sounds: u64, effects: u64) {
     run.songs.failures.clear()
     run.notes = content.sound.Notes.new()
     run.wanted.clear()
-    run.samples = Vec.from_fn(sounds) { _ => Sample { words: [], loaded: false, asked: false, failed: false, used: 0.0 } }
+    run.samples = Vec.from_fn(sounds) { _ => Sample { words: [], frames: 0, loaded: false, asked: false, failed: false, used: 0.0 } }
     run.audible = Vec.from_fn(effects) { _ => 0i32 }
     run.silence_effects()
     run.dynamics.clear()
@@ -295,7 +295,34 @@ pub fn Engine.name(mut engine: Engine, name: str) {
 
 /// How likely each song is from now on. `.None`: no new song begins.
 pub fn Engine.set_chances(mut engine: Engine, move chances: Option<Vec<Option<f64>>>) { engine.run.chances = move chances }
-pub fn Engine.set_mix(mut engine: Engine, mix: Mix) { engine.run.mix = mix }
+pub fn Engine.set_mix(mut engine: Engine, mix: Mix) { engine.run.apply_mix(mix) }
+
+fn Run.is_muted(run: Run) -> bool { run.mix.muted && !run.logs }
+
+fn Run.release_samples(mut run: Run) {
+    run.wanted.clear()
+    for sample in mut run.samples {
+        sample.words = []
+        sample.loaded = false
+        sample.asked = false
+    }
+    for voice in mut run.voices { voice.loaded = false }
+}
+
+fn Run.apply_mix(mut run: Run, mix: Mix) {
+    let was_muted = run.is_muted()
+    run.mix = mix
+    if run.is_muted() {
+        run.songs.stop()
+        run.release_samples()
+    } else if was_muted {
+        for voice in run.voices {
+            if voice.used && voice.state != .Stopped && !voice.loaded && voice.sound < run.samples.len() && !run.samples[voice.sound].failed {
+                run.want(voice.sound)
+            }
+        }
+    }
+}
 
 /// The files that are wanted now, each once.
 pub fn Engine.take_wanted(mut engine: Engine) -> Vec<Load> {
@@ -319,15 +346,32 @@ pub fn Engine.path(engine: Engine, load: Load) -> Option<str> {
 pub fn Engine.provide(mut engine: Engine, sound: u64, move words: Option<Vec<i16>>) {
     if sound >= engine.run.samples.len() { return }
     let made = words is .Some(_)
+    if engine.run.is_muted() {
+        if words is .Some(own) {
+            engine.run.samples[sound].frames = own.len() / 2
+        } else {
+            engine.run.samples[sound].failed = true
+            for voice in mut engine.run.voices {
+                if voice.used && voice.sound == sound && !voice.loaded {
+                    voice.state = .Stopped
+                    voice.used = false
+                }
+            }
+        }
+        engine.run.samples[sound].asked = false
+        return
+    }
     engine.run.samples[sound].failed = !made
     engine.run.samples[sound].loaded = made
     engine.run.samples[sound].words = match move words { .Some(words) => words, .None => [] }
+    if made { engine.run.samples[sound].frames = engine.run.samples[sound].words.len() / 2 }
     for voice in mut engine.run.voices {
         if voice.used && voice.sound == sound && !voice.loaded { if made { voice.loaded = true } else { voice.state = .Stopped } }
     }
 }
 /// The opened file of a track, or that it can't be opened.
 pub fn Engine.provide_track(mut engine: Engine, track: u64, move file: Option<Track>) needs { sys.maths.C } {
+    if engine.run.is_muted() { return }
     let .Some(book) = engine.book else { return }
     engine.run.songs.provide(book, track, move file)
 }
@@ -362,7 +406,7 @@ pub fn Engine.take_log(mut engine: Engine) -> Vec<Started> { std.mem.replace(mut
 /// Lets go of samples that nobody played for so many seconds.
 pub fn Engine.evict(mut engine: Engine, retain: f64) {
     for at in 0..engine.run.samples.len() {
-        if !engine.run.samples[at].loaded || !(engine.run.time - engine.run.samples[at].used > retain) { continue }
+        if !engine.run.samples[at].loaded || (retain > 0.0 && !(engine.run.time - engine.run.samples[at].used > retain)) { continue }
         if engine.run.voices.any({ voice => voice.used && voice.sound == at }) { continue }
         engine.run.samples[at].words = []
         engine.run.samples[at].loaded = false
@@ -408,19 +452,20 @@ fn Run.is_live(run: Run, slot: Slot) -> bool { slot.voice != 0 && run.voices[slo
 
 fn Run.want(mut run: Run, sound: u64) {
     run.samples[sound].used = run.time
-    if run.samples[sound].asked { return }
+    if run.samples[sound].asked || run.is_muted() { return }
     run.samples[sound].asked = true
     run.wanted.push(.Sound(sound))
 }
 
 /// Whether no song plays although one could.
 pub fn Engine.lacks_song(engine: Engine) -> bool {
-    if engine.book is .None || engine.run.songs.plays { return false }
+    if engine.book is .None || engine.run.songs.plays || engine.run.is_muted() { return false }
     if engine.run.chances is .Some(chances) { chances.any({ chance => if chance is .Some(chance) { chance > 0.0 } else { false } }) } else { false }
 }
 /// Draws the next song unless one plays.
 pub fn Engine.draw_song(mut engine: Engine) { if engine.book is .Some(book) { engine.run.draw_song(book) } }
 fn Run.draw_song(mut run: Run, book: Book) {
+    if run.is_muted() { return }
     let drawn = run.songs.draw(book, run.chances)
     if drawn is .Some(track) && run.logs { run.log.push(Started { at: run.time, hour: run.hour, effect: "music", sound: book.tracks[track].name.clone(), position: [0.0, 0.0, 0.0], gain: 1.0 }) }
 }
@@ -428,7 +473,7 @@ fn Run.draw_song(mut run: Run, book: Book) {
 /// Takes in a picture: what begins, goes on or ends.
 pub fn Engine.picture(mut engine: Engine, moment: Moment, emitters: [Emitter]) needs { sys.maths.C } {
     engine.run.listener = moment.listener
-    engine.run.mix = moment.mix
+    engine.run.apply_mix(moment.mix)
     engine.run.hour = moment.hour
     engine.run.emitters = emitters.len()
     if engine.book is .Some(book) { engine.run.picture(book, moment, emitters) }

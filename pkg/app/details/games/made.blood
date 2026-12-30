@@ -3,25 +3,69 @@
 /// over a module is answered in the turn that brings it.
 namespace app.details.games
 
-/// What only these windows need of the game's files, for as long as the campaign is open. `models`: for the pictures of units and equipment.
-struct GameFiles {
-    words: content.script.Vocabulary
-    organisations: map.windows.organisation.Organisations
-    designs: map.windows.equipment.DesignFiles
-    divisions: map.windows.division.DivisionFiles
-    models: HeldModels
-    /// What the files say of each sub-unit, or why nobody knows.
-    sheets: Sheets
+/// What only these windows need of the game's files, for as long as the campaign is open. Each part is one or none: it is read with the first window that asks for it (`needs_of`), and nobody reads one that no window shows.
+/// Whoever writes windows has a share of them.
+linear struct GameFiles {
+    words: std.sync.Shared<content.script.Vocabulary>
+    traits: Vec<std.sync.Shared<Result<content.military.mio_traits.Catalog, str>>>
+    sheets: Vec<std.sync.Shared<Sheets>>
+    designs: Vec<std.sync.Shared<map.windows.equipment.DesignFiles>>
+    divisions: Vec<std.sync.Shared<map.windows.division.DivisionFiles>>
 }
 struct Sheets { all: Vec<script.texts.sub_units.Content>, lost: str }
+@derive(Copy)
+struct FilesSeen {
+    words: view content.script.Vocabulary
+    /// Only where the campaign's scripts haven't read them.
+    traits: Option<view Result<content.military.mio_traits.Catalog, str>>
+    /// What the files say of each sub-unit, or why nobody knows.
+    sheets: Option<view Sheets>
+    designs: Option<view map.windows.equipment.DesignFiles>
+    divisions: Option<view map.windows.division.DivisionFiles>
+}
+fn GameFiles.new(move words: content.script.Vocabulary) -> GameFiles { GameFiles { words: std.sync.Shared.new(words), traits: Vec.new_linear(), sheets: Vec.new_linear(), designs: Vec.new_linear(), divisions: Vec.new_linear() } }
+fn GameFiles.share(files: GameFiles) -> GameFiles { GameFiles { words: files.words.share(), traits: shares_of(files.traits), sheets: shares_of(files.sheets), designs: shares_of(files.designs), divisions: shares_of(files.divisions) } }
+priv fn shares_of<T: std.Portable + std.Shareable>(held: [std.sync.Shared<T>]) -> Vec<std.sync.Shared<T>> {
+    let out = Vec.new_linear<std.sync.Shared<T>>()
+    for one in held { out.push_linear(one.share()) }
+    out
+}
+fn GameFiles.release(move files: GameFiles) {
+    let GameFiles { words, traits, sheets, designs, divisions } = move files
+    words.release()
+    traits.drain_with { move one => one.release() }
+    sheets.drain_with { move one => one.release() }
+    designs.drain_with { move one => one.release() }
+    divisions.drain_with { move one => one.release() }
+}
+/// Lends all that is there for as long as `use` runs.
+fn GameFiles.with<T: ?Discard>(files: GameFiles, use: (FilesSeen) -> T) -> T {
+    files.words.with { words => with_part(files.traits) { traits => with_part(files.sheets) { sheets => with_part(files.designs) { designs => with_part(files.divisions) { divisions => use(FilesSeen { words, traits, sheets, designs, divisions }) } } } } }
+}
+priv fn with_part<P: std.Portable + std.Shareable, T: ?Discard>(held: [std.sync.Shared<P>], use: (Option<view P>) -> T) -> T { if held.is_empty() { use(.None) } else { held[0].with { own => use(.Some(own)) } } }
+
+/// What windows are laid out and drawn with that the map has as well, the game's interface and its models: a share of the map's, or, where there is no map or it is drawn from other files, what was read for the windows alone.
+linear struct Drawings { held: std.sync.Shared<OwnDrawings>, is_of_map: bool }
+struct OwnDrawings { interface: map.gui.files.Interface, models: HeldModels, map_size: [u32; 2] }
+/// `models`: one, or none with the reason.
+@derive(Copy)
+struct DrawingsSeen { interface: view map.gui.files.Interface, models: [map.world.Models], no_models: view str, map_size: [u32; 2], is_of_map: bool }
+fn DrawingsSeen.roster(seen: DrawingsSeen) -> Result<view content.map.mesh.descriptors.Roster, view str> from { seen } { if seen.models.is_empty() { .Err(seen.no_models) } else { .Ok(seen.models[0].roster) } }
+fn Drawings.share(own: Drawings) -> Drawings { Drawings { held: own.held.share(), is_of_map: own.is_of_map } }
+fn Drawings.release(move own: Drawings) {
+    let Drawings { held, .. } = move own
+    held.release()
+}
+fn Drawings.with<T: ?Discard>(own: Drawings, use: (DrawingsSeen) -> T) -> T {
+    own.held.with { read => use(DrawingsSeen { interface: read.interface, models: read.models.all, no_models: read.models.lost, map_size: read.map_size, is_of_map: own.is_of_map }) }
+}
 /// One, or why there is none.
 struct HeldModels { all: Vec<map.world.Models> = [], lost: str = "" }
 fn HeldModels.of(move read: Result<map.world.Models, str>) -> HeldModels { match move read { .Ok(own) => HeldModels { all: [move own] }, .Err(why) => HeldModels { lost: why } } }
-fn HeldModels.roster(models: HeldModels) -> Result<view content.map.mesh.descriptors.Roster, view str> from { models } { if models.all.is_empty() { .Err(models.lost) } else { .Ok(models.all[0].roster) } }
 /// The parts of the scripts that effects are told with. `no_technologies`, `no_units`: why there are none of these, for whoever asks in vain. More of them are read once somebody tells something that lacks one; then this is another one.
-struct GameSources { content: script.effects.Content, read: Vec<script.effects.Source>, no_technologies: str, no_units: str = "The recording's sub-unit definitions are unreadable" }
-/// The sources that every campaign needs for them: bonuses of organisations, and the doctrines that open rows of battalions. Technologies come with the doctrines.
-const GAME_SOURCES: [script.effects.Source; 3] = [.Doctrines, .IndustrialOrganisations, .Withheld]
+struct GameSources { content: script.effects.Content, read: Vec<script.effects.Source>, no_technologies: str = NO_TECHNOLOGIES.clone(), no_units: str = NO_UNITS.clone() }
+const NO_TECHNOLOGIES: str = "the technology catalogue was not read"
+const NO_UNITS: str = "The recording's sub-unit definitions are unreadable"
 
 /// Which tables an hour was read for: a designer needs more of them once scripts decide on something, an organisation others for each of its tabs.
 @derive(Copy, Eq)
@@ -40,6 +84,20 @@ fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowVi
     }
 }
 
+/// A part of the files that is read by itself.
+@derive(Copy, Eq)
+enum FilePart { Traits, Sheets, Designs, Divisions }
+/// Which parts of the files, and which of the scripts that effects are told with, a window has to have: an event, whose row says all, none of them. What an effect asks for besides is read once it is missed.
+fn needs_of(of: Option<HourAsked>) -> (Vec<FilePart>, Vec<script.effects.Source>) {
+    let .Some(own) = of else { return ([], []) }
+    match own.what {
+        .Organisation(_) => ([.Traits], [.IndustrialOrganisations, .Withheld])
+        .Design { .. } => ([.Traits, .Sheets, .Designs], [.IndustrialOrganisations, .Withheld])
+        // The doctrines open rows of battalions.
+        .Division { .. } => ([.Sheets, .Designs, .Divisions], [.Doctrines, .Withheld])
+    }
+}
+
 /// What was read of an hour for one window. It goes on to the next hour with the window: the task beside the frames gets it back and reads only what is another there. `lost`: why the hour has no
 /// tables; then nothing else of it counts. `now`: the tables and the world of the window's scripts; a division has its own in `division`. `names`: one, once the texts of scripts can be told.
 struct GameHour {
@@ -55,6 +113,16 @@ struct GameHour {
     tables: u64 = 0
     /// How the countries of the hour choose pictures and models for their designs, or why nobody can tell.
     designs: Result<facts.shared.DesignHour, str>
+    /// For designs: what the hour says to all of them, one or none, and which readings of its tables that was made of.
+    lists: Vec<map.windows.equipment.HourLists> = []
+    lists_of: Vec<u64> = []
+}
+/// Behind each change of the tables that designs are written from.
+fn GameHour.make_lists(mut own: GameHour) {
+    let of = [own.now.tables.read_in(table) for table in map.windows.equipment.LIST_TABLES]
+    if !own.lists.is_empty() && own.lists_of == of { return }
+    own.lists = [map.windows.equipment.HourLists.read(own.now.tables.frame)]
+    own.lists_of = of
 }
 fn GameHour.nothing(of: HourAsked, why: str) -> GameHour {
     GameHour { of, lost: .Some(why.clone()), now: script.triggers.HourWorld.nothing(), code: script.triggers.Code.new(.Caller), operands: script.effects.Operands.nothing(), designs: .Err(why.clone()) }
@@ -65,103 +133,105 @@ fn GameHour.asked(own: GameHour) -> view script.triggers.World from { own } { if
 /// Whether what its scripts said counts for nothing, because they looked at tables whose rows nobody has made: it has to be read once more.
 fn GameHour.lacks_rows(own: GameHour) -> bool { own.lost is .None && own.asked().lacks_rows() }
 
-/// One piece of work for them. `Prepare`: what the files say, and the way on which the task gets what it can't be lent. `Open`: the host for this campaign.
+fn GameAsk.said(ask: GameAsk) -> str { match ask { .Begin { .. } => ": begin", .Pictures { .. } => ": pictures", .Sources(_) => ": sources", .Lacked(_) => ": lacked", .Hour { .. } => ": hour" } }
+/// One piece of work for them. `Begin`: what the files say, the host for this campaign, and the first window with it. `state`, `scale`: the window as it is to be shown: the task writes it by itself until nothing is missing that can be read, so
+/// that all of it comes with one answer. `installation`: which files the map has to be drawn from for a share of its interface (`app.details.MapFiles`).
 /// `Pictures`: what windows named and what is not there yet. `Sources`: more parts of the scripts. `Lacked`: what questions asked the campaign's content for in vain. `Hour`: the tables of one
 /// window; `tables` are those that effects have asked for, `before` is what the window had for the same tables of another hour.
+/// `is_shown`: the same window stands on the screen and only goes on with the time, so it is written there, with all that it has, and not tried out here.
 enum GameAsk {
-    Prepare
-    Open
+    Begin { of: Option<HourAsked>, state: State, scale: f32, tables: Vec<record.tables.Table>, installation: u64 }
     Pictures { wanted: Vec<map.gui.sprites.Wanted>, models: Vec<map.windows.equipment.PortraitAsk>, icons: Vec<map.windows.host.Icon> }
     Sources(Vec<script.effects.Source>)
     Lacked(campaign.content.Lacked)
-    Hour { of: HourAsked, seen: map.windows.host.WindowView, tables: Vec<record.tables.Table>, before: Option<Box<GameHour>> }
+    Hour { of: HourAsked, state: State, scale: f32, tables: Vec<record.tables.Table>, before: Option<Box<GameHour>>, is_shown: bool }
 }
 fn GameAsk.again(ask: GameAsk) -> GameAsk {
     match ask {
-        .Prepare => .Prepare
-        .Open => .Open
+        .Begin { of, state, scale, tables, installation } => .Begin { of, state: state.clone(), scale, tables: tables.clone(), installation }
         .Pictures { wanted, models, icons } => .Pictures { wanted: wanted.clone(), models: models.clone(), icons: icons.clone() }
         .Sources(own) => .Sources(own.clone())
         .Lacked(own) => .Lacked(own.clone())
-        .Hour { of, seen, tables, .. } => .Hour { of: of.clone(), seen: seen.clone(), tables: tables.clone(), before: .None }
+        .Hour { of, state, scale, tables, is_shown, .. } => .Hour { of: of.clone(), state: state.clone(), scale, tables: tables.clone(), before: .None, is_shown }
     }
 }
 /// What came of it. All but an hour holds things of the card or something that others hold too, so it is taken or thrown away. `Lost`: why there is nothing.
 linear enum GameDone {
-    Prepared { files: std.sync.Shared<GameFiles>, sources: std.sync.Shared<GameSources>, own: campaign.content.Content, lane: std.sync.Sink<Handed> }
-    Opened { host: map.windows.host.Host, uploads: map.base.Uploads }
+    Prepared { files: GameFiles, sources: std.sync.Shared<GameSources>, own: campaign.content.Content, drawings: Drawings, lane: std.sync.Sink<Handed> }
+    Opened { host: map.windows.host.Host, uploads: Vec<map.base.Uploads>, portraits: map.windows.equipment.Portraits }
     Pictures { arrivals: Vec<map.windows.host.HostArrival>, drawn: Vec<map.windows.equipment.Drawn>, found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>, unread: Vec<str> }
     Sources(std.sync.Shared<GameSources>)
+    /// More of the files, for another kind of window.
+    Files(GameFiles)
     Content(campaign.content.Content)
-    Hour(Box<GameHour>)
+    /// `tables`: those that its effects have asked for by now.
+    Hour { own: Box<GameHour>, tables: Vec<record.tables.Table> }
     Lost(str)
 }
 fn GameDone.discard(move done: GameDone) needs { wgpu.Gpu } {
     match move done {
-        .Prepared { files, sources, own, lane } => {
+        .Prepared { files, sources, own, drawings, lane } => {
             files.release()
             sources.release()
+            drawings.release()
             own.close()
             lane.release()
         }
-        .Opened { host, uploads } => {
-            uploads.discard()
+        .Opened { host, uploads, .. } => {
+            uploads.drain_with { move one => one.discard() }
             host.close()
         }
         .Pictures { arrivals, .. } => arrivals.drain_with { move one => one.discard() }
         .Sources(own) => own.release()
+        .Files(own) => own.release()
         .Content(own) => own.close()
-        .Hour(_) | .Lost(_) => {}
+        .Hour { .. } | .Lost(_) => {}
+    }
+}
+/// What is for the one window that has asked goes to `hours`, and what all windows share to `shared`.
+fn GameDone.sort(move done: GameDone, mut hours: Vec<GameDone>, mut shared: Vec<GameDone>) {
+    match move done {
+        .Hour { own, tables } => hours.push_linear(GameDone.Hour { own, tables })
+        other => shared.push_linear(move other)
     }
 }
 // Only this folder can make one and open it, for it has to be used up: whoever works beside the frames makes his with these.
-fn GameDone.prepared(move files: std.sync.Shared<GameFiles>, move sources: std.sync.Shared<GameSources>, move own: campaign.content.Content, move lane: std.sync.Sink<Handed>) -> GameDone { .Prepared { files, sources, own, lane } }
-fn GameDone.opened(move host: map.windows.host.Host, move uploads: map.base.Uploads) -> GameDone { .Opened { host, uploads } }
+fn GameDone.prepared(move files: GameFiles, move sources: std.sync.Shared<GameSources>, move own: campaign.content.Content, move drawings: Drawings, move lane: std.sync.Sink<Handed>) -> GameDone { .Prepared { files: move files, sources, own, drawings: move drawings, lane } }
+fn GameDone.files(move own: GameFiles) -> GameDone { .Files(move own) }
+/// `portraits`: the drawn models that lie in it.
+fn GameDone.opened(move host: map.windows.host.Host, move uploads: Vec<map.base.Uploads>, portraits: map.windows.equipment.Portraits) -> GameDone { .Opened { host, uploads, portraits: portraits.clone() } }
 fn GameDone.pictures(move arrivals: Vec<map.windows.host.HostArrival>, move drawn: Vec<map.windows.equipment.Drawn>, move found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>, move unread: Vec<str>) -> GameDone { .Pictures { arrivals, drawn, found, unread } }
 fn GameDone.sources(move own: std.sync.Shared<GameSources>) -> GameDone { .Sources(own) }
 fn GameDone.content(move own: campaign.content.Content) -> GameDone { .Content(own) }
-fn GameDone.hour(move own: GameHour) -> GameDone { .Hour(Box.new(own)) }
+fn GameDone.hour(move own: GameHour, tables: Vec<record.tables.Table>) -> GameDone { .Hour { own: Box.new(own), tables: tables.clone() } }
 fn GameDone.lost(why: str) -> GameDone { .Lost(why.clone()) }
-/// What the task beside the frames needs and can't be lent, because it works longer than a turn: a hand of its own on the card, once, and for each piece of `Pictures` a hold on the host,
-/// which it only reads. It lets go of the host before it answers, so that what it brings can be put in.
-linear enum Handed { Card(wgpu.Card), Host(std.sync.Shared<map.windows.host.Host>) }
+/// What the task beside the frames needs and can't be lent, because it works longer than a turn: for each piece of work with pictures a hold on the host, which it only reads. It lets go of the host before it answers, so that what it brings
+/// can be put in.
+linear struct Handed { host: std.sync.Shared<map.windows.host.Host>, drawings: Drawings, portraits: map.windows.equipment.Portraits }
 fn Handed.close(move handed: Handed) needs { wgpu.Gpu } {
-    match move handed {
-        .Card(card) => card.close()
-        .Host(host) => host.release_with { move own => own.close() }
-    }
-}
-/// Puts it with its like, where it takes the place of the one before.
-fn Handed.keep(move handed: Handed, mut cards: Vec<wgpu.Card>, mut hosts: Vec<std.sync.Shared<map.windows.host.Host>>) needs { wgpu.Gpu } {
-    match move handed {
-        .Card(card) => {
-            std.mem.replace(mut cards, Vec.new_linear<wgpu.Card>()).drain_with { move one => one.close() }
-            cards.push_linear(move card)
-        }
-        .Host(host) => {
-            release_hosts(std.mem.replace(mut hosts, Vec.new_linear<std.sync.Shared<map.windows.host.Host>>()))
-            hosts.push_linear(move host)
-        }
-    }
+    let Handed { host, drawings, .. } = move handed
+    host.release_with { move own => own.close() }
+    drawings.release()
 }
 /// The windows may have let go of it meanwhile, and then it closes here.
 fn release_hosts(move hosts: Vec<std.sync.Shared<map.windows.host.Host>>) needs { wgpu.Gpu } { hosts.drain_with { move one => one.release_with { move own => own.close() } } }
 
-/// A window of the game on the card, with its tooltip.
-linear struct GamePanels { id: settings.details.DetailId, window: map.windows.host.Panel, tip: map.windows.host.Panel }
-fn GamePanels.of(id: settings.details.DetailId, move window: map.windows.host.Panel, move tip: map.windows.host.Panel) -> GamePanels { GamePanels { id, window, tip } }
+/// A window of the game on the card, and one or none for its tooltip, made when the first is shown.
+linear struct GamePanels { id: settings.details.DetailId, window: map.windows.host.Panel, tip: Vec<map.windows.host.Panel> }
+fn GamePanels.of(id: settings.details.DetailId, move window: map.windows.host.Panel) -> GamePanels { GamePanels { id, window, tip: Vec.new_linear() } }
 fn GamePanels.close(move own: GamePanels) needs { wgpu.Gpu } {
     let GamePanels { window, tip, .. } = move own
     window.close()
-    tip.close()
+    tip.drain_with { move one => one.close() }
 }
 /// What all windows of the game have together, from the first that opens on. `own`: the parts of the campaign's content that these windows ask, which are
 /// read before anything is written. `hosts`: one, as soon as it is there. `changes` goes up with everything that
 /// came, so that windows that waited for it are written once more.
 linear struct Stage {
-    files: std.sync.Shared<GameFiles>
+    files: GameFiles
     sources: std.sync.Shared<GameSources>
     own: campaign.content.Content
+    drawings: Drawings
     lane: std.sync.Sink<Handed>
     hosts: Vec<std.sync.Shared<map.windows.host.Host>>
     /// These panels can stay open after the map and its pipelines have closed.
@@ -169,6 +239,7 @@ linear struct Stage {
     panels: Vec<GamePanels>
     changes: u64
     pens: Pens
+    lane_closed: bool = false
 }
 /// What is noted while windows are written. `found`: which file each picture has, once somebody has looked. `icons`, `wanted`, `models`, `sources` and `lacked` are for the next pieces of
 /// work; `is_lacking`: the window that is being written has asked for something of which nobody knows anything yet.
@@ -183,6 +254,8 @@ struct Pens {
     is_lacking: bool = false
 }
 fn Pens.new() -> Pens { Pens { portraits: map.windows.equipment.Portraits.new() } }
+/// For a window of the same host, of whose pictures somebody has looked for these.
+fn Pens.knowing(found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>) -> Pens { Pens { portraits: map.windows.equipment.Portraits.new(), found: found.clone() } }
 /// Whether the task beside the frames has something to do for them.
 fn Pens.has_wishes(pens: Pens) -> bool { !pens.icons.is_empty() || !pens.wanted.is_empty() || !pens.models.is_empty() || !pens.sources.is_empty() || !pens.lacked.is_empty() }
 /// Takes over what the last window has asked the content for in vain, and the models that it wants drawn.
@@ -210,7 +283,7 @@ fn Pens.find(mut pens: Pens, icon: map.windows.host.Icon) -> map.windows.equipme
 }
 
 fn Stage.close(move stage: Stage) needs { wgpu.Gpu } {
-    let Stage { files, sources, own, lane, hosts, passes, panels, .. } = move stage
+    let Stage { files, sources, own, drawings, lane, hosts, passes, panels, .. } = move stage
     own.close()
     panels.drain_with { move one => one.close() }
     passes.close()
@@ -218,29 +291,36 @@ fn Stage.close(move stage: Stage) needs { wgpu.Gpu } {
     lane.release()
     sources.release()
     files.release()
+    drawings.release()
 }
 /// Bytes on the card, as far as the host knows them.
 fn Stage.bytes(stage: Stage) -> u64 { if stage.hosts.is_empty() { 0 } else { stage.hosts[0].with { host => host.bytes() } } }
 /// The Rust app keeps so much of windows that nobody looks at.
 const KEPT_BYTES: u64 = 134_217_728
 
+/// Whether it goes with the last window: it has more on the card than is kept, or it alone holds what the map had read.
+fn Stage.is_dear(stage: Stage, has_map: bool) -> bool { stage.bytes() > KEPT_BYTES || !has_map && stage.drawings.is_of_map }
 /// The next piece of work for all windows together; none while there is nothing to do. The host's loan goes ahead of it on the lane.
 fn Stage.next_ask(mut stage: Stage) -> Option<GameAsk> needs { wgpu.Gpu } {
     if !stage.pens.lacked.is_empty() { return .Some(.Lacked(std.mem.replace(mut stage.pens.lacked, campaign.content.Lacked {}))) }
     if !stage.pens.sources.is_empty() { return .Some(.Sources(std.mem.replace(mut stage.pens.sources, []))) }
     if stage.hosts.is_empty() || (stage.pens.models.is_empty() && stage.pens.icons.is_empty() && stage.pens.wanted.is_empty()) { return .None }
-    if !stage.hand(.Host(stage.hosts[0].share())) {
-        // Nobody works beside the frames any more.
-        return .None
-    }
+    if !stage.hand_host() { return .None }
     .Some(.Pictures { wanted: std.mem.replace(mut stage.pens.wanted, []), models: std.mem.replace(mut stage.pens.models, []), icons: std.mem.replace(mut stage.pens.icons, []) })
 }
+/// Lends the task beside the frames the host, for the next piece of work. False: nobody works beside the frames any more.
+fn Stage.hand_host(mut stage: Stage) -> bool needs { wgpu.Gpu } { !stage.hosts.is_empty() && stage.hand(Handed { host: stage.hosts[0].share(), drawings: stage.drawings.share(), portraits: stage.pens.portraits.drawn() }) }
 /// False: the task on the other side has gone.
-fn Stage.hand(stage: Stage, move own: Handed) -> bool needs { wgpu.Gpu } {
+fn Stage.hand(mut stage: Stage, move own: Handed) -> bool needs { wgpu.Gpu } {
     match move stage.lane.send(move own) {
         .Ok(_) => true
-        .Err(.Full { item }) | .Err(.Closed { item }) => {
+        .Err(.Full { item }) => {
             item.close()
+            false
+        }
+        .Err(.Closed { item }) => {
+            item.close()
+            stage.lane_closed = true
             false
         }
     }
@@ -250,22 +330,23 @@ fn Stage.hand(stage: Stage, move own: Handed) -> bool needs { wgpu.Gpu } {
 /// the report.
 fn take_in(mut held: Vec<Stage>, move done: GameDone, mut card: wgpu.Card, mut unsaid: Vec<str>) -> Option<str> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     match move done {
-        .Prepared { files, sources, own, lane } => {
-            let stage = Stage { files, sources, own, lane, hosts: Vec.new_linear<std.sync.Shared<map.windows.host.Host>>(), passes: shade.Passes.open(), panels: Vec.new_linear<GamePanels>(), changes: 1, pens: Pens.new() }
+        .Prepared { files, sources, own, drawings, lane } => {
+            let stage = Stage { files: move files, sources, own, drawings: move drawings, lane, hosts: Vec.new_linear<std.sync.Shared<map.windows.host.Host>>(), passes: shade.Passes.open(), panels: Vec.new_linear<GamePanels>(), changes: 1, pens: Pens.new() }
             std.mem.replace(mut held, Vec.new_linear<Stage>()).drain_with { move one => one.close() }
-            // The hand on the card goes ahead of the work that needs it.
-            if stage.hand(.Card(card.again())) { held.push_linear(move stage) } else { stage.close() }
+            held.push_linear(move stage)
         }
-        .Opened { host, uploads } => {
+        .Opened { host, uploads, portraits } => {
             if held.is_empty() || !held[0].hosts.is_empty() {
-                uploads.discard()
+                uploads.drain_with { move one => one.discard() }
                 host.close()
                 return .None
             }
-            let sent = try uploads.send(mut card)
+            let fault: Option<wgpu.CardFault> = .None
+            for one in move uploads { if (try one.send(mut card)) is .Err(own) { fault = .Some(own.clone()) } }
             held[0].hosts.push_linear(std.sync.Shared.new(move host))
+            held[0].pens.portraits = portraits
             held[0].changes += 1
-            sent?
+            if fault is .Some(own) { fail own.clone() }
         }
         .Pictures { arrivals, drawn, found, unread } => {
             if held.is_empty() || held[0].hosts.is_empty() {
@@ -283,6 +364,14 @@ fn take_in(mut held: Vec<Stage>, move done: GameDone, mut card: wgpu.Card, mut u
             std.mem.replace(mut held[0].sources, move own).release()
             held[0].changes += 1
         }
+        .Files(own) => {
+            if held.is_empty() {
+                own.release()
+                return .None
+            }
+            std.mem.replace(mut held[0].files, move own).release()
+            held[0].changes += 1
+        }
         .Content(own) => {
             if held.is_empty() {
                 own.close()
@@ -295,7 +384,7 @@ fn take_in(mut held: Vec<Stage>, move done: GameDone, mut card: wgpu.Card, mut u
             unsaid.push(why.clone())
             return .Some(why)
         }
-        .Hour(_) => {}
+        .Hour { .. } => {}
     }
     .None
 }

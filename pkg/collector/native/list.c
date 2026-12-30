@@ -9,39 +9,51 @@
 #include <stdio.h>
 #endif
 
-enum { LINE = 64, MOST = 256, FULL = 192, LEAST = 48, OF_A_JOB = 1024, AHEAD = 48, OURS_OF_A_LINE = 32, OF_A_BLOCK = 64 };
+enum { LINE = 64, MOST = 512, FULL = 384, LEAST = 96, OF_A_JOB = 1024, AHEAD = 48, OF_A_BLOCK = 64 };
 enum { SAME = 1, COPIED, LOOKED };
 enum { NOTHING_THERE = 2, LASTING = 4 };
 enum { FREE, USED, DEAD, STATE = 3, IN_TURNS = 4 };
 enum { LEADS = 1, REMOVES = 2, REMOVES_ALL = 4, FILLS = 8 };
 enum { SHELF = 41, MOST_BLOCKS = 1 << 16, BATCH = 1 << 17 };
-enum { ROOMS = 17, KB = 1024, KINDS = 64, SLAB = 1 << 20 };
+enum { ROOMS = 19, KB = 1024, KINDS = 96, SLAB = 1 << 20 };
 #define NONE UINT32_MAX
 #define UPDATED UINT32_MAX
 #define LEADING 0x80000000u
 #define USER_END (1ull << 47)
 #define EACH_BYTE 0x0101010101010101ull
 #ifdef _WIN32
+#if defined(__GNUC__)
+#define ALONE static __attribute__((noinline))
+#else
 #define ALONE static __declspec(noinline)
+#endif
 #else
 #define ALONE static __attribute__((noinline))
 #endif
 
 typedef struct Room { char *at; uint64_t used, has; } Room;
-typedef struct Held { struct Held *next; uint64_t size; uint32_t born, retired; } Held;
+typedef struct Held { struct Held *next; uint64_t size; uint32_t born, retired; uint8_t pool; } Held;
 typedef struct __attribute__((packed)) Part { uint64_t looks; uint32_t whose; } Part;
+typedef struct Cold {
+    Held held;
+    uint32_t parts;
+    uint32_t *first;
+    Part *part;
+} Cold;
 typedef struct Chunk {
     Held held;
+    Cold *cold;
     uint64_t base;
-    uint32_t lines, filled, words, parts;
-    uint32_t *place, *first;
+    uint32_t lines, filled, words, hot_bytes;
+    uint32_t *place;
     uint8_t *mask;
     uint64_t *kept;
-    Part *part;
 } Chunk;
 typedef struct Slot { uint64_t first; Chunk *chunk; } Slot;
 typedef struct Table { Held held; uint64_t lines; uint32_t count; Slot slot[]; } Table;
-typedef struct Turn { _Alignas(LINE) _Atomic(uint32_t) done; uint32_t from, to; uint64_t differs[OF_A_JOB / 64]; } Turn;
+enum { FOUND_INLINE = 16 };
+typedef struct Found { const Chunk *chunk; uint32_t line, kept, is_gone; uint8_t bytes[LINE]; } Found;
+typedef struct Turn { _Alignas(LINE) _Atomic(uint32_t) done; uint32_t from, to, found_count, has_overflow; Found found[FOUND_INLINE]; uint64_t differs[OF_A_JOB / 64]; } Turn;
 enum { NOBODY, A_HELPER, THE_READER };
 typedef struct State {
     struct State *older;
@@ -56,14 +68,19 @@ typedef struct Diff { Chunk *chunk; uint64_t key; uint32_t line, kept, is_gone, 
 typedef struct Pair { uint32_t diff, next; uint64_t changed; } Pair;
 typedef struct Change { uint64_t key, looks; const uint8_t *bytes; uint32_t piece, kind; } Change;
 typedef struct Mine { uint64_t key, looks[2], leads[2]; uint8_t bytes[2][LINE]; uint32_t is_other; } Mine;
+typedef struct Pool {
+    Held *spare[KINDS + 1];
+    char *slabs, *slab;
+    uint64_t slab_left, slab_count, used;
+} Pool;
 struct List {
     List *older;
     Table *table;
     State *own;
-    Room base, seen, chain, blocks, touched, diffs, pairs, changes, sorted, keys, mine, slots, parts, parts_with, parts_without, fresh, going;
-    Held *limbo, *spare[KINDS + 1];
-    char *slabs, *slab;
-    uint64_t slab_left, compared, differed, bytes, slab_count, used, lines;
+    Room base, seen, chain, blocks, touched, diffs, pairs, changes, sorted, keys, mine, slots, parts, parts_with, parts_without, fresh, going, doubts, doubted_at;
+    Held *limbo;
+    Pool pools[2];
+    uint64_t compared, differed, bytes, lines;
     uint32_t number, has_dead, is_open, is_unsettled, has_failed;
     uint32_t gone, entries, made, doubted;
 };
@@ -102,51 +119,58 @@ static void give(Room *room) { if (room->at) pages_give(room->at, room->has); *r
 #define AT(room, type) ((type *)(room).at)
 static void fetches(const void *from, uint64_t length) { for (uint64_t at = 0; at < length; at += LINE) __builtin_prefetch((const char *)from + at); }
 
-static void *take(List *l, uint64_t size) {
+static void *take_from(List *l, uint8_t which, uint64_t size) {
+    Pool *p = &l->pools[which];
     uint64_t kb = (size + KB - 1) / KB;
     Held *held;
     if (kb > KINDS) {
         held = pages_take(kb * KB);
         if (held) l->bytes += kb * KB;
-    } else if ((held = l->spare[kb])) l->spare[kb] = held->next;
+    } else if ((held = p->spare[kb])) p->spare[kb] = held->next;
     else {
-        if (l->slab_left < kb * KB) {
-            for (uint64_t left = l->slab_left / KB; left;) {
+        if (p->slab_left < kb * KB) {
+            for (uint64_t left = p->slab_left / KB; left;) {
                 uint64_t some = left < KINDS ? left : KINDS;
-                Held *rest = (Held *)l->slab;
-                rest->next = l->spare[some];
-                l->spare[some] = rest;
-                l->slab += some * KB;
+                Held *rest = (Held *)p->slab;
+                rest->next = p->spare[some];
+                p->spare[some] = rest;
+                p->slab += some * KB;
                 left -= some;
             }
             char *slab = pages_take(SLAB);
-            l->slab_left = 0;
+            p->slab_left = 0;
             if (!slab) return NULL;
-            *(char **)slab = l->slabs;
-            l->slabs = slab;
-            l->slab = slab + KB;
-            l->slab_left = SLAB - KB;
-            l->slab_count++;
+            *(char **)slab = p->slabs;
+            p->slabs = slab;
+            p->slab = slab + KB;
+            p->slab_left = SLAB - KB;
+            p->slab_count++;
         }
-        held = (Held *)l->slab;
-        l->slab += kb * KB;
-        l->slab_left -= kb * KB;
+        held = (Held *)p->slab;
+        p->slab += kb * KB;
+        p->slab_left -= kb * KB;
     }
-    if (held && kb <= KINDS) l->used += kb * KB;
-    if (held) *held = (Held){.size = kb * KB, .born = l->number + 1};
+    if (held && kb <= KINDS) p->used += kb * KB;
+    if (held) *held = (Held){.size = kb * KB, .born = l->number + 1, .pool = which};
     return held;
 }
 static void put_back(List *l, Held *held) {
     if (held->size > KINDS * KB) { l->bytes -= held->size; pages_give(held, held->size); return; }
-    l->used -= held->size;
-    held->next = l->spare[held->size / KB];
-    l->spare[held->size / KB] = held;
+    Pool *p = &l->pools[held->pool];
+    p->used -= held->size;
+    held->next = p->spare[held->size / KB];
+    p->spare[held->size / KB] = held;
 }
 static void retire(List *l, Held *held) {
     if (!held) return;
     held->retired = l->number;
     held->next = l->limbo;
     l->limbo = held;
+}
+static void retire_chunk(List *l, Chunk *c) {
+    if (!c) return;
+    if (c->cold) retire(l, &c->cold->held);
+    retire(l, &c->held);
 }
 static int is_seen(const List *l, const Held *held) {
     for (const State *s = states; s; s = s->older) if (s->of == l && atomic_load(&s->inside) && held->born <= s->number && s->number <= held->retired) return 1;
@@ -164,16 +188,23 @@ static void clear_limbo(List *l) {
 }
 
 static uint64_t shelf_of(const List *l, uint32_t piece) { return AT(l->blocks, uint8_t)[piece / OF_A_BLOCK] & IN_TURNS ? (uint64_t)(piece + 1) << SHELF : 0; }
+static uint64_t eight(const uint8_t *line, uint32_t w) { uint64_t word = 0; if (line) memcpy(&word, line + w * 8, 8); return word; }
+static void doubts_place(List *l, uint32_t piece, uint64_t address, uint64_t found, uint64_t read, uint32_t why) {
+    ListDoubt *doubt = more(&l->doubted_at, 1, sizeof *doubt);
+    if (doubt) *doubt = (ListDoubt){address, found, read, piece, why};
+}
+static void doubts(List *l, uint32_t piece) { l->doubted++; AT(l->doubts, uint32_t)[piece / OF_A_BLOCK]++; }
 static int is_dead(const List *l, uint32_t piece) { return (AT(l->blocks, uint8_t)[piece / OF_A_BLOCK] & STATE) == DEAD; }
 static int has_living(const List *l) {
     for (uint64_t b = 0; b < l->blocks.used; b++) if ((AT(l->blocks, uint8_t)[b] & STATE) == USED) return 1;
     return 0;
 }
-static const uint8_t *address_of(const Chunk *c, uint32_t line) { return (const uint8_t *)(uintptr_t)(((c->base & ((1ull << SHELF) - 1)) + c->place[line]) * LINE); }
+static inline const uint8_t *chunk_base(const Chunk *c) { return (const uint8_t *)(uintptr_t)((c->base & ((1ull << SHELF) - 1)) * LINE); }
+static inline const uint8_t *address_of(const Chunk *c, uint32_t line) { return chunk_base(c) + (uint64_t)c->place[line] * LINE; }
 static uint32_t count_words(uint32_t mask) { return (uint32_t)__builtin_popcount(mask); }
 static uint64_t whole_bytes(uint8_t some) {
     uint64_t x = some * EACH_BYTE & 0x8040201008040201ull;
-    return (((x & ~(EACH_BYTE << 7)) + (EACH_BYTE * 127) | x) >> 7 & EACH_BYTE) * 255;
+    return ((((x & ~(EACH_BYTE << 7)) + (EACH_BYTE * 127)) | x) >> 7 & EACH_BYTE) * 255;
 }
 static uint32_t words_of(uint64_t looks) {
     uint32_t mask = 0;
@@ -181,12 +212,13 @@ static uint32_t words_of(uint64_t looks) {
     return mask;
 }
 
-typedef struct Work { List *list; uint64_t *bits; const Chunk *volatile chunk; uint32_t before; } Work;
+typedef struct Work { List *list; Turn *turn; const Chunk *volatile chunk; uint32_t before; } Work;
 static void marks(List *l, uint32_t diff, uint64_t changed) {
     const Diff *d = AT(l->diffs, Diff) + diff;
+    const Cold *cold = d->chunk->cold;
     uint32_t *chain = AT(l->chain, uint32_t);
-    for (uint32_t i = d->chunk->first[d->line]; i < d->chunk->first[d->line + 1]; i++) {
-        const Part *part = &d->chunk->part[i];
+    for (uint32_t i = cold->first[d->line]; i < cold->first[d->line + 1]; i++) {
+        const Part *part = &cold->part[i];
         uint32_t piece = part->whose & ~LEADING;
         if (!(changed & part->looks)) continue;
         uint8_t *seen = AT(l->seen, uint8_t) + piece, what = part->whose & LEADING || d->is_gone ? LOOKED : COPIED;
@@ -202,6 +234,7 @@ static void marks(List *l, uint32_t diff, uint64_t changed) {
 }
 ALONE void differs(List *l, const Chunk *c, uint32_t line, const uint8_t *now, uint32_t kept) {
     uint8_t bytes[LINE] = {0};
+    const Cold *cold = c->cold;
     uint64_t changed = now ? 0 : ~0ull, looks = 0, *ours = c->kept + kept;
     int is_filled = line < c->filled;
     if (now) {
@@ -212,7 +245,7 @@ ALONE void differs(List *l, const Chunk *c, uint32_t line, const uint8_t *now, u
             if (is_filled) other ^= ours[k++];
             for (uint32_t b = 0; other && b < 8; b++) if (other >> b * 8 & 255) changed |= 1ull << (w * 8 + b);
         }
-        for (uint32_t i = c->first[line]; i < c->first[line + 1]; i++) looks |= c->part[i].looks;
+        for (uint32_t i = cold->first[line]; i < cold->first[line + 1]; i++) looks |= cold->part[i].looks;
         if (is_filled && !(changed & looks)) {
             for (uint32_t w = 0; w < 8; w++) if (c->mask[line] >> w & 1) memcpy(ours++, bytes + w * 8, 8);
             return;
@@ -225,9 +258,18 @@ ALONE void differs(List *l, const Chunk *c, uint32_t line, const uint8_t *now, u
     marks(l, (uint32_t)l->diffs.used - 1, changed);
 }
 static inline void finds(const Work *work, const Chunk *c, uint32_t line, const uint8_t *now, uint32_t kept) {
-    uint32_t bit = work->before + line;
-    if (work->bits) work->bits[bit / 64] |= 1ull << bit % 64;
-    else differs(work->list, c, line, now, kept);
+    if (work->turn) {
+        Turn *t = work->turn;
+        if (t->found_count < FOUND_INLINE) {
+            Found *f = &t->found[t->found_count++];
+            f->chunk = c; f->line = line; f->kept = kept; f->is_gone = !now;
+            if (now) memcpy(f->bytes, now, LINE);
+        } else {
+            if (!t->has_overflow) { memset(t->differs, 0, sizeof t->differs); t->has_overflow = 1; }
+            uint32_t bit = work->before + line;
+            t->differs[bit / 64] |= 1ull << bit % 64;
+        }
+    } else differs(work->list, c, line, now, kept);
 }
 static uint32_t kept_before(const Chunk *c, uint32_t line) {
     uint32_t kept = 0;
@@ -236,48 +278,125 @@ static uint32_t kept_before(const Chunk *c, uint32_t line) {
 }
 
 #ifdef _WIN32
-static inline const uint8_t *comes(const Chunk *c, const Chunk *next, const uint8_t *base, uint32_t line) {
-    uint32_t ahead = line + AHEAD;
-    _mm_prefetch((const char *)next + (uint64_t)line * OURS_OF_A_LINE, _MM_HINT_T0);
-    if (ahead < c->lines) _mm_prefetch((const char *)base + (uint64_t)c->place[ahead] * LINE, _MM_HINT_T0);
-    else if ((ahead -= c->lines) < next->lines) _mm_prefetch((const char *)address_of(next, ahead), _MM_HINT_T0);
-    return base + (uint64_t)c->place[line] * LINE;
-}
 #define BEHIND_THE_DOOR __attribute__((section("wide$m")))
 __asm__(".section wide$a,\"xr\"\n.p2align 4\n.globl list_over\nlist_over:\ncmpl $1, list_widest(%rip)\nje list_over_avx2\njg list_over_avx512\njmp list_over_words\n.text\n");
 _Static_assert(LIST_WORDS < LIST_AVX2 && LIST_AVX2 == 1 && LIST_AVX2 < LIST_AVX512, "the door knows them by their order");
 void list_over(const Work *work, const Chunk *c, const Chunk *next, uint32_t from);
-#define OVER(name, features) __attribute__((used, noinline, target(features))) void name(const Work *work, const Chunk *c, const Chunk *next, uint32_t from) { \
-    const uint8_t *base = address_of(c, 0) - (uint64_t)c->place[0] * LINE, *now; \
+#define HOT_SETUP \
+    const uint8_t *base = chunk_base(c), *nbase = chunk_base(next); \
+    const uint32_t *pl = c->place, *npl = next->place; \
+    const uint8_t *mk = c->mask; \
     const uint64_t *ours = c->kept + kept_before(c, from); \
-    uint32_t i = from, m;
-#define EACH_FILLED for (; i < c->filled && (now = comes(c, next, base, i), m = c->mask[i], 1); i++, ours += _mm_popcnt_u32(m))
-#define EACH_EMPTY for (; i < c->lines && (now = comes(c, next, base, i), m = c->mask[i], 1); i++)
+    uint32_t n = c->filled, lines = c->lines, i = from;
+#define STEP_PF \
+    do { uint32_t ah = i + AHEAD; \
+        _mm_prefetch((const char *)next + (uint64_t)i * 32, _MM_HINT_T0); \
+        if (ah < lines) _mm_prefetch((const char *)(base + (uint64_t)pl[ah] * LINE), _MM_HINT_NTA); \
+        else if ((ah -= lines) < next->lines) _mm_prefetch((const char *)(nbase + (uint64_t)npl[ah] * LINE), _MM_HINT_NTA); \
+    } while (0)
+#define BODY_PF \
+    do { \
+        _mm_prefetch((const char *)next + (uint64_t)i * 32, _MM_HINT_T0); \
+        _mm_prefetch((const char *)(base + (uint64_t)pl[i + AHEAD] * LINE), _MM_HINT_NTA); \
+    } while (0)
 #define DIFFERS finds(work, c, i, now, (uint32_t)(ours - c->kept))
-BEHIND_THE_DOOR OVER(list_over_avx512, "avx512f,popcnt")
-    EACH_FILLED if (_mm512_mask_cmpneq_epi64_mask((__mmask8)((1u << _mm_popcnt_u32(m)) - 1), _mm512_maskz_compress_epi64((__mmask8)m, _mm512_load_si512(now)), _mm512_loadu_si512(ours))) DIFFERS;
-    EACH_EMPTY { __m512i all = _mm512_load_si512(now); if (_mm512_mask_test_epi64_mask((__mmask8)m, all, all)) DIFFERS; }
+
+BEHIND_THE_DOOR __attribute__((used, noinline, target("avx512f,popcnt"))) void list_over_avx512(const Work *work, const Chunk *c, const Chunk *next, uint32_t from) {
+    HOT_SETUP
+    uint32_t fbody = lines > AHEAD ? (n < lines - AHEAD ? n : lines - AHEAD) : 0;
+    for (; i < fbody; i++) {
+        BODY_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i], cnt = _mm_popcnt_u32(m);
+        if (_mm512_mask_cmpneq_epi64_mask((__mmask8)((1u << cnt) - 1), _mm512_maskz_compress_epi64((__mmask8)m, _mm512_load_si512(now)), _mm512_loadu_si512(ours))) DIFFERS;
+        ours += cnt;
+    }
+    for (; i < n; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i], cnt = _mm_popcnt_u32(m);
+        if (_mm512_mask_cmpneq_epi64_mask((__mmask8)((1u << cnt) - 1), _mm512_maskz_compress_epi64((__mmask8)m, _mm512_load_si512(now)), _mm512_loadu_si512(ours))) DIFFERS;
+        ours += cnt;
+    }
+    uint32_t ebody = lines > AHEAD ? lines - AHEAD : n;
+    for (; i < ebody; i++) {
+        BODY_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        __m512i all = _mm512_load_si512(now);
+        if (_mm512_mask_test_epi64_mask((__mmask8)mk[i], all, all)) DIFFERS;
+    }
+    for (; i < lines; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        __m512i all = _mm512_load_si512(now);
+        if (_mm512_mask_test_epi64_mask((__mmask8)mk[i], all, all)) DIFFERS;
+    }
 }
+
 #define TWO(a, b) a * 2, a * 2 + 1, b * 2, b * 2 + 1
 #define PLACE(a, b, c, d) {TWO(a, b), TWO(c, d)}
 static const uint32_t spread[16][8] = {
     PLACE(0, 0, 0, 0), PLACE(0, 0, 0, 0), PLACE(0, 0, 0, 0), PLACE(0, 1, 0, 0), PLACE(0, 0, 0, 0), PLACE(0, 0, 1, 0), PLACE(0, 0, 1, 0), PLACE(0, 1, 2, 0),
     PLACE(0, 0, 0, 0), PLACE(0, 0, 0, 1), PLACE(0, 0, 0, 1), PLACE(0, 1, 0, 2), PLACE(0, 0, 0, 1), PLACE(0, 0, 1, 2), PLACE(0, 0, 1, 2), PLACE(0, 1, 2, 3)};
 #define SAME_WORDS(half, with) (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_load_si256((const __m256i *)(now + half * 32)), with)))
-BEHIND_THE_DOOR OVER(list_over_avx2, "avx2,popcnt")
-    EACH_FILLED {
-        uint32_t low = m & 15, high = m >> 4;
+BEHIND_THE_DOOR __attribute__((used, noinline, target("avx2,popcnt"))) void list_over_avx2(const Work *work, const Chunk *c, const Chunk *next, uint32_t from) {
+    HOT_SETUP
+    uint32_t fbody = lines > AHEAD ? (n < lines - AHEAD ? n : lines - AHEAD) : 0;
+    for (; i < fbody; i++) {
+        BODY_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i], low = m & 15, high = m >> 4;
         __m256i a = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)ours), _mm256_loadu_si256((const __m256i *)spread[low]));
         __m256i b = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(ours + _mm_popcnt_u32(low))), _mm256_loadu_si256((const __m256i *)spread[high]));
         if (m & ~(SAME_WORDS(0, a) | SAME_WORDS(1, b) << 4)) DIFFERS;
+        ours += _mm_popcnt_u32(m);
     }
-    EACH_EMPTY if (m & ~(SAME_WORDS(0, _mm256_setzero_si256()) | SAME_WORDS(1, _mm256_setzero_si256()) << 4)) DIFFERS;
+    for (; i < n; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i], low = m & 15, high = m >> 4;
+        __m256i a = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)ours), _mm256_loadu_si256((const __m256i *)spread[low]));
+        __m256i b = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(ours + _mm_popcnt_u32(low))), _mm256_loadu_si256((const __m256i *)spread[high]));
+        if (m & ~(SAME_WORDS(0, a) | SAME_WORDS(1, b) << 4)) DIFFERS;
+        ours += _mm_popcnt_u32(m);
+    }
+    uint32_t ebody = lines > AHEAD ? lines - AHEAD : n;
+    for (; i < ebody; i++) {
+        BODY_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i];
+        if (m & ~(SAME_WORDS(0, _mm256_setzero_si256()) | SAME_WORDS(1, _mm256_setzero_si256()) << 4)) DIFFERS;
+    }
+    for (; i < lines; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i];
+        if (m & ~(SAME_WORDS(0, _mm256_setzero_si256()) | SAME_WORDS(1, _mm256_setzero_si256()) << 4)) DIFFERS;
+    }
 }
-#define ANY_WORD(with) uint64_t other = 0; for (uint32_t left = m; left; left &= left - 1) other |= ((const uint64_t *)now)[__builtin_ctz(left)] with
-OVER(list_over_words, "popcnt")
-    EACH_FILLED { const uint64_t *k = ours; ANY_WORD(^ *k++); if (other) DIFFERS; }
-    EACH_EMPTY { ANY_WORD(); if (other) DIFFERS; }
+
+__attribute__((used, noinline, target("popcnt"))) void list_over_words(const Work *work, const Chunk *c, const Chunk *next, uint32_t from) {
+    HOT_SETUP
+    for (; i < n; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i];
+        const uint64_t *k = ours;
+        uint64_t other = 0;
+        for (uint32_t left = m; left; left &= left - 1) other |= ((const uint64_t *)now)[__builtin_ctz(left)] ^ *k++;
+        if (other) DIFFERS;
+        ours = k;
+    }
+    for (; i < lines; i++) {
+        STEP_PF;
+        const uint8_t *now = base + (uint64_t)pl[i] * LINE;
+        uint32_t m = mk[i];
+        uint64_t other = 0;
+        for (uint32_t left = m; left; left &= left - 1) other |= ((const uint64_t *)now)[__builtin_ctz(left)];
+        if (other) DIFFERS;
+    }
 }
+
 __attribute__((target("xsave"))) static uint32_t best_way(void) {
     uint32_t a, b, c, d;
     if (!__get_cpuid_count(1, 0, &a, &b, &c, &d) || !(c >> 27 & 1)) return LIST_WORDS;
@@ -286,7 +405,13 @@ __attribute__((target("xsave"))) static uint32_t best_way(void) {
     return b >> 16 & 1 && (kept_by_system & 0xe6) == 0xe6 ? LIST_AVX512 : LIST_AVX2;
 }
 void engine_guard_again(uint64_t at);
-static int is_gone(const EXCEPTION_RECORD *fault, const Work *work, uint32_t from, uint32_t *line) {
+int32_t sys_guarded(void (*what)(void *of), void *of, int (*refused)(const EXCEPTION_RECORD *fault, const void *of));
+typedef struct { Work *work; const Chunk *c, *next; uint32_t from, *line, kept; } Look;
+static void looked(void *of) { const Look *l = of; list_over(l->work, l->c, l->next, l->from); }
+static void looked_again(void *of) { const Look *l = of; differs(l->work->list, l->c, l->from, address_of(l->c, l->from), l->kept); }
+static int is_gone(const EXCEPTION_RECORD *fault, const void *of) {
+    const Work *work = ((const Look *)of)->work;
+    uint32_t from = ((const Look *)of)->from, *line = ((const Look *)of)->line;
     DWORD code = fault->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;
     if (fault->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
@@ -301,14 +426,14 @@ static int is_gone(const EXCEPTION_RECORD *fault, const Work *work, uint32_t fro
 static uint32_t guarded(Work *work, const Chunk *c, const Chunk *next, uint32_t from) {
     uint32_t line = c->lines;
     work->chunk = c;
-    __try { list_over(work, c, next, from); return c->lines; }
-    __except (is_gone(GetExceptionInformation()->ExceptionRecord, work, from, &line)) { return line; }
+    Look look = {work, c, next, from, &line, 0};
+    return sys_guarded(looked, &look, is_gone) ? c->lines : line;
 }
 static void looks_again(Work *work, const Chunk *c, uint32_t line, uint32_t kept) {
     uint32_t gone = line;
     work->chunk = c;
-    __try { differs(work->list, c, line, address_of(c, line), kept); }
-    __except (is_gone(GetExceptionInformation()->ExceptionRecord, work, line, &gone)) { differs(work->list, c, line, NULL, kept); }
+    Look look = {work, c, NULL, line, &gone, kept};
+    if (!sys_guarded(looked_again, &look, is_gone)) differs(work->list, c, line, NULL, kept);
 }
 #else
 int32_t sys_read_bytes(uint64_t from, uint8_t *to, size_t length);
@@ -337,8 +462,8 @@ uint32_t list_way(uint32_t most) {
     list_widest = (int)(most < best ? most : best);
     return (uint32_t)list_widest;
 }
-static void does(List *l, const Table *table, const Turn *turn, uint64_t *bits) {
-    Work work = {l, bits, NULL, 0};
+static void does(List *l, const Table *table, Turn *turn, int is_helper) {
+    Work work = {l, is_helper ? turn : NULL, NULL, 0};
     for (uint32_t s = turn->from; s < turn->to; s++) {
         const Chunk *c = table->slot[s].chunk, *next = table->slot[s + 1 < table->count ? s + 1 : s].chunk;
         for (uint32_t line = 0; (line = guarded(&work, c, next, line)) < c->lines; line++) finds(&work, c, line, NULL, 0);
@@ -346,12 +471,28 @@ static void does(List *l, const Table *table, const Turn *turn, uint64_t *bits) 
     }
 }
 static void takes_down(List *l, const Table *table, const Turn *turn) {
+    uint32_t n = turn->found_count;
+    for (uint32_t f = 0; f < n; f++) {
+        if (f + 2 < n) __builtin_prefetch(turn->found[f + 2].chunk->cold);
+        const Found *one = &turn->found[f];
+        differs(l, one->chunk, one->line, one->is_gone ? NULL : one->bytes, one->kept);
+    }
+    if (!turn->has_overflow) return;
     Work work = {l, NULL, NULL, 0};
-    for (uint32_t s = turn->from, before = 0; s < turn->to; before += table->slot[s++].chunk->lines) {
-        const Chunk *c = table->slot[s].chunk;
-        for (uint32_t i = 0, kept = 0; i < c->lines; i++) {
-            if (turn->differs[(before + i) / 64] >> (before + i) % 64 & 1) looks_again(&work, c, i, kept);
-            if (i < c->filled) kept += count_words(c->mask[i]);
+    uint32_t s = turn->from, before = 0, cur_s = NONE, cur_i = 0, cur_kept = 0;
+    for (uint32_t w = 0; w < OF_A_JOB / 64; w++) {
+        uint64_t bits = turn->differs[w];
+        while (bits) {
+            uint32_t bit = w * 64 + (uint32_t)__builtin_ctzll(bits);
+            bits &= bits - 1;
+            while (s < turn->to && before + table->slot[s].chunk->lines <= bit) before += table->slot[s++].chunk->lines;
+            if (s < turn->to) {
+                const Chunk *c = table->slot[s].chunk;
+                uint32_t line = bit - before;
+                if (s != cur_s) { cur_s = s; cur_i = 0; cur_kept = 0; }
+                while (cur_i < line && cur_i < c->filled) cur_kept += count_words(c->mask[cur_i++]);
+                looks_again(&work, c, line, cur_kept);
+            }
         }
     }
 }
@@ -375,7 +516,7 @@ uint32_t list_help(void) {
         Turn *turn = AT(s->turns, Turn) + i;
         uint32_t nobody = NOBODY;
         core_helps();
-        does(NULL, s->table, turn, turn->differs);
+        does(NULL, s->table, turn, 1);
         atomic_compare_exchange_strong(&turn->done, &nobody, A_HELPER);
         atomic_fetch_add_explicit(&done_jobs, 1, memory_order_relaxed);
     }
@@ -401,7 +542,8 @@ static int adds_turns(List *l, uint32_t from, uint32_t to) {
         while (end < to && lines + slot[end].chunk->lines <= OF_A_JOB) lines += slot[end++].chunk->lines;
         Turn *turn = more(&l->own->turns, 1, sizeof *turn);
         if (!turn) return 0;
-        memset(turn->differs, 0, sizeof turn->differs);
+        turn->found_count = 0;
+        turn->has_overflow = 0;
         atomic_store_explicit(&turn->done, NOBODY, memory_order_relaxed);
         turn->from = from;
         turn->to = from = end;
@@ -441,7 +583,7 @@ static void loosens(List *l) {
     l->touched.used = 0;
 }
 static void loses_all(List *l) {
-    for (uint32_t s = 0; l->table && s < l->table->count; s++) if (l->table->slot[s].chunk) retire(l, &l->table->slot[s].chunk->held);
+    for (uint32_t s = 0; l->table && s < l->table->count; s++) if (l->table->slot[s].chunk) retire_chunk(l, l->table->slot[s].chunk);
     if (l->table) retire(l, &l->table->held);
     l->table = NULL;
     if (l->base.at) memset(l->base.at, LOOKED, l->base.used);
@@ -459,14 +601,16 @@ uint32_t list_block(List *l, uint32_t in_turns) {
     uint32_t at = 0;
     while (at < l->blocks.used && (blocks[at] & STATE) != FREE) at++;
     if (at == l->blocks.used) {
-        if (at == MOST_BLOCKS || !room_for(&l->base, OF_A_BLOCK, 1) || !room_for(&l->seen, OF_A_BLOCK, 1) || !room_for(&l->chain, OF_A_BLOCK, 4) || !more(&l->blocks, 1, 1)) return NONE;
+        if (at == MOST_BLOCKS || !room_for(&l->base, OF_A_BLOCK, 1) || !room_for(&l->seen, OF_A_BLOCK, 1) || !room_for(&l->chain, OF_A_BLOCK, 4) || !room_for(&l->doubts, 1, 4) || !more(&l->blocks, 1, 1)) return NONE;
         memset(AT(l->chain, uint32_t) + l->chain.used, 0, OF_A_BLOCK * 4);
         l->base.used += OF_A_BLOCK;
         l->seen.used += OF_A_BLOCK;
         l->chain.used += OF_A_BLOCK;
+        l->doubts.used++;
         blocks = AT(l->blocks, uint8_t);
     }
     memset(l->base.at + (uint64_t)at * OF_A_BLOCK, SAME, OF_A_BLOCK);
+    AT(l->doubts, uint32_t)[at] = 0;
     blocks[at] = (uint8_t)(USED | (in_turns ? IN_TURNS : 0));
     return at;
 }
@@ -522,7 +666,7 @@ uint32_t list_opens(List *l) {
 void list_does(List *l) {
     State *s = l->own;
     for (uint32_t i; s && (i = takes_job(s)) != NONE;) {
-        does(l, s->table, AT(s->turns, Turn) + i, NULL);
+        does(l, s->table, AT(s->turns, Turn) + i, 0);
         atomic_store_explicit(&AT(s->turns, Turn)[i].done, THE_READER, memory_order_relaxed);
         atomic_fetch_add_explicit(&done_jobs, 1, memory_order_relaxed);
     }
@@ -535,8 +679,8 @@ uint32_t list_shuts(List *l) {
     for (uint32_t i = 0; i < count; i++) {
         Turn *turn = AT(s->turns, Turn) + i;
         uint32_t who = atomic_load(&turn->done);
-        if (who == A_HELPER) takes_down(l, s->table, turn);
-        else if (who == NOBODY) does(l, s->table, turn, NULL);
+        if (who == A_HELPER) { if (turn->found_count || turn->has_overflow) takes_down(l, s->table, turn); }
+        else if (who == NOBODY) does(l, s->table, turn, 0);
         if (who != THE_READER) atomic_fetch_add_explicit(&done_jobs, 1, memory_order_relaxed);
     }
     l->differed = l->diffs.used;
@@ -560,15 +704,20 @@ static int is_ours(const ListSpan *span) { return span->address - 1 < USER_END -
     for (uint64_t from_ = (span_)->address, end_ = from_ + (span_)->length, key_ = from_ / LINE, begins_ = from_ % LINE, looks_; \
          key_ * LINE < end_ && (looks_ = (end_ - key_ * LINE >= LINE ? ~0ull : (1ull << (end_ - key_ * LINE)) - 1) & ~0ull << begins_, 1); key_++, begins_ = 0)
 #define LINE_IN(bytes_, key_) ((bytes_) ? (bytes_) + ((key_) * LINE - from_) : NULL)
-static int is_like(const uint8_t *a, const uint8_t *b, uint64_t looks) {
-    for (uint32_t w = 0; w < 8; w++) {
-        uint8_t some = (uint8_t)(looks >> w * 8);
-        if (!some) continue;
-        uint64_t x = 0, y = 0;
-        for (uint32_t i = w * 8; i < w * 8 + 8; i++) if (looks >> i & 1) { x |= (uint64_t)(a ? a[i] : 0) << i % 8 * 8; y |= (uint64_t)(b ? b[i] : 0) << i % 8 * 8; }
-        if (x != y) return 0;
-    }
-    return 1;
+static uint64_t looked_at(const uint8_t *line, uint64_t looks, uint32_t w) {
+    uint64_t word = 0;
+    for (uint32_t i = w * 8; i < w * 8 + 8; i++) if (looks >> i & 1) word |= (uint64_t)(line ? line[i] : 0) << i % 8 * 8;
+    return word;
+}
+static uint32_t first_other(const uint8_t *a, const uint8_t *b, uint64_t looks) {
+    uint32_t w = 0;
+    while (w < 8 && (!(uint8_t)(looks >> w * 8) || looked_at(a, looks, w) == looked_at(b, looks, w))) w++;
+    return w;
+}
+static int is_like(const uint8_t *a, const uint8_t *b, uint64_t looks) { return first_other(a, b, looks) == 8; }
+static void doubts_line(List *l, uint32_t piece, uint64_t key, const uint8_t *found, const uint8_t *read, uint64_t looks, uint32_t why) {
+    uint32_t w = first_other(found, read, looks);
+    if (w < 8) doubts_place(l, piece, (key & ((1ull << SHELF) - 1)) * LINE + w * 8, looked_at(found, looks, w), looked_at(read, looks, w), why);
 }
 static int says(List *l, uint64_t key, uint64_t looks, const uint8_t *bytes, uint32_t piece, uint32_t kind) {
     Change *change = more(&l->changes, 1, sizeof *change);
@@ -654,7 +803,7 @@ static int says_middle(List *l, uint32_t piece, uint64_t shelf, const Reads *was
             others++;
             is_known(l, piece, key, ~0ull, NULL);
             if (one->looks[0] && !says(l, key, ~0ull, NULL, piece, REMOVES)) return 0;
-        } else if (!is_like(one->bytes[0], one->bytes[1], one->looks[1]) && !is_known(l, piece, key, one->looks[1], one->bytes[1])) *is_right = 0;
+        } else if (!is_like(one->bytes[0], one->bytes[1], one->looks[1]) && !is_known(l, piece, key, one->looks[1], one->bytes[1])) { *is_right = 0; doubts_line(l, piece, key, one->bytes[0], one->bytes[1], one->looks[1], LIST_READ_OTHERWISE); }
     }
     for (uint32_t i = 0; others && i < is->count; i++) if (is->look[i] != LASTING) {
         const uint8_t *bytes = bytes_of(is, i);
@@ -670,7 +819,7 @@ static int stands(List *l, uint32_t piece, uint64_t shelf, const Reads *was, uin
     const uint8_t *a = bytes_of(was, i), *b = bytes_of(is, k);
     int is_right = 1;
     if (was->look[i] == LASTING || a == b || !memcmp(a, b, was->span[i].length)) return 1;
-    EACH_LINE_OF(&is->span[k], key, looks, begins) if (!is_like(LINE_IN(a, key), LINE_IN(b, key), looks) && !is_known(l, piece, shelf | key, looks, LINE_IN(b, key))) is_right = 0;
+    EACH_LINE_OF(&is->span[k], key, looks, begins) if (!is_like(LINE_IN(a, key), LINE_IN(b, key), looks) && !is_known(l, piece, shelf | key, looks, LINE_IN(b, key))) { is_right = 0; doubts_line(l, piece, key, LINE_IN(a, key), LINE_IN(b, key), looks, LIST_READ_OTHERWISE); }
     return is_right;
 }
 static int stands_whole(List *l, uint32_t piece, uint64_t shelf, const Reads *was, const Reads *is, uint32_t count, uint64_t length) {
@@ -704,7 +853,12 @@ static int says_what_is_new(List *l, uint32_t piece, uint64_t shelf, const Reads
     if (was->length - was_from != rest || memcmp(was->bytes + was_from, is->bytes + is_from, rest))
         for (uint32_t i = was_end, k = is_end; k < is->count; i++, k++) if (!stands(l, piece, shelf, was, i, is, k)) *is_right = 0;
     if ((first < was_end || first < is_end) && !says_middle(l, piece, shelf, was, is, first, was_end, is_end, is_right)) return 0;
-    for (uint32_t p = AT(l->chain, uint32_t)[piece]; p; p = AT(l->pairs, Pair)[p - 1].next) if (AT(l->pairs, Pair)[p - 1].changed) *is_right = 0;
+    for (uint32_t p = AT(l->chain, uint32_t)[piece]; p; p = AT(l->pairs, Pair)[p - 1].next) if (AT(l->pairs, Pair)[p - 1].changed) {
+        const Diff *d = AT(l->diffs, Diff) + AT(l->pairs, Pair)[p - 1].diff;
+        uint32_t w = (uint32_t)__builtin_ctzll(AT(l->pairs, Pair)[p - 1].changed) / 8;
+        doubts_place(l, piece, (d->key & ((1ull << SHELF) - 1)) * LINE + w * 8, eight(d->bytes, w), 0, LIST_PUT_BACK);
+        *is_right = 0;
+    }
     return 1;
 }
 void list_comes(const ListSpan *was, size_t was_count, const uint8_t *was_looks, size_t was_look_count, const uint8_t *was_bytes, size_t was_length) {
@@ -722,10 +876,10 @@ uint32_t list_piece(List *l, uint32_t piece, const ListSpan *was_span, size_t wa
     uint64_t shelf = shelf_of(l, piece);
     uint8_t *base = AT(l->base, uint8_t) + piece;
     int is_right = 1, is_alike = same == was_count && same == is_count, has_room = !l->is_unsettled || keeps(l);
-    for (uint32_t i = 0; i < is.count; i++) is_right &= is_ours(&is.span[i]);
+    for (uint32_t i = 0; i < is.count; i++) if (!is_ours(&is.span[i])) { is_right = 0; doubts_place(l, piece, is.span[i].address, 0, 0, LIST_NO_PLACE); }
     if (has_room) has_room = *base == SAME && was.count && is.count && is_right && AT(l->chain, uint32_t)[piece] != UPDATED ? says_what_is_new(l, piece, shelf, &was, &is, same, &is_right) : says_all(l, piece, shelf, &was, &is);
     *base = is_right ? SAME : LOOKED;
-    l->doubted += !is_right;
+    if (!is_right) doubts(l, piece);
     if (AT(l->chain, uint32_t)[piece]) AT(l->chain, uint32_t)[piece] = UPDATED;
     if (has_room && l->changes.used >= BATCH) has_room = builds(l);
     if (!has_room) loses_all(l);
@@ -741,40 +895,54 @@ static int flushes(Maker *m) {
     const Side *with = &m->side[1], *without = &m->side[0];
     uint32_t lines = lines_of(m), parts = (uint32_t)(with->parts->used + without->parts->used);
     if (!lines) return 1;
-    uint64_t places = (sizeof(Chunk) + 63) / 64 * 64, masks = places + (uint64_t)lines * 4, kept = (masks + lines + 7) / 8 * 8, firsts = kept + (uint64_t)with->words * 8, whole = firsts + (uint64_t)(lines + 1) * 4 + (uint64_t)parts * sizeof(Part) + LINE;
-    char *to = take(l, whole);
-    Slot *slot = more(&l->slots, 1, sizeof *slot);
-    if (slot) *slot = (Slot){m->base, (Chunk *)to};
-    Chunk **fresh = to ? more(&l->fresh, 1, sizeof *fresh) : NULL;
-    if (to && !fresh) put_back(l, (Held *)to);
-    if (!fresh || !slot) return 0;
+    uint64_t places = (sizeof(Chunk) + 63) / 64 * 64, masks = places + (uint64_t)lines * 4, kept = (masks + lines + 7) / 8 * 8, hot_whole = kept + (uint64_t)with->words * 8 + LINE;
+    uint64_t firsts = (sizeof(Cold) + 7) / 8 * 8, cold_whole = firsts + (uint64_t)(lines + 1) * 4 + (uint64_t)parts * sizeof(Part);
+    char *to = take_from(l, 0, hot_whole);
+    char *cto = to ? take_from(l, 1, cold_whole) : NULL;
+    if (to && !cto) { put_back(l, (Held *)to); to = NULL; }
+    Slot *slot = to ? more(&l->slots, 1, sizeof *slot) : NULL;
+    Chunk **fresh = slot ? more(&l->fresh, 1, sizeof *fresh) : NULL;
+    if (to && !fresh) {
+        if (slot) l->slots.used--;
+        put_back(l, (Held *)cto);
+        put_back(l, (Held *)to);
+        return 0;
+    }
+    if (!to) return 0;
+    *slot = (Slot){m->base, (Chunk *)to};
     Chunk *c = *fresh = (Chunk *)to;
+    Cold *cold = (Cold *)cto;
     l->lines += lines;
-    c->base = m->base; c->lines = lines; c->filled = with->lines; c->words = with->words; c->parts = parts;
-    c->place = (uint32_t *)(to + places); c->mask = (uint8_t *)to + masks; c->kept = (uint64_t *)(to + kept); c->first = (uint32_t *)(to + firsts); c->part = (Part *)(c->first + lines + 1);
+    c->cold = cold; c->base = m->base; c->lines = lines; c->filled = with->lines; c->words = with->words; c->hot_bytes = (uint32_t)hot_whole;
+    c->place = (uint32_t *)(to + places); c->mask = (uint8_t *)to + masks; c->kept = (uint64_t *)(to + kept);
+    cold->parts = parts; cold->first = (uint32_t *)(cto + firsts); cold->part = (Part *)(cold->first + lines + 1);
     memcpy(c->kept, m->kept, (uint64_t)with->words * 8);
     for (uint32_t k = 2, at = 0, part = 0; k--;) {
         const Side *side = &m->side[k];
-        memcpy(c->place + at, side->place, (uint64_t)side->lines * 4);
-        memcpy(c->mask + at, side->mask, side->lines);
-        for (uint32_t i = 0; i < side->lines; i++) c->first[at + i] = side->first[i] + part;
-        if (side->parts->used) memcpy(c->part + part, side->parts->at, side->parts->used * sizeof(Part));
+        if (side->lines) {
+            memcpy(c->place + at, side->place, (uint64_t)side->lines * 4);
+            memcpy(c->mask + at, side->mask, side->lines);
+        }
+        for (uint32_t i = 0; i < side->lines; i++) cold->first[at + i] = side->first[i] + part;
+        if (side->parts->used) memcpy(cold->part + part, side->parts->at, side->parts->used * sizeof(Part));
         at += side->lines;
         part += (uint32_t)side->parts->used;
     }
-    c->first[lines] = parts;
+    cold->first[lines] = parts;
     empties(m);
     l->made++;
     return 1;
 }
 static int brings(Maker *m, uint32_t k, const Chunk *c, uint32_t from, uint32_t to, uint32_t *kept) {
+    if (from == to) return 1;
+    const Cold *cold = c->cold;
     Side *side = &m->side[k];
-    uint32_t count = to - from, move = (uint32_t)(c->base - m->base), words = 0, before = (uint32_t)side->parts->used - c->first[from], parts = c->first[to] - c->first[from];
+    uint32_t count = to - from, words = 0, before = (uint32_t)side->parts->used - cold->first[from], parts = cold->first[to] - cold->first[from];
     Part *part = more(side->parts, parts, sizeof *part);
     if (!part) return 0;
-    if (parts) memcpy(part, c->part + c->first[from], parts * sizeof *part);
-    for (uint32_t i = 0; i < count; i++) side->place[side->lines + i] = c->place[from + i] + move;
-    for (uint32_t i = 0; i < count; i++) side->first[side->lines + i] = c->first[from + i] + before;
+    if (parts) memcpy(part, cold->part + cold->first[from], parts * sizeof *part);
+    for (uint32_t i = 0; i < count; i++) side->place[side->lines + i] = (uint32_t)(c->base + c->place[from + i] - m->base);
+    for (uint32_t i = 0; i < count; i++) side->first[side->lines + i] = cold->first[from + i] + before;
     memcpy(side->mask + side->lines, c->mask + from, count);
     if (k) {
         for (uint32_t i = from; i < to; i++) words += count_words(c->mask[i]);
@@ -807,12 +975,15 @@ static void applies(List *l, Whole *whole, const Change *change) {
         uint64_t word = 0;
         if (change->bytes) for (uint32_t b = 0; b < 8; b++) if (some >> b & 1) word |= (uint64_t)change->bytes[w * 8 + b] << b * 8;
         if (change->kind & FILLS) { whole->word[w] = word; continue; }
-        is_right &= !((whole->word[w] ^ word) & whole_bytes(known));
+        if ((whole->word[w] ^ word) & whole_bytes(known)) {
+            if (is_right) doubts_place(l, change->piece, (change->key & ((1ull << SHELF) - 1)) * LINE + w * 8, whole->word[w], word, LIST_TWO_READINGS);
+            is_right = 0;
+        }
         whole->word[w] = (whole->word[w] & ~whole_bytes(some & ~known)) | (word & whole_bytes(some & ~known));
     }
     if (change->kind & FILLS) return;
     whole->known |= change->looks;
-    if (!is_right) { l->doubted++; AT(l->base, uint8_t)[change->piece] = LOOKED; }
+    if (!is_right) { doubts(l, change->piece); AT(l->base, uint8_t)[change->piece] = LOOKED; }
     puts_part(&l->parts, change->looks, change->piece | (change->kind & LEADS ? LEADING : 0));
 }
 static int makes_line(Maker *m, uint64_t key, const Chunk *c, uint32_t line, const uint64_t *kept, const Change *change, const Change *end) {
@@ -820,11 +991,12 @@ static int makes_line(Maker *m, uint64_t key, const Chunk *c, uint32_t line, con
     Whole whole = {0};
     uint64_t looks = 0, any = 0;
     l->parts.used = 0;
-    if (!room_for(&l->parts, (uint64_t)(end - change) + (line == NONE ? 0 : c->first[line + 1] - c->first[line]), sizeof(Part))) return 0;
+    const Cold *cold = c ? c->cold : NULL;
+    if (!room_for(&l->parts, (uint64_t)(end - change) + (line == NONE ? 0 : cold->first[line + 1] - cold->first[line]), sizeof(Part))) return 0;
     if (line != NONE) {
-        for (uint32_t i = c->first[line]; i < c->first[line + 1]; i++) {
-            whole.known |= c->part[i].looks;
-            if (!l->has_dead || !is_dead(l, c->part[i].whose & ~LEADING)) AT(l->parts, Part)[l->parts.used++] = c->part[i];
+        for (uint32_t i = cold->first[line]; i < cold->first[line + 1]; i++) {
+            whole.known |= cold->part[i].looks;
+            if (!l->has_dead || !is_dead(l, cold->part[i].whose & ~LEADING)) AT(l->parts, Part)[l->parts.used++] = cold->part[i];
         }
         if (line < c->filled) for (uint32_t w = 0; w < 8; w++) if (c->mask[line] >> w & 1) whole.word[w] = *kept++;
     }
@@ -852,26 +1024,31 @@ static uint32_t lines_before(const Chunk *c, uint32_t from, uint32_t to, uint64_
 static int merges(Maker *m, const Chunk *c, int is_dead_here, const Change *change, const Change *end) {
     uint32_t filled = c ? c->filled : 0, lines = c ? c->lines : 0, with = 0, without = filled, kept = 0;
     uint64_t most = lines_of(m) + lines + (uint64_t)(end - change);
-    int is_one_chunk = c && !lines_of(m) && most <= MOST && !is_dead_here && change < end && end[-1].key - (change->key < c->base ? change->key : c->base) <= UINT32_MAX && end[-1].key >> SHELF == c->base >> SHELF && change->key >> SHELF == c->base >> SHELF;
     m->limit = most > MOST ? FULL : MOST;
     while (with < filled || without < lines || change < end) {
         uint64_t key = key_of(c, with, filled), other = key_of(c, without, lines);
         uint32_t line = other < key ? without : with;
         if (other < key) key = other;
-        if (is_one_chunk) {
-            uint64_t until = change < end ? change->key : UINT64_MAX;
-            uint32_t to_with = lines_before(c, with, filled, until), to_without = lines_before(c, without, lines, until);
-            if (!lines_of(m)) m->base = key < until ? c->base : until;
-            if (!brings(m, 1, c, with, to_with, &kept) || !brings(m, 0, c, without, to_without, &kept)) return 0;
-            with = to_with;
-            without = to_without;
-            if (change == end) break;
-            key = until;
-            line = key_of(c, with, filled) == key ? with : key_of(c, without, lines) == key ? without : NONE;
-        } else {
-            if (change < end && change->key < key) { key = change->key; line = NONE; }
+        uint64_t until = change < end ? change->key : UINT64_MAX;
+        if (!is_dead_here && c && key < until) {
             if (lines_of(m) && (lines_of(m) >= m->limit || key >> SHELF != m->base >> SHELF || key - m->base > UINT32_MAX) && !flushes(m)) return 0;
+            if (!lines_of(m)) m->base = key;
+            uint64_t cap = m->base + (uint64_t)UINT32_MAX + 1;
+            if (cap < m->base) cap = UINT64_MAX;
+            uint64_t lim = until < cap ? until : cap;
+            if ((lim >> SHELF) != (m->base >> SHELF)) lim = ((m->base >> SHELF) + 1) << SHELF;
+            uint32_t to_with = lines_before(c, with, filled, lim);
+            uint32_t to_without = lines_before(c, without, lines, lim);
+            uint32_t span = (to_with - with) + (to_without - without);
+            if (span && lines_of(m) + span <= m->limit) {
+                if (!brings(m, 1, c, with, to_with, &kept) || !brings(m, 0, c, without, to_without, &kept)) return 0;
+                with = to_with;
+                without = to_without;
+                continue;
+            }
         }
+        if (change < end && change->key < key) { key = change->key; line = NONE; }
+        if (lines_of(m) && (lines_of(m) >= m->limit || key >> SHELF != m->base >> SHELF || key - m->base > UINT32_MAX) && !flushes(m)) return 0;
         const Change *last = change;
         while (last < end && last->key == key) last++;
         if (!makes_line(m, key, c, line, c ? c->kept + kept : NULL, change, last)) return 0;
@@ -900,30 +1077,34 @@ static Change *in_order(List *l) {
 }
 static int has_dead_part(const List *l, const Chunk *c) {
     if (c->base >> SHELF) return is_dead(l, (uint32_t)(c->base >> SHELF) - 1);
-    for (uint32_t i = 0; i < c->parts; i++) if (is_dead(l, c->part[i].whose & ~LEADING)) return 1;
+    const Cold *cold = c->cold;
+    for (uint32_t i = 0; i < cold->parts; i++) if (is_dead(l, cold->part[i].whose & ~LEADING)) return 1;
     return 0;
 }
 static int makes_table(List *l, const Table *old) {
-    Table *table = take(l, sizeof *table + l->slots.used * sizeof(Slot));
+    Table *table = take_from(l, 0, sizeof *table + l->slots.used * sizeof(Slot));
     if (!table) return 0;
     table->count = (uint32_t)l->slots.used;
     table->lines = l->lines;
     memcpy(table->slot, l->slots.at, l->slots.used * sizeof(Slot));
-    for (uint64_t i = 0; i < l->going.used; i++) retire(l, &AT(l->going, Chunk *)[i]->held);
+    for (uint64_t i = 0; i < l->going.used; i++) retire_chunk(l, AT(l->going, Chunk *)[i]);
     l->going.used = 0;
     if (old) retire(l, &l->table->held);
     l->table = table;
     return 1;
 }
 static int lets_go(List *l, Slot *slot) {
-    Held *held = &slot->chunk->held;
+    Chunk *c = slot->chunk;
+    Held *held = &c->held;
     held->retired = l->number;
-    l->lines -= slot->chunk->lines;
+    if (c->cold) c->cold->held.retired = l->number;
+    l->lines -= c->lines;
     if (is_seen(l, held)) {
         Chunk **going = more(&l->going, 1, sizeof *going);
-        if (going) *going = slot->chunk;
+        if (going) *going = c;
         return going != NULL;
     }
+    if (c->cold) put_back(l, &c->cold->held);
     put_back(l, held);
     slot->chunk = NULL;
     return 1;
@@ -959,7 +1140,7 @@ static int makes(List *l) {
         int is_dead_here = c && l->has_dead && has_dead_part(l, c);
         if (last > change && last < end && count) {
             uint32_t after = slot_from(old, last->key + 1);
-            fetches(old->slot[after ? after - 1 : 0].chunk, 8 * KB);
+            fetches(old->slot[after ? after - 1 : 0].chunk, 4 * KB);
         }
         if (c && last == change && !lines_of(&maker) && !is_dead_here) {
             Slot *slot = more(&l->slots, 1, sizeof *slot);
@@ -981,41 +1162,64 @@ static int makes(List *l) {
     return 1;
 }
 static void frees_slabs(char *slab) { for (char *next; slab; slab = next) { next = *(char **)slab; pages_give(slab, SLAB); } }
+static int pool_loose(const Pool *p) { return p->slab_count >= 8 && p->used * 4 <= p->slab_count * SLAB * 3; }
 static void packs(List *l) {
-    if (!l->table || l->slab_count < 8 || l->used * 4 > l->slab_count * SLAB * 3 || l->limbo || list_inside(l)) return;
+    if (!l->table || (!pool_loose(&l->pools[0]) && !pool_loose(&l->pools[1])) || l->limbo || list_inside(l)) return;
     const List before = *l;
     const Table *old = l->table;
-    memset(l->spare, 0, sizeof l->spare);
-    l->slabs = l->slab = NULL;
-    l->slab_left = l->slab_count = l->used = 0;
-    l->slots.used = 0;
+    memset(l->pools, 0, sizeof l->pools);
+    l->slots.used = l->fresh.used = 0;
     int has_room = 1;
     for (uint32_t s = 0; has_room && s < old->count; s++) {
         const Chunk *c = old->slot[s].chunk;
+        const Cold *oc = c->cold;
         Slot *slot = more(&l->slots, 1, sizeof *slot);
-        Chunk *to = !slot || c->held.size > KINDS * KB ? (Chunk *)c : take(l, c->held.size);
-        if (!slot || !to) { has_room = 0; break; }
+        Cold **saved = more(&l->fresh, 1, sizeof *saved);
+        Chunk *to = !slot || !saved || c->held.size > KINDS * KB ? (Chunk *)c : take_from(l, 0, c->held.size);
+        Cold *cto = !slot || !saved || !to || oc->held.size > KINDS * KB ? (Cold *)oc : take_from(l, 1, oc->held.size);
+        if (!slot || !saved || !to || !cto) { has_room = 0; break; }
+        *saved = (Cold *)oc;
         *slot = (Slot){old->slot[s].first, to};
-        if (to == c) continue;
-        ptrdiff_t move = (char *)to - (char *)c;
-        Held own = to->held;
-        memcpy(to, c, c->held.size);
-        to->held = own;
-        to->place = (uint32_t *)((char *)to->place + move); to->first = (uint32_t *)((char *)to->first + move); to->mask += move;
-        to->kept = (uint64_t *)((char *)to->kept + move); to->part = (Part *)((char *)to->part + move);
+        if (cto != oc) {
+            ptrdiff_t cmove = (char *)cto - (char *)oc;
+            Held own = cto->held;
+            memcpy(cto, oc, oc->held.size);
+            cto->held = own;
+            cto->first = (uint32_t *)((char *)cto->first + cmove);
+            cto->part = (Part *)((char *)cto->part + cmove);
+        }
+        if (to != c) {
+            ptrdiff_t move = (char *)to - (char *)c;
+            Held own = to->held;
+            memcpy(to, c, c->held.size);
+            to->held = own;
+            to->place = (uint32_t *)((char *)to->place + move);
+            to->mask += move;
+            to->kept = (uint64_t *)((char *)to->kept + move);
+        }
+        to->cold = cto;
     }
     if (has_room && makes_table(l, NULL)) {
         if (old->held.size > KINDS * KB) put_back(l, (Held *)&before.table->held);
-        frees_slabs(before.slabs);
+        frees_slabs(before.pools[0].slabs);
+        frees_slabs(before.pools[1].slabs);
         return;
     }
-    frees_slabs(l->slabs);
-    l->slabs = before.slabs; l->slab = before.slab; l->slab_left = before.slab_left; l->slab_count = before.slab_count; l->used = before.used; l->table = before.table;
-    memcpy(l->spare, before.spare, sizeof l->spare);
+    frees_slabs(l->pools[0].slabs);
+    frees_slabs(l->pools[1].slabs);
+    for (uint32_t s = 0; s < l->fresh.used; s++) if (old->slot[s].chunk->held.size > KINDS * KB) old->slot[s].chunk->cold = AT(l->fresh, Cold *)[s];
+    l->fresh.used = 0;
+    l->pools[0] = before.pools[0];
+    l->pools[1] = before.pools[1];
+    l->table = before.table;
 }
 static int builds(List *l) {
     if (makes(l)) return 1;
-    for (uint64_t i = 0; i < l->fresh.used; i++) put_back(l, &AT(l->fresh, Chunk *)[i]->held);
+    for (uint64_t i = 0; i < l->fresh.used; i++) {
+        Chunk *c = AT(l->fresh, Chunk *)[i];
+        if (c->cold) put_back(l, &c->cold->held);
+        put_back(l, &c->held);
+    }
     l->fresh.used = l->slots.used = 0;
     return 0;
 }
@@ -1034,14 +1238,28 @@ void list_facts(const List *l, uint64_t *out, size_t count) {
     uint64_t rooms = 0;
     const Room *all = &l->base;
     for (uint32_t i = 0; i < ROOMS; i++) rooms += all[i].has;
-    uint64_t facts[LIST_FACTS] = {l->table ? l->table->lines : 0, l->compared, l->differed, l->gone, l->entries, l->made, l->doubted, l->bytes + l->slab_count * SLAB + rooms, l->table ? l->table->count : 0};
+    uint64_t slabs = (l->pools[0].slab_count + l->pools[1].slab_count) * SLAB;
+    uint64_t facts[LIST_FACTS] = {l->table ? l->table->lines : 0, l->compared, l->differed, l->gone, l->entries, l->made, l->doubted, l->bytes + slabs + rooms, l->table ? l->table->count : 0};
     for (size_t i = 0; i < count && i < LIST_FACTS; i++) out[i] = facts[i];
+}
+uint64_t list_places(List *l, ListDoubt *out, size_t count) {
+    uint64_t all = l->doubted_at.used;
+    if (all > count) return all;
+    if (all) memcpy(out, l->doubted_at.at, all * sizeof *out);
+    l->doubted_at.used = 0;
+    return all;
+}
+uint64_t list_doubts(List *l, const uint32_t *blocks, size_t count) {
+    uint64_t all = 0;
+    for (size_t i = 0; i < count; i++) { all += AT(l->doubts, uint32_t)[blocks[i]]; AT(l->doubts, uint32_t)[blocks[i]] = 0; }
+    return all;
 }
 
 static void frees(List *l) {
     loses_all(l);
     clear_limbo(l);
-    frees_slabs(l->slabs);
+    frees_slabs(l->pools[0].slabs);
+    frees_slabs(l->pools[1].slabs);
     Room *all = &l->base;
     for (uint32_t i = 0; i < ROOMS; i++) give(&all[i]);
     pages_give(l, sizeof *l);
@@ -1054,9 +1272,12 @@ void list_closes(List *l) {
     if (*at) *at = l->older;
     frees(l);
 }
-void list_ends(void) {
+void list_closes_all(void) {
     atomic_store(&open_state, NULL);
     for (List *l = lists, *older; l; l = older) { older = l->older; list_closes(l); }
+}
+void list_ends(void) {
+    list_closes_all();
     for (State **at = &states; *at;) {
         State *s = *at;
         if (atomic_load(&s->inside)) { at = &s->older; continue; }
@@ -1067,7 +1288,11 @@ void list_ends(void) {
 }
 #ifdef LIST_TIMED
 void list_flushes(const List *l) {
-    for (uint32_t s = 0; s < l->table->count; s++) for (uint64_t at = 0; at < l->table->slot[s].chunk->held.size; at += LINE) _mm_clflush((char *)l->table->slot[s].chunk + at);
+    for (uint32_t s = 0; s < l->table->count; s++) {
+        const Chunk *c = l->table->slot[s].chunk;
+        for (uint64_t at = 0; at < c->held.size; at += LINE) _mm_clflush((const char *)c + at);
+        for (uint64_t at = 0; at < c->cold->held.size; at += LINE) _mm_clflush((const char *)c->cold + at);
+    }
 }
 uint64_t list_holds(const List *l, uint32_t piece, uint64_t line, uint8_t *bytes, uint32_t *is_loose) {
     uint64_t key = shelf_of(l, piece) | line, looks = 0;
@@ -1076,18 +1301,21 @@ uint64_t list_holds(const List *l, uint32_t piece, uint64_t line, uint8_t *bytes
     memset(bytes, 0, LINE);
     if (!s) return 0;
     const Chunk *c = l->table->slot[s - 1].chunk;
+    const Cold *cold = c->cold;
     for (uint32_t i = 0; i < c->lines; i++) {
         uint32_t some = i < c->filled ? count_words(c->mask[i]) : 0;
         if (c->base + c->place[i] == key) {
             for (uint32_t w = 0, k = kept; some && w < 8; w++) if (c->mask[i] >> w & 1) memcpy(bytes + w * 8, &c->kept[k++], 8);
-            for (uint32_t n = c->first[i]; n < c->first[i + 1]; n++) if ((c->part[n].whose & ~LEADING) == piece) looks |= c->part[n].looks;
+            for (uint32_t n = cold->first[i]; n < cold->first[i + 1]; n++) if ((cold->part[n].whose & ~LEADING) == piece) looks |= cold->part[n].looks;
         }
         kept += some;
     }
     return looks;
 }
 void list_shows(const List *l) {
-    printf("%.1f MB of chunks in %llu slabs, %.1f MB outside of them; rooms, KB:", l->used / 1e6, (unsigned long long)l->slab_count, l->bytes / 1e6);
+    printf("%.1f MB hot (%llu slabs) + %.1f MB cold (%llu slabs), %.1f MB outside; rooms, KB:",
+        l->pools[0].used / 1e6, (unsigned long long)l->pools[0].slab_count,
+        l->pools[1].used / 1e6, (unsigned long long)l->pools[1].slab_count, l->bytes / 1e6);
     for (uint32_t i = 0; i < ROOMS; i++) printf(" %llu", (unsigned long long)(&l->base)[i].has / KB);
     puts("");
 }

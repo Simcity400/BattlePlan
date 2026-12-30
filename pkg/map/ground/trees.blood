@@ -13,6 +13,7 @@ pub struct Trees {
     /// Vertices, triangles and trees; empty when nothing grows.
     buffers: Vec<wgpu.Buffer>
     buckets: Vec<TreeBucket>
+    rows: TreeRows = TreeRows {}
     /// By kind of the picture `map/trees.bmp`.
     kinds: Vec<TreeKind>
 }
@@ -81,7 +82,22 @@ pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
     trees.buffers.push(uploads.buffer(given.card, "tree canopy indices", bytes_of_words(gathered.triangles), wgpu.BufferUsage.INDEX)?)
     trees.buffers.push(uploads.buffer(given.card, "tree instances", bytes_of_floats(field.trees), wgpu.BufferUsage.VERTEX)?)
     trees.buckets = field.buckets.clone()
+    trees.rows = TreeRows.of(field, farthest_corner(gathered.vertices))
     trees
+}
+
+/// How far the farthest corner of any tree is from its foot.
+priv fn farthest_corner(vertices: [u8]) -> f32 {
+    let most: f32 = 0.0
+    for at in 0..vertices.len() / TREE_VERTEX {
+        let sum: f32 = 0.0
+        for axis in 0..3u64 {
+            let own = std.f32.from_bits(std.bytes.load_u32_le(vertices, at * TREE_VERTEX + axis * 4))
+            sum += own * own
+        }
+        most = most.max(sum)
+    }
+    most.sqrt()
 }
 
 /// All kinds behind one another, as they go to the card.
@@ -298,7 +314,8 @@ pub fn tree_fade(defines: map.base.MapDefines, height: f32) -> f32 {
 
 /// Trees of one form in one part of the map.
 @derive(Copy, Eq)
-priv struct TreeBatch {
+struct TreeBatch {
+    bucket: u32
     slot: u32
     first: u32
     count: u32
@@ -321,6 +338,11 @@ pub struct TreesView {
     entries: Vec<Vec<TreeEntry>> = []
     /// By copy of the map.
     batches: Vec<Vec<TreeBatch>> = []
+    /// Goes up when `batches` are others.
+    version: u64 = 1
+    /// Those of them that the camera sees, and those that the light sees.
+    seen: NearTrees = NearTrees {}
+    lit_up: NearTrees = NearTrees {}
     lit_block: u32 = 0
     /// By copy the blocks of what lies in shadow, and of what casts it.
     shadowed_blocks: Vec<u32> = []
@@ -362,7 +384,12 @@ pub fn TreesView.release(mut view_: TreesView) needs { wgpu.Gpu } {
     for tied in mut view_.lit { tied.release() }
     for tied in mut view_.shadowed { tied.release() }
     for tied in mut view_.casting { tied.release() }
+    view_.seen.release()
+    view_.lit_up.release()
 }
+
+/// What was written last never reached the card.
+pub fn TreesView.lost(mut view_: TreesView) { view_.version += 1 }
 
 @derive(Copy, Eq)
 priv enum TreePass { Lit, Shadowed, Casting }
@@ -433,7 +460,7 @@ priv const TILE_CEILING: f32 = 25.5f32
 
 /// Finds the trees in view and adds the blocks of their passes. Call it once a picture, behind the frame constants and before
 /// `Constants.settle`. Whether something is drawn otherwise than before, so that commands finished ahead no longer fit.
-pub fn TreesView.prepare(mut view_: TreesView, trees: Trees, seen: Seen, mut constants: map.base.Constants) -> bool needs { sys.maths.C } {
+pub fn TreesView.prepare(mut view_: TreesView, trees: Trees, seen: Seen, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let camera = seen.camera
     let shown = !trees.buffers.is_empty() && camera.height <= camera.defines.tree_fade[1]
     let casts = !trees.buffers.is_empty() && seen.shadows is .Some(_)
@@ -441,13 +468,19 @@ pub fn TreesView.prepare(mut view_: TreesView, trees: Trees, seen: Seen, mut con
     view_.shows = shown
     if shown || casts {
         if view_.found_for.len() != 1 || view_.found_for[0] != camera || view_.size != seen.size || !same_floats(view_.copies, seen.copies) {
-            if view_.find(trees, seen) { changed = true }
+            if view_.find(trees, seen) {
+                view_.version += 1
+                changed = true
+            }
             view_.found_for.clear()
             view_.found_for.push(camera)
             view_.size = seen.size
             view_.copies.clear()
             for offset in seen.copies { view_.copies.push(offset) }
         }
+        let (rows, version): (view TreeRows, u64) = (trees.rows, view_.version)
+        if shown && view_.seen.follow(trees, view_.batches, version, seen.copies, map.base.Footing.of(camera.view_projection(seen.size), rows.low, rows.high), card, mut writes)? { changed = true }
+        if seen.shadows is .Some(shadows) { if view_.lit_up.follow(trees, view_.batches, version, seen.copies, map.base.Footing.of(shadows.cast, rows.low, rows.high), card, mut writes)? { changed = true } }
     }
     let fade = tree_fade(camera.defines, camera.height)
     if shown {
@@ -556,7 +589,7 @@ priv fn Trees.batch_of(trees: Trees, entry: TreeEntry) -> Option<TreeBatch> {
     let slot = chosen.slot?
     if chosen.count == 0 { return .None }
     let bucket = trees.buckets[entry.bucket.to_u64()]
-    .Some(TreeBatch { slot, first: chosen.first, count: chosen.count, first_tree: bucket.first, trees: bucket.count })
+    .Some(TreeBatch { bucket: entry.bucket, slot, first: chosen.first, count: chosen.count, first_tree: bucket.first, trees: bucket.count })
 }
 
 /// Ties buffers and pictures to the passes, behind `Constants.settle`. Whether anything was tied anew.
@@ -590,15 +623,17 @@ pub fn TreesView.untie(mut view_: TreesView) needs { wgpu.Gpu } {
 }
 
 /// Draws the batches of one copy.
-priv fn TreesView.draw(view_: TreesView, tied: map.base.Tied, trees: Trees, copy: u32, places: [u32; 4], mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
-    if copy.to_u64() >= view_.batches.len() || view_.batches[copy.to_u64()].is_empty() { return }
+priv fn NearTrees.draw(near: NearTrees, whole: Vec<Vec<TreeBatch>>, tied: map.base.Tied, trees: Trees, copy: u32, places: [u32; 4], mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let is_near = near.held is .Some(_)
+    let batches: view Vec<Vec<TreeBatch>> = if is_near { near.batches } else { whole }
+    if copy.to_u64() >= batches.len() || batches[copy.to_u64()].is_empty() { return }
     tied.begin(mut pass)
     pass.set_vertex(0, trees.buffers[0].whole())
     pass.set_index(trees.buffers[1].whole(), .Uint32)
-    pass.set_vertex(1, trees.buffers[2].whole())
+    pass.set_vertex(1, if is_near { near.buffer.buffer().whole() } else { trees.buffers[2].whole() })
     tied.set_constants(mut pass, places, 0)
     let slot: Option<u32> = .None
-    for batch in view_.batches[copy.to_u64()] {
+    for batch in batches[copy.to_u64()] {
         if slot != .Some(batch.slot) {
             tied.set_pictures(mut pass, batch.slot.to_u64())
             slot = .Some(batch.slot)
@@ -610,19 +645,19 @@ priv fn TreesView.draw(view_: TreesView, tied: map.base.Tied, trees: Trees, copy
 /// Draws the trees of a copy, behind land, borders, rivers and railways and before the water.
 pub fn TreesView.draw_trees(view_: TreesView, trees: Trees, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     if !view_.shows || view_.reads_borders && constants.behind_borders_known < 24 { return }
-    for tied in view_.lit { view_.draw(tied, trees, copy, [constants.frame(copy), view_.lit_block, constants.behind_borders, 0], mut pass) }
+    for tied in view_.lit { view_.seen.draw(view_.batches, tied, trees, copy, [constants.frame(copy), view_.lit_block, constants.behind_borders, 0], mut pass) }
 }
 
 /// Draws what lies in shadow on the trees of all copies, before the land's.
 pub fn TreesView.draw_shadowed(view_: TreesView, trees: Trees, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     if !view_.shows { return }
-    for tied in view_.shadowed { for copy in 0u32..view_.copies.len().to_u32() { view_.draw(tied, trees, copy, [constants.frame(copy), view_.shadowed_blocks[copy.to_u64()], 0, 0], mut pass) } }
+    for tied in view_.shadowed { for copy in 0u32..view_.copies.len().to_u32() { view_.seen.draw(view_.batches, tied, trees, copy, [constants.frame(copy), view_.shadowed_blocks[copy.to_u64()], 0, 0], mut pass) } }
 }
 
 /// Draws the trees of all copies as the light sees them, whatever height the camera has.
 pub fn TreesView.draw_casting(view_: TreesView, trees: Trees, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     if trees.buffers.is_empty() { return }
-    for tied in view_.casting { for copy in 0u32..view_.copies.len().to_u32() { view_.draw(tied, trees, copy, [view_.casting_blocks[copy.to_u64()], 0, 0, 0], mut pass) } }
+    for tied in view_.casting { for copy in 0u32..view_.copies.len().to_u32() { view_.lit_up.draw(view_.batches, tied, trees, copy, [view_.casting_blocks[copy.to_u64()], 0, 0, 0], mut pass) } }
 }
 
 /// How the lit trees and what lies in shadow on them move by themselves.

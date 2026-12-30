@@ -83,16 +83,24 @@ priv fn compare_offers(tag: Vec<u8>, actual: std.BTreeSet<Offer>, statuses: [con
     actual.for_each { offer => if !expected.contains(offer) { report.difference("$country.AvailableAdvisors ${oracle.debugged(offer)}", "present", "absent") } }
 }
 
+/// Many countries can have a copy of the same generic character. Its token
+/// still identifies the saved ideas if all those copies agree.
+priv fn note_ideas(mut ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>>, token: Vec<u8>, roles: Vec<Vec<u8>>) {
+    if ideas.get_view(token) is .Some(previous) {
+        if previous is .Some(known) && known != roles { ideas.insert(token.clone(), .None) }
+        return
+    }
+    ideas.insert(token.clone(), .Some(roles.clone()))
+}
 /// The advisors that members have given to their faction. The save names the character, the recording its idea.
 fn compare_faction_slots(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
     // The key is the faction and the ordinal, so no slot stands twice.
     let rows: Vec<record.tables.domains.intelligence.FactionAdvisorRow> = captured.frame.complete()?
     let groups = oracle.runs(rows.len(), { at => rows[at].faction })
-    // The ideas of each character by its word; nothing for a word that two of them have.
     let ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>> = std.BTreeMap.new()
     if oracle.there(save.characters.manager) is .Some(manager) {
         manager.characters.for_each { _, character =>
-            if ideas.contains(character.token) { ideas.insert(character.token.clone(), .None) } else { ideas.insert(character.token.clone(), .Some([role.idea.clone() ?? [] for role in character.advisors])) }
+            note_ideas(mut ideas, character.token, [role.idea.clone() ?? [] for role in character.advisors])
         }
     }
     let ambiguous: Vec<str> = []
@@ -204,6 +212,23 @@ priv fn add_holder(mut holders: std.BTreeMap<TokenKey, Vec<u64>>, key: TokenKey,
 test "words are found without regard to capitals" {
     assert key_of(b"Theorist") == key_of(b"THEORIST") && key_of(b"theorist") != key_of(b"theorists")
     assert key_of([]).hash == 0x811c_9dc5 && key_of(b"a").hash == 0xe40c_292c
+}
+test "a repeated generic advisor still refuses a wrong idea or conflicting role" {
+    let ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>> = std.BTreeMap.new()
+    let token = b"generic".to_vec()
+    let good = b"idea".to_vec()
+    note_ideas(mut ideas, token, [good.clone()])
+    note_ideas(mut ideas, token, [good.clone()])
+    let ambiguous: Vec<str> = []
+    let report = oracle.Report.new(.None)
+    compare_slot(.Some(good.clone()), .Some(token.clone()), ideas, "slot", mut ambiguous, mut report)
+    assert report.differences.is_empty()
+    compare_slot(.Some(b"bad".to_vec()), .Some(token.clone()), ideas, "slot", mut ambiguous, mut report)
+    assert report.differences.len() == 1
+    note_ideas(mut ideas, token, [b"other".to_vec()])
+    note_ideas(mut ideas, token, [good.clone()])
+    compare_slot(.Some(good), .Some(token), ideas, "slot", mut ambiguous, mut report)
+    assert report.differences.len() == 2
 }
 test "a faction's slot names one character" {
     let ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>> = std.BTreeMap.new()

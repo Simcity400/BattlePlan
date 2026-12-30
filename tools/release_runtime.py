@@ -10,6 +10,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -19,7 +20,7 @@ from release_roots import prepare
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 
 
-def isolated(root):
+def isolated(root, sudo_bwrap):
     display = os.environ["DISPLAY"]
     number = re.fullmatch(r":(\d+)(?:\.0)?", display)[1]
     socket = f"/tmp/.X11-unix/X{number}"
@@ -30,11 +31,14 @@ def isolated(root):
         "LD_BIND_NOW": "1", "DISPLAY": display, "XAUTHORITY": "/tmp/auth", "SDL_VIDEO_DRIVER": "x11",
         "VK_ICD_FILENAMES": manifest, "VK_DRIVER_FILES": manifest, "APPIMAGE_EXTRACT_AND_RUN": "1",
     }
+    launcher = ["bwrap"]
+    if sudo_bwrap:
+        launcher = ["sudo", "-n", "/usr/bin/bwrap", "--uid", str(os.getuid()), "--gid", str(os.getgid())]
     command = [
-        "bwrap", "--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind", str(root), "/",
+        *launcher, "--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind", str(root), "/",
         "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/tmp",
         "--perms", "0700", "--dir", "/tmp/run", "--ro-bind", socket, socket,
-        "--ro-bind", os.environ["XAUTHORITY"], "/tmp/auth",
+        "--ro-bind-data", "0", "/tmp/auth",
     ]
     for key, value in env.items():
         command.extend(("--setenv", key, value))
@@ -42,7 +46,8 @@ def isolated(root):
 
 
 def require(command, expected, exits=(0,)):
-    done = subprocess.run(command, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    with open(os.environ["XAUTHORITY"], "rb") as auth:
+        done = subprocess.run(command, stdin=auth, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if done.returncode not in exits or expected not in done.stdout or "ERROR: ld.so:" in done.stdout:
         raise RuntimeError(f"{command[-2:]} exited {done.returncode}, expected {expected!r}\n{done.stdout}")
     print(f"{command[-2:]}: {expected}", flush=True)
@@ -90,8 +95,8 @@ class Display:
 
 def panel(command):
     display = Display()
-    with tempfile.TemporaryFile() as log:
-        child = subprocess.Popen([*command, "--recorder", "--data", "/tmp/profile"], stdout=log, stderr=log)
+    with tempfile.TemporaryFile() as log, open(os.environ["XAUTHORITY"], "rb") as auth:
+        child = subprocess.Popen([*command, "--recorder", "--data", "/tmp/profile"], stdin=auth, stdout=log, stderr=log)
         try:
             until = time.monotonic() + 60
             while child.poll() is None and time.monotonic() < until:
@@ -111,16 +116,16 @@ def panel(command):
             display.x.XCloseDisplay(display.display)
 
 
-def exercise(root, version, deb, image):
-    base = isolated(root)
+def exercise(root, version, deb, image, sudo_bwrap):
+    base = isolated(root, sudo_bwrap)
     require([*base, LOADER, "--version"], f" {version}")
     application = [*base, "--ro-bind", str(image), "/BattlePlan.AppImage", "/BattlePlan.AppImage"]
-    require([*application, "--dev-check-shader"], "DXC compiled SPIR-V")
+    require([*application, "--dev-check-shader"], "BattlePlan compiled SPIR-V")
     panel(application)
-    package = ["dpkg", "--force-not-root", "--root", str(root)]
+    package = ["dpkg", "--force-not-root", "--root", str(root), f"--log={root.parent}/dpkg.log"]
     subprocess.run([*package, "--unpack", str(deb)], check=True)
     app = [*base, "/usr/bin/battleplan"]
-    require([*app, "--dev-check-shader"], "DXC compiled SPIR-V")
+    require([*app, "--dev-check-shader"], "BattlePlan compiled SPIR-V")
     require([*base, "/usr/bin/battleplan-cli", "dev", "--help"], "battleplan-cli dev:")
     lib = "/usr/lib/battleplan"
     require([*base, "--setenv", "LD_PRELOAD", f"{lib}/libbattleplan_collector.so:libasound.so.2",
@@ -135,11 +140,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deb", type=Path)
     parser.add_argument("image", type=Path)
+    parser.add_argument("--sudo-bwrap", action="store_true",
+                        help="Have sudo create the namespaces on hosted runners and run the guest with the caller’s IDs")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as folder:
-        for root, version in prepare(Path(folder)):
+    with tempfile.TemporaryDirectory(dir="/tmp" if args.sudo_bwrap else None) as folder:
+        work = Path(folder)
+        image = args.image.resolve()
+        if args.sudo_bwrap:
+            work.chmod(0o711)
+            image = work / "BattlePlan.AppImage"
+            shutil.copyfile(args.image, image)
+            image.chmod(0o755)
+        for root, version in prepare(work):
+            if args.sudo_bwrap:
+                root.parent.chmod(0o711)
             print(f"Checking {root.name} on glibc {version}", flush=True)
-            exercise(root, version, args.deb.resolve(), args.image.resolve())
+            exercise(root, version, args.deb.resolve(), image, args.sudo_bwrap)
 
 
 if __name__ == "__main__":

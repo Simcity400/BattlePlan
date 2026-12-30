@@ -14,7 +14,7 @@
   {"run": ["simulator", "catalogue", "--fields", "enemies", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
    "exit == 0",
    "reply = parsed(out)",
-   "reply.command == 'simulator catalogue' and reply.ok is True and reply.schemaVersion == 3",
+   "reply.command == 'simulator catalogue' and reply.ok is True and reply.schemaVersion == 4",
    "it = reply.result",
    "it == via_server",
    "len(it.enemies) > 1 and all(label and side.nations for label, side in it.enemies)",
@@ -28,7 +28,7 @@
   {"run": ["simulator", "setup", "GER:1936 vs ENG:1936", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
    "exit == 0",
    "reply = parsed(out)",
-   "reply.command == 'simulator setup' and reply.ok is True and reply.schemaVersion == 3",
+   "reply.command == 'simulator setup' and reply.ok is True and reply.schemaVersion == 4",
    "it = reply.result",
    "it == via_server",
    "code = it.code",
@@ -45,7 +45,7 @@
   {"run": ["simulator", "run", "GER:1936 vs ENG:1936", "--battles", "1", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
    "exit == 0",
    "reply = parsed(out)",
-   "reply.command == 'simulator run' and reply.ok is True and reply.schemaVersion == 3",
+   "reply.command == 'simulator run' and reply.ok is True and reply.schemaVersion == 4",
    "it = reply.result",
    "it == via_server",
    "it.code == code and it.report.finished is True and not it.report.problems",
@@ -59,7 +59,7 @@
   {"run": ["simulator", "search", "GER:1936 vs ENG:1936", "--goal", "win-chance", "--fleets", "1", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
    "exit == 0",
    "reply = parsed(out)",
-   "reply.command == 'simulator search' and reply.ok is True and reply.schemaVersion == 3",
+   "reply.command == 'simulator search' and reply.ok is True and reply.schemaVersion == 4",
    "it = reply.result",
    "it == via_server",
    "it.tried == 1 and it.battles > 0 and len(it.best) == 1",

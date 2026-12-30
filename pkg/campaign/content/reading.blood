@@ -6,8 +6,8 @@ namespace campaign.content
 struct Given { files: view Files, layers: content.layers.Layers, grounds: view Grounds, own: view Parts, before: view Before }
 
 /// What the parts that grow with the questions had, and what is to come into them (`Lacked`). `is_sparing`: see `Content.is_sparing`.
-struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, modifiers: std.BTreeMap<(str, str), Result<i64, str>>, pictures: Option<DesignPictures>, scripts: Option<Scripts> = .None, sprites: Option<Sprites> = .None, asked: Lacked, is_sparing: bool = false }
-fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), modifiers: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
+struct Before { events: Option<EventsPiece> = .None, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, modifiers: std.BTreeMap<(str, str), Result<i64, str>>, pictures: Option<DesignPictures>, scripts: Option<Scripts> = .None, sprites: Option<Sprites> = .None, asked: Lacked, is_sparing: bool = false }
+fn Before.nothing() -> Before { Before { windows: std.BTreeMap.new(), modifiers: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
 
 /// The windows of the game that datasets name pictures from. Another one is read when somebody asks for it.
 const WINDOWS: [str; 5] = ["military_deployment_conveyor_view", "production_building_line_entry", "countrylogisticsview", "unitleader_trait_tree_window", "armyleaderentry"]
@@ -55,7 +55,7 @@ fn read_part(given: Given, part: facts.kit.ContentPart) -> Piece needs { Reading
         .Countries | .Holders | .CountryNames => .Elsewhere
         .Texts => match failure_told("The recording's localisation is unreadable", try content.texts.localisation.kept(layers, given.files.language)) { .Ok(own) => .Texts(Box.new(own)), .Err(why) => .Refused(why) }
         .Defines => {
-            let read = try layers.followed("rules", { stack => try content.defines.read(stack) })
+            let read = try content.defines.kept_for_display(layers, "rules")
             let held: Result<content.defines_values.Defines, str> = match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why) }
             .Defines(Box.new(held))
         }
@@ -250,27 +250,36 @@ priv fn Given.read_characters(given: Given) -> Piece needs { Reading } {
     .Characters(Box.new(merged.to_static_lookup()))
 }
 
-/// Reads the events that somebody asked for and keeps those of before. The index of all events is made with the first.
+/// Reads the lightweight hidden-event index once, plus only the full events that somebody asked for.
 priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
     if given.no_words() is .Some(why) { return .Refused(why) }
-    let all = given.before.events.clone()
+    let (all, prev_hidden): (std.BTreeMap<str, HeldEvent>, Option<Result<content.events.HiddenIndex, str>>) = match given.before.events {
+        .Some(prev) => (prev.events.clone(), .Some(prev.hidden.clone()))
+        .None => (std.BTreeMap.new(), .None)
+    }
     let found = given.listed("events", { names =>
-        // All together, so that each file is read once.
-        let wanted: Vec<Vec<u8>> = [std.bytes.of_str(token) for token in given.before.asked.events]
-        given.files.events.prefetch(given.layers, names, wanted)
-        let read: Vec<(str, HeldEvent)> = []
-        for token in given.before.asked.events {
-            let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
-            let is_hidden: Result<bool, str> = match (try given.files.events.is_hidden(given.layers, names, std.bytes.of_str(token))) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
-            read.push((token.clone(), HeldEvent { event, is_hidden }))
+        let hidden: Result<content.events.HiddenIndex, str> = if prev_hidden is .Some(.Ok(index)) {
+            .Ok(index.clone())
+        } else {
+            match (try given.files.events.hidden_index(given.layers, names)) { .Ok(index) => .Ok(index), .Err(refused) => .Err(refused.why.clone()) }
         }
-        Result<Vec<(str, HeldEvent)>, content.Failure>.Ok(read)
+        let read: Vec<(str, HeldEvent)> = []
+        if !given.before.asked.events.is_empty() {
+            // All together, so that each file is read once.
+            let wanted: Vec<Vec<u8>> = [std.bytes.of_str(token) for token in given.before.asked.events]
+            given.files.events.prefetch(given.layers, names, wanted)
+            for token in given.before.asked.events {
+                let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
+                read.push((token.clone(), HeldEvent { event }))
+            }
+        }
+        Result<(Result<content.events.HiddenIndex, str>, Vec<(str, HeldEvent)>), content.Failure>.Ok((hidden, read))
     })
     match move found {
         .Err(why) => .Refused(why)
-        .Ok(read) => {
+        .Ok((hidden, read)) => {
             for (token, event) in move read { all.insert(token, event) }
-            .Events(Box.new(all))
+            .Events(Box.new(EventsPiece { hidden, events: all }))
         }
     }
 }
@@ -373,7 +382,7 @@ fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32
     if owners.contains(province) { owners.insert(province, .Err("Province $province belongs to multiple content $kind")) } else { owners.insert(province, .Ok(id)) }
 }
 priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
-    let regions = match given.plain("strategic regions", try content.map.regions.read(given.layers)) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "3", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     // The map and the scripts get them too, and don't ask by themselves.
     regions.hold_names(given.layers.unsure(["map/strategicregions"]))
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()

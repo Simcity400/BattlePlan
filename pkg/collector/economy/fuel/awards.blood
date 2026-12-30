@@ -13,28 +13,32 @@ const TURN: u64 = 1
 const DROPPED: u64 = 2
 const RESET: u64 = 3
 
-/// The turns under way, each in a place that its thread knows.
-priv struct Turns { begun: Vec<Option<engine.fuel.FuelAwardsStarted>> }
-priv const TURNS: collector.slots.Root<Turns> = collector.slots.Root.at(.FuelTurns)
-/// Before the hooks are placed. False: no memory.
-pub fn open() -> bool needs { collector.slots.Native } { TURNS.open(Turns { begun: Vec.filled(256, .None) }) }
-pub fn close() needs { collector.slots.Native } { TURNS.close() }
+/// Before the hooks are placed. A turn that is under way on a thread since an earlier recording in the same game counts for nothing from now on.
+pub fn open() needs { collector.slots.Native } { let _ = collector.slots.Slot.FuelOpened.add(1) }
 
-priv fn Turns.begin(mut turns: Turns, begun: engine.fuel.FuelAwardsStarted) -> u64 {
-    for place in 0..turns.begun.len() {
-        if turns.begun[place].is_none() {
-            turns.begun[place] = .Some(begun)
-            return place
-        }
-    }
-    turns.begun.push(.Some(begun))
-    turns.begun.len() - 1
-}
-priv fn Turns.status(turns: Turns, turn: u64) -> u64 { if turns.begun[place_of(turn)] is .Some(begun) { begun.status } else { 0 } }
-
-/// `FuelTurn` is the place plus one, a bit for a turn that can't be told, and in the upper half the number of the country.
+/// `FuelTurn` is how often the hooks were opened, a bit for a turn that can't be told, and in the upper half the number of the country. What stood in its status as the turn began lies beside it on the same thread: nobody else asks for it, so it needs no
+/// lock and no place in a list.
 priv const SPOILT: u64 = 1 << 31
-priv fn place_of(turn: u64) -> u64 { (turn & (SPOILT - 1)) - 1 }
+priv fn opened() -> u64 needs { collector.slots.Native } { collector.slots.Slot.FuelOpened.load() & (SPOILT - 1) }
+/// Whether the turn began since then.
+priv fn is_ours(turn: u64) -> bool needs { collector.slots.Native } { turn & (SPOILT - 1) == opened() }
+fn keep_begun(begun: engine.fuel.FuelAwardsStarted) needs { collector.slots.Native } {
+    let words: [(collector.slots.Local, u64); 11] = [
+        (.FuelTurn, opened() | begun.country.to_u64() << 32), (.FuelStatus, begun.status), (.FuelInstance, begun.country_instance.to_u64()), (.FuelPendingGain, begun.pending_gain.to_u64()), (.FuelPendingConsumed, begun.pending_consumed.to_u64())
+        (.FuelPendingOther, begun.pending_other.to_u64()), (.FuelBase, begun.base.to_u64()), (.FuelStates, begun.states.to_u64()), (.FuelCost, begun.cost.to_u64()), (.FuelLendLease, begun.lend_lease_in.to_u64())
+        (.FuelHistory, begun.history_index.to_u32().to_u64() | begun.remaining_hours.to_u32().to_u64() << 32)
+    ]
+    for (local, word) in words { local.store(word) }
+}
+fn kept_begun() -> engine.fuel.FuelAwardsStarted needs { collector.slots.Native } {
+    let history = collector.slots.Local.FuelHistory.load()
+    engine.fuel.FuelAwardsStarted {
+        status: collector.slots.Local.FuelStatus.load(), country: country_of(collector.slots.Local.FuelTurn.load()), country_instance: collector.slots.Local.FuelInstance.load().to_u32()
+        pending_gain: collector.slots.Local.FuelPendingGain.load().to_i64(), pending_consumed: collector.slots.Local.FuelPendingConsumed.load().to_i64(), pending_other: collector.slots.Local.FuelPendingOther.load().to_i64()
+        base: collector.slots.Local.FuelBase.load().to_i64(), states: collector.slots.Local.FuelStates.load().to_i64(), cost: collector.slots.Local.FuelCost.load().to_i64(), lend_lease_in: collector.slots.Local.FuelLendLease.load().to_i64()
+        history_index: history.to_u32().to_i32(), remaining_hours: (history >> 32).to_u32().to_i32()
+    }
+}
 priv fn country_of(turn: u64) -> u32 { (turn >> 32).to_u32() }
 /// Something of the turn couldn't be read. It goes on, so that its end is known, but the country's day begins anew.
 priv fn spoil() needs { collector.slots.Native } { collector.slots.Local.FuelTurn.store(collector.slots.Local.FuelTurn.load() | SPOILT) }
@@ -65,17 +69,18 @@ priv fn happened(seen: Seen) -> bool needs { collector.observe.changes.Seeing } 
 fn begins(status: u64) -> bool needs { collector.observe.changes.Seeing } {
     let was_open = drop_turn()
     let .Ok(begun) = (try engine.fuel.FuelAwards.start(status)) else { return true }
-    let taken = TURNS.with { mut turns => turns.begin(begun) }
-    let .Some(place) = taken else { return true }
-    collector.slots.Local.FuelTurn.store((place + 1) | begun.country.to_u64() << 32)
+    keep_begun(begun)
     if was_open { spoil() }
     true
 }
-/// Its awards are told only so that their bytes are let go of.
+/// Its awards are told only so that their bytes are let go of. Those of a turn that an earlier recording saw begin are gone with it.
 priv fn drop_turn() -> bool needs { collector.slots.Native, collector.observe.events.notes.Telling } {
     let turn = collector.slots.Local.FuelTurn.load()
     if turn == 0 { return false }
-    let _ = TURNS.with { mut turns => turns.begun[place_of(turn)] = .None }
+    if !is_ours(turn) {
+        leave()
+        return false
+    }
     let awarded = collector.slots.Local.FuelAwarded.load()
     if awarded != 0 { collector.observe.events.notes.Telling.tell([DROPPED, awarded, 0, 0, 0, 0]) }
     leave()
@@ -84,11 +89,11 @@ priv fn drop_turn() -> bool needs { collector.slots.Native, collector.observe.ev
 fn ends(status: u64) -> bool needs { collector.observe.changes.Seeing } {
     let turn = collector.slots.Local.FuelTurn.load()
     if turn == 0 { return true }
-    let begun = TURNS.with { mut turns => std.mem.replace(mut turns.begun[place_of(turn)], .None) }
-    let .Some(.Some(started)) = begun else {
+    if !is_ours(turn) {
         let _ = drop_turn()
         return true
     }
+    let started = kept_begun()
     let settled = try engine.fuel.FuelAwards.settle(started, status)
     let kept = keep_turn(started, if settled is .Ok(all) { .Some(all) } else { .None }, turn & SPOILT == 0)
     leave()
@@ -99,10 +104,7 @@ fn ends(status: u64) -> bool needs { collector.observe.changes.Seeing } {
 /// The game has set the fuel of a country back, as it does with one that begins anew.
 fn was_reset(status: u64) -> bool needs { collector.observe.changes.Seeing } {
     let turn = collector.slots.Local.FuelTurn.load()
-    if turn != 0 {
-        let own = TURNS.with { mut turns => turns.status(turn) }
-        if own == .Some(status) { spoil() }
-    }
+    if turn != 0 && is_ours(turn) && collector.slots.Local.FuelStatus.load() == status { spoil() }
     collector.observe.events.notes.Telling.tell([RESET, status, 0, 0, 0, 0])
     true
 }

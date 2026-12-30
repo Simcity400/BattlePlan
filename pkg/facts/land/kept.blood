@@ -2,13 +2,19 @@
 namespace facts.land
 
 /// Texts of a finding. A number is one more than the place in the list, and 0 stands for none.
-struct TextBook { list: Vec<Vec<u8>>, numbers: Map<Vec<u8>, u32> }
-fn TextBook.nothing() -> TextBook { TextBook { list: [], numbers: Map.new() } }
+/// `gone`: how many of them were given out already (`shed`).
+struct TextBook { list: Vec<Vec<u8>>, numbers: Map<Vec<u8>, u32>, gone: u32 }
+fn TextBook.nothing() -> TextBook { TextBook { list: [], numbers: Map.new(), gone: 0 } }
+/// Gives out the texts that came since the last time. Their numbers stay known.
+fn TextBook.shed(mut book: TextBook) -> Vec<Vec<u8>> {
+    book.gone += book.list.len().to_u32()
+    std.mem.replace(mut book.list, [])
+}
 fn TextBook.keep(mut book: TextBook, text: [u8]) -> u32 {
     let own = text.to_vec()
     if book.numbers.get_cloned(own) is .Some(number) { return number }
     book.list.push(own.clone())
-    let number = book.list.len().to_u32()
+    let number = book.gone + book.list.len().to_u32()
     book.numbers.insert(own, number)
     number
 }

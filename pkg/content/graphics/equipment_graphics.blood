@@ -30,7 +30,7 @@ pub struct Context {
 }
 
 /// Whom a pool is for.
-@derive(Eq, Ord)
+@derive(Eq, Ord, content.kept.Keep)
 pub enum Bucket { Default, Country(str), Faction(str), Continent(str) }
 pub fn Bucket.text(bucket: Bucket) -> str {
     match bucket { .Default => "default", .Country(tag) => tag.clone(), .Faction(tag) => "FACTION_$tag", .Continent(name) => name.clone() }
@@ -49,6 +49,7 @@ priv fn Bucket.debug(bucket: Bucket) -> str {
 pub struct PoolModel { pub bucket: Bucket, pub equipment: str, pub file: str, pub model: str }
 
 /// Weights are the game's fixed numbers; a weight of 0 for icons or models means the common one.
+@derive(content.kept.Keep)
 priv struct Pool {
     id: u64
     weight: i64
@@ -79,6 +80,7 @@ priv fn accepts(allowed: [str], value: Option<str>) -> bool {
 priv fn Pool.matches(pool: Pool, context: Context) -> bool { accepts(pool.subunits, context.subunit) && accepts(pool.ideologies, context.ideology) && accepts(pool.cultures, context.culture) }
 
 /// The pools by their bucket and by the name of the equipment in small letters.
+@derive(content.kept.Keep)
 pub struct Content { priv buckets: std.BTreeMap<Bucket, std.BTreeMap<str, Vec<Pool>>>, priv pool_count: u64 }
 pub fn Content.empty() -> Content { Content { buckets: std.BTreeMap.new(), pool_count: 0 } }
 
@@ -89,7 +91,10 @@ pub fn Names.read(layers: content.layers.Layers, default_map: content.script.ter
     if index.warning() is .Some(warning) { warnings.push(warning) }
     let names = Names { countries: std.BTreeSet.new(), continents: std.BTreeSet.new() }
     index.files.for_each { tag, _ => let _ = names.countries.insert(tag.clone()) }
-    for continent in content.map.continents.names(layers.words(), layers.read(default_map.file("continent")?)?)? { let _ = names.continents.insert(continent.clone()) }
+    // With no continent list in default.map there are no continent buckets. A declared
+    // list must still read: a three-letter continent takes precedence over a country.
+    let path = default_map.file("continent") catch { content.Failure { .. } => return names }
+    for continent in content.map.continents.names(layers.words(), layers.read(path)?)? { let _ = names.continents.insert(continent.clone()) }
     names
 }
 fn Names.bucket(names: Names, key: [u8], default: bool) -> Option<Bucket> {

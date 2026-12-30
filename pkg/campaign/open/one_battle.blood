@@ -9,7 +9,13 @@ pub fn battle_alone(on: record.file.Recording, key: facts.all.BattleKey, line: r
     let own = move alone
     if own.parts > 1 {
         let runs = own.line.clone()
-        join_logs(on, record.hour.Kept.nothing(), [runs], [if key is .Land(_) { .LandBattleLinks } else { .Naval(.BattleLinks) }], [], mut own.found) catch { why => if why is .Run { why: refused, .. } { fail refused.clone() } else { fail record.file.Refused.Inconsistent { why: why.text() } } }
+        join_logs(on, record.hour.Kept.nothing(), [runs], [if key is .Land(_) { .LandBattleLinks } else { .Naval(.BattleLinks) }], [], stop, mut own.found) catch { why =>
+            match why {
+                .At(.Run { why: refused, .. }) => fail refused.clone()
+                .At(refused) => fail record.file.Refused.Inconsistent { why: refused.text() }
+                .Stopped => fail record.file.Refused.Inconsistent { why: STOPPED.clone() }
+            }
+        }
     }
     .Some(move own)
 }

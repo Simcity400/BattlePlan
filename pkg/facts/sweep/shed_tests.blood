@@ -1,0 +1,56 @@
+/// Books that give out what they are done with say in the end what one says that keeps everything.
+namespace facts.sweep
+
+/// The same history told by a book that gives out a part behind every hour of `sheds`.
+priv fn told_history(sheds: [i32]) -> facts.kit.SpanRows {
+    let book = SpanBook.new()
+    let parts: Vec<facts.kit.SpanRows> = []
+    for hour in 10..60i32 {
+        let _ = book.go_to(hour, if hour >= 30 && hour < 33 { .Some("part") } else { .None })
+        if hour % 3 == 0 { book.holds((hour % 9).to_u64(), 4, hour.to_i64(), true) }
+        if hour % 7 == 0 { book.ended((hour % 9).to_u64()) }
+        // One that holds from the first hour to the last but the dark ones, and says so again behind them.
+        if hour == 10 || hour == 33 { book.holds(100, 1, 1, false) }
+        if sheds.any({ own => own == hour }) { parts.push(book.shed()) }
+    }
+    parts.push(book.finish(59))
+    joined_history(move parts) ?? facts.kit.SpanRows.nothing()
+}
+
+test "a history given out in parts is the one that is kept whole, wherever the parts end" {
+    let whole = told_history([])
+    assert whole.spans.len() > 15 && whole.ended.is_empty() && whole.dark.len() == 1
+    for hour in 10..60i32 { assert told_history([hour]) == whole }
+    assert told_history([11, 12, 29, 30, 31, 32, 33, 34, 50, 58]) == whole
+    // A part that ends what no part before it has is none of this history.
+    let lost = facts.kit.SpanRows.nothing()
+    lost.ended.push(facts.kit.SpanEnd { place: 3, last: 20 })
+    assert joined_history([lost]) is .None
+}
+
+priv fn told_log(sheds: [i32]) -> (facts.kit.LogRows, Vec<u32>) {
+    let book = LogBook.new()
+    let parts: Vec<facts.kit.LogRows> = []
+    for hour in 10..40i32 {
+        book.tell(hour, if hour >= 20 && hour < 24 { .Some("part") } else { .None })
+        if hour % 4 == 0 {
+            let row = book.born(hour, hour.to_u64())
+            book.choose(row, 1, (hour % 3).to_u64(), hour)
+            if row > 0 { book.amend(3, row - 1, hour) }
+            if row > 2 { book.amend(3, 0, hour) }
+        }
+        if sheds.any({ own => own == hour }) { parts.push(book.shed()) }
+    }
+    let (last, order) = book.finish(39)
+    if sheds.is_empty() { return (last, order) }
+    parts.push(last)
+    joined_log(move parts)
+}
+
+test "a log given out in parts is the one that is kept whole, wherever the parts end" {
+    let (whole, _) = told_log([])
+    assert whole.born.len() == 7 && whole.dark.len() == 1 && whole.amended.len() == 10
+    for hour in 10..39i32 { assert told_log([hour]).0 == whole }
+    let (rows, order) = told_log([12, 13, 21, 22, 30])
+    assert rows == whole && order.len() == whole.amended.len()
+}

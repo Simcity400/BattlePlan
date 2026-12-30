@@ -203,6 +203,7 @@ fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key:
     }
     let is_arrow = is_row_key || key is .Left || key is .Right
     if is_arrow { if focused is .Some(p) { if r.choose(layers, p, key is .Left || key is .Up, mut told) { return } } }
+    if is_plain && !mods.shift && focused is .None && (is_arrow || key is .Home || key is .End) { if r.enter_popup(layers, key, mut told) { return } }
     if key is .Tab && is_plain && !keeps.tab { return r.tab(layers, focused, mods.shift, mut told) }
     if !is_plain || mods.shift { return }
     if key is .Escape {
@@ -213,6 +214,31 @@ fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key:
     if !is_arrow || (if is_row_key { keeps.down } else { keeps.across }) { return }
     let to = match key { .Left => beside(layers, p, -1.0, 0.0), .Right => beside(layers, p, 1.0, 0.0), .Up => beside(layers, p, 0.0, -1.0), _ => beside(layers, p, 0.0, 1.0) }
     r.arrive(layers, to, false, mut told)
+}
+/// Brings keyboard focus into the topmost pointer-opened popup menu when no control inside it has focus yet.
+priv fn Router.enter_popup(mut r: Router, layers: [Layer], key: window.input.Key, mut told: Vec<Told>) -> bool {
+    let from = lowest(layers)
+    let l = layers.len()
+    while l > from {
+        l -= 1
+        if !layers[l].is_popup || !layers[l].holds_tab || layers[l].is_modal { continue }
+        let is_back = key is .End || key is .Up || key is .Left
+        let .Some(first) = next_stop(layers, from, .None, false, .Some(l)) else { return false }
+        if key is .Up || key is .Down || key is .Left || key is .Right {
+            for own in layers[l].choices {
+                if !own.keys.contains(first) { continue }
+                let anchor = own.chosen ?? first
+                if place_of(layers, anchor) is .Some(p) { return r.choose(layers, p, is_back, mut told) }
+            }
+        }
+        let to = next_stop(layers, from, .None, is_back, .Some(l))
+        if to is .Some(_) {
+            r.focus(layers, to, mut told)
+            return true
+        }
+        return false
+    }
+    false
 }
 /// Goes to the choice beside the one that has the keyboard and chooses it.
 fn Router.choose(mut r: Router, layers: [Layer], from: Place, back: bool, mut told: Vec<Told>) -> bool {

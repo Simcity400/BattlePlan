@@ -1,0 +1,78 @@
+/// The save has rosters and factories. The game's score itself is rebuilt from
+/// them and the mounted defines. All operands below belong to this hour.
+namespace oracle.recount
+
+priv const SCALE: i64 = 100_000
+
+/// The operations are the game's signed fixed-point operations, including its
+/// intermediate multiply before division and truncation towards zero.
+@overflow(wrap)
+priv fn points(count: Option<i32>, multiplier: Option<i64>) -> Result<i64, u8> {
+    let .Some(whole) = count else { return .Err(record.tables.derived.CountryGameScoreRow.COUNT_UNREAD) }
+    let .Some(rate) = multiplier else { return .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
+    .Ok(whole.to_i64() * rate * SCALE / SCALE)
+}
+
+@overflow(wrap)
+priv fn industry(frame: record.derive.Frame, country: u32, rate: Option<i64>) -> Result<i64, u8> fails { record.Invalid } {
+    let found: Option<record.tables.domains.economy.CountryFactoriesRow> = frame.find_by(country.to_u64())?
+    let .Some(row) = found else { return .Err(record.tables.derived.CountryGameScoreRow.NO_FACTORIES_ROW) }
+    let built = (row.naval_total_raw / SCALE).to_i32() + (row.military_total_raw / SCALE).to_i32() + (row.civilian_total_raw / SCALE).to_i32()
+    let sent = row.civilian_to_others + row.civilian_to_overlord + row.military_to_others + row.military_to_overlord
+    points(.Some(built - sent), rate)
+}
+
+@overflow(wrap)
+priv fn air_points(frame: record.derive.Frame, country: u32, input: record.tables.domains.wars.CountryGameScoreInputRow, rate: Option<i64>) -> Result<i64, u8> fails { record.Invalid } {
+    if input.air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_ABSENT { return .Ok(0) }
+    if input.air_state != record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT { return .Err(record.tables.derived.CountryGameScoreRow.AIR_ENTRY) }
+    let sum: i64 = 0
+    for site in input.first_sites {
+        if site.access == record.tables.domains.wars.GameScoreAirSite.ACCESS_FALSE { continue }
+        if site.access != record.tables.domains.wars.GameScoreAirSite.ACCESS_TRUE { return .Err(record.tables.derived.CountryGameScoreRow.BASE_ACCESS) }
+        let links = frame.column(.CountryLinks, "canonical_slot")?
+        let .Some(at) = links.find(country.to_u64()) else { return .Err(record.tables.derived.CountryGameScoreRow.NO_LINK) }
+        let key = record.file.Key { high: site.base >> 32, low: site.base << 32 | links.number(at).to_u64() }
+        let registration: Option<record.tables.domains.air.AirBaseRegistrationRow> = frame.find(key)?
+        let .Some(base) = registration else { return .Err(record.tables.derived.CountryGameScoreRow.NO_REGISTRATION) }
+        for wing in base.wings {
+            let stats: Option<record.tables.domains.wars.AirWingGameScoreStatsRow> = frame.find_by(wing)?
+            let .Some(row) = stats else { return .Err(record.tables.derived.CountryGameScoreRow.NO_WING) }
+            let .Some(planes) = row.planes else { return .Err(record.tables.derived.CountryGameScoreRow.PLANES) }
+            let .Some(stat) = row.stat_raw else { return .Err(record.tables.derived.CountryGameScoreRow.STAT) }
+            sum += planes.to_i64() * SCALE * stat / SCALE
+        }
+    }
+    if rate is .Some(known) { .Ok(sum * known / SCALE) } else { .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
+}
+
+@overflow(wrap)
+fn check_scores(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let frame: view record.derive.Frame = captured.frame
+    let rates: Vec<record.tables.domains.wars.GameScoreMultiplierRow> = frame.complete()?
+    if rates.len() != 1 { fail oracle.invalid("game score needs one row of multipliers") }
+    let rate = rates[0]
+    let book = Book.new(12)
+    for country in captured.countries()?.rows {
+        let key = one_key(country.id.to_u64())
+        let input: Option<record.tables.domains.wars.CountryGameScoreInputRow> = frame.find(key)?
+        let scores: [Result<i64, u8>; 6] = [.Err(record.tables.derived.CountryGameScoreRow.NO_INPUT_ROW); 6]
+        scores[3] = industry(frame, country.id, rate.industry_raw)?
+        if input is .Some(row) {
+            scores[0] = points(row.army_count, rate.army_raw)
+            scores[1] = points(row.navy_count, rate.navy_raw)
+            scores[2] = air_points(frame, country.id, row, rate.air_raw)?
+            scores[4] = points(row.land_count, rate.land_raw)
+            // Only the three services enter the overall score.
+            scores[5] = .Err(record.tables.derived.CountryGameScoreRow.TOTAL_PARTS)
+            if scores[0] is .Ok(army) && scores[1] is .Ok(navy) && scores[2] is .Ok(air) && rate.total_raw is .Some(total) {
+                scores[5] = .Ok((army + navy + air) * total / SCALE)
+            }
+        }
+        for at in 0..scores.len() {
+            book.add(key, at, scores[at].ok())
+            if scores[at] is .Err(why) { book.add(key, at + 6, .Some(why.to_i64())) }
+        }
+    }
+    check(captured, .CountryGameScores, ["army", "navy", "air", "industry", "land", "total", "army_reason", "navy_reason", "air_reason", "industry_reason", "land_reason", "total_reason"], book, mut report)?
+}

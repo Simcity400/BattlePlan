@@ -4,16 +4,24 @@ namespace content.layers
 
 /// As `ResolveOptions`, and the order of the DLC if somebody has told it. `running`: what a game that runs has mounted, which then counts and not what the launcher has enabled.
 @derive(Eq, Default)
-pub struct GatherOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub dlc_order: Option<Vec<str>>, pub running: Option<Running> = .None }
+pub struct GatherOptions {
+    pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub dlc_order: Option<Vec<str>>
+    pub running: Option<Running> = .None
+    /// The game process creation time, when it can be compared with the file stamps.
+    pub started: Option<u64> = .None
+    /// A recorder can keep the hours with a missing language or playset.
+    pub is_recording: bool = false
+}
 
 /// Where the game, the player's own folder and the app's cache lie. An empty folder means none. `program` is the app's own version: with it whoever opens a
 /// campaign's files keeps what he makes of the installed ones where the map does (`campaign.content.kept_in`), and takes from there what is still so.
 /// `compares_later`: he goes on with `Mount.compare_some` (`campaign.content.Files.settle`) once something is shown, and nobody waits for the hashes of the
 /// installed files that a recording only names. Whoever does not go on hears no more than that nothing is compared yet.
 /// `carried_alone`: a recording that carries its files is enough for him, and the installed game isn't looked for beside it (`campaign.content.Files.is_alone`). All facts are there then,
-/// and hardly any file of a picture. `recorder_dir`: the recorder's cache, which may know the names and the digests of files that have changed since the campaign was played.
+/// and hardly any file of a picture. `is_for_map`: he draws the installed files, and begins anew should they turn
+/// out to be others. So nothing is withheld from him while they are not compared, and he tells nothing of it in words before that (`map.world.World.vouched`). `recorder_dir`: the recorder's cache, which may know the names and the digests of files that have changed since the campaign was played.
 @derive(Eq, Default)
-pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub program: str = "", pub compares_later: bool = false, pub carried_alone: bool = false, pub recorder_dir: str = "" }
+pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub program: str = "", pub compares_later: bool = false, pub carried_alone: bool = false, pub is_for_map: bool = false, pub recorder_dir: str = "" }
 
 @derive(Copy, Eq, Show)
 pub enum LayerRole { Vanilla, Builtin, UserDirectory, Dlc, Mod, AboveMods, Visual }
@@ -52,6 +60,8 @@ pub struct Layers {
     pub settled: bool
     /// Collects what a piece is asked from, see `kept`.
     trail: Option<view Trail>
+    /// See `ahead`.
+    is_ahead: bool = false
 }
 
 pub fn Mount.layers(mount: Mount) -> Layers from { mount } { Layers { mount, sees: .Recorded, notes: mount.notes, reads: .None, stop: .None, strict: false, settled: false, trail: .None } }
@@ -65,13 +75,18 @@ pub fn Layers.grammar(layers: Layers) -> view content.script.Vocabulary from { l
     layers.asks(.Grammar)
     layers.mount.words
 }
-pub fn Layers.noting(layers: Layers, notes: Notebook) -> Layers from { layers, notes } { Layers { mount: layers.mount, sees: layers.sees, notes, reads: layers.reads, stop: layers.stop, strict: layers.strict, settled: layers.settled, trail: layers.trail } }
-pub fn Layers.logging(layers: Layers, reads: ReadLog) -> Layers from { layers, reads } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: .Some(reads), stop: layers.stop, strict: layers.strict, settled: layers.settled, trail: layers.trail } }
-pub fn Layers.stopped_by(layers: Layers, stop: Stop) -> Layers from { layers, stop } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: layers.reads, stop: .Some(stop), strict: layers.strict, settled: layers.settled, trail: layers.trail } }
+pub fn Layers.noting(layers: Layers, notes: Notebook) -> Layers from { layers, notes } { Layers { mount: layers.mount, sees: layers.sees, notes, reads: layers.reads, stop: layers.stop, strict: layers.strict, settled: layers.settled, trail: layers.trail, is_ahead: layers.is_ahead } }
+pub fn Layers.logging(layers: Layers, reads: ReadLog) -> Layers from { layers, reads } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: .Some(reads), stop: layers.stop, strict: layers.strict, settled: layers.settled, trail: layers.trail, is_ahead: layers.is_ahead } }
+pub fn Layers.stopped_by(layers: Layers, stop: Stop) -> Layers from { layers, stop } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: layers.reads, stop: .Some(stop), strict: layers.strict, settled: layers.settled, trail: layers.trail, is_ahead: layers.is_ahead } }
 pub fn Layers.strictly(layers: Layers) -> Layers from { layers } { Layers { strict: true, ..layers } }
 /// For work that asks `Mount.admit` or `Mount.validate` when it is done, and for whoever shows the state of the mount until there is another one, as the map does: what the mount did not come across in the folders that it walked is not
 /// there. Otherwise every read asks the disk in each layer above the one that has the file, for one that somebody may have put there since.
 pub fn Layers.for_load(layers: Layers) -> Layers from { layers } { Layers { settled: true, ..layers } }
+/// For whoever reads the files before they are compared with the recording's and holds back what he has read until then (`campaign.content.Content.is_guarded`), or only draws by it: nothing is withheld from him meanwhile, so nothing has to be
+/// read once more where the files are the recording's. Behind the comparison this is as everybody else reads.
+pub fn Layers.ahead(layers: Layers) -> Layers from { layers } { Layers { is_ahead: true, ..layers } }
+/// Why no definition can be vouched for (`Mount.definition_gap`).
+fn Layers.definition_gap(layers: Layers) -> Option<str> { if layers.is_ahead && !layers.mount.is_compared() { .None } else { layers.mount.definition_gap() } }
 /// The same of a mount itself.
 pub fn Mount.layers_as_found(mount: Mount) -> Layers from { mount } { Layers { settled: true, ..mount.layers() } }
 

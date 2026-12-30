@@ -152,9 +152,6 @@ pub struct Choices {
     priv sprites: Vec<str>
     priv parts: Vec<DivisionPart>
     priv placed: Vec<u32>
-    /// Whether a choice may stop half way when it takes long, and whether the last one did: then its answer says nothing, and the same question goes on.
-    may_rest: bool = false
-    rests: bool = false
 }
 pub fn Choices.new() -> Choices {
     Choices { world: 0, is_empty: true, facts: HourFacts.new(), pools: PoolMemory.new(), graphics: Map.new(), plains: Map.new(), hulls: Map.new(), planes: Map.new(), fallbacks: Map.new(), pairs: Map.new(), pair_models: [], pair_words: Map.new(), answers: [], reasons: [], reason_places: Map.new(), sprites: [], parts: [], placed: [] }
@@ -173,15 +170,6 @@ pub fn Choices.begin(mut choices: Choices, tables: ChoiceTables, figures: Figure
     choices.pools.tick += 1
     choices.pools.log.clear()
     choices.facts.begin(tables)
-}
-
-/// Reads what the first choice of an hour on land would read by the way and what takes a ms or two each: which province lies in which state, and what is wrong with
-/// the designs. Whoever may not hold up a picture asks for one after the other, by `step` from 0 on; what is known already costs nothing.
-pub const LAND_STEPS: u64 = 2
-pub fn Choices.prepare_land(mut choices: Choices, tables: ChoiceTables, figures: Figures, step: u64) {
-    let .Some(rules) = figures.rules() else { return }
-    // What cannot be read is told by the choice that needs it.
-    if step == 0 { let _ = try choices.facts.read_states(tables.hour) } else { let _ = choices.facts.fault(tables, rules, NOBODY) }
 }
 
 /// What the model of a stack is chosen by (Rust: `SelectionKey`).
@@ -303,7 +291,6 @@ priv fn Choices.standing(mut choices: Choices, tables: ChoiceTables, figures: Fi
     if pair is .Some(shown) { return choices.paired(tables, figures, rules, key, shown, holds) }
     if choices.facts.shapes.values[at.to_u64()].may_fall_back(rules) {
         let answer = choices.fall_back(tables, figures, rules, at, holds)
-        if choices.rests { return .Untemplated }
         match answer {
             .Model { entity, level } => return .Chosen { entity, level }
             .Refused(reason) => return .Withheld(reason)

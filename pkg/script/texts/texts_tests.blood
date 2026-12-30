@@ -16,7 +16,7 @@ priv fn read_content(folder: str, scripted: str) -> Content needs { content.Read
     put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
     mount.words = script.triggers.sample_words()
-    let own = Content.empty("english", 10)
+    let own = Content.empty("english", .Ok(10))
     let keys = content.script.key_names.KeyNames.default()
     own.scripted = match (try content.texts.scripted_localisation.lazy_names(mount.layers(), .Some(keys))) { .Ok(names) => script.triggers.Part.of_value(names), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
     own.balance_files = match (try content.politics.power_balance.Sources.read(mount.layers())) { .Ok(files) => script.triggers.Part.of_value(files), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
@@ -115,6 +115,37 @@ test "refusals gathered: once for each text, with how many it is about" {
     assert lines == ["1 names not shown: another; c", "2 names not shown: no text; a, b"]
 }
 
+test "withheld localisation rules refuse only a text with brackets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.join("game-files")?.replace("\\", "/")
+        put("$root/game/common/scripted_localisation/a.txt", SCRIPTED)?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        mount.words = script.triggers.sample_words()
+        let defines = content.defines_values.Defines.load([("game.lua", std.bytes.of_str("NDefines = {}"))])?
+        defines.without_index("recorded index unavailable")
+        let key_names = content.script.key_names.KeyNames.default()
+        let before = ReadBefore { defines, names: key_names, states: .None }
+        let world = script.triggers.sample_world()
+        let facts = script.triggers.sample_facts()
+        let code = script.triggers.Code.new(.Caller)
+        let names = Names.nothing()
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+        let own = Content.read(mount.layers(), before, "english", .Err(refused("no program")), .Ok([]))?
+        let texts = Texts { given: script.triggers.Given { world, facts, words: mount.words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
+        let x = Expander.new()
+        assert whole(try texts.expand(mut x, "plain")) == "plain"
+        let reason = whole(try texts.expand(mut x, "[This.GetTag]"))
+        assert reason.contains("NGame.MAX_SCRIPTED_LOC_RECURSION") && is_clean(x)
+        assert whole(try texts.expand(mut x, "next")) == "next"
+    }
+}
+
 test "brackets out of brackets are filled in as often as the game's rules say" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
@@ -131,7 +162,7 @@ test "brackets out of brackets are filled in as often as the game's rules say" {
         let key_names = content.script.key_names.KeyNames.default()
         let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
         for (most, told) in [(10i32, "x y GER"), (3, "x y GER"), (2, "x y [GER.GetTag]"), (1, "x [2.GetName]"), (0, "[1.GetName]")] {
-            own.recursion = most
+            own.recursion = .Ok(most)
             let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
             let x = Expander.new()
             assert whole(try texts.expand(mut x, "[1.GetName]")) == told
@@ -221,7 +252,7 @@ test "balances of power come out of files that were read once, and are made anew
 priv fn with_people(word: i32) -> script.triggers.World {
     let rows = script.triggers.sample_rows()
     for (id, country, token) in [(7u32, 11u32, 103i32), (8, 12, word)] {
-        let row: record.tables.domains.intelligence.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        let row: script.triggers.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
         row.country = country
         row.name_token_id = token
         row.name = std.bytes.of_str("Mr $id")
@@ -240,7 +271,7 @@ test "people by the word that scripts have for them: at once if every word is sp
     let names = Names.nothing()
     let key_names = content.script.key_names.KeyNames.default()
     let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
-    let own = Content.empty("english", 10)
+    let own = Content.empty("english", .Ok(10))
     for word in [-1i32, 104, 999, 0] {
         let world = with_people(word)
         let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
@@ -249,4 +280,188 @@ test "people by the word that scripts have for them: at once if every word is sp
         assert whole(try texts.about(2).expand(mut x, "[Root.Hans.GetName]")) != "Mr 7"
         assert world.spells_all() == (word == -1 || word == 104) && world.follows_rosters()
     }
+}
+
+test "country oracle answers country names, tags, overlords and dates on an unread world, and falls back on gaps or scripted names" {
+    let ger_ops = record.derive.names.Operands { tag: "GER", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "_fascism", autonomy_suffix: "" }
+    let pup_ops = record.derive.names.Operands { tag: "PUP", cosmetic: "", overlord: .Some(1), overlord_suffix: "_GER", subtype_suffix: "", group_suffix: "_fascism", autonomy_suffix: "" }
+    let scr_ops = record.derive.names.Operands { tag: "SCR", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "", autonomy_suffix: "" }
+    let ger_naming = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    ger_naming.by_slot.insert(1, .Ok(ger_ops.clone()))
+    let pup_naming = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    pup_naming.by_slot.insert(2, .Ok(pup_ops))
+    pup_naming.by_slot.insert(1, .Ok(ger_ops))
+    let scr_naming = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    scr_naming.by_slot.insert(3, .Ok(scr_ops))
+    let by_slot: Map<u32, Vec<SlotChange>> = Map.new()
+    by_slot.insert(1, [SlotChange { since: 100, known: .Country(0) }, SlotChange { since: 200, known: .Fallback }])
+    by_slot.insert(2, [SlotChange { since: 100, known: .Country(1) }, SlotChange { since: 150, known: .Fallback }])
+    by_slot.insert(3, [SlotChange { since: 100, known: .Country(2) }])
+    let by_tag: Map<str, Vec<TagChange>> = Map.new()
+    by_tag.insert("GER", [TagChange { since: 100, known: .Slot(1) }, TagChange { since: 200, known: .Fallback }])
+    let oracle = CountryOracle {
+        known: [(100, 180)]
+        entries: [KnownCountry { tag: "GER", operands: ger_naming }, KnownCountry { tag: "PUP", operands: pup_naming }, KnownCountry { tag: "SCR", operands: scr_naming }]
+        by_slot, by_tag
+        stretches: [(1, 100, 180)]
+    }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [
+        ("GER", "Germany"), ("GER_fascism", "German Reich"), ("GER_fascism_DEF", "the German Reich"), ("GER_fascism_ADJ", "German")
+        ("PUP_fascism", "Puppet State"), ("SCR", "[Root.GetCustom]"), ("fascism", "Fascist"), ("January", "January")
+    ])?
+    let world = script.triggers.World.unread_at(120)
+    let facts = script.triggers.Facts.none()
+    let words = content.script.Vocabulary.none()
+    let key_names = content.script.key_names.KeyNames.default()
+    let names = Names.nothing()
+    let code = script.triggers.Code.new(.Caller)
+    let minimal = Content.minimal("english", 10)
+    let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(oracle), oracle_run: .Some(1) }
+    let x = Expander.new()
+    world.begin_looks()
+    x.begin_oracle()
+    assert texts.plain(mut x, "k", "[Root.GetName] / [Root.GetNameDefCap] / [Root.GetAdjective] / [Root.GetTag] / [Root.GetNonIdeologyName] / [Root.GetRulingIdeology]", .Country(1))? == "German Reich / The German Reich / German / GER / Germany / fascist"
+    assert world.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 181 })
+    // Tag holder + Overlord promotion intersect their validity windows without reading any table.
+    world.begin_looks()
+    x.begin_oracle()
+    assert texts.plain(mut x, "k", "[Root.GetName]", .Tag("GER"))? == "German Reich"
+    assert world.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 181 })
+    world.begin_looks()
+    x.begin_oracle()
+    assert texts.plain(mut x, "k", "[Root.Overlord.GetName]", .Country(2))? == "German Reich"
+    assert world.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 150 })
+    // Scripted country name and non-country properties fall back cleanly to World tables (marking unread).
+    world.begin_looks()
+    x.begin_oracle()
+    assert (try texts.plain(mut x, "k", "[Root.GetName]", .Country(3))) is .Err(_) && !world.unread().is_empty()
+    world.begin_looks()
+    x.begin_oracle()
+    assert (try texts.plain(mut x, "k", "[Root.GetLastElection]", .Country(1))) is .Err(_) && world.looked_at() == script.triggers.TableSet.of([.Politics])
+    // Outside known hours falls back to World.
+    let outside = script.triggers.World.unread_at(190)
+    let texts_out = Texts { given: script.triggers.Given { world: outside, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(oracle), oracle_run: .Some(1) }
+    outside.begin_looks()
+    x.begin_oracle()
+    assert (try texts_out.plain(mut x, "k", "[Root.GetName]", .Country(1))) is .Err(_) && !outside.unread().is_empty()
+}
+
+test "state oracle resolves static and renamed state names on an unread world, and falls back on gaps" {
+    let by_state: Map<u32, Vec<StateChange>> = Map.new()
+    by_state.insert(10, [StateChange { since: 100, known: .Static }, StateChange { since: 140, known: .Named(0) }, StateChange { since: 180, known: .Fallback }])
+    by_state.insert(20, [StateChange { since: 100, known: .Named(1) }])
+    let oracle = CountryOracle {
+        known: [], entries: [], by_slot: Map.new(), by_tag: Map.new()
+        state_known: [(100, 200)]
+        renamed_states: [RenamedState { custom: b"Leningrad".to_vec(), owner: [] }, RenamedState { custom: [], owner: b"Danzig".to_vec() }]
+        by_state
+        stretches: [(1, 100, 200)]
+    }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [("STATE_10", "Petrograd")])?
+    let minimal = Content.minimal("english", 10)
+    minimal.state_names.insert(10, .Ok("STATE_10"))
+    let facts = script.triggers.Facts.none()
+    let words = content.script.Vocabulary.none()
+    let key_names = content.script.key_names.KeyNames.default()
+    let names = Names.nothing()
+    let code = script.triggers.Code.new(.Caller)
+    let x = Expander.new()
+    // Static state name before rename
+    let w1 = script.triggers.World.unread_at(120)
+    let t1 = Texts { given: script.triggers.Given { world: w1, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 0, viewer: .None, oracle: .Some(oracle), oracle_run: .Some(1) }
+    w1.begin_looks()
+    x.begin_oracle()
+    assert t1.plain(mut x, "k", "[Root.GetName]", .State(10))? == "Petrograd"
+    assert w1.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 140 })
+    // Custom name after rename
+    let w2 = script.triggers.World.unread_at(150)
+    let t2 = Texts { given: script.triggers.Given { world: w2, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 0, viewer: .None, oracle: .Some(oracle), oracle_run: .Some(1) }
+    w2.begin_looks()
+    x.begin_oracle()
+    assert t2.plain(mut x, "k", "[Root.GetName]", .State(10))? == "Leningrad"
+    assert w2.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 140, until: 180 })
+    // Owner name
+    w2.begin_looks()
+    x.begin_oracle()
+    assert t2.plain(mut x, "k", "[Root.GetName]", .State(20))? == "Danzig"
+    assert w2.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 201 })
+    // Fallback state reads .States
+    let w3 = script.triggers.World.unread_at(190)
+    let t3 = Texts { given: script.triggers.Given { world: w3, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 0, viewer: .None, oracle: .Some(oracle), oracle_run: .Some(1) }
+    w3.begin_looks()
+    x.begin_oracle()
+    assert (try t3.plain(mut x, "k", "[Root.GetName]", .State(10))) is .Err(_) && w3.looked_at() == script.triggers.TableSet.of([.States])
+}
+
+test "country and state oracle never cross branches, fail closed without a run, and clamp shared prefixes" {
+    let ger_ops = record.derive.names.Operands { tag: "GER", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "_democratic", autonomy_suffix: "" }
+    let ger_naming = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    ger_naming.by_slot.insert(1, .Ok(ger_ops))
+    let by_slot: Map<u32, Vec<SlotChange>> = Map.new()
+    by_slot.insert(1, [SlotChange { since: 100, known: .Country(0) }])
+    let by_tag: Map<str, Vec<TagChange>> = Map.new()
+    by_tag.insert("GER", [TagChange { since: 100, known: .Slot(1) }])
+    let by_state: Map<u32, Vec<StateChange>> = Map.new()
+    by_state.insert(1, [StateChange { since: 100, known: .Named(0) }])
+    let branch_b = CountryOracle {
+        known: [(100, 180)]
+        entries: [KnownCountry { tag: "GER", operands: ger_naming }]
+        by_slot, by_tag
+        state_known: [(100, 180)]
+        renamed_states: [RenamedState { custom: b"Petrograd".to_vec(), owner: [] }]
+        by_state
+        stretches: [(0, 100, 149), (2, 150, 180)]
+    }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [("GER", "German Reich"), ("GER_democratic", "German Republic")])?
+    let minimal = Content.minimal("english", 10)
+    let facts = script.triggers.Facts.none()
+    let words = content.script.Vocabulary.none()
+    let key_names = content.script.key_names.KeyNames.default()
+    let names = Names.nothing()
+    let code = script.triggers.Code.new(.Caller)
+    let x = Expander.new()
+    // Branch A's real World at (run 1, hour 150) must resolve Branch A's own country and state names, never Branch B's oracle.
+    let rows_a = script.triggers.sample_rows()
+    rows_a.hour = 150
+    let appearance: record.tables.domains.presentation.CountryAppearanceRow = record.rows.Row.blank(uint.U128.from_u64(11))
+    rows_a.country_appearance.push(appearance)
+    let politics: record.tables.domains.politics.PoliticsRow = record.rows.Row.blank(uint.U128.from_u64(11))
+    rows_a.politics.push(politics)
+    rows_a.states[0].custom_name = std.bytes.of_str("Leningrad")
+    let world_a = script.triggers.World.of(rows_a)
+    let texts_a = Texts { given: script.triggers.Given { world: world_a, facts: script.triggers.sample_facts(), words: script.triggers.sample_words(), battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(branch_b), oracle_run: .Some(1) }
+    x.begin_oracle()
+    assert texts_a.plain(mut x, "k", "[Root.GetName] / [1.GetName]", .Country(1))? == "German Reich / Leningrad"
+    // Missing oracle_run fails closed even at a covered hour.
+    let no_run = Texts { oracle_run: .None, ..texts_a }
+    assert no_run.plain(mut x, "k", "[Root.GetName] / [1.GetName]", .Country(1))? == "German Reich / Leningrad"
+    // Empty stretches fails closed even when oracle_run matches.
+    let empty_stretches = CountryOracle { stretches: [], ..branch_b.clone() }
+    let w_unread = script.triggers.World.unread_at(150)
+    let t_empty = Texts { given: script.triggers.Given { world: w_unread, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(empty_stretches), oracle_run: .Some(2) }
+    w_unread.begin_looks()
+    x.begin_oracle()
+    assert (try t_empty.plain(mut x, "k", "[Root.GetName]", .Country(1))) is .Err(_) && !w_unread.unread().is_empty()
+    // Shared prefix (run 0, hour 120) hits the oracle and clamps oracle_held to [100, 150).
+    let w_shared = script.triggers.World.unread_at(120)
+    let t_shared = Texts { given: script.triggers.Given { world: w_shared, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(branch_b), oracle_run: .Some(0) }
+    w_shared.begin_looks()
+    x.begin_oracle()
+    assert t_shared.plain(mut x, "k", "[Root.GetName]", .Country(1))? == "German Republic"
+    assert w_shared.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 100, until: 150 })
+    // Run 0 after divergence (hour 150) is rejected.
+    let t_diverged = Texts { given: script.triggers.Given { world: w_unread, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(branch_b), oracle_run: .Some(0) }
+    w_unread.begin_looks()
+    x.begin_oracle()
+    assert (try t_diverged.plain(mut x, "k", "[Root.GetName]", .Country(1))) is .Err(_) && !w_unread.unread().is_empty()
+    // Matching Branch B (run 2, hour 150) hits the oracle with held clamped to [150, 181).
+    let t_b = Texts { given: script.triggers.Given { world: w_unread, facts, words, battle: .None, code }, content: minimal, names, key_names, localisation, country: 1, viewer: .None, oracle: .Some(branch_b), oracle_run: .Some(2) }
+    w_unread.begin_looks()
+    x.begin_oracle()
+    assert t_b.plain(mut x, "k", "[Root.GetName]", .Country(1))? == "German Republic"
+    assert w_unread.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 150, until: 181 })
+    w_unread.begin_looks()
+    x.begin_oracle()
+    assert t_b.plain(mut x, "k", "[Root.GetName]", .State(1))? == "Petrograd"
+    assert w_unread.unread().is_empty() && x.oracle_held == (record.hour.Held { from: 150, until: 181 })
 }

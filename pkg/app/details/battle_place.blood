@@ -70,7 +70,7 @@ fn placed(before: Option<Arranged>, after: Arranged, rect: draw.marks.Rect, room
     let centred = draw.marks.Rect.from_size(room.x0 + ((room.width() - after.width) / 2.0).max(0.0), room.y0 + ((room.height() - after.height) / 2.0).max(0.0), after.width, after.height)
     let .Some(was) = before else { return .Some(centred) }
     if was == after && (rect.width() - after.width).abs() < 0.5 && (rect.height() - after.height).abs() < 0.5 { return .None }
-    if was.is_narrow { return .Some(centred) }
+    if was.is_narrow || was.game.width() <= 0.0 || after.game.width() <= 0.0 { return .Some(centred) }
     let middle = rect.x0 + (was.game.x0 + was.game.x1) / 2.0
     let x = (middle - (after.game.x0 + after.game.x1) / 2.0).clamp(room.x0, (room.x1 - after.width).max(room.x0))
     let y = rect.y0.clamp(room.y0, (room.y1 - after.height).max(room.y0))

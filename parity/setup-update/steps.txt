@@ -14,7 +14,7 @@ The first makes the setup from committed sources and refuses it for a wrong vers
 the last published Rust release by the setup scripts of its own commit, updates it twice, removes it and installs anew. It then tests the proposed
 Rust downgrade and removal on those same released files. All of these operations use a private key and private folders. The installed desktop
 opens a copy of FILE headlessly using the registered command. FOLDER holds the tagged release's Windows setup and SHA256SUMS.
-ARCHIVES may hold the pinned NSIS and DXC archives under their upstream names. --programs DIR accepts already-built programs by filename.
+ARCHIVES may hold the pinned NSIS archive under its upstream name. --programs DIR accepts already-built programs by filename.
 Build the command line with the desktop for its current command schema and dispatch of dev inspect --coverage to the recorder.
 Using --tree or --programs marks the result as a rehearsal in ship.json.
 
@@ -23,11 +23,11 @@ Windows setup in one command, for its faults (requires Python 3.11+, the pinned 
     python blood/parity/setup-update/prove_windows.py --out NEW --version 0.2.1 --fixtures --rehearse
 
 Use --collector PATH_TO_THINLTO_DLL to carry a real collector built with the same BATTLEPLAN_VERSION.
-Smoke checks its version resource and DLL type. The other fixture binaries and DXC only model PE layout and
+Smoke checks its version resource and DLL type. The other fixture binaries only model PE layout and
 version resources. The manifest marks fixture_mode. Run the same command with
 the real joined programs by replacing --fixtures and any --collector with the following inputs and using the stamped version.
 
-    --prebuilt-dir PROGRAM_FOLDER --dxc-archive PINNED_LOCAL_ZIP --feed HTTPS_RELEASES_URL
+    --prebuilt-dir PROGRAM_FOLDER --feed HTTPS_RELEASES_URL
 
 PROGRAM_FOLDER holds battleplan.exe, battleplan-cli.exe, battleplan-recorder.exe, collector.dll, SDL3.dll and
 wgpu_native.dll. Pass --makensis PATH if needed. Use --feed none for binaries built without a release feed.

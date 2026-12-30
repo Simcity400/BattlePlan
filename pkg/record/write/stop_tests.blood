@@ -1,0 +1,45 @@
+/// Work that is held (`Stop.hold`) sleeps where it looks for the end, and no more of it than was said.
+namespace record.write
+
+priv fn looks(stop: Stop, passed: std.sync.Semaphore) -> bool {
+    let is_over = stop.is_asked()
+    passed.release(1)
+    is_over
+}
+
+test "of held work so many sleep as was said, what is beyond them goes on, and all of it goes on or ends when it is told so" {
+    // Holding work blocks an actual thread. The next worker to get through tells the owner
+    // that the others have taken all the sleeping places.
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        for ends in [false, true] {
+            let stop = Stop.new()
+            let passed = std.sync.Semaphore.new(0)
+            stop.hold(2)
+            scope {
+                let first = fork { looks(stop, passed) }
+                let second = fork { looks(stop, passed) }
+                let third = fork { looks(stop, passed) }
+                passed.acquire(1)
+                let asleep = stop.sleeping.load(.Acquire)
+                if ends { stop.ask() } else { stop.go_on() }
+                let over: u64 = 0
+                for is_over in [std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second), std.tasks.Task.join_ok(move third)] { if is_over { over += 1 } }
+                assert asleep == 2 && over == (if ends { 2u64 } else { 0 })
+            }
+            // Nobody counts as asleep any more. Hold one worker on the next run.
+            stop.again()
+            stop.hold(1)
+            let next = std.sync.Semaphore.new(0)
+            scope {
+                let first = fork { looks(stop, next) }
+                let second = fork { looks(stop, next) }
+                next.acquire(1)
+                let asleep = stop.sleeping.load(.Acquire)
+                stop.go_on()
+                let a = std.tasks.Task.join_ok(move first)
+                let b = std.tasks.Task.join_ok(move second)
+                assert asleep == 1 && !a && !b
+            }
+        }
+    }
+}

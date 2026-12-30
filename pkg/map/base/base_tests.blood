@@ -52,6 +52,31 @@ test "a border is walked from its end" {
     for at in 1..5 { assert (walked[at][0].to_i32() - walked[at - 1][0].to_i32()).abs() == 1 }
 }
 
+test "a border is walked the same way by looking around as by looking through all of it" {
+    // Lines with bends, gaps, crossings and lone pixels, each in an order of its own.
+    let state: u64 = 7
+    for round in 0u64..400 {
+        let points: Vec<[u16; 2]> = []
+        let seen: Set<u64> = Set.new()
+        let (x, z): (i64, i64) = (200, 200)
+        for _ in 0u64..3 + round % 90 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let roll = state >> 33
+            let far: i64 = if roll % 17 == 0 { 6 } else if roll % 5 == 0 { 2 } else { 1 }
+            x += ((roll >> 5) % 3).to_i64() * far - far
+            z += ((roll >> 9) % 3).to_i64() * far - far
+            if seen.insert(x.to_u64() << 32 | z.to_u64()) { points.push([x.to_u16(), z.to_u16()]) }
+        }
+        for at in 0..points.len() {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            points.swap(at, (state >> 33) % points.len())
+        }
+        assert walk_border(points, 131_072) == walk_border(points, 0)
+    }
+    // Two pixels at one place, and none.
+    assert walk_border([[4, 4], [5, 4], [4, 4]], 131_072) == walk_border([[4, 4], [5, 4], [4, 4]], 0) && walk_border([], 131_072).is_empty()
+}
+
 test "one bit for each pixel" {
     let mask = BitMask.of(10)
     mask.set(9, true)
@@ -101,6 +126,19 @@ test "the map's camera looks at its own place, and a pixel leads back to it" {
     }
 }
 
+/// The first hour is read for this height before anybody knows the capital, which only that hour tells (`map.world.EarlySight`).
+test "how high a map opens rests on nothing of where it opens" {
+    provide { sys.maths.C } {
+        for screen in [[1300u32, 760u32], [3440, 1440], [500, 1400]] {
+            for projection in [Projection.FitHeight, .ReferenceHeight(1080.0f32), .ReferenceHeight(1620.0f32)] {
+                let defines = MapDefines { projection, ..DEFINES }
+                let height = Camera.opening(SIZE, defines, screen, .None).height
+                for east in [0.0f32, 1200.5f32, 5631.0f32] { assert Camera.opening(SIZE, defines, screen, .Some(east)).height == height }
+            }
+        }
+    }
+}
+
 test "a camera at rest is its own, and one that moves a little keeps what was chosen" {
     provide { sys.maths.C } {
         let hold = Hold.new()
@@ -113,6 +151,22 @@ test "a camera at rest is its own, and one that moves a little keeps what was ch
         assert kept == near && slack == Slack.PAN
         assert hold.at(nearer, SCREEN) == (nearer, Slack.NONE)
         assert hold.at(Camera { center: [1100.0f32, 900.0f32], ..camera }, SCREEN).0.center[0] == 1100.0f32
+    }
+}
+
+test "the fleet across the four province map projects behind the eye over province one" {
+    provide { sys.maths.C } {
+        // map-world has 32 by 32 quarters, minimum height 23 and camera_tilt 70.
+        let map = MapSize { width: 64, height: 64 }
+        let rules = MapDefines { tilt_lead: 21.0f32, heights: [23.0f32, 410.0f32], ..DEFINES }
+        let camera = Placement.over([15.0f32, 47.0f32], 23.0f32).on(map, rules)
+        let viewport: [u32; 2] = [1280, 720]
+        let sea = [47.0f32, WATER_HEIGHT, 15.0f32]
+        let matrix = camera.view_projection(viewport)
+        let w = sea[1] * matrix[1][3] + sea[0] * matrix[0][3] + sea[2] * matrix[2][3] + matrix[3][3]
+        assert w < 0.0f32
+        assert Admission.new(camera, viewport).admits([32.0f32, 0.0f32, 64.0f32, 32.0f32])
+        assert camera.project_map_icon_with(matrix, sea, [1280, 720]) is .Some(_)
     }
 }
 
@@ -157,6 +211,28 @@ test "slopes keep their length in every smaller size" {
     }
 }
 
+test "the counters' small pictures share a sheet that a card takes, and a file's number of frames is only counted" {
+    assert fitting_sheet([[64, 64], [200, 32], [16, 16]], 16_384) == [true, true, true] && fitting_sheet([], 16_384).is_empty()
+    // Two that are no trouble each: one as wide as a card, one as high. Without the wide one the others stand side by side.
+    assert fitting_sheet([[16_384, 4], [4, 16_384], [8, 8]], 16_384) == [false, true, true]
+    assert fitting_sheet([[16_384, 4]], 16_384) == [true] && fitting_sheet([[16_385, 4], [4, 4]], 16_384) == [false, true]
+    // The reader's case: 1,024 names on two files.
+    let sizes: Vec<[u32; 2]> = [if at % 2 == 0 { [4_096u32, 4] } else { [4u32, 4_096] } for at in 0..1_024u64]
+    let many = fitting_sheet(sizes, 16_384)
+    let (count, wide, high): (u32, u32, u32) = (0, 0, 0)
+    for at in 0..1_024u64 { if many[at] {
+        count += 1
+        if at % 2 == 0 { wide = 4_096 } else { high = 4_096 }
+    } }
+    let across = cells_across(count)
+    assert count > 0 && across[0] * std.num.max(wide, 4) <= 16_384 && across[1] * std.num.max(high, 4) <= 16_384
+    let atlas = TypeAtlas {
+        size: [100, 50], cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [10.0, 5.0], step: [10.0, 0.0] }, TypeCells { first: 2_147_483_647, corner: [50.0, 0.0], size: [20.0, 25.0], step: [0.0, 25.0] }]
+        count: 2_147_483_649, icons: std.BTreeMap.new(), declared: std.BTreeSet.new(), uncertain: false
+    }
+    assert atlas.len() == 2_147_483_649 && atlas.uv(1) == [0.1f32, 0.0, 0.2, 0.1] && atlas.uv(2_147_483_648) == [0.5f32, 0.5, 0.7, 1.0] && atlas.frame_size(2_147_483_646) == [10.0, 5.0] && atlas.frame_size(2_147_483_647) == [20.0, 25.0]
+}
+
 test "a picture that no card takes is refused by name" {
     let flat = content.image.Texture.from_rgba(content.image.Rgba { width: 2, height: 3, pixels: Vec.filled(24, 0u8) })
     check_picture("sky", flat, .Srgb)?
@@ -188,5 +264,87 @@ test "the geometry is the same however many rows a thread looks through at a tim
         let whole = ProvinceGeometry.build_by(map, height.to_u64())?
         for band in [1u64, 7, 64, 169] { assert ProvinceGeometry.build_by(map, band)? == whole }
         assert ProvinceGeometry.build(map)? == whole
+    }
+}
+
+test "the piece of the map below a picture holds what the picture shows, and serves until the camera leaves it" {
+    provide { sys.maths.C } {
+        for height in [60.0f32, 150.0f32, 700.0f32] {
+            let camera = Placement.over([2000.0f32, 900.0f32], height).on(SIZE, DEFINES)
+            let .Some(piece) = Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) else { return }
+            for x in 0..=8u64 { for y in 0..=8u64 {
+                let (across, down) = (x.to_f32() * 240.0f32, y.to_f32() * 135.0f32)
+                let .Some(ground) = camera.unproject_ground([across, down], SCREEN) else { return }
+                let .Some(span) = piece.span(ground[1] - 0.01f32, ground[1] + 0.01f32) else {
+                    assert false
+                    return
+                }
+                assert span[0] - 0.01f32 <= ground[0] && ground[0] <= span[1] + 0.01f32
+            } }
+            let held = piece.farther()
+            assert piece.serves(piece) && held.serves(piece)
+            let far = piece.ends()[2] - piece.ends()[0]
+            for (moved, serves) in [(0.05f32, true), (0.5f32, false)] {
+                let next = Placement.over([2000.0f32 + far * moved, 900.0f32], height).on(SIZE, DEFINES)
+                assert held.serves(Footing.of(next.view_projection(SCREEN), 5.0f32, 30.0f32) ?? piece) == serves
+            }
+            // One that comes down needs less, and at last so much less that a list of its own pays.
+            let down = Placement.over([2000.0f32, 900.0f32], height * 0.9f32).on(SIZE, DEFINES)
+            assert held.serves(Footing.of(down.view_projection(SCREEN), 5.0f32, 30.0f32) ?? piece)
+            let near = Placement.over([2000.0f32, 900.0f32], height * 0.4f32 + 30.0f32).on(SIZE, DEFINES)
+            assert height < 200.0f32 || !held.serves(Footing.of(near.view_projection(SCREEN), 5.0f32, 30.0f32) ?? held)
+        }
+        // A picture that shows the horizon has no such piece.
+        let camera = Placement.over([2000.0f32, 900.0f32], 300.0f32).on(SIZE, DEFINES)
+        camera.pose = .Free(Free.new(0.6f32, -0.05f32, Lens.MAP))
+        assert Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) is .None
+    }
+}
+
+test "a kept counter type atlas round-trips identically" {
+    let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
+    icons.insert("GFX_unit_infantry_icon_medium_white", TypeSheet { first: 0, frames: 2, texture: [2, 1], grid: [2, 1] })
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = declared.insert("GFX_unit_infantry_icon_medium_white")
+    let read = TypeAtlasRead {
+        atlas: TypeAtlas { size: [2, 1], count: 2, cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [1.0, 1.0], step: [1.0, 0.0] }], icons, declared, uncertain: false }
+        picture: content.image.Rgba { width: 2, height: 1, pixels: [1, 2, 3, 4, 5, 6, 7, 8] }
+        warnings: ["sample warning"]
+    }
+    let bytes = content.kept.kept_bytes(read)
+    let back: TypeAtlasRead = content.kept.kept_value(bytes)?
+    assert back == read
+    assert back.atlas.len() == 2 && back.atlas.uv(1) == [0.5f32, 0.0, 1.0, 1.0]
+}
+
+test "parallel RunPicture and terrain_marks match serial results across chunk boundaries" {
+    provide { std.tasks.PoolTasks } {
+        let total: u64 = 200_003
+        let indices: Vec<u8> = Vec.with_capacity(total)
+        for at in 0..total {
+            // Mix long runs crossing chunk boundaries with rapid transitions and an unmapped index.
+            if at >= 65_500 && at < 65_600 { indices.push(2u8) } else if at % 97 == 0 { indices.push(7u8) } else { indices.push((at / 13 % 3).to_u8()) }
+        }
+        let picture = content.image.Indexed { width: 200_003, height: 1, indices, palette: [[1, 2, 3, 4]] }
+        let serial = RunPicture.of(picture)
+        let parallel = RunPicture.of_parallel(picture)
+        assert parallel.ends == serial.ends && parallel.values == serial.values && parallel.laid_out() == picture
+        let uniform = content.image.Indexed { width: 140_000, height: 1, indices: Vec.filled(140_000, 5u8), palette: [] }
+        let u_runs = RunPicture.of_parallel(uniform)
+        assert u_runs.ends == [140_000u32] && u_runs.values == [5u8]
+        let palette: std.BTreeMap<u8, content.script.terrain.TerrainType> = std.BTreeMap.new()
+        palette.insert(0u8, content.script.terrain.TerrainType { name: "plains", category: .None, atlas_index: 3, perm_snow: false, spawn_city: true })
+        palette.insert(1u8, content.script.terrain.TerrainType { name: "snow", category: .None, atlas_index: 5, perm_snow: true, spawn_city: false })
+        palette.insert(2u8, content.script.terrain.TerrainType { name: "both", category: .None, atlas_index: 9, perm_snow: true, spawn_city: true })
+        let defs = content.script.terrain.TerrainDefinitions { categories: [], palette, skipped: [] }
+        let w_serial: Vec<str> = []
+        let w_fused: Vec<str> = []
+        let a_serial = atlas_lookup(defs, picture, mut w_serial)
+        let s_serial = terrain_mask(defs, picture, { kind => kind.perm_snow })
+        let c_serial = terrain_mask(defs, picture, { kind => kind.spawn_city })
+        let (a_fused, s_fused, c_fused) = terrain_marks(defs, picture, mut w_fused)
+        assert a_fused == a_serial && s_fused == s_serial && c_fused == c_serial && w_fused == w_serial && w_fused.len() == 1
+        let slopes = SlopeLevels.of(content.image.Rgba { width: 4, height: 2, pixels: [128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 0, 128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 3] })
+        assert slopes.levels.len() == 3 && slopes.levels[1].size == [2u32, 1u32] && slopes.levels[2].size == [1u32, 1u32]
     }
 }

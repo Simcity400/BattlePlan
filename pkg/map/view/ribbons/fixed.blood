@@ -13,6 +13,19 @@ priv const NO_ANSWER: i64 = 0xffff_ffff
 @derive(Copy, Eq)
 pub struct Smoothing { pub smoothness: i64, pub passes: u32 }
 
+/// How many points a line of the game has at most: it lays them, eight bytes each, into a room of 4 MiB and writes behind its end with more.
+pub const MOST_POINTS: u64 = 524_288
+/// How often a line of two points can be divided until it has no more room. Every pass doubles a line, so more of them end the game with its first arrow.
+priv const MOST_PASSES: i32 = 18
+/// How often a define asks for lines to be smoothed. `name` is that of the define.
+pub fn passes_of(count: i32, name: str) -> u32 fails { content.Failure } {
+    if count < 0 { fail content.Failure.invalid("NDefines.$name is negative") }
+    if count > MOST_PASSES { fail content.Failure.invalid("NDefines.$name is $count: every pass doubles the points of a line, and with more than $MOST_PASSES not even one of two points fits the $MOST_POINTS that the game has room for") }
+    count.to_u32()
+}
+/// Whether a line of so many points can be divided once more.
+pub fn has_room_to_divide(points: u64) -> bool { points * 2 <= MOST_POINTS + 1 }
+
 /// Whether the game takes it for a number: all but the largest one and the two smallest.
 fn is_number(value: i64) -> bool { value != std.i64.MAX && value != std.i64.MIN && value != std.i64.MIN + 1 }
 
@@ -115,7 +128,10 @@ pub fn subdivide(mut points: Vec<[i64; 2]>, first: u64) {
 pub fn curve(mut points: Vec<[i64; 2]>, first: u64, smoothing: Smoothing, subdivided: bool) {
     smooth(mut points, first, smoothing.smoothness)
     for _ in 0..smoothing.passes {
-        if subdivided { subdivide(mut points, first) }
+        if subdivided {
+            if !has_room_to_divide(points.len() - first) { return }
+            subdivide(mut points, first)
+        }
         smooth(mut points, first, smoothing.smoothness)
     }
 }

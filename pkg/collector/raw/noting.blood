@@ -10,7 +10,7 @@
 /// **A read that fails is noted as well,** for a reader may go on without what it couldn't read, or leave it out. No table fails by that, that is the reader's own word; but a piece of a picture that lacks something is walked again at every hour until it can be read.
 /// Not so one that a pointer of nothing leads to: that it leads nowhere was itself read, and stands in the log.
 ///
-/// It is not for the beginning of a walk, for only the log's own first read brings the places of the hour before (log.blood). And it is not for the long part: each read passes a lock, and what is worked out here is worked out while the game waits.
+/// It is not for the beginning of a walk, for only the log's own first read brings the places of the hour before (log.blood). And it is not for the long part: what is worked out here is worked out while the game waits.
 namespace collector.raw
 
 /// Below it neither Windows nor Linux gives anybody memory: 0, or a field behind it.
@@ -19,35 +19,73 @@ priv const SOMEWHERE: u64 = 0x1_0000
 /// What was read since the last time.
 pub service Noted { fn taken() -> Log }
 
+/// What a reader has read so far, and no more than that: whoever goes through a lock brings along all that it guards, there and back.
+struct Notes {
+    spans: Vec<engine.memory.Copied>
+    bytes: Vec<u8>
+    lacks: bool
+    torn: bool
+}
+fn Notes.new() -> Notes { Notes { spans: [], bytes: [], lacks: false, torn: false } }
+@inline
+fn Notes.misses(mut notes: Notes, address: u64) { if address >= SOMEWHERE { notes.lacks = true } }
+/// The next bytes are those of the game at `address`. False when there is no room for them.
+@inline
+fn Notes.note(mut notes: Notes, address: u64, length: u64) -> bool {
+    if length == 0 { return false }
+    if length > LONGEST - notes.bytes.len() {
+        notes.torn = true
+        return false
+    }
+    // Most readers want some dozen places, and a list that grows from nothing asks for memory five times on the way there.
+    if notes.spans.is_empty() {
+        notes.spans.reserve(48)
+        notes.bytes.reserve_u8(512)
+    }
+    notes.spans.push(engine.memory.Copied { address, start: notes.bytes.len().to_u32(), length: length.to_u32() })
+    true
+}
+@inline
+fn Notes.keep_word(mut notes: Notes, address: u64, width: u64, word: u64) {
+    if !notes.note(address, width) { return }
+    match width {
+        8 => notes.bytes.push_u64_le(word)
+        4 => notes.bytes.push_u32_le(word.to_u32())
+        _ => for i in 0..width { notes.bytes.push((word >> (i * 8)).to_u8()) }
+    }
+}
+@inline
+fn Notes.keep(mut notes: Notes, address: u64, bytes: [u8]) { if notes.note(address, bytes.len()) { notes.bytes.push_bytes(bytes) } }
+
 pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { engine.memory.Memory } {
-    let log: Shared<Mutex<Log>> = Shared.new_mutex(Log.new())
+    let noted: Mutex<Notes> = Mutex.new(Notes.new())
 
     fn word(address: u64, width: u64) -> Option<u64> {
         let .Some(word) = engine.memory.Memory.word(address, width) else {
-            if address >= SOMEWHERE { Shared.with_mutex(log) { mut log => log.lacks = true } }
+            Mutex.with(noted) { mut notes => notes.misses(address) }
             return .None
         }
-        Shared.with_mutex(log) { mut log => log.keep_word(address, width, word) }
+        Mutex.with(noted) { mut notes => notes.keep_word(address, width, word) }
         .Some(word)
     }
     fn copy(address: u64, mut to: [u8]) -> bool {
         if !engine.memory.Memory.copy(address, mut to) {
-            if address >= SOMEWHERE { Shared.with_mutex(log) { mut log => log.lacks = true } }
+            Mutex.with(noted) { mut notes => notes.misses(address) }
             return false
         }
-        let bytes = to.to_vec()
-        Shared.with_mutex(log) { mut log => log.keep(address, bytes) }
+        let bytes: [u8] = to[..]
+        Mutex.with(noted) { mut notes => notes.keep(address, bytes) }
         true
     }
     fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
         let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
-        let bytes = to[..whole * stride].to_vec()
-        Shared.with_mutex(log) { mut log =>
-            if whole < objects.len() && objects[whole] >= SOMEWHERE { log.lacks = true }
+        let bytes: [u8] = to[..whole * stride]
+        Mutex.with(noted) { mut notes =>
+            if whole < objects.len() { notes.misses(objects[whole]) }
             for row in 0..whole {
                 let at = row * stride
                 for part in parts {
-                    log.keep(objects[row].wrapping_add(part.from), bytes[at..at + part.length])
+                    notes.keep(objects[row].wrapping_add(part.from), bytes[at..at + part.length])
                     at += part.length
                 }
             }
@@ -55,5 +93,8 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
         whole
     }
     fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
-    fn taken() -> Log { Shared.with_mutex(log) { mut log => std.mem.replace(mut log, Log.new()) } }
+    fn taken() -> Log {
+        let notes = Mutex.with(noted) { mut notes => std.mem.replace(mut notes, Notes.new()) }
+        Log.of_notes(move notes)
+    }
 }

@@ -17,9 +17,9 @@ priv fn one_load(store: shade.Store, layers: content.layers.Layers, files: Vec<s
     made
 }
 
-fn grow(layers: content.layers.Layers, work: str, library: str) -> bool needs { All, sys.process.Native } fails { Broken } {
+fn grow(layers: content.layers.Layers, work: str) -> bool needs { All, sys.process.Native } fails { Broken } {
     let (files, held): (Vec<str>, Vec<u64>) = (files_of(work)?, [])
-    let store = shade.Store.open(library, .Some("$work/cost-shaders"))
+    let store = shade.Store.open(.Some("$work/cost-shaders"))
     for turn in 0u64..10 {
         let made = one_load(store, layers, files)
         held.push(sys.process.memory().private / 1024)

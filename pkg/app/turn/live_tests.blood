@@ -18,19 +18,21 @@ test "whoever takes turns beside a task keeps what it changes meanwhile, and hea
     }
 }
 
-test "what a lane learned stays for the next round, and a lane that never began loses nothing" {
-    // The benches ask C, which only a program that runs can.
-    provide { sys.maths.C } {
-        let benches = map.input.MapBenches.new()
-        let (telling, making) = (one_bench(mut benches, .Telling), std.sync.Channel.unbounded<map.input.MapBench>())
-        assert telling.len() == 1
-        lay_back(telling, mut benches, .Telling)
-        lay_back(making, mut benches, .Making)
-        telling.release()
-        making.release()
-        let again = one_bench(mut benches, .Telling)
-        assert again.len() == 1
-        again.release()
+test "what belongs into the still map ends the round without a turn in between" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory, sys.process.Native, std.tasks.PoolTasks, glyph.shape.HarfBuzz } {
+        let (signs, raw, inbox) = (MapSigns.new(0), std.sync.Channel.unbounded<map.input.MapDone>(), Inbox.new())
+        for (ticket, is_for_still) in [(1u64, true), (2u64, false), (3u64, false)] {
+            let one = map.input.MapDone.new(ticket)
+            one.is_for_still = is_for_still
+            match move raw.send(move one) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() }
+        }
+        raw.close()
+        pass_done(raw, signs, inbox)
+        let sorted = signs.for_still.len() == 1 && signs.done.len() == 2
+        raw.close_drain { move one => one.discard() }
+        signs.close()
+        inbox.close()
+        assert sorted
     }
 }
 
@@ -45,7 +47,7 @@ test "the still map goes on to the next recording without waiting for what the o
         // The parts stay, for the next recording has the same files.
         let (stays, waits) = (still.parts.sprites.len() == 1, still.parts.sprites[0].is_waiting())
         let forgot_warning = still.notes.is_empty()
-        let (shaders, passes) = (shade.Store.open("", .None), shade.Passes.open())
+        let (shaders, passes) = (shade.Store.open(.None), shade.Passes.open())
         still.close(passes, shaders)
         passes.close()
         shaders.close()
@@ -102,10 +104,33 @@ test "a command frames the country that it names, else the one that looks" {
     assert has_no_country(.Front { tag: .None }) && !has_no_country(.Unit { id: 1, is_army: false })
 }
 
+test "a move while textures reload reaches the opening map and the last move wins" {
+    let maps = Maps.new()
+    let far = settings.map.Place { x: 2850.0, z: 1560.0, height: 1800.0 }
+    let near = settings.map.Place { height: 250.0, ..far }
+    let closed = try maps.place(far)
+    maps.wanted = [MapWanted {
+        token: settings.machine.Token { number: 1 }, generation: 1
+        camera: settings.map.Camera { mode: .Map, overlays: true, aircraft: .None }
+        kept: settings.map.Kept { place: .None, projection_scale: .Some(1.5), options: .None }
+    }]
+    maps.load += 1
+    let first = try maps.place(far)
+    let requested = maps.wanted[0].kept.place
+    maps.begun = maps.load
+    maps.is_opening = true
+    let second = try maps.place(near)
+    let kept = maps.wanted[0].kept.clone()
+    provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+    assert closed is .Err(why) && why.code == "map.notOpen"
+    assert first is .Ok(_) && requested == .Some(far)
+    assert second is .Ok(_) && kept.place == .Some(near) && kept.projection_scale == .Some(1.5)
+}
+
 test "what nobody has asked for gives way to a map until its first whole picture, and never to one that can't be opened" {
     assert is_map_awaited(false, false) && !is_map_awaited(true, false)
     // The map's own raids need the scripts of the campaign: they are read before it stands, and nothing else that nobody has asked for.
-    assert reads_ahead(true, true) && !reads_ahead(true, false) && reads_ahead(false, false)
+    assert goes_on_reading(true, true) && !goes_on_reading(true, false) && goes_on_reading(false, false)
     // It lacks something of a later hour: nobody gives way any more.
     assert !is_map_awaited(false, true)
     // Until then a picture that is only seen is none that is whole, and before one was drawn nothing counts; whoever moves the hour waits for no picture.
@@ -123,8 +148,8 @@ test "what nobody has asked for gives way to a map until its first whole picture
     assert maps.may_hold && maps.waits_for_whole(9.3) is .None
     maps.follow_jump(7, true)
     assert !maps.may_hold && maps.first_seen is .None && maps.was_whole
-    let lacking = map.input.MapStands { is_whole: false, ..map.input.MapStands {} }
-    assert is_whole_awaited(0.9, false, .Some(lacking)) && !is_whole_awaited(1.1, false, .Some(lacking)) && !is_whole_awaited(0.0, false, .Some(map.input.MapStands { is_whole: true, ..lacking }))
+    let lacking = map.input.MapStands { is_seen_whole: false, ..map.input.MapStands {} }
+    assert is_whole_awaited(0.9, false, .Some(lacking)) && !is_whole_awaited(1.1, false, .Some(lacking)) && !is_whole_awaited(0.0, false, .Some(map.input.MapStands { is_seen_whole: true, ..lacking }))
     maps.follow_first(10.0, false, true)
     assert maps.may_hold && maps.first_seen == .Some(10.0)
     maps.follow_jump(7, true)
@@ -136,6 +161,30 @@ test "what nobody has asked for gives way to a map until its first whole picture
     maps.follow_first(9.3, false)
     assert !maps.was_whole
     provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+}
+test "on-demand part requests deliver only asked batches and stop when closed" {
+    let signs = MapSigns.new(1)
+    signs.ask_more([])
+    let empty_count = signs.more_parts.len()
+    signs.ask_more([map.world.Step.Trees, .Buildings])
+    let got: Option<Vec<map.world.Step>> = (try signs.more_parts.recv()).ok()
+    signs.more_parts.close()
+    let closed = (try signs.more_parts.recv()).is_err()
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { signs.close() }
+    assert empty_count == 0 && got == .Some([map.world.Step.Trees, .Buildings]) && closed
+}
+test "the place that a map opens at is no move of its camera" {
+    let maps = Maps.new()
+    let (far, near): ([f32; 3], [f32; 3]) = ([2800.0f32, 1000.0f32, 2900.0f32], [2800.0f32, 1000.0f32, 300.0f32])
+    maps.follow_camera(1.0, .Some(far))
+    let is_placed = maps.stood == .Some(far) && maps.moved_at == 1.0
+    maps.has_drawn = true
+    let lacking = map.input.MapStands { is_loading: false }
+    let is_let = !is_whole_awaited(0.1, false, .Some(map.input.MapStands { is_seen_whole: true, ..lacking }))
+    maps.follow_camera(3.0, .Some(near))
+    let is_moved = maps.stood == .Some(near) && maps.led_at == 3.0
+    provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+    assert is_placed && is_let && is_moved
 }
 test "no step of the hours begins while a page lacks something, and one that never gets whole keeps them away for some seconds" {
     let maps = Maps.new()
@@ -280,6 +329,83 @@ test "a map whose files change while its parts are read begins anew twice, and t
     }
 }
 
+/// What the parts of a map say that read the mod's file.
+priv fn as_parts(mount: content.layers.Mount) -> Result<(), map.world.Changed> needs { content.Reading } {
+    let _ = try mount.layers().read("common/ideas/mod.txt")
+    match (try mount.admit()) { .Ok(_) => .Ok(()), .Err(failure) => .Err(map.world.Changed { why: failure.why.clone() }) }
+}
+/// How the parts of one map were read: `shown`, and `others` where requested on demand, each with whether it failed, and `changed` from where the files are known to have changed.
+priv fn read_in_turn_of(mount: content.layers.Mount, is_let: bool) -> str needs { content.Reading, std.sys.Fs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+    let (signs, inbox, told) = (MapSigns.new(1), Inbox.new(), std.sync.Channel.unbounded<str>())
+    if is_let { signs.ask_more([map.world.Step.Trees]) }
+    signs.more_parts.close()
+    signs.read_in_turn(mount, inbox, { =>
+        let read = as_parts(mount)
+        let _ = told.send("shown ${read.is_err()}")
+        read
+    }, { _ =>
+        if signs.has_changed() { let _ = told.send("changed") }
+        let read = as_parts(mount)
+        let _ = told.send("others ${read.is_err()}")
+        read
+    })
+    if signs.has_changed() { let _ = told.send("changed") }
+    let words: Vec<str> = []
+    while told.try_recv() is .Ok(word) { words.push(word) }
+    told.release()
+    signs.close()
+    inbox.close()
+    std.text.join(words, ", ")
+}
+test "a file that can't be read among the shown parts keeps no other part away, nor do files that changed where the map takes them as they stand" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-map-order")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes, places) = a_changed_game(root)?
+        let whole = mounted_for_map(identity, bytes, places.clone())?
+        let as_ever = read_in_turn_of(whole, true)
+        let _ = whole.close()
+        let path = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        // The third load in a row, and one of the two before it, which gives way to the next.
+        let results: Vec<str> = []
+        for is_let in [true, false] {
+            let mount = mounted_for_map(identity, bytes, places.clone())?
+            let before = try mount.layers().read("common/ideas/mod.txt")
+            let written = try std.sys.Fs.write(path, std.bytes.of_str("ideas = { b = ${if is_let { "30" } else { "400" }} }"))
+            results.push(if before is .Ok(_) && written is .Ok(_) { read_in_turn_of(mount, is_let) } else { "no change was made" })
+            let _ = mount.close()
+        }
+        // What stands there now is no file that anybody can read.
+        let locked = mounted_for_map(identity, bytes, places)?
+        let is_gone = (try std.sys.Fs.remove(path)) is .Ok(_) && (try std.sys.Fs.make_dir_all(path)) is .Ok(_)
+        let without_file = read_in_turn_of(locked, true)
+        let _ = locked.close()
+        assert is_gone && as_ever == "shown false, others false"
+        assert without_file == "shown true, others true"
+        assert results == ["shown true, changed, others true, changed", "shown true, changed"]
+    }
+}
+test "a file change detected by a part reader marks signs changed before parts end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-change-race")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes, places) = a_changed_game(root)?
+        let mount = mounted_for_map(identity, bytes, places)?
+        defer { let _ = mount.close() }
+        let signs = MapSigns.new(1)
+        defer signs.close()
+        let path = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        std.sys.Fs.write(path, std.bytes.of_str("ideas = { b = 9999 }"))?
+        let failed = (try mount.layers().read("common/ideas/mod.txt")).is_err()
+        let before_check = signs.has_changed()
+        let noticed = signs.has_changed_with(mount)
+        let after_check = signs.has_changed()
+        assert failed && !before_check && noticed && after_check
+    }
+}
+
 test "a map waiting for the next save explains why it still shows the old hour" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
@@ -386,12 +512,37 @@ test "background polls do not break visual rest and pending mods keep settle wai
 }
 
 test "the hours of the recording are read behind the first whole picture, but nobody waits for one that doesn't come" {
-    let (seen, whole) = (map.input.MapStands { is_loading: false }, map.input.MapStands { is_loading: false, is_whole: true })
+    let (seen, whole) = (map.input.MapStands { is_loading: false }, map.input.MapStands { is_loading: false, is_seen_whole: true })
     assert is_whole_awaited(0.1, false, .Some(seen)) && !is_whole_awaited(0.1, false, .Some(whole))
     // Whoever pulls the time line needs them at once; and a map that lacks something for good has them after a second.
     assert !is_whole_awaited(0.1, true, .Some(seen)) && !is_whole_awaited(1.0, false, .Some(seen)) && !is_whole_awaited(0.1, false, .None)
     // Meanwhile what the shown hour lacks is worked out all the same, in a round and between two.
     assert !may_begin(.Step(.Open), false) && may_begin(.Past(0), false) && may_begin(.Step(.Open), true)
+    // The moving hand needs its hour first. Scans for battles and raids can begin as soon as the hand rests.
+    for may_hold in [true, false] {
+        assert !may_begin_hours(.Past(0), may_hold, true) && may_begin_hours(.Past(0), may_hold, false)
+        assert !may_begin_hours(.Step(.Open), may_hold, true)
+    }
+    assert may_begin_hours(.Step(.Columns), true, true) && may_begin_hours(.Step(.Open), true, false)
+    // Standing at any hour (not playing or scrubbing, and not a film or live recording) allows .Past for the shown hour, but never starts whole-campaign column or ahead prefill.
+    assert may_begin_hours(.Past(0), true, false, false)
+    assert !may_begin_hours(.Step(.Ahead), true, false, false) && !may_begin_hours(.Step(.Runs), true, false, false) && !may_begin_hours(.Step(.Columns), true, false, false) && !may_begin_hours(.Step(.Open), true, false, false)
+    assert may_begin_hours(.Step(.Ahead), true, false, true) && may_begin_hours(.Step(.Columns), true, false, true)
+    assert should_stop_passing(true, false) && !should_stop_passing(true, true) && !should_stop_passing(false, false) && !should_stop_passing(false, true)
+    // Paused maps stay on .Stands (preserving fades and growth); only an active timeline scrub (moving or held still) sets is_scrubbing.
+    let clock = game.time.Clock.new(24.0)?
+    clock.open(1, game.time.Extent { first: 100, last: 200 }, 100.0)?
+    let playback = settings.play.Playback.Ready(clock)
+    assert !map_is_scrubbing(true, playback) && !map_is_scrubbing(false, playback)
+    playback.step(.ScrubBegin(120.5))?
+    assert map_is_scrubbing(true, playback) && !map_is_scrubbing(false, playback)
+    playback.step(.Tick(0.2))?
+    assert map_is_scrubbing(true, playback) && !map_is_scrubbing(false, playback)
+    playback.step(.ScrubEnd)?
+    assert !map_is_scrubbing(true, playback)
+    // Defer the full 440-country list rebuild only while actively scrubbing with menus/dialogs closed.
+    assert defers_countries_list(true, true, true, false) && !defers_countries_list(false, true, true, false)
+    assert !defers_countries_list(true, false, true, false) && !defers_countries_list(true, true, false, false) && !defers_countries_list(true, true, true, true)
 }
 test "a load that lost its card while a film wants the map begins anew, and no other one does" {
     provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
@@ -426,4 +577,12 @@ test "a load that waits for a card is not left waiting when none comes" {
         maps.close()
         assert waits && is_told
     }
+}
+
+test "persisting camera placement or projection scale does not schedule an extra content picture" {
+    assert !viewer_change_draws(.Place(settings.map.Place { x: 1.0, z: 2.0, height: 300.0 }))
+    assert !viewer_change_draws(.ProjectionScale(.Some(0.75f32)))
+    assert !viewer_change_draws(.ProjectionScale(.None))
+    assert viewer_change_draws(.Toggle(.DayNight))
+    assert viewer_change_draws(.Options(settings.map.ViewerOptions.new()))
 }

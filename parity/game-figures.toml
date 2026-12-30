@@ -1,0 +1,64 @@
+unit = "game-figures"
+folders = ["pkg/map/reads/routes", "pkg/map/units", "pkg/map/modes", "pkg/map/counters/land", "pkg/map/cards/plans", "pkg/map/layers/forces", "pkg/map/layers/run", "pkg/map/view"]
+rust = "viewer at 5cab099c3a"
+compare = "Check the moving map against the game at the same camera height, with the same visual stack and elapsed seconds. Use the tests below for individual rules."
+
+[[case]]
+name = "unit and counter movement"
+kind = "test"
+what = "routes_tests.blood and land_tests.blood cover the turn, wrap, final snap and distant railway guns."
+
+[[case]]
+name = "strategic regions"
+kind = "test"
+what = "fills_tests.blood, stripes_tests.blood and view_tests.blood cover selected wing regions, hovered radar and the gradient deadline."
+
+[[case]]
+name = "headquarters and sea mines"
+kind = "test"
+what = "plans_tests.blood, ribbons_tests.blood, run_tests.blood and mines_tests.blood cover the provider, front, camera limits, mine fields, weights and two draws."
+
+[[allowed]]
+case = "unit and counter movement"
+line = "moving figures and their icons"
+lines = 0
+shown = "pkg/map/reads/routes/routes_tests.blood: a figure turns once per picture"
+approved = true
+agreed = "the lead, 2026-12-28, 23:36"
+reason = "The game blends the previous heading toward the new one at UNIT_TURN_SPEED (1416e8f60), interpolates stack icons and snaps near the target (1419a00c0, 1416e43f0). Rust takes the segment heading immediately."
+
+[[allowed]]
+case = "strategic regions"
+line = "strategic air and naval overlays"
+lines = 0
+shown = "pkg/map/modes/stripes_tests.blood: chosen wings light their mission regions"
+approved = true
+agreed = "the lead, 2026-12-28, 23:36"
+reason = "The game fades regions outside the selected wing targets (140e85590), stripes radar coverage on hover (140e8e350) and times gradient updates (140fc2b80). Rust omits those rules."
+
+[[allowed]]
+case = "unit and counter movement"
+line = "distant railway guns"
+lines = 0
+shown = "pkg/map/counters/land/land_tests.blood: only the strategic place of a railway gun is offset"
+approved = true
+agreed = "the lead, 2026-12-28, 23:36"
+reason = "The game applies COARSE_RAILWAY_GUN_POSITION_OFFSET at region level (14199fef0). Rust shares the division position. The report also names the missing effective range input for rings and stripes."
+
+[[allowed]]
+case = "headquarters and sea mines"
+line = "deployed general"
+lines = 0
+shown = "pkg/map/cards/plans/plans_tests.blood: a deployed general follows the provider's parent order"
+approved = true
+agreed = "the lead, 2026-12-28, 23:36"
+reason = "The game uses the headquarters provider for the ground plate and front link (14170f450, 14170f9f0, 14170d330). Rust omits both."
+
+[[allowed]]
+case = "headquarters and sea mines"
+line = "naval mines"
+lines = 0
+shown = "pkg/map/layers/forces/mines_tests.blood: both sides use one regional stream"
+approved = true
+agreed = "the lead, 2026-12-28, 23:36"
+reason = "The game scatters mine figures below the configured height (1417245f0, 1415eae70, 1415ea020, 1415eb8f0). Rust reports the mines without placing figures."

@@ -206,6 +206,8 @@ test "a month in which a gap begins is drawn anew" {
         let quiet = chart_given(a_chart(800, monthly, [a_line("GER", 0, [(START, known(9))])], 1), 1)
         let gap = DarkSpan { first: START + 801, last: .None, kind: .Gap, reason: value.Reason.of("off") }
         let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 810, spec: monthly, lines: [a_line("GER", 0, [(START, known(9))])], gaps: [gap] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let .Some(reading) = c.said_at(0, START + 810) else { assert false; return }
+        assert reading.text.spoken.is_empty() && reading.text.exact.is_empty()
         let (before, after) = (laid(quiet, ChartState {}, 900.0, .None, kit), laid(chart_given(c, 2), ChartState {}, 900.0, .None, kit))
         assert before.months is .Some(a) && after.months is .Some(b) && a.slots.len() == 2 && b.slots.len() == 2
         if before.months is .Some(own) && after.months is .Some(dark) { assert month_stamp(before, own, 0) == month_stamp(after, dark, 0) && month_stamp(before, own, 1) != month_stamp(after, dark, 1) }
@@ -240,6 +242,25 @@ test "a line that stays level is not drawn on over hours that hold no reading" {
             let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 200, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(7))])], gaps: [dark] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
             let l = laid(chart_given(c, 1), ChartState {}, 900.0, .None, kit)
             assert l.lines[0].is_sparse && l.lines[0].tail is .Some(tail) && tail.anchor == 111.0
+        }
+    }
+}
+test "a single missing hour stays visible in a long chart" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let gap = DarkSpan { first: START + 5000, last: .Some(START + 5000), kind: .Gap, reason: value.Reason.of("off") }
+        let draft = ChartDraft { origin: START, hour: START + 10000, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(7))])], gaps: [gap.clone()] }
+        let .Ok(chart) = try TimeChart.of(draft, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let layout = laid(chart_given(chart, 1), ChartState {}, 900.0, .None, kit)
+        assert layout.gaps.len() == 1
+        let span = layout.gaps[0].x
+        assert (span.1 - span.0) * layout.px_per_hour >= kit.cx().styles.frame.hatch_pitch - 0.001
+        for yearly in [false, true] {
+            let spec = ChartSpec { months: .Some(Months { yearly }), steps: true, ..a_spec(.Stacked) }
+            let monthly = ChartDraft { origin: START, hour: START + 10000, spec, lines: [a_line("GER", 0, [(START, known(7)), (START + 5001, known(8))])], gaps: [gap.clone()] }
+            let .Ok(bars) = try TimeChart.of(monthly, draw.marks.Stamp { bits: 2 }) else { assert false; return }
+            let page = laid(chart_given(bars, 2), ChartState {}, 900.0, .None, kit)
+            assert page.gaps.len() == 1 && page.gaps[0].x.1 - page.gaps[0].x.0 >= kit.cx().styles.frame.hatch_pitch - 0.001
         }
     }
 }
@@ -481,7 +502,7 @@ test "a chart taken on hour by hour over years equals one made from nothing" {
             }
             if !in_dark {
                 if off % 7 == 0 {
-                    let fig: value.Value<value.number.Fixed> = if off % 49 == 0 { value.part(value.number.Fixed.integer(100 + (off % 500).to_i64()), value.Reason.of("partial"), .Partial) } else if off % 91 == 0 { value.not_recorded(value.Reason.of("missed")) } else { known(100 + (off.to_i64() * 37) % 900) }
+                    let fig: value.Value<value.number.Fixed> = if off % 49 == 0 { known(100 + (off % 500).to_i64()) } else if off % 91 == 0 { value.not_recorded(value.Reason.of("missed")) } else { known(100 + (off.to_i64() * 37) % 900) }
                     ger_readings.push((h, fig.clone()))
                     step.readings.push((value.RowKey.of("GER"), [(h, fig)]))
                 }
@@ -745,7 +766,7 @@ test "a marker of a refused step is free for the next one" {
     assert c.markers.len() == 1
     assert (try c.go_on(ChartStep { hour: START + 14, markers: [a_war(13)] })) is .Err(_)
 }
-test "a line whose last reading is unknown still says so to a screen reader" {
+test "unread chart values have no spoken number" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()
         let lines: Vec<DraftLine> = [
@@ -758,33 +779,25 @@ test "a line whose last reading is unknown still says so to a screen reader" {
         let l = laid(chart_given(chart.clone(), 1), ChartState {}, 600.0, .None, kit)
         assert l.lines.len() == 4
         assert l.lines[0].said.spoken == "50"
-        assert l.lines[1].said.spoken == value.missing.NOT_RECORDED
-        assert l.lines[2].said.spoken == "Not Applicable"
-        assert l.lines[3].said.spoken == "Not Applicable"
-        // End / keyboard announcement via Said.spoken also speaks unknown readings instead of leaving the value blank.
+        assert l.lines[1].said.spoken.is_empty()
+        assert l.lines[2].said.spoken.is_empty()
+        assert l.lines[3].said.spoken.is_empty()
         let unrec = chart.said_last(1) ?? { assert false; return }
-        assert unrec.spoken().ends_with(": Not Recorded")
+        assert unrec.spoken() == "Unrecorded, ${value.date.format_date_time(START + 10)}"
         let given = chart_given(chart.clone(), 1)
         let state = ChartState { line: .Some(value.RowKey.of("Known")) }
         let down = widget.core.Input.Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 }
         let answer = obey_chart(mut state, given, l, down, kit.cx())
         assert answer.asks == [.Announce(unrec.spoken())]
         let absent = chart.said_last(2) ?? { assert false; return }
-        assert absent.spoken().ends_with(": Not Applicable")
-        // A monthly chart whose month was not read still speaks "Not Recorded" for its unread point (not blank).
+        assert absent.spoken() == "Absent, ${value.date.format_date_time(START + 10)}"
         let monthly = ChartSpec { months: .Some(Months {}), steps: true, ..a_spec(.Stacked) }
         let mchart = a_chart(800, monthly, [a_line("GER", 0, [(START, known(9))])], 1)
         let mlaid = laid(chart_given(mchart.clone(), 2), ChartState {}, 900.0, .None, kit)
         let .Some(months) = mlaid.months else { assert false; return }
         let out = draw.marks.Out.new()
         say_months(mchart, mlaid, months, mut out)
-        let saw_unread = false
-        for node in out.nodes {
-            if node.said.role is .Point {
-                if node.said.value is .Some(v) && v.spoken == value.missing.NOT_RECORDED { saw_unread = true }
-            }
-        }
-        assert saw_unread
+        assert !out.nodes.any({ node => node.said.value is .Some(v) && v.spoken == value.missing.NOT_RECORDED })
     }
 }
 
@@ -802,18 +815,16 @@ test "point 118: chart spec warnings are reported to value.missing.Met during la
     }
 }
 
-test "hovering a lower bound reports the recorded reason" {
+test "hovering a value speaks only its number" {
     provide { value.missing.Met.Gathering } {
-        let why = "The first hour of the month was missed"
-        let bound = value.part(value.number.Fixed.integer(4), value.Reason.of(why), .AtLeast)
-        let chart = a_chart(10, a_spec(.Lines), [a_line("GER", 0, [(START, bound)])], 1)
+        let chart = a_chart(10, a_spec(.Lines), [a_line("GER", 0, [(START, known(4))])], 1)
         value.missing.Gathered.begin("Losses")
         let shown = said_hovered(chart, .None, 0, START + 1)
         value.missing.Gathered.end()
         let .Some(own) = shown else { assert false; return }
-        assert own.text.drawn == "4+" && own.text.spoken == "4 or more"
+        assert own.text.drawn == "4" && own.text.spoken == "4"
         let reasons = value.missing.Gathered.taken()
-        assert reasons.groups().any({ group => group.reason == why })
+        assert reasons.is_empty()
     }
 }
 

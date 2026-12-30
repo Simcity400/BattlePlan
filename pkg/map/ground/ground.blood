@@ -15,7 +15,9 @@ pub struct Ground {
     positions: wgpu.Buffer
     /// The triangles of a whole square and of those that the map's end cuts.
     indices: wgpu.Buffer
+    /// Those of whole and cut squares, and from `tiles` on the 64 tiles of a whole one.
     shapes: Vec<Shape>
+    tiles: u64
     /// Four corners of the sea, and three around the whole picture for the sky.
     corners: wgpu.Buffer
     /// One, or none when the shader does not tell where the water stands.
@@ -80,6 +82,12 @@ pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
         }
         power += 1
     }
+    let tiles = shapes.len()
+    for tile in 0u32..TILES * TILES {
+        let first = triangles.len()
+        put_triangles_from([tile % TILES * 8, tile / TILES * 8], [8, 8], mut triangles)
+        shapes.push(Shape { cells: [0, tile], first: first.to_u32(), count: (triangles.len() - first).to_u32() })
+    }
     let positions = uploads.buffer(given.card, "terrain positions", bytes_of_halves(square_positions()), wgpu.BufferUsage.VERTEX)?
     errdefer positions.release()
     while triangles.len() % 2 != 0 { triangles.push(0) }
@@ -88,7 +96,7 @@ pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     let (wide, tall) = (map[0].to_u16(), map[1].to_u16())
     let below = 0xffffu16
     let corners = uploads.buffer(given.card, "corners of sea and sky", bytes_of_halves([wide, 0, 0, 0, wide, tall, 0, tall, 3, below, below, below, below, 3]), wgpu.BufferUsage.VERTEX)?
-    Ground { map, dry_above: sea_bed_ceiling(land), land, water, sky, positions, indices, shapes, corners, coast }
+    Ground { map, dry_above: sea_bed_ceiling(land), land, water, sky, positions, indices, shapes, tiles, corners, coast }
 }
 
 /// Gives back what it holds on the card.
@@ -130,10 +138,11 @@ priv fn square_positions() -> Vec<u16> {
 }
 
 /// Two triangles a cell, whose shared side leans the other way in every second one.
-fn put_triangles(cells: [u32; 2], mut out: Vec<u16>) {
+fn put_triangles(cells: [u32; 2], mut out: Vec<u16>) { put_triangles_from([0, 0], cells, mut out) }
+fn put_triangles_from(first: [u32; 2], cells: [u32; 2], mut out: Vec<u16>) {
     let across = ACROSS.to_u32()
-    for z in 0u32..cells[1] {
-        for x in 0u32..cells[0] {
+    for z in first[1]..first[1] + cells[1] {
+        for x in first[0]..first[0] + cells[0] {
             let a = z * across + x
             let (b, c, d) = (a + 1, a + across, a + across + 1)
             let corners: [u32; 6] = if (x + z) % 2 == 0 { [a, b, d, a, d, c] } else { [a, b, c, b, d, c] }

@@ -24,6 +24,21 @@ test "only the rows that were asked for, each lacking one with its reason" {
     let said = answered(Spec { form: .Race }, rows, Ask { only: .Some(nobody), absent: .Some("Nobody has it.") })
     assert why_missing(said.rows[0].figure) == "Nobody has it."
 }
+test "a country without a tag column still has its recorded tag beside the bar" {
+    provide { value.missing.Met.Nowhere } {
+        let row = entry("ENG#2", 243)
+        row.country = .Some("ENG")
+        row.name = value.not_recorded(value.Reason.of("The game files are missing"))
+        let ask = Ask { has_tags: false }
+        for form in [Form.Race, Form.Split] {
+            let bars = answered(Spec { form }, [row.clone()], ask)
+            let first = bars.rows[0]
+            assert first.country is .None
+            let name = value.format.name_or_tag(widget.family.name_text(first.name), tag_beside(first))
+            assert name.drawn == "ENG" && name.spoken == "ENG"
+        }
+    }
+}
 test "rows of a dataset that says no tags are of no country, also those that it lacks" {
     let rows = [entry("ENG", 1), entry("GER#2", 5)]
     for row in mut rows { row.country = .Some(row.key.text.clone()) }
@@ -33,6 +48,7 @@ test "rows of a dataset that says no tags are of no country, also those that it 
     ask.has_tags = false
     let bars = answered(Spec { form: .Race }, rows, ask)
     assert bars.rows.len() == 2 && bars.rows.all({ row => row.country is .None })
+    assert tag_beside(row_keyed(bars, "XXX")) is .None
 }
 test "of the first few it says of how many, and rows with nothing go but for the followed one" {
     let rows = [entry("a", 5), entry("b", 0), entry("c", 3), entry("d", 1)]
@@ -69,6 +85,16 @@ test "a part below zero takes the breakdown of its row, a whole below zero its b
     for part in row_keyed(bars, "b").parts { assert why_missing(part) == "Factories is below zero here (-3), so it cannot be drawn as a bar split into its parts." }
     assert parts_text(row_keyed(bars, "c")) == "2 ?" && why_missing(row_keyed(bars, "c").parts[1]) == NOT_A_FIGURE
 }
+test "an unrecorded country keeps a known zero or a partial sum out of the total" {
+    for form in [Form.Shares, .Race] {
+        for units in [0i64, 3i64] {
+            let unknown = BarRow { figure: .Some(value.not_recorded(value.Reason.of("Unknown battalions"))), ..entry("b", 0) }
+            let bars = answered(Spec { form }, [entry("a", units), unknown], Ask { summed: .Some(.Integer), top: .Some(1) })
+            assert bars.spec.total is .Some(total) && total.figure.is_absent()
+        }
+    }
+}
+
 test "hidden parts go before the rows are ranked and summed, and the widget still knows them" {
     let spec = Spec { form: .Shares, unit: .Some("Ships"), parts: [part_named("p"), part_named("q")], hidden: ["${PART}p"] }
     let rows = [BarRow { parts: counts([9, 1]), ..entry("a", 10) }, BarRow { parts: counts([0, 5]), ..entry("b", 5) }]

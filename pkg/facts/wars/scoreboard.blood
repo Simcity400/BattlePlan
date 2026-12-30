@@ -9,6 +9,8 @@ pub fn scoreboard_reads() -> Vec<facts.kit.Field> {
     take_fields(mut fields, BOARD_FIELDS)
     fields
 }
+/// Only the single column `scoreboard_handed_on` reads at a join hour.
+pub fn scoreboard_handed_on_reads() -> Vec<facts.kit.Field> { [BOARD_FIELDS[PRODUCED]] }
 /// The measures in the order of the columns. A measure's place among the figures is its number. The texts are the name and the tag.
 ///
 ///     answer.figure(std.arena.Ordinal.index(facts.wars.BoardMeasure.Planes), row)
@@ -120,7 +122,7 @@ priv fn push_produced(table: facts.kit.TableAt, ids: [u32], before: facts.kit.Ba
     }
     if overflowed { answer.push(PRODUCED, facts.kit.Figure.missing(UNSCALED)); return }
     let .Some(total) = sum else { answer.push(PRODUCED, .Nothing); return }
-    let said: u16 = if before.missed { answer.say(.AtLeast, value.Reason.of(before.uncounted.reason() ?? MISSED_AT_LOAD)) } else { 0 }
+    let said: u16 = 0
     answer.push_wide(PRODUCED, total, said)
 }
 pub fn scoreboard_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {

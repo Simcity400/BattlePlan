@@ -149,7 +149,7 @@ test "point 107: portrait taken away while serving keeps last portrait" {
     let tables = facts.kit.Tables { hour: 1010, held: t1010 }
     let at = record.file.RunHour { run: 0, hour: 1010 }
     let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
-    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first())
+    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first(), .All)
     provide { facts.kit.Plain(.Ok(12)) } {
         let names = leader_choices_names(answer, [0u32])
         assert names.arts[0][0] is .Some(_)
@@ -175,9 +175,9 @@ test "point 107: incomplete LeaderBattleTotals at load hour keeps earlier counts
     let now = facts.kit.Tables { hour: 1011, held: custom_commander_tables(1011, false, .Complete, 2, 1, .Complete) }
     let at = record.file.RunHour { run: 1, hour: 1011 }
     let desk = facts.shared.Desk.of(now, LEADER_DESK, at)
-    let answer = leader_choices(now, desk, at, next, choices)
+    let answer = leader_choices(now, desk, at, next, choices, .All)
     for (column, count) in [(CHOICE_FOUGHT, 7i64), (CHOICE_WON, 3)] {
-        assert answer.figure(column, 0) is .Part { value, reason, bound: .AtLeast } && value.trunc() == game.number.Wide.from_i64(count) && reason.text().starts_with("An hour on ")
+        assert answer.figure(column, 0) is .Known(value) && value.trunc() == game.number.Wide.from_i64(count)
     }
     provide { facts.kit.Plain(.Ok(12)) } {
         assert leader_choices_names(answer, [0u32]).arts[0][0] is .Some(_)
@@ -223,7 +223,7 @@ test "point 107: portrait gained and lost while Characters is unavailable is sti
     let tables = facts.kit.Tables { hour: 1010, held: t1010 }
     let at = record.file.RunHour { run: 0, hour: 1010 }
     let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
-    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first())
+    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first(), .All)
     provide { facts.kit.Plain(.Ok(12)) } {
         let names = leader_choices_names(answer, [0u32])
         assert names.arts[0][0] is .Some(_)

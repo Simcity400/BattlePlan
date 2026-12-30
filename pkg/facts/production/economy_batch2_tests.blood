@@ -78,7 +78,7 @@ test "point 112b: month_totals keeps open month rows when next run starts dark" 
     // Run 2 is dark at h2 (PRODUCTION_TOTALS unavailable).
     let dark_totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Unavailable, [])
     let t2 = b2_world(h2, fields, [dark_totals, facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, []), facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, []), facts.kit.made_table([DESIGN_FLAGS], .Complete, []), rates, start])
-    let ans = provide { facts.kit.Plain(.Ok(12)) } { month_totals(t2, record.file.RunHour { run: 1, hour: h2 }, SpentMonths.nothing(), shown2, .Land, .All) }
+    let ans = provide { facts.kit.Plain(.Ok(12)) } { month_totals(t2, record.file.RunHour { run: 1, hour: h2 }, [], SpentMonths.nothing(), shown2, .Land, .All) }
     assert ans.missing is .Some(_) && !ans.keys.is_empty()
 }
 
@@ -384,7 +384,10 @@ priv layer EmptyCatalogue: facts.kit.Content {
 /// Country 11 in slot 5 has five convoys in its pool and one gun in store.
 priv fn b2_stores(hour: i32) -> facts.kit.Tables {
     let stock = facts.kit.made_table([STOCK_AMOUNT], .Complete, [(facts.kit.key(5, 200), [b2_num(100_000)])])
-    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR], .Complete, [(facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11)])])
+    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR, DESIGN_FLAGS], .Complete, [
+        (facts.kit.key(0, 100), [b2_num(1), b2_num(0), b2_num(11), b2_num(facts.shared.CONVOY_FLAG)])
+        (facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11), b2_num(0)])
+    ])
     let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("convoy_1")]), (facts.kit.key(0, 2), [facts.kit.text("infantry_1")])])
     let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1], CONVOY_POOL], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(500_000)])])
     let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
@@ -401,7 +404,7 @@ priv fn b2_charted(rules: StockRules, token: u32) -> Result<i64, str> {
     facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
     out.end_hour()
     let line = out.line(facts.shared.part_line(5, token))
-    match out.held_at(line, 10) { .Value(units) => .Ok(units), .Missing(why) => .Err(out.reasons[why.to_u64()].clone()), .AtLeast { units, .. } => .Ok(units), .Absent => .Err("no line") }
+    match out.held_at(line, 10) { .Value(units) => .Ok(units), .Missing(why) => .Err(out.reasons[why.to_u64()].clone()), .Absent => .Err("no line") }
 }
 /// The same out of the table.
 priv fn b2_listed(token: u64) -> Result<i64, str> needs { facts.kit.Content } {
@@ -421,6 +424,15 @@ test "point 114e: with an empty catalogue the pool may be that of any type, in t
     provide { EmptyCatalogue } {
         let why: Result<i64, str> = .Err("$POOL_UNCLASSIFIED: The recording's equipment definitions have no archetype named infantry_1")
         assert b2_listed(2) == why && b2_charted(StockRules.all(), 2) == why
+    }
+}
+priv layer ChangedConvoys: facts.kit.Content {
+    fn unit_category_mask(_category: str) -> Result<Option<u64>, str> { .Err("convoy definitions changed") }
+}
+test "after a mod update the recorded convoy flag places the pool and leaves the guns in store" {
+    provide { ChangedConvoys } {
+        assert b2_listed(1) == .Ok(500_000) && b2_charted(StockRules.all(), 1) == .Ok(500_000)
+        assert b2_listed(2) == .Ok(100_000) && b2_charted(StockRules.all(), 2) == .Ok(100_000)
     }
 }
 
@@ -558,7 +570,7 @@ priv fn carried_design(spent_again: bool, expected: i64) {
     let place = chart.line(facts.shared.part_line(5, 0))
     assert chart.held_at(place, saved + 1) is .Missing(_)
     assert chart.held_at(place, saved + 2) == .Value(expected)
-    let end = provide { facts.kit.Plain(.Ok(12)) } { month_totals(b2_month(saved, last, true, spent_again), record.file.RunHour { run: 1, hour: last }, found, brought, .Land, .All) }
+    let end = provide { facts.kit.Plain(.Ok(12)) } { month_totals(b2_month(saved, last, true, spent_again), record.file.RunHour { run: 1, hour: last }, [], found, brought, .Land, .All) }
     let .Some(row) = end.keys.find_index({ key => month_part(key) == .Some(.New) }) else { assert false; return }
     assert end.figure(MONTH_AMOUNT, row) is .Known(_) && end.figures[MONTH_AMOUNT].units[row] == expected
 }
@@ -577,7 +589,7 @@ test "point 112a: a design that gets its kind in February adds nothing to Februa
     let found = sweep.found()
     assert found.is_sound(first, march)
     provide { facts.kit.Plain(.Ok(12)) } {
-        let shown = month_totals(b2_january(first, march, true), b2_at(march), found, MonthsShown.first(first), .Land, .All)
+        let shown = month_totals(b2_january(first, march, true), b2_at(march), [], found, MonthsShown.first(first), .Land, .All)
         let told: Vec<i32> = []
         for row in 0..shown.keys.len() {
             if month_part(shown.keys[row]) != .Some(.New) { continue }

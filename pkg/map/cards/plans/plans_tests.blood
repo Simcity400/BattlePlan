@@ -20,6 +20,25 @@ priv fn linked(links: [(u32, Vec<u32>, Vec<u32>)]) -> PlanRows {
     out
 }
 
+test "a deployed general's plate keeps the HQ position and tint and doubles the rounded radius" {
+    let heights = map.base.HeightField { width: 2, height: 2, values: [180, 180, 120, 120] }
+    let color = [0.1f32, 0.3f32, 1.0f32, 0.75f32]
+    let plate = general_plate(heights, [100000, 100000], 8, 1.234566f32, color)
+    assert plate.position == [1.0f32, map.base.WATER_HEIGHT, 1.0f32] && plate.country == 8
+    assert plate.tint == .Some(color) && plate.angle == .Some(0) && plate.diameter == 2.46914f32
+}
+
+test "a deployed general follows the provider's parent order and its own section of that front" {
+    let rows = linked([(1, [], [])])
+    rows.plans[0].assigned_divisions.push(27)
+    assert rows.staff_order(18, GROUP, 27) == .Some(OrderPlace { group: GROUP, instance: 1 })
+    assert rows.staff_order(18, GROUP, 28) is .None
+    let whole: [[i64; 2]; 2] = [[100000, 100000], [200000, 100000]]
+    let sections = [Section { place: 0, group: 18, points: [[900000, 300000], [700000, 400000]], side: 0 }]
+    assert general_end(whole, sections, 18, [0, 0], 1000000) == [-100000i64, 300000i64]
+    assert general_end(whole, sections, 19, [0, 0], 1000000) == [100000i64, 100000i64]
+}
+
 test "what an order is, and which arrow it has" {
     assert kind_of(TYPE_LINE, true, true) == .FrontLine && kind_of(TYPE_LINE, true, false) == .OffensiveLine && kind_of(TYPE_LINE, false, false) == .Unknown && kind_of(TYPE_AREA_DEFENCE, true, false) == .GarrisonArea
     let plan = plan_row(1, [], [])

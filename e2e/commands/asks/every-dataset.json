@@ -20,7 +20,7 @@
       {"answer": "mcp",
        "so": [
         "told.ok is True or told.error.code == 'data.notRecorded'",
-        "told.ok is not True or told.result.occurrences is None or told.result.truncated or (told.result.count if isinstance(told.result.count, int) else told.result.count.atLeast) == len(told.result.occurrences) + (told.result.hidden.count if told.result.hidden else 0)",
+        "told.ok is not True or told.result.occurrences is None or told.result.truncated or told.result.count == len(told.result.occurrences) + (told.result.hidden.count if told.result.hidden else 0) or (told.result.count is None and not told.result.occurrences and not told.result.hidden and any(gap.first.hour <= told.result['from'].hour and (gap.last is None or gap.last.hour >= told.result.to.hour) for gap in told.result.gaps))",
         "answers = {**answers, f\"{read[0].name} {compact(read[1])} {compact(span)}\": answer_of(told)}"]}]}]},
   {"close": "mcp"},
   {"check": ["{read[0].name for read in reads} == {offered.name for offered in datasets}"]},

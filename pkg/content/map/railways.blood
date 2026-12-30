@@ -20,7 +20,7 @@ priv fn next(mut reader: content.script.native.Reader) -> (bool, i32) {
 priv const MOST_REPEATED: u32 = 65_536
 pub fn parse(input: [u8]) -> Vec<Railway> fails { content.Failure } {
     let lexed = content.script.native.lex(input, .KeepMark)
-    let reader = content.script.native.Reader.new(lexed.tokens)
+    let reader = content.script.native.Reader.new(move lexed)
     let out: Vec<Railway> = []
     loop {
         let (any, level) = next(mut reader)

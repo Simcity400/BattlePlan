@@ -1,7 +1,7 @@
 """Frames that the Rust viewer drew, drawn again with our shaders: every pipeline of the game's own shaders in a captured frame gets
 our SPIR-V in the place of the viewer's shader text, and every picture on the way must stay the same.
 
-    python frames.py --x4 PROGRAM --z5 PROGRAM --dxc LIBRARY --game GAME --user USER --work FOLDER [--texts FOLDER] CAPTURE..
+    python frames.py --x4 PROGRAM --z5 PROGRAM --game GAME --user USER --work FOLDER [--texts FOLDER] CAPTURE..
 
 CAPTURE holds scene.json and its files (the capturing viewer writes it). --texts names the Rust side's `wgsl` output: a pass whose
 text stands there tells by it which defines it was made with. The others are told by what they bind; where two are left, both are
@@ -42,7 +42,7 @@ def fits(told, pipe, located):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("x4", "z5", "dxc", "game", "user", "work"):
+    for name in ("x4", "z5", "game", "user", "work"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--texts", type=Path)
     parser.add_argument("captures", nargs="+", type=Path)
@@ -52,7 +52,7 @@ def main():
     rows = [(folder, *row) for folder in args.captures for row in asks(folder)]
     (args.work / "asks.txt").write_text("\n".join(row[3] for row in rows) + "\n", newline="\n")
     words = args.work / "words"
-    subprocess.run([args.x4, "passes", args.game, args.user, args.work, args.dxc, words, args.work / "asks.txt"], check=True)
+    subprocess.run([args.x4, "passes", args.game, args.user, args.work, words, args.work / "asks.txt"], check=True)
     texts = {}
     if args.texts:
         for path in args.texts.glob("*.vs"):

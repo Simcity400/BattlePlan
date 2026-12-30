@@ -326,6 +326,7 @@ fn shape_line(smoothing: map.view.ribbons.Smoothing, mut points: Vec<[i64; 2]>, 
     map.view.ribbons.smooth(mut points, 0, smoothing.smoothness)
     for _ in 0..smoothing.passes {
         if points.len() >= 2 {
+            if !map.view.ribbons.has_room_to_divide(points.len()) { return }
             map.view.ribbons.subdivide(mut points, 0)
             room.clear()
             for at in 0..variants.len() {

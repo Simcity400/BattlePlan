@@ -98,6 +98,42 @@ test "a card that lacks a row, a table or a column is made of whole tables" {
     assert lack_in(other) is .None && lack_in(map.base.Tooltip.default()) is .None
 }
 
+/// A table of three rows, 1 to 3, with one column of numbers. Without a number the cell is one that nobody recorded.
+priv fn list_of(table: record.tables.Table, name: str, cells: [Option<i64>]) -> record.derive.Held fails { record.file.Refused } {
+    let (keys, places, columns): (Vec<record.file.Key>, Vec<u32>, Vec<record.file.Plane>) = ([], [], [])
+    for at in 0..cells.len() {
+        keys.push(record.file.Key { high: 0, low: at + 1 })
+        places.push(at.to_u32())
+    }
+    let own = record.derive.column_at(table, name)
+    for column in 0..table.column_count() {
+        let plane = record.file.Plane.with_capacity(.Number, cells.len())
+        if column == own { for at in 0..cells.len() {
+            plane.push_unrecorded()
+            if cells[at] is .Some(number) { plane.set(at, .Value, number, [])? }
+        } }
+        columns.push(move plane)
+    }
+    record.derive.Held.of_planes(table, .Complete, move keys, move places, record.derive.mask_of(record.derive.Reads { table, columns: name.clone() }), move columns)
+}
+test "a list that can't be read is refused, for an empty one would say that nobody is there" {
+    let frame = record.derive.Frame.empty(1)
+    frame.put(list_of(.Ships, "task_force", [.Some(7), .Some(8), .Some(7)])?)
+    frame.put(list_of(.TaskForces, "fleet", [.Some(4), .Some(5), .Some(4)])?)
+    assert keys_with(frame, .Ships, "task_force", [7])? == [1u64, 3] && keys_with(frame, .Ships, "task_force", [9])? == []
+    let (forces, fleets) = fleets_of(frame, [3])?
+    assert forces == [1u64, 3] && fleets == [4u64]
+    // A page that is damaged, a cell that nobody recorded, and a table that was not read.
+    let damaged: record.derive.Stand = .Unavailable { reason: "damaged: The recording is damaged: Ships from hour 0: its checksum is wrong" }
+    frame.put(record.derive.Held.without(.Ships, damaged))
+    assert (try keys_with(frame, .Ships, "task_force", [7])) is .Err(refused) && refused.why.contains("Ships from hour 0")
+    frame.put(list_of(.Ships, "task_force", [.Some(7), .None, .Some(7)])?)
+    assert (try keys_with(frame, .Ships, "task_force", [7])) is .Err(_)
+    assert (try fleets_of(record.derive.Frame.empty(1), [3])) is .Err(_)
+    frame.put(record.derive.Held.without(.Provinces, damaged))
+    assert (try map.counters.naval.ports_in(frame)) is .Err(_)
+}
+
 /// Whether a card asks for all of these columns.
 priv fn covers(ask: Ask, wanted: [record.derive.Reads]) -> bool { missing_of(record.derive.gathered(ask.reads()), record.derive.gathered(wanted)).is_empty() }
 test "a card asks for the columns that the rules it uses check" {
@@ -158,7 +194,17 @@ test "units that go to the next province side by side" {
 test "when a unit arrives" {
     let texts = english([("UNIT_MOVING_HOURS", "in $$HOURS$$ hours"), ("UNIT_MOVING_DAYS_HOURS_NONPLAYER", "in $$DAYS$$ days $$HOURS$$ hours"), ("UNIT_COUNTER_MOVE_HOURS", "next in $$HOURS$$"), ("UNIT_COUNTER_MOVE_DAYS_HOURS", "next in $$DAYS$$ and $$HOURS$$")])?
     assert arrival_sentence(texts, 450_000, true)? == "in 5 hours" && arrival_sentence(texts, 2_500_000, false)? == "in 1 days 1 hours" && estimated_sentence(texts, 500_000, true)? == "in 5 hours (estimated)"
+    assert arrival_sentence(texts, 0, true)? == "in 0 hours"
     assert next_location(texts, .Some(5), true)? == "next in 5 (estimated)\n\n" && next_location(texts, .Some(26), false)? == "next in 1 and 2\n\n" && next_location(texts, .None, true)?.is_empty()
+}
+
+test "a division counter can search a new way to the destination" {
+    let counter = land_ask()
+    assert counter.has_own_rows()
+    assert covers(counter, map.reads.moves.MOVE_READS)
+    assert !counter.searches(record.derive.Frame.empty(1))
+    assert counter_goal([], true) == 0
+    assert counter_goal([12, 23], true) == 23 && counter_goal([12, 23], false) == 12
 }
 
 test "how fast a task force sails" {
@@ -352,11 +398,15 @@ test "a card and its window ask again for the same rows and the same naval read 
         defer writer.close()
         let run = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
         let id = record.tables.Table.NavalSupremacy.id()
+        let state = record.tables.Table.StateBuildingInputs.id()
         let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[id.to_u64()].declared.clone())?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[state.to_u64()].declared.clone())?
         let form = writer.form(record.file.Form { name: record.write.hours.READS.clone(), kind: 1, carry: 0, seed: 0, carry_table: true, version: 0, derived: false })
         let _ = writer.declare(run, record.write.table_of(.Carry(form), .Log, [(.Value(0), .Number, 2), (.Value(1), .Number, 2)]))?
         let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+        let _ = writer.runs[run].states[1].born(record.file.Key { high: 0, low: 1 })?
         let _ = writer.runs[run].logs[0].born(1_000, record.file.Key { high: 0, low: id.to_u64() }, [.Number(1), .Number(1)])?
+        let _ = writer.runs[run].logs[0].born(1_000, record.file.Key { high: 0, low: state.to_u64() }, [.Number(1), .Number(1)])?
         writer.end_hour(run, 1_000)?
         writer.finish_run(0, [])?
         let unpacker = record.file.Unpacker.open()
@@ -383,6 +433,14 @@ test "a card and its window ask again for the same rows and the same naval read 
         assert rows.frame.table(.NavalSupremacy) is .Some(table) && table.sampled is .None
         rows.note_dominance(on, moment)
         assert rows.frame.table(.NavalSupremacy) is .Some(table) && table.sampled == .Some(1_000)
+        let _ = rows.fill(on, kept, at, [record.derive.Reads { table: .StateBuildingInputs, columns: "" }])
+        rows.frame.note_read(.StateBuildingInputs, .Some(999))
+        Shared.with(left) { own => own.store(0, .Release) }
+        provide { PausedOnce(left) } { rows.note_samples(on, moment, [.NavalSupremacy, .StateBuildingInputs]) }
+        assert rows.frame.table(.NavalSupremacy) is .Some(table) && table.sampled == .Some(1_000)
+        assert rows.frame.table(.StateBuildingInputs) is .Some(table) && table.sampled is .None
+        rows.note_samples(on, moment, [.NavalSupremacy, .StateBuildingInputs])
+        assert rows.frame.table(.StateBuildingInputs) is .Some(table) && table.sampled == .Some(1_000)
     }
 }
 

@@ -102,7 +102,6 @@ pub fn Head.of(model: Model, col: FitCol, origin: f32, band: draw.marks.Rect, so
     let can_sort = model.can_sort(col.column)
     let arrow: f32 = if can_sort { st.sort_arrow_width } else { 0.0 }
     tell_missing(own.label, own.missing, model.hour)
-    tell_missing(own.label, own.partial, model.hour)
     if own.head is .Some(.Parts(parts)) { for part in parts { tell_missing(part.label, part.missing, model.hour) } }
     let full = if head_unit(own.label, own.unit) is .Some(unit) { "${own.label} ($unit)" } else { own.label.clone() }
     let x = x0

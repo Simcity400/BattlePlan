@@ -5,7 +5,8 @@ linear struct Shown { core: bgpu_core.Surface, device: u64 }
 priv const WINDOWS: std.hot.BoxKey<Hand<Shown>> = std.hot.box_key()
 
 priv fn close_shown(move shown: Shown) needs { Library } {
-    let Shown { core, .. } = move shown
+    let Shown { core, device } = move shown
+    if is_lost(device) { Native.on_lost() }
     bgpu_core.Surface.close(move core)
 }
 
@@ -68,6 +69,7 @@ priv fn acquire(surface: u64, mut given: CSurfaceTexture) needs { Library } {
     given = CSurfaceTexture { next: 0, texture: 0, status: NOT_SET_UP }
     let .Some(shown) = window_at(surface) else { return }
     defer close_shown(move shown)
+    if is_lost(shown.device) { return }
     let answer = try { shown.core.get_current_texture()? }
     let .Ok(output) = answer else { return }
     if output.texture is .Some(id) {
@@ -97,6 +99,7 @@ priv fn present(surface: u64) -> u32 needs { Library } {
 }
 
 priv fn keep_awake(surface: u64, device: u64, on: bool) -> u32 needs { Library } {
+    Native.height(if on { 1 } else { 0 })
     let .Some(shown) = window_at(surface) else { return 0 }
     defer close_shown(move shown)
     let .Some(core) = device_at(device) else { return 0 }

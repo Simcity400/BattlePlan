@@ -1,10 +1,10 @@
 /// The railways as one view draws them. `LinesView` calls all of it in the right order; `open` and `bridges` are for others.
 ///
-/// All strips are one draw: a list names the vertices of province after province, with a break between them. A province keeps its place
-/// among the vertices and in the list while its strips fit there, so that an hour only writes those that differ.
+/// A province keeps its place among the vertices and in the index list while its strips fit there, so that an hour only writes those that differ.
+/// Draw ranges follow `runs` in ascending province order, merging adjacent runs and runs parted only by cleared free spans, so the drawn order always matches a fresh view.
 namespace map.lines
 
-/// Where a province's strips lie: their first vertex, how many there are and how many fit, and where their numbers begin in the list.
+/// Where a province's strips lie: their first vertex (and index in the list), how many there are and how many fit (including at least one trailing break).
 @derive(Copy, Eq)
 priv struct PlacedRun {
     province: u32
@@ -12,7 +12,6 @@ priv struct PlacedRun {
     first: u32
     len: u32
     room: u32
-    listed: u32
 }
 
 /// What a province still has to get on the card: its place in `RailStrips.runs` and in `RailsView.runs`.
@@ -35,16 +34,15 @@ pub struct RailsView {
     reads_borders: bool = false
     stencil: u32 = 0
     vertices: map.base.Growing = map.base.Growing { label: "native rail strips", usage: wgpu.BufferUsage.VERTEX }
-    /// The numbers of the draw, then those of the vertices.
+    /// The vertex numbers of the strips, each province at its own vertex place, with breaks in free and spare places.
     list: map.base.Growing
     /// By province, rising, and room for the next hour's.
     runs: Vec<PlacedRun> = []
     next: Vec<PlacedRun> = []
-    /// Places among the vertices that nobody uses: how many fit, and the first.
+    /// Places among the vertices (and in the list) that nobody uses, sorted by first: the first and how many fit.
     free: Vec<(u32, u32)> = []
-    /// How many vertices are used or free, and how long the list is.
+    /// How many vertices (and list entries) are used or free.
     end: u32 = 0
-    listed: u32 = 0
     /// How many bytes both buffers must hold.
     vertex_bytes: u64 = 0
     list_bytes: u64 = 0
@@ -52,9 +50,17 @@ pub struct RailsView {
     spans: Vec<Staged> = []
     /// Whether what is staged was handed to a picture. It stays until the next one, in case that picture never came to the card.
     is_sent: bool = false
-    /// What `runs` lack on the card, and how many of them were staged.
+    /// Freed list places that still need breaks on the card before new runs are drawn, and how many were staged.
+    to_clear: Vec<(u32, u32)> = []
+    clear_paid: u64 = 0
+    /// What `runs` lack on the card, and how many of them were staged. They are drawn once all were.
     owed: Vec<Owed> = []
     paid: u64 = 0
+    /// Ranges `(first, count)` in `list` that draw every province in strict ascending province order.
+    ranges: Vec<(u32, u32)> = []
+    next_ranges: Vec<(u32, u32)> = []
+    ranges_version: u64 = 0
+    drawn_ranges_version: u64 = 0
     /// Whether the camera stands too high for railways: nothing of them is drawn, the bridges neither.
     is_away: bool = false
     held_bridges: Vec<Bridge> = []
@@ -70,6 +76,8 @@ priv const BREAK: u32 = 0xffffffff
 priv const ROOM_STEP: u32 = 16
 priv const LEAST_VERTEX_BYTES: u64 = 262144
 priv const LEAST_LIST_BYTES: u64 = 65536
+/// So many bytes go with a picture that does not show them yet. All railways are 12 MB, which with one picture took 20 ms.
+priv const PIECE_BYTES: u64 = 1_048_576
 
 priv const RAIL_SLOTS: [map.ground.Shown; 16] = [
     .Own(0), .Nothing, .Nothing, .Nothing, .Paint(.Lean1), .Paint(.Lean2), .Stripes, .Paint(.Slopes)
@@ -78,7 +86,7 @@ priv const RAIL_SLOTS: [map.ground.Shown; 16] = [
 
 /// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
 pub fn RailsView.open(rails: Rails, relief: map.world.Relief, opening: map.ground.Opening) -> RailsView needs { map.world.Loading } fails { wgpu.CardFault } {
-    let view_ = RailsView { list: map.base.Growing { label: "native rail strip indices", usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT } }
+    let view_ = RailsView { list: map.base.Growing { label: "native rail strip indices", usage: wgpu.BufferUsage.INDEX } }
     let made = try opening.shaders.with_fall_back(rails.effect, opening.basis.layers()) { effect => try made_rails(rails, relief, opening, effect) }
     match move made {
         .Ok(own) => {
@@ -133,9 +141,9 @@ pub fn RailsView.release(mut view_: RailsView) needs { wgpu.Gpu } {
     view_.list.release()
 }
 
-/// Whether strips are still on their way. They are drawn once all of them are there.
+fn RailsView.lacks(view_: RailsView) -> bool { view_.clear_paid < view_.to_clear.len() || view_.paid < view_.owed.len() }
+/// Whether some of them are on their way to the card: until all are there `take` is due with each picture, also when the hour stands.
 fn RailsView.fills(view_: RailsView) -> bool { !view_.is_away && view_.lacks() }
-priv fn RailsView.lacks(view_: RailsView) -> bool { view_.paid < view_.owed.len() }
 
 /// The camera has gone too high for them. Whether something was drawn before.
 fn RailsView.leave(mut view_: RailsView) -> bool {
@@ -144,12 +152,11 @@ fn RailsView.leave(mut view_: RailsView) -> bool {
     true
 }
 
-/// Takes another hour's strips, and gives those provinces another place among the vertices whose strips differ. With `later` strips that were not drawn before go to
-/// the card a piece with each call.
-fn RailsView.take(mut view_: RailsView, rails: Rails, strips: RailStrips, later: bool) -> bool {
+/// Take the new hour's strips, keeping the space of provinces that still fit. `are_due`: this picture shows them, so all that the card lacks goes with it. Before that a piece goes with each picture.
+fn RailsView.take(mut view_: RailsView, rails: Rails, strips: RailStrips, are_due: bool) -> bool {
     let is_back = view_.is_away
     view_.is_away = false
-    let changed = view_.take_strips(strips, later && !view_.is_shown) || is_back
+    let changed = view_.take_strips(strips, are_due) || is_back
     if view_.held_bridges.view_of() == strips.bridges() { return changed }
     view_.held_bridges.clear()
     view_.placed.clear()
@@ -162,22 +169,27 @@ fn RailsView.take(mut view_: RailsView, rails: Rails, strips: RailStrips, later:
     true
 }
 
-fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, later: bool) -> bool {
+fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, are_due: bool) -> bool {
     if view_.stands_for(strips) {
         if !view_.lacks() { return false }
-        view_.pay(strips, later)
+        // A province without strips may have come or gone between those that are still to be sent.
+        let place: u64 = 0
+        for at in view_.paid..view_.owed.len() {
+            while strips.runs[place].province < view_.runs[view_.owed[at].run.to_u64()].province { place += 1 }
+            view_.owed[at].strip = place.to_u32()
+        }
+        view_.pay(strips, are_due)
         return true
     }
-    // Whatever never reached the card has no place that anybody could count on.
-    let lacks_some = view_.lacks()
-    if view_.is_sent {
-        view_.staged.clear()
-        view_.spans.clear()
-        view_.is_sent = false
-    }
+    // What a province still lacked of the hour before it lacks of this one, too.
+    for at in view_.paid..view_.owed.len() { view_.runs[view_.owed[at].run.to_u64()].len = 0 }
+    let left = view_.to_clear.len() - view_.clear_paid
+    for at in 0..left { view_.to_clear[at] = view_.to_clear[view_.clear_paid + at] }
+    view_.to_clear.truncate(left)
+    view_.clear_paid = 0
     view_.owed.clear()
     view_.paid = 0
-    // Provinces whose railway is gone, or whose strips no longer fit, give their place back first.
+    // Provinces whose railway is gone, or whose strips no longer fit (with at least one trailing break), give their place back first.
     let at: u64 = 0
     for run in strips.runs {
         if run.vertices.is_empty() { continue }
@@ -186,7 +198,7 @@ fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, later: bool) 
             at += 1
         }
         if at < view_.runs.len() && view_.runs[at].province == run.province {
-            if view_.runs[at].room.to_u64() < run.vertices.len() { view_.give_back(at) }
+            if view_.runs[at].room.to_u64() <= run.vertices.len() { view_.give_back(at) }
             at += 1
         }
     }
@@ -195,60 +207,93 @@ fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, later: bool) 
         at += 1
     }
     view_.next.clear()
-    let listed: u32 = 0
     at = 0
     for number in 0..strips.runs.len() {
         let run: view HeldRun = strips.runs[number]
         if run.vertices.is_empty() { continue }
         while at < view_.runs.len() && view_.runs[at].province < run.province { at += 1 }
         let len = run.vertices.len().to_u32()
-        let own = PlacedRun { province: run.province, stamp: run.stamp, first: 0, len, room: 0, listed: BREAK }
+        let own = PlacedRun { province: run.province, stamp: run.stamp, first: 0, len, room: 0 }
         let is_same = false
-        if at < view_.runs.len() && view_.runs[at].province == run.province && view_.runs[at].room >= len {
+        let stays = false
+        if at < view_.runs.len() && view_.runs[at].province == run.province && view_.runs[at].room > len {
             is_same = view_.runs[at].stamp == run.stamp && view_.runs[at].len == len
+            stays = view_.runs[at].len == len
             own = PlacedRun { stamp: run.stamp, len, ..view_.runs[at] }
         } else {
-            let (first, room) = view_.find_room((len + ROOM_STEP - 1) / ROOM_STEP * ROOM_STEP)
+            let (first, room) = view_.find_room((len + ROOM_STEP) / ROOM_STEP * ROOM_STEP)
             own.first = first
             own.room = room
         }
-        // The numbers stay where the place in the list, the place among the vertices and their count do.
-        let stays = at < view_.runs.len() && view_.runs[at].province == run.province && own.listed == listed && view_.runs[at].len == len
-        own.listed = listed
         if !is_same || !stays { view_.owed.push(Owed { strip: number.to_u32(), run: view_.next.len().to_u32(), vertices: !is_same, numbers: !stays }) }
         view_.next.push(own)
-        listed += own.room + 1
     }
     std.mem.swap(mut view_.runs, mut view_.next)
-    view_.listed = listed
-    let (vertex_bytes, list_bytes) = (map.base.grown(view_.end.to_u64() * RUN_WORDS.to_u64() * 4, LEAST_VERTEX_BYTES), map.base.grown((listed.to_u64() + DRAW_WORDS) * 4, LEAST_LIST_BYTES))
-    if vertex_bytes > view_.vertex_bytes || list_bytes > view_.list_bytes || lacks_some {
-        // A larger buffer begins empty.
-        view_.vertex_bytes = std.num.max(view_.vertex_bytes, vertex_bytes)
-        view_.list_bytes = std.num.max(view_.list_bytes, list_bytes)
-        view_.owe_all(strips)
-    }
-    // The picture in which they were made and given their places has done enough: the first piece goes with the next one.
-    if !later || view_.owed.is_empty() { view_.pay(strips, later) }
+    let (vertex_bytes, list_bytes) = (map.base.grown(view_.end.to_u64() * RUN_WORDS.to_u64() * 4, LEAST_VERTEX_BYTES), map.base.grown(view_.end.to_u64() * 4, LEAST_LIST_BYTES))
+    // What stands in a buffer that becomes too small moves along (`prepare`), so an hour owes only what differs, however long the railways get.
+    view_.vertex_bytes = std.num.max(view_.vertex_bytes, vertex_bytes)
+    view_.list_bytes = std.num.max(view_.list_bytes, list_bytes)
+    view_.pay(strips, are_due)
     true
 }
 
-/// Stages what the card lacks, or with `later` a piece of it. The numbers of the draw come last.
-priv fn RailsView.pay(mut view_: RailsView, strips: RailStrips, later: bool) {
+/// Stages what the card lacks, or a piece of it while nobody sees them. Freed list places are cleared before new runs are staged; draw ranges are refreshed once all are staged.
+priv fn RailsView.pay(mut view_: RailsView, strips: RailStrips, are_due: bool) {
     if view_.is_sent {
         view_.staged.clear()
         view_.spans.clear()
         view_.is_sent = false
+        view_.vertices.arrived()
+        view_.list.arrived()
     }
-    while view_.paid < view_.owed.len() {
+    let before = view_.staged.len()
+    while view_.clear_paid < view_.to_clear.len() {
+        let (first, room) = view_.to_clear[view_.clear_paid]
+        view_.clear_paid += 1
+        if first < view_.end {
+            view_.stage_clear(first, std.num.min(room, view_.end - first))
+            if !are_due && (view_.staged.len() - before) * 4 >= PIECE_BYTES { break }
+        }
+    }
+    while view_.clear_paid == view_.to_clear.len() && view_.paid < view_.owed.len() {
         let own = view_.owed[view_.paid]
         let run = view_.runs[own.run.to_u64()]
-        if own.vertices { view_.stage_vertices(run.first, strips.runs[own.strip.to_u64()].vertices) }
+        if own.vertices { view_.stage_vertices(run, strips.runs[own.strip.to_u64()].vertices) }
         if own.numbers { view_.stage_numbers(run) }
         view_.paid += 1
-        if later && view_.staged.len() * 4 >= PIECE_BYTES { break }
+        if !are_due && (view_.staged.len() - before) * 4 >= PIECE_BYTES { break }
     }
-    if !view_.lacks() { view_.stage_draw() }
+    if !view_.lacks() { view_.rebuild_ranges() }
+}
+
+/// Builds index ranges in strict ascending province order, merging adjacent runs and runs separated only by cleared free spans.
+priv fn RailsView.rebuild_ranges(mut view_: RailsView) {
+    view_.next_ranges.clear()
+    let last_room_end: u32 = 0
+    for run in view_.runs {
+        let can_merge = !view_.next_ranges.is_empty() && (run.first == last_room_end || (run.first > last_room_end && view_.is_free_span(last_room_end, run.first - last_room_end)))
+        if can_merge {
+            let last = view_.next_ranges.len() - 1
+            view_.next_ranges[last].1 = run.first + run.len - view_.next_ranges[last].0
+        } else {
+            view_.next_ranges.push((run.first, run.len))
+        }
+        last_room_end = run.first + run.room
+    }
+    if view_.next_ranges != view_.ranges {
+        std.mem.swap(mut view_.ranges, mut view_.next_ranges)
+        view_.ranges_version += 1
+    }
+}
+
+/// Whether `[first, first + count)` is a single coalesced free span (containing only breaks on the card).
+priv fn RailsView.is_free_span(view_: RailsView, first: u32, count: u32) -> bool {
+    let (low, high): (u64, u64) = (0, view_.free.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if view_.free[mid].0 < first { low = mid + 1 } else { high = mid }
+    }
+    low < view_.free.len() && view_.free[low].0 == first && view_.free[low].1 == count
 }
 
 /// Whether every province's strips are those that lie on the card already.
@@ -266,16 +311,52 @@ priv fn RailsView.stands_for(view_: RailsView, strips: RailStrips) -> bool {
 /// Frees the place of the run at `at`, which has none from then on.
 priv fn RailsView.give_back(mut view_: RailsView, at: u64) {
     let run = view_.runs[at]
-    if run.room > 0 { view_.free.push((run.room, run.first)) }
+    if run.room == 0 { return }
     view_.runs[at].room = 0
+    view_.to_clear.push((run.first, run.room))
+    view_.free_span(run.first, run.room)
 }
 
-/// The tightest free place that holds `len` vertices, or a new one behind all others: its first vertex and how many fit.
+/// Returns `[first..first + room)` to the sorted free list, merging with neighbours and shrinking `end` when the tail becomes free.
+priv fn RailsView.free_span(mut view_: RailsView, first: u32, room: u32) {
+    let (low, high): (u64, u64) = (0, view_.free.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if view_.free[mid].0 < first { low = mid + 1 } else { high = mid }
+    }
+    let pos = low
+    if pos > 0 && view_.free[pos - 1].0 + view_.free[pos - 1].1 == first {
+        view_.free[pos - 1].1 += room
+        if pos < view_.free.len() && view_.free[pos - 1].0 + view_.free[pos - 1].1 == view_.free[pos].0 {
+            view_.free[pos - 1].1 += view_.free[pos].1
+            for at in pos..view_.free.len() - 1 { view_.free[at] = view_.free[at + 1] }
+            view_.free.truncate(view_.free.len() - 1)
+        }
+    } else if pos < view_.free.len() && first + room == view_.free[pos].0 {
+        view_.free[pos] = (first, room + view_.free[pos].1)
+    } else {
+        view_.free.push((first, room))
+        let at = view_.free.len() - 1
+        while at > pos {
+            view_.free[at] = view_.free[at - 1]
+            at -= 1
+        }
+        view_.free[pos] = (first, room)
+    }
+    while !view_.free.is_empty() {
+        let last = view_.free[view_.free.len() - 1]
+        if last.0 + last.1 != view_.end { break }
+        view_.end = last.0
+        view_.free.truncate(view_.free.len() - 1)
+    }
+}
+
+/// The tightest free place that holds `len` words, or a new one behind all others: its first vertex and how many fit.
 priv fn RailsView.find_room(mut view_: RailsView, len: u32) -> (u32, u32) {
     let best: Option<u64> = .None
     for at in 0..view_.free.len() {
-        if view_.free[at].0 < len { continue }
-        if best is .Some(held) && view_.free[held] <= view_.free[at] { continue }
+        if view_.free[at].1 < len { continue }
+        if best is .Some(held) && (view_.free[held].1 < view_.free[at].1 || view_.free[held].1 == view_.free[at].1 && view_.free[held].0 <= view_.free[at].0) { continue }
         best = .Some(at)
     }
     let .Some(at) = best else {
@@ -283,12 +364,13 @@ priv fn RailsView.find_room(mut view_: RailsView, len: u32) -> (u32, u32) {
         view_.end += len
         return (first, len)
     }
-    let (room, first) = view_.free[at]
-    let last = view_.free[view_.free.len() - 1]
-    view_.free[at] = last
-    view_.free.truncate(view_.free.len() - 1)
-    if room - len < 64 { return (first, room) }
-    view_.free.push((room - len, first + len))
+    let (first, room) = view_.free[at]
+    if room - len < 64 {
+        for move_at in at..view_.free.len() - 1 { view_.free[move_at] = view_.free[move_at + 1] }
+        view_.free.truncate(view_.free.len() - 1)
+        return (first, room)
+    }
+    view_.free[at] = (first + len, room - len)
     (first, len)
 }
 
@@ -298,44 +380,47 @@ priv fn RailsView.stage(mut view_: RailsView, to_list: bool, at: u32, count: u32
     first
 }
 
-priv fn RailsView.stage_vertices(mut view_: RailsView, first: u32, vertices: Vec<[f32; 6]>) {
-    let place = view_.stage(false, first * RUN_WORDS, vertices.len().to_u32() * RUN_WORDS)
+/// The vertices of a province, padded with zeros across its room step so adjacent provinces coalesce into one GPU copy.
+priv fn RailsView.stage_vertices(mut view_: RailsView, run: PlacedRun, vertices: Vec<[f32; 6]>) {
+    let filled = std.num.min(run.room, (run.len + ROOM_STEP) / ROOM_STEP * ROOM_STEP)
+    let place = view_.stage(false, run.first * RUN_WORDS, filled * RUN_WORDS)
+    let end = place + (filled * RUN_WORDS).to_u64()
     for own in vertices {
         for at in 0u64..6 { view_.staged.room[place + at] = own[at].to_bits() }
         place += 6
     }
+    while place < end {
+        view_.staged.room[place] = 0
+        place += 1
+    }
+}
+
+/// Breaks for a freed place in the list.
+priv fn RailsView.stage_clear(mut view_: RailsView, first: u32, count: u32) {
+    let place = view_.stage(true, first, count)
+    for at in 0u64..count.to_u64() { view_.staged.room[place + at] = BREAK }
 }
 
 /// The numbers of a province's vertices, and breaks behind them as far as its room goes.
 priv fn RailsView.stage_numbers(mut view_: RailsView, run: PlacedRun) {
-    let place = view_.stage(true, run.listed + DRAW_WORDS.to_u32(), run.room + 1)
-    for at in 0u32..run.room + 1 { view_.staged.room[place + at.to_u64()] = if at < run.len { run.first + at } else { BREAK } }
+    let place = view_.stage(true, run.first, run.room)
+    for at in 0u32..run.room { view_.staged.room[place + at.to_u64()] = if at < run.len { run.first + at } else { BREAK } }
 }
 
-/// The five numbers of the draw.
-priv fn RailsView.stage_draw(mut view_: RailsView) {
-    let place = view_.stage(true, 0, DRAW_WORDS.to_u32())
-    let draw: [u32; 5] = [view_.listed, 1, DRAW_WORDS.to_u32(), 0, 0]
-    for at in 0u64..5 { view_.staged.room[place + at] = draw[at] }
-}
-
-priv fn RailsView.owe_all(mut view_: RailsView, strips: RailStrips) {
-    view_.staged.clear()
-    view_.spans.clear()
-    view_.owed.clear()
-    for number in 0..strips.runs.len() { if !strips.runs[number].vertices.is_empty() { view_.owed.push(Owed { strip: number.to_u32(), run: view_.owed.len().to_u32(), vertices: true, numbers: true }) } }
+/// Writes what is staged: first all vertices, then all index numbers, so contiguous runs coalesce in `writes`.
+fn RailsView.put_staged(view_: RailsView, vertices: wgpu.Buffer, list: wgpu.Buffer, mut writes: map.base.Writes) {
+    for own in view_.spans { if !own.to_list { writes.put(vertices, own.at.to_u64() * 4, view_.staged.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()]) } }
+    for own in view_.spans { if own.to_list { writes.put(list, own.at.to_u64() * 4, view_.staged.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()]) } }
 }
 
 fn RailsView.prepare(mut view_: RailsView, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let changed = false
     if view_.vertex_bytes > 0 {
-        if view_.vertices.fit(card, view_.vertex_bytes, LEAST_VERTEX_BYTES)? { changed = true }
-        if view_.list.fit(card, view_.list_bytes, LEAST_LIST_BYTES)? { changed = true }
+        let (vertices, list) = (view_.vertices.room, view_.list.room)
+        if view_.vertices.fit_on(card, view_.vertex_bytes, LEAST_VERTEX_BYTES, vertices, mut writes)? { changed = true }
+        if view_.list.fit_on(card, view_.list_bytes, LEAST_LIST_BYTES, list, mut writes)? { changed = true }
         if !view_.is_sent {
-            for own in view_.spans {
-                let to = if own.to_list { view_.list.buffer() } else { view_.vertices.buffer() }
-                writes.put(to, own.at.to_u64() * 4, view_.staged.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()])
-            }
+            view_.put_staged(view_.vertices.buffer(), view_.list.buffer(), mut writes)
             view_.is_sent = true
         } else if !view_.spans.is_empty() {
             // The picture that brought them has reached the card, or `lost` would have been called.
@@ -349,7 +434,8 @@ fn RailsView.prepare(mut view_: RailsView, given: LinesGiven, card: wgpu.Card, m
         block = put_surface_block(mut constants, given.seen.shadows, given.time, given.rail_alpha)
         for tied in view_.tied { constants.keep_behind(tied.widest_block()) }
     }
-    if is_shown != view_.is_shown || block != view_.block { changed = true }
+    if is_shown != view_.is_shown || block != view_.block || (is_shown && view_.ranges_version != view_.drawn_ranges_version) { changed = true }
+    if is_shown { view_.drawn_ranges_version = view_.ranges_version }
     view_.is_shown = is_shown
     view_.block = block
     changed
@@ -377,7 +463,7 @@ fn RailsView.draw(view_: RailsView, constants: map.base.Constants, copy: u32, mu
         pass.set_stencil(view_.stencil)
         pass.set_vertex(0, view_.vertices.buffer().whole())
         pass.set_index(view_.list.buffer().whole(), .Uint32)
-        pass.draw_indexed_indirect(view_.list.buffer(), 0)
+        for own in view_.ranges { pass.draw_indexed(own.1, 1, own.0, 0, 0) }
         // Whoever draws behind it in the same pass expects it as a pass begins.
         if view_.stencil != 0 { pass.set_stencil(0) }
     }
@@ -391,4 +477,9 @@ pub fn RailsView.refusal(view_: RailsView, constants: map.base.Constants) -> Opt
 }
 
 /// What was handed to the last picture never reached the card: the next one takes it again.
-fn RailsView.lost(mut view_: RailsView) { view_.is_sent = false }
+fn RailsView.lost(mut view_: RailsView) {
+    view_.is_sent = false
+    view_.drawn_ranges_version = 0
+    view_.vertices.lost()
+    view_.list.lost()
+}

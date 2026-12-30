@@ -26,7 +26,7 @@ pub fn Hour.new(store: record.columnar.store.Store, definitions: Definitions, st
 
 /// The place of a table in the store. One of the writer's own has no rows here: asking for it is noted and ends the writer's work, not the
 /// recorder's.
-priv fn Hour.place(hour: Hour, table: record.tables.Table) -> u64 {
+fn Hour.place(hour: Hour, table: record.tables.Table) -> u64 {
     let place = table.id().to_u64()
     for output in hour.own { if output.table() == table && hour.misread.get() == NONE { hour.misread.set(place) } }
     place

@@ -71,6 +71,8 @@ struct Laid {
     matrices: Vec<[[f32; 4]; 4]> = []
     /// Whether the rows stand twice, at two widths.
     twice: bool = false
+    /// By square of the view which of its tiles this pass draws. One that isn't drawn whole is drawn tile by tile.
+    tiles: Vec<u64> = []
 }
 
 /// The land as one view sees it.
@@ -299,11 +301,36 @@ priv fn Land.measure_rim(mut land: Land, ground: Ground, bytes: [u8], patch: Pat
 /// How many words a square's constants take.
 priv const ROW_WORDS: u64 = 28
 
+/// What a pass draws of the land.
+@derive(Copy, Eq)
+enum Takes {
+    All
+    /// All but the squares that lie wholly above the sea bed.
+    Wet
+    /// What the sea doesn't hide, and what it hides.
+    Open
+    Hidden
+}
+
+/// Which tiles of a square it draws.
+priv fn Takes.tiles(takes: Takes, own: Drawn, floor: SeaFloor, is_whole: bool) -> u64 {
+    match takes {
+        .All => ALL_TILES
+        .Wet => if own.dry { 0 } else { ALL_TILES }
+        .Open => if is_whole { ~floor.hidden(own.square) } else { ALL_TILES }
+        .Hidden => if is_whole { floor.hidden(own.square) } else { 0 }
+    }
+}
+
 /// Lays out what a pass draws: on each copy the squares in their order, those of the same buffer and outline together, whichever came
 /// first. `matrix` stands in every row, moved along with the copy. `stride` is what the shader takes from one row to the next, for its
 /// vertex and its pixel stage. Whether the draws or a buffer are others than before.
-fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: [[f32; 4]; 4], strides: [u32; 2], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, takes: Takes, floor: SeaFloor, matrix: [[f32; 4]; 4], strides: [u32; 2], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let before = laid.draws.len()
+    laid.tiles.clear()
+    // Only a square that the map's end doesn't cut has all the tiles.
+    let whole = ground.shape_of([SIDE, SIDE])
+    for own in land.drawn { laid.tiles.push(takes.tiles(own, floor, own.shape == whole)) }
     let same = true
     laid.words.clear()
     laid.starts.clear()
@@ -316,11 +343,11 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: 
         // Each kind once, in the order in which the squares bring them.
         for first in 0..land.drawn.len() {
             let kind = land.drawn[first]
-            if kind.square.copy.to_u64() != copy || wet_only && kind.dry || !leads(land.drawn, first, wet_only) { continue }
+            if kind.square.copy.to_u64() != copy || laid.tiles[first] != ALL_TILES || !leads(land.drawn, laid.tiles, first) { continue }
             let draw = LandDraw { copy: copy.to_u32(), shape: kind.shape, first: laid.starts.len().to_u32(), count: 0 }
             for at in first..land.drawn.len() {
                 let own = land.drawn[at]
-                if own.square.copy.to_u64() != copy || own.shape != kind.shape || own.rimmed != kind.rimmed || wet_only && own.dry { continue }
+                if own.square.copy.to_u64() != copy || own.shape != kind.shape || own.rimmed != kind.rimmed || laid.tiles[at] != ALL_TILES { continue }
                 put_row(mut laid.words, own.square, moved, row_words)
                 laid.starts.push(own.slot * VERTICES.to_u32())
                 draw.count += 1
@@ -331,6 +358,28 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: 
                 draw.count += laid.draws[count - 1].count
                 count -= 1
             }
+            if count < laid.draws.len() {
+                if laid.draws[count] != draw {
+                    laid.draws[count] = draw
+                    same = false
+                }
+            } else {
+                laid.draws.push(draw)
+                same = false
+            }
+            count += 1
+        }
+        if !laid.tiles.any({ own => own != 0 && own != ALL_TILES }) { continue }
+        for tile in 0..(TILES * TILES).to_u64() {
+            let draw = LandDraw { copy: copy.to_u32(), shape: (ground.tiles + tile).to_u32(), first: laid.starts.len().to_u32(), count: 0 }
+            for at in 0..land.drawn.len() {
+                let own = land.drawn[at]
+                if own.square.copy.to_u64() != copy || laid.tiles[at] == ALL_TILES || laid.tiles[at] >> tile.to_u8() & 1 == 0 { continue }
+                put_row(mut laid.words, own.square, moved, row_words)
+                laid.starts.push(own.slot * VERTICES.to_u32())
+                draw.count += 1
+            }
+            if draw.count == 0 { continue }
             if count < laid.draws.len() {
                 if laid.draws[count] != draw {
                     laid.draws[count] = draw
@@ -380,14 +429,14 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: 
 priv const STEP_WORDS_OF_ROWS: u64 = 64
 
 /// Whether no square before it on the same copy is of the same kind.
-priv fn leads(drawn: [Drawn], at: u64, wet_only: bool) -> bool {
+priv fn leads(drawn: [Drawn], tiles: [u64], at: u64) -> bool {
     let own = drawn[at]
     let before = at
     while before > 0 {
         before -= 1
         let other = drawn[before]
         if other.square.copy != own.square.copy { return true }
-        if other.shape == own.shape && other.rimmed == own.rimmed && !(wet_only && other.dry) { return false }
+        if other.shape == own.shape && other.rimmed == own.rimmed && tiles[before] == ALL_TILES { return false }
     }
     true
 }

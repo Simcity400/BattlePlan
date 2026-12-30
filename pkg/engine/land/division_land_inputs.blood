@@ -13,12 +13,6 @@ pub struct DivisionLandInputsRow { pub division: u64, pub start: u64, pub len: u
 
 /// Pushes a row for each division of a census, which must be whole. Every division is checked before any is read.
 pub fn DivisionLandInputs.capture(seeds: [engine.army.DivisionSeed], source: engine.memory.Outcome, mut rows: Vec<DivisionLandInputsRow>, mut contributors: Vec<DivisionLandInputsContributor>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    DivisionLandInputs.capture_others(seeds, source, mut rows, mut contributors, [], [], [])?
-}
-/// The same, for whoever knows of some divisions that their fields and their men are what they were: `stand` says it of each, and `before` and `people` are the rows of the same seeds from then. Their men aren't read again.
-pub fn DivisionLandInputs.capture_others(
-    seeds: [engine.army.DivisionSeed], source: engine.memory.Outcome, mut rows: Vec<DivisionLandInputsRow>, mut contributors: Vec<DivisionLandInputsContributor>, before: [DivisionLandInputsRow], people: [DivisionLandInputsContributor], stand: [bool]
-) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let count: u64 = 0
     match source {
         .Rows(found) => count = found
@@ -31,14 +25,7 @@ pub fn DivisionLandInputs.capture_others(
     let values = site(engine.parts.ArmyManpowerValues.VTABLE_RVA, "division manpower vtable mismatch")?
     let lists: Vec<engine.memory.List> = []
     let start = contributors.len()
-    let is_known = stand.len() == count && before.len() == count
     for i in 0..count {
-        if is_known && stand[i] {
-            rows.push(DivisionLandInputsRow { start, ..before[i] })
-            start += before[i].len
-            lists.push(engine.memory.List {})
-            continue
-        }
         let list = manpower_of(seeds[i], army, values)?
         rows.push(DivisionLandInputsRow { division: seeds[i].division, start, len: list.count.to_u64(), naval_transfer: seeds[i].naval_transfer_membership != .Some(0) })
         start += list.count.to_u64()
@@ -46,10 +33,6 @@ pub fn DivisionLandInputs.capture_others(
     }
     let bytes: Vec<u8> = []
     for i in 0..count {
-        if is_known && stand[i] {
-            for one in people[before[i].start..before[i].start + before[i].len] { contributors.push(one) }
-            continue
-        }
         if i + AHEAD < count && lists[i + AHEAD].count != 0 { engine.memory.Memory.hint(lists[i + AHEAD].data, engine.country.ManpowerValueEntry.STRIDE * 2) }
         bytes.clear()
         let list = lists[i]

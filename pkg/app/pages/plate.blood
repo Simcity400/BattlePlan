@@ -17,9 +17,9 @@ pub fn show_plate(mut s: app.menus.Surfaces, key: draw.marks.Key, area: draw.mar
         .Status { box, .. } => {
             let surface = key.child(box.tone is .Busy)
             let stamp = draw.marks.Stamp.of((area, box.title.clone(), box.action.clone(), (box.reason.clone(), box.details.clone(), (is_open, wraps, has_more_below(s, surface, report_key(key))))))
-            s.page(surface, area, stamp) { mut m => in_middle(mut m, area, { mut m => put_status(mut m, key, box, area.height(), is_open, wraps) }) }
+            s.page(surface, area, stamp) { mut m => in_middle(mut m, key, area, { mut m => put_status(mut m, key, box, area.height(), is_open, wraps) }) }
         }
-        .Empty => s.rising_page(key.child("empty"), area, draw.marks.Stamp.of(area)) { mut m => in_middle(mut m, area, { mut m => put_empty(mut m, key) }) }
+        .Empty => s.rising_page(key.child("empty"), area, draw.marks.Stamp.of(area)) { mut m => in_middle(mut m, key, area, { mut m => put_empty(mut m, key) }) }
         .Elsewhere(at) => {
             let (title, action) = app.bars.elsewhere_words(at)
             let icon: draw.icons.Icon = if at is .PopOut { .External } else { .Map }
@@ -43,8 +43,10 @@ pub fn plate_presses(mut s: app.menus.Surfaces, key: draw.marks.Key) -> Vec<Plat
 @derive(Copy, Eq)
 pub enum PlatePress { Action, Details, Copy }
 
-priv fn in_middle(mut m: app.menus.Menu, area: draw.marks.Rect, build: (mut app.menus.Menu) -> ()) {
-    m.boxed(ui.flex.Style { min_height: .Px(area.height()), align: .Middle, justify: .Middle, ..ui.flex.column(0.0) }, { mut m => build(mut m) })
+priv fn in_middle(mut m: app.menus.Menu, key: draw.marks.Key, area: draw.marks.Rect, build: (mut app.menus.Menu) -> ()) {
+    m.scroll(key.child("page"), area.height()) { mut m =>
+        m.boxed(ui.flex.Style { min_height: .Px(area.height()), align: .Middle, justify: .Middle, ..ui.flex.column(0.0) }, { mut m => build(mut m) })
+    }
 }
 /// A title in the middle that says itself with this role.
 priv fn put_title(mut m: app.menus.Menu, key: draw.marks.Key, text: str, move said: window.access.Node, move tip: Option<app.menus.Tip>) needs { draw.text.Measure } {
@@ -56,20 +58,34 @@ priv fn put_title(mut m: app.menus.Menu, key: draw.marks.Key, text: str, move sa
 priv fn put_status(mut m: app.menus.Menu, key: draw.marks.Key, box: ui.controls.Status, height: f32, is_open: bool, wraps: bool) needs { draw.text.Measure } {
     let c = m.kit.c
     let tile = c.empty_icon_tile_size
+    let tells = box.tone is .Error
+    let has_buttons = box.action is .Some(_) || box.details is .Some(_)
+    let has_icon = !(box.tone is .Quiet)
+    let button_gap = c.settings_row_pad_x
+    if has_icon {
+        let need = tile + c.settings_row_pad_y + m.kit.tokens.type_scale.get(c.empty_title_font).line_height
+        if tells && box.reason is .Some(_) { need += c.popover_gap + m.kit.tokens.type_scale.get(.Label).line_height }
+        if has_buttons { need += c.settings_row_pad_x + draw.controls.button_size(c, m.kit.density, .Regular).height }
+        if height < need {
+            has_icon = false
+            button_gap = c.popover_gap
+        }
+    }
     m.boxed(ui.flex.Style { max_width: .Px(c.empty_detail_max_width), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
         m.keyed(sign_key(key), ui.flex.Style { max_width: .Px(c.empty_detail_max_width), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
-            match box.tone {
-                .Quiet => {}
-                .Busy => m.add(ui.flex.fixed(tile, tile), .Spinner)
-                .Warning | .Error => {
-                    let (band, ink) = if box.tone is .Error { (c.error_band, c.negative_ink) } else { (c.notice_band, c.warning_mark) }
-                    let disc = app.menus.Plate { fill: .Some(app.menus.Tint { role: band, opacity: c.notice_opacity }), radius: tile * 0.5 }
-                    m.marked(app.menus.centred(ui.flex.fixed(tile, tile)), .Plate(disc), { mut m => m.icon(.Alert, c.empty_icon_size, ink) })
+            if has_icon {
+                match box.tone {
+                    .Quiet => {}
+                    .Busy => m.add(ui.flex.fixed(tile, tile), .Spinner)
+                    .Warning | .Error => {
+                        let (band, ink) = if box.tone is .Error { (c.error_band, c.negative_ink) } else { (c.notice_band, c.warning_mark) }
+                        let disc = app.menus.Plate { fill: .Some(app.menus.Tint { role: band, opacity: c.notice_opacity }), radius: tile * 0.5 }
+                        m.marked(app.menus.centred(ui.flex.fixed(tile, tile)), .Plate(disc), { mut m => m.icon(.Alert, c.empty_icon_size, ink) })
+                    }
                 }
+                m.space(c.settings_row_pad_y)
             }
-            if !(box.tone is .Quiet) { m.space(c.settings_row_pad_y) }
             // The reason of a failure stands below the title, any other is its tip.
-            let tells = box.tone is .Error
             let tip: Option<app.menus.Tip> = if box.reason is .Some(reason) && !tells { .Some(app.menus.Tip { text: reason.clone(), with_keys: true }) } else { .None }
             put_title(mut m, key, box.title, box.node(), move tip)
             if tells && box.reason is .Some(reason) {
@@ -77,8 +93,8 @@ priv fn put_status(mut m: app.menus.Menu, key: draw.marks.Key, box: ui.controls.
                 let hit = app.menus.Hit { said: ui.spoken.words(.Label, reason), sense: ui.route.Sense.HOVER }
                 let _ = m.hit(key.child("reason"), hit, ui.flex.Style { wraps: true, justify: .Middle, max_width: .Part(1.0), ..ui.flex.row(0.0) }, { mut m => put_words(mut m, reason, .Label, c.quiet_ink) })
             }
-            if box.action is .Some(_) || box.details is .Some(_) {
-                m.space(c.settings_row_pad_x)
+            if has_buttons {
+                m.space(button_gap)
                 m.row(c.button_gap) { mut m =>
                     if box.action is .Some(action) { let _ = m.button(ui.controls.action_key(key), app.menus.Button { label: action.clone(), kind: .Primary, size: .Regular }) }
                     if box.details is .Some(_) { let _ = m.button(ui.controls.toggle_key(key), app.menus.Button { label: if is_open { HIDE_DETAILS } else { "Details" }, kind: .Quiet, size: .Regular }) }

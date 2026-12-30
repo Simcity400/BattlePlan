@@ -5,6 +5,7 @@
 ///
 /// When the hour is another one:
 ///
+///     texts.begin_picture()   // once, before the intervening hours and the shown hour
 ///     let given = TextsGiven { world, at: moment.at, jumped }
 ///     texts.receive(layers.map_text, given, { province => admission.admits(basis.box_of(province)) }, mut explosions)?
 ///     table_shown.strikes.explode(table, explosions, time)                       // the explosions of shore bombardments
@@ -31,7 +32,7 @@ pub struct FloatingTexts {
     above: Vec<u64>
     /// Whether one of them waits or rises.
     is_moving: bool
-    /// Texts that could not be shown since the last jump, and what is wrong with the events of the hour, each with its count.
+    /// Texts that could not be shown since the last jump, and what is wrong with the events of this picture, each with its count.
     refused: std.BTreeMap<str, u64>
     told: std.BTreeMap<str, u64>
 }
@@ -89,6 +90,9 @@ priv fn FloatingTexts.clear(mut texts: FloatingTexts) {
     texts.refused.clear()
 }
 
+/// The hours passed over and the hour on screen share one report.
+pub fn FloatingTexts.begin_picture(mut texts: FloatingTexts) { texts.told.clear() }
+
 /// Takes in what the hour brought, each event once. `is_in_view` says whether the camera sees a province: what happens elsewhere is not shown
 /// later either. `explosions` is emptied and filled with those that belong to the hour.
 pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: TextsGiven, is_in_view: (u32) -> bool, mut explosions: Vec<map.models.Impact>) fails { map.hour.Withheld } {
@@ -101,13 +105,7 @@ pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: Tex
         return
     }
     let reset = !texts.goes_on(given.at, given.jumped) || texts.ours != .Some(news.ours)
-    texts.told.clear()
-    if reset {
-        texts.last = .None
-        texts.shown_of = .None
-        texts.fence = 0
-        texts.above.clear()
-    }
+    if reset { texts.forget() }
     texts.ours = .Some(news.ours)
     if news.fault is .Some(why) {
         texts.last = .None
@@ -117,19 +115,11 @@ pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: Tex
     }
     let .Some(own) = news.interval else { return }
     let repeated = texts.last == .Some(own)
-    if !repeated && texts.last is .Some(last) && (last.run != own.run || last.epoch != own.epoch || last.to_hour != own.from_hour || last.next != own.first) {
-        reset = true
-        map.gui.sprites.count_note(mut texts.told, "map text interval discontinuity; intervening coverage unknown", 1)
-    }
-    texts.last = .Some(own)
+    if texts.breaks_at(own, own) { reset = true }
     for gap in news.gaps { map.gui.sprites.count_note(mut texts.told, gap, 1) }
     if reset { texts.clear() }
     if repeated { return }
-    if texts.shown_of != .Some((own.run, own.epoch)) {
-        texts.shown_of = .Some((own.run, own.epoch))
-        texts.fence = 0
-        texts.above.clear()
-    }
+    texts.watch(own)
     for event in news.events {
         if event.sequence < texts.fence || texts.above.contains(event.sequence) { continue }
         texts.above.push(event.sequence)
@@ -144,11 +134,45 @@ pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: Tex
             .None => {}
         }
     }
-    if !news.in_flight {
-        texts.fence = std.num.max(texts.fence, own.next)
-        let fence = texts.fence
-        texts.above.retain { sequence => sequence >= fence }
-    }
+    if !news.in_flight { texts.settle(own.next) }
+}
+/// The same for hours in which nothing happened, all at once: what rises goes on, if they go on where the last ones ended.
+fn FloatingTexts.pass_quiet(mut texts: FloatingTexts, quiet: QuietHours) {
+    let reset = !texts.goes_on(record.file.RunHour { run: quiet.interval.run, hour: quiet.interval.to_hour }, false)
+    if reset { texts.forget() }
+    if texts.breaks_at(quiet.interval, quiet.last()) { reset = true }
+    if reset { texts.clear() }
+    texts.watch(quiet.interval)
+    if quiet.is_settled { texts.settle(quiet.interval.next) }
+}
+/// Nobody looks at the hours that follow, for the camera is too high. That is no break in the recording: the next hours that are handed over begin anew, and what rises stays.
+fn FloatingTexts.look_away(mut texts: FloatingTexts) { texts.last = .None }
+
+/// Whether hours begin elsewhere than where the last ones ended. Then somebody missed something, and that is told. `last`: the last of them alone.
+priv fn FloatingTexts.breaks_at(mut texts: FloatingTexts, own: EventInterval, last: EventInterval) -> bool {
+    let breaks = texts.last is .Some(before) && before != own && !own.follows(before)
+    if breaks { map.gui.sprites.count_note(mut texts.told, "map text interval discontinuity; intervening coverage unknown", 1) }
+    texts.last = .Some(last)
+    breaks
+}
+/// Which events were shown already counts within one epoch.
+priv fn FloatingTexts.watch(mut texts: FloatingTexts, own: EventInterval) {
+    if texts.shown_of == .Some((own.run, own.epoch)) { return }
+    texts.shown_of = .Some((own.run, own.epoch))
+    texts.fence = 0
+    texts.above.clear()
+}
+/// None before this number is still to come.
+priv fn FloatingTexts.settle(mut texts: FloatingTexts, next: u64) {
+    texts.fence = std.num.max(texts.fence, next)
+    let fence = texts.fence
+    texts.above.retain { sequence => sequence >= fence }
+}
+priv fn FloatingTexts.forget(mut texts: FloatingTexts) {
+    texts.last = .None
+    texts.shown_of = .None
+    texts.fence = 0
+    texts.above.clear()
 }
 
 /// The same for an hour whose layer was refused or that nothing was recorded in. True: impacts from before are to be forgotten as well.
@@ -157,12 +181,9 @@ pub fn FloatingTexts.miss(mut texts: FloatingTexts, at: record.file.RunHour, jum
     texts.last = .None
     if reset {
         texts.ours = .None
-        texts.shown_of = .None
-        texts.fence = 0
-        texts.above.clear()
+        texts.forget()
     }
     texts.clear()
-    texts.told.clear()
     map.gui.sprites.count_note(mut texts.told, why, 1)
     reset
 }

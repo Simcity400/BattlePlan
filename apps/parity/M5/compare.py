@@ -1,7 +1,7 @@
 """Compares unit M5 with the Rust app's own code: land, water, sky, trees, snow and weather, on the processor and on the card.
 
     python apps/parity/M5/reference.py TREE OUT          builds the Rust side
-    python apps/parity/M5/compare.py --rust OUT/m5.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK --dxc DXC
+    python apps/parity/M5/compare.py --rust OUT/m5.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK
         [--recording FILE --hours FILE] [--dump] [KIND ..]
 
 KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `rows:STACK`, `pictures:STACK` or
@@ -148,7 +148,7 @@ def look_through(args, env, kind, user):
     Only it reads LastLuminance, and no pass of this unit draws it."""
     cache = args.work / "cache-ahead"
     shutil.rmtree(cache, ignore_errors=True)
-    run(args.blood, ["ahead", args.game, user, cache, args.work / "look.blood", args.dxc, "-"], env, kind)
+    run(args.blood, ["ahead", args.game, user, cache, args.work / "look.blood", "-"], env, kind)
     count, bad = 0, []
     for words in modules(cache / "shaders/stages.bin"):
         count += 1
@@ -181,7 +181,7 @@ def far(one, other):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("rust", "blood", "game", "stacks", "work", "dxc", "recording", "hours"):
+    for name in ("rust", "blood", "game", "stacks", "work", "recording", "hours"):
         parser.add_argument(f"--{name}", type=Path, required=name not in ("recording", "hours"))
     parser.add_argument("--dump", action="store_true")
     parser.add_argument("kinds", nargs="+")
@@ -202,13 +202,13 @@ def main():
         if what == "snow":
             name = f"snow-{stack}-{args.recording.stem}-{args.hours.stem}-{rust_id}"
             rust, given = args.work / f"{name}.rust", args.work / f"{name}.given"
-            first, second = [args.recording, args.hours, given], [args.dxc, given, args.hours]
+            first, second = [args.recording, args.hours, given], [given, args.hours]
         elif what != "ahead":
             made = bytes(cases.pictures(only.split(",")) if only else MADE[what]())
             name = f"{what}-{stack}-{hashlib.sha256(made).hexdigest()[:8]}-{rust_id}"
             case, rust, given = args.work / f"{name}.cases", args.work / f"{name}.rust", args.work / f"{name}.given"
             case.write_bytes(made)
-            first, second = [case] + [given] * (what in DRAWN), [args.dxc, case] + [given] * (what in DRAWN)
+            first, second = [case] + [given] * (what in DRAWN), [case] + [given] * (what in DRAWN)
             if stack in ("spoilt", "high") and what in DRAWN:
                 look_through(args, env, kind, user)
             if args.dump:
@@ -218,7 +218,7 @@ def main():
         blood = args.work / f"{what}-{stack}.blood"
         if what == "ahead":
             shutil.rmtree(args.work / "cache-ahead", ignore_errors=True)
-            run(args.blood, [what, args.game, user, args.work / "cache-ahead", blood, args.dxc, "-"], env, kind)
+            run(args.blood, [what, args.game, user, args.work / "cache-ahead", blood, "-"], env, kind)
             line = dict(shared.pieces(blood))["ahead"].decode()
             count, bad = count + 1, bad + (line != "true shaders ahead, 0 later")
             print(f"{kind}: {line}")

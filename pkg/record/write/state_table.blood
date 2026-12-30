@@ -32,6 +32,12 @@ pub struct StateTable {
     /// The first hour at which each column's epoch may end, and the first of all.
     next_close: Vec<i32>
     next_settle: i32
+    /// Whether somebody follows the hours, and what he was not told yet beside the cells.
+    priv is_told: bool
+    priv told_keys: Vec<record.file.Key>
+    priv told_standings: Vec<record.file.StandingRun>
+    /// What an hour left for the file that was ended on a thread of its own, until the run's hour ends.
+    left: Vec<Waiting>
 }
 
 /// The column that tells since when a row is there.
@@ -44,8 +50,11 @@ fn StateTable.new(index: u32, table: record.file.TableDirectory, rules: CloseRul
         columns: [Column.new(column.kind, rules.of(column.class)) for column in table.columns]
         alive: [], births: [], standing: .None, next_standing: .None, standings: [], first: .None, ended: .None, is_dirty: true, is_new: false, has_died: false
         dirty: [], dirty_at: Vec.filled(count, false), next_close: Vec.filled(count, std.i32.MIN), next_settle: std.i32.MIN
+        is_told: false, told_keys: [], told_standings: [], left: []
     }
 }
+/// Stands in a run for a table that was taken out of it (`record.write.hours.Own`).
+fn StateTable.nothing() -> StateTable { StateTable.new(0, table_of(.Carry(0), .State, []), LIVE_RULES) }
 
 priv fn StateTable.column_of(table: StateTable, field: record.file.Field) -> u64 {
     // Most columns stand behind the few that every table has.
@@ -61,6 +70,9 @@ priv fn StateTable.column_of(table: StateTable, field: record.file.Field) -> u64
 }
 
 pub fn StateTable.rows(table: StateTable) -> u64 { table.keys.len() }
+
+/// The recorder asks for old keys through Writer.bring_keys before looking up rows in this table.
+fn StateTable.leave_keys(mut table: StateTable) { table.keys.leaves = true }
 
 /// How many rows are there, as of the last hour that ended.
 priv fn StateTable.live(table: StateTable) -> u64 { table.columns[ALIVE].values }
@@ -125,6 +137,7 @@ priv fn StateTable.come(mut table: StateTable, key: record.file.Key) -> (u32, bo
     let found = table.keys.find(key) catch { why => fail .Held(why) }
     let row = found ?? {
         table.is_dirty = true
+        if table.is_told { table.told_keys.push(key) }
         table.keys.add(key) catch { why => fail .Held(why) }
     }
     if table.is_alive(row) { return (row, false) }
@@ -190,6 +203,7 @@ priv fn StateTable.end(mut table: StateTable, hour: i32, run_first: i32, mut out
         if table.standing != .Some(standing) {
             table.standing = .Some(standing)
             table.standings.push(record.file.StandingRun { from: hour, standing })
+            if table.is_told { table.told_standings.push(record.file.StandingRun { from: hour, standing }) }
         }
         table.next_standing = .None
     }
@@ -268,6 +282,30 @@ fn StateTable.flush_keys(mut table: StateTable, mut out: Vec<Waiting>) fails { N
     }
 }
 
+fn StateTable.follow(mut table: StateTable, wanted: Followed) {
+    table.is_told = true
+    table.columns[ALIVE].is_told = true
+    for at in 0..table.fields.len() {
+        let .Value(number) = table.fields[at] else { continue }
+        table.columns[at].is_told = wanted.columns.contains(number) && !(wanted.once.contains(number) && table.ended is .Some(_))
+        table.columns[at].is_told_once = wanted.once.contains(number)
+    }
+}
+/// Nothing when nothing came.
+fn StateTable.take_told(mut table: StateTable, id: record.file.TableId) -> Option<ToldTable> {
+    if !table.is_told { return .None }
+    if table.told_keys.is_empty() && table.told_standings.is_empty() && !table.columns.any({ column => !column.told.list.is_empty() }) { return .None }
+    let told = ToldTable { table: id, keys: std.mem.take(mut table.told_keys), alive: std.mem.replace(mut table.columns[ALIVE].told, ToldColumn.none(.Number)), columns: [], standings: std.mem.take(mut table.told_standings), rows: .None }
+    for at in 0..table.fields.len() {
+        let .Value(number) = table.fields[at] else { continue }
+        if table.columns[at].is_told_once { table.columns[at].is_told = false }
+        if table.columns[at].told.list.is_empty() { continue }
+        let kind = table.columns[at].kind
+        told.columns.push((number, std.mem.replace(mut table.columns[at].told, ToldColumn.none(kind))))
+    }
+    .Some(told)
+}
+
 /// How much one column may keep waiting before it is written without a commit.
 const MOST_WAITING: u64 = 4_194_304
 
@@ -283,7 +321,7 @@ fn StateTable.flush_long(mut table: StateTable, hour: i32, mut out: Vec<Waiting>
 
 /// Packs what nobody touched since `hour`.
 fn StateTable.rest(mut table: StateTable, hour: i32, step: () -> bool) fails { NotWritten } {
-    table.keys.rest()
+    table.keys.rest(table.flushed)
     for column in mut table.columns {
         column.rest(hour, step) catch { why => fail .Held(why) }
         let _ = step()

@@ -27,8 +27,8 @@ fn Produced.is_naval(own: Produced, node: Node) -> Option<bool> {
     match node {
         .Top => .None
         .Category(category) => .Some(category.is_naval())
-        .Kind(kind) => .Some(own.kinds[kind.to_u64()].category.is_naval())
-        .Purpose(kind, _) => .Some(own.kinds[kind.to_u64()].category.is_naval())
+        .Kind(kind) => .Some(own.kinds[kind.to_u64()].is_naval())
+        .Purpose(kind, _) => .Some(own.kinds[kind.to_u64()].is_naval())
     }
 }
 fn Produced.name(own: Produced, node: Node, is_naval: bool) -> value.Value<value.Text> {
@@ -36,12 +36,12 @@ fn Produced.name(own: Produced, node: Node, is_naval: bool) -> value.Value<value
         .Top => words(factory_label(is_naval))
         .Category(category) => if own.category(category) is .Some(held) { held.name } else { missing_words(NO_MODEL_NAME) }
         .Kind(kind) => own.kinds[kind.to_u64()].name.clone()
-        .Purpose(kind, made) => words(made.name(own.kinds[kind.to_u64()].category.is_naval()))
+        .Purpose(kind, made) => words(made.name(own.kinds[kind.to_u64()].is_naval()))
     }
 }
 fn factory_label(is_naval: bool) -> str { facts.shared.Category.factory(if is_naval { .OtherShips } else { .Land }) }
 /// A name as people read it.
-fn name_shown(name: value.Value<value.Text>) -> str { text_of_name(name) ?? value.missing.NOT_RECORDED.clone() }
+fn name_shown(name: value.Value<value.Text>) -> str { text_of_name(name) ?? value.missing.BLANK.clone() }
 /// "Infantry Equipment Produced", "Medium Tank Conversions", or the widget's own title at the top.
 fn Produced.title(own: Produced, nodes: [Node], widget_title: str) -> str {
     if nodes.is_empty() { return widget_title.clone() }
@@ -58,7 +58,7 @@ fn Produced.step_id(own: Produced, node: Node) -> str {
         .Top => ""
         .Category(category) => "$CATEGORY_STEP${category.token()}"
         .Kind(kind) => "$TYPE_STEP${own.kinds[kind.to_u64()].key}"
-        .Purpose(kind, made) => "$PURPOSE_STEP${made.id(own.kinds[kind.to_u64()].category.is_naval())}"
+        .Purpose(kind, made) => "$PURPOSE_STEP${made.id(own.kinds[kind.to_u64()].is_naval())}"
     }
 }
 /// The ids of a way down, without the top.
@@ -118,13 +118,12 @@ fn Produced.way(own: Produced, path: [str], types: TypeRows) -> ProducedWay {
         if id.starts_with(OTHER_STEP) && here is .Category(_) { steps[steps.len() - 1].ids.push(id.clone()); continue }
         let found: Option<Node> = .None
         if id.starts_with(CATEGORY_STEP) {
-            if facts.shared.Category.of_token("${id[CATEGORY_STEP.len()..]}") is .Some(category) { if !category.lumps_types() && here is .Top && own.kinds.any({ kind => kind.category == category }) { found = .Some(.Category(category)) } }
+            if facts.shared.Category.of_token("${id[CATEGORY_STEP.len()..]}") is .Some(category) { if !category.lumps_types() && here is .Top && own.kinds.any({ kind => kind.group.category == .Some(category) }) { found = .Some(.Category(category)) } }
         } else if id.starts_with(TOKEN_STEP) {
             if types.lookup("${id[TOKEN_STEP.len()..]}") is .Some(row) {
-                let place = own.kinds.find_index({ kind => row.key == .Some(kind.key.clone()) && (row.category is .None || row.category == .Some(kind.category)) })
+                let place = own.kinds.find_index({ kind => row.key == .Some(kind.key.clone()) && (row.category is .None || row.category == kind.group.category) })
                 if place is .Some(kind) {
-                    let category = own.kinds[kind].category
-                    if here is .Top && !category.lumps_types() { steps.push(ProducedStep { node: .Category(category), ids: [] }) }
+                    if here is .Top && own.kinds[kind].group.category is .Some(category) && !category.lumps_types() { steps.push(ProducedStep { node: .Category(category), ids: [] }) }
                     found = .Some(.Kind(kind.to_u32()))
                 }
             }
@@ -138,7 +137,7 @@ fn Produced.way(own: Produced, path: [str], types: TypeRows) -> ProducedWay {
 }
 priv fn Produced.kind_below(own: Produced, here: Node, key: str) -> Option<Node> {
     if here is .Kind(_) | .Purpose(_, _) { return .None }
-    let at = own.kinds.find_index({ kind => kind.key == key && (here is .Top || here == Node.Category(kind.category)) })
+    let at = own.kinds.find_index({ kind => kind.key == key && (here is .Top || (here is .Category(category) && kind.group.category == .Some(category))) })
     if at is .Some(kind) { .Some(.Kind(kind.to_u32())) } else { .None }
 }
 
@@ -166,8 +165,8 @@ priv fn ProducedScope.holds(scope: ProducedScope, node: Node, leaf: ProducedLeaf
 }
 priv fn ProducedScope.covers(scope: ProducedScope, node: Node, kind: u32) -> bool {
     match node {
-        .Top => scope.produced.kinds[kind.to_u64()].category.is_naval() == scope.is_naval
-        .Category(category) => scope.produced.kinds[kind.to_u64()].category == category
+        .Top => scope.produced.kinds[kind.to_u64()].is_naval() == scope.is_naval
+        .Category(category) => scope.produced.kinds[kind.to_u64()].group.category == .Some(category)
         .Kind(own) => own == kind
         .Purpose(own, _) => own == kind
     }
@@ -184,23 +183,21 @@ fn ProducedScope.can_rework(scope: ProducedScope, node: Node) -> bool {
 /// Everything at the node in one figure.
 fn ProducedScope.whole(scope: ProducedScope, node: Node) -> value.Value<value.number.Fixed> {
     let sum = CountSum.NOTHING
-    let missed: Option<value.Reason> = .None
     for leaf in scope.produced.leaves {
         if !scope.holds(node, leaf) { continue }
-        if missed is .None { missed = scope.produced.countries[leaf.country.to_u64()].missed.clone() }
         if !scope.counts(leaf) || !scope.takes(leaf.country) { continue }
         if !scope.by_units { sum.add_ic(leaf) } else if leaf.is_new { sum.add_units(leaf) }
     }
-    sum.value(scope.produced, if scope.by_units { 0 } else { 5 }, missed)
+    sum.value(scope.produced, if scope.by_units { 0 } else { 5 })
 }
 /// The parts of a node and how much IC is in each, in the order in which they are shown.
 fn ProducedScope.children(scope: ProducedScope, node: Node) -> Vec<(Node, i64)> {
     let children: Vec<(Node, i64)> = []
     for leaf in scope.produced.leaves {
         if !scope.counts(leaf) || !scope.holds(node, leaf) { continue }
-        let category = scope.produced.kinds[leaf.kind.to_u64()].category
+        let group = scope.produced.kinds[leaf.kind.to_u64()].group
         let child: Node = match node {
-            .Top => if category.lumps_types() { .Kind(leaf.kind) } else { .Category(category) }
+            .Top => if group.category is .Some(category) && !category.lumps_types() { .Category(category) } else { .Kind(leaf.kind) }
             .Category(_) => .Kind(leaf.kind)
             .Kind(kind) => .Purpose(kind, if leaf.is_new { .New } else { .Reworked })
             .Purpose(_, _) => continue
@@ -318,10 +315,9 @@ priv fn ProducedScope.tally(scope: ProducedScope, node: Node, cells: [Node], row
     let out: Vec<ProducedFigures> = []
     for at in 0..rows.len() {
         let sum: view ProducedSums = sums[at]
-        let missed = own.countries[rows[at].to_u64()].missed.clone()
         out.push(ProducedFigures {
-            country: rows[at], total: sum.total.value(own, 5, missed), units: sum.units.value(own, 0, missed), new: sum.new.value(own, 5, missed), reworked: sum.reworked.value(own, 5, missed)
-            parts: [part.value(own, decimals, missed) for part in sum.parts], main_design: if sum.main is .Some(main) { .Some(main.0) } else { .None }
+            country: rows[at], total: sum.total.value(own, 5), units: sum.units.value(own, 0), new: sum.new.value(own, 5), reworked: sum.reworked.value(own, 5)
+            parts: [part.value(own, decimals) for part in sum.parts], main_design: if sum.main is .Some(main) { .Some(main.0) } else { .None }
         })
     }
     out
@@ -358,7 +354,7 @@ priv fn ProducedScope.designs_at(scope: ProducedScope, node: Node, rows: [u32]) 
     for row in 0..figures.len() {
         let end = if row + 1 < firsts.len() { firsts[row + 1] } else { parts.len() }
         let cells: Vec<value.Value<value.number.Fixed>> = [nothing.clone() for _ in parts]
-        for at in firsts[row]..end { if parts[at].design is .Some(design) { if sums[design.to_u64()] is .Some(sum) { cells[at] = sum.value(own, decimals, .None) } } }
+        for at in firsts[row]..end { if parts[at].design is .Some(design) { if sums[design.to_u64()] is .Some(sum) { cells[at] = sum.value(own, decimals) } } }
         figures[row].parts = cells
     }
     ProducedLevel { node, parts, rows: figures, opened: .None }

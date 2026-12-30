@@ -243,6 +243,8 @@ Var BpListedOlder
 !macro BP_REMOVE_PAYLOAD
   !insertmacro BP_BEGIN_TRANSACTION
   !insertmacro BP_EACH_SHIPPED BP_DELETE_FILE
+  !insertmacro BP_DELETE_FILE "${BP_DXC_DLL}"
+  !insertmacro BP_DELETE_FILE "${BP_DXIL_DLL}"
   !ifdef BP_RUST_PAYLOAD
     !insertmacro BP_DELETE_FILE "${BP_SDL_DLL}"
     !insertmacro BP_DELETE_FILE "${BP_GRAPHICS_DLL}"
@@ -274,6 +276,8 @@ Var BpListedOlder
   StrCpy $BpDisplayVersion "${BP_VERSION}"
   !insertmacro BP_REGISTER new
   !insertmacro BP_EACH_SHIPPED BP_PUBLISH_FILE
+  !insertmacro BP_DELETE_FILE "${BP_DXC_DLL}"
+  !insertmacro BP_DELETE_FILE "${BP_DXIL_DLL}"
   !insertmacro BP_PUBLISH_FILE "${BP_UNINSTALL_EXE}"
   !ifdef BP_RUST_PAYLOAD
     !insertmacro BP_DELETE_FILE "${BP_SDL_DLL}"
@@ -402,6 +406,8 @@ FunctionEnd
     IntOp $0 $0 & 0x410
     ${If} $0 = 0x10
       !insertmacro BP_EACH_SHIPPED BP_DROP_FILE
+      !insertmacro BP_DROP_FILE "${BP_DXC_DLL}"
+      !insertmacro BP_DROP_FILE "${BP_DXIL_DLL}"
       !ifdef BP_RUST_PAYLOAD
         !insertmacro BP_DROP_FILE "${BP_SDL_DLL}"
         !insertmacro BP_DROP_FILE "${BP_GRAPHICS_DLL}"

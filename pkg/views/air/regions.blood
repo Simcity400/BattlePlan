@@ -120,7 +120,7 @@ fn shown_country(options: views.shared.Options, on: views.shared.Ground, slot: u
 fn area_named(names: Map<u32, value.Value<value.Text>>, area: u32, why: str) -> value.Value<value.Text> {
     if names.get_cloned(area) is .Some(own) { return own }
     let reason = value.Reason.of(why)
-    if (try value.Text.of("Region $area")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    if (try value.Text.of("Region $area")) is .Ok(text) { .Known(text) } else { value.not_recorded(reason) }
 }
 /// "14 air wings", for the hover card.
 fn wings_words(count: value.Value<value.number.Fixed>) -> value.Value<value.Text> {

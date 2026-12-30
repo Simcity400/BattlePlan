@@ -150,7 +150,11 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let field = collector.production.orders.Battlefield.new()
         let (orders, plans) = (collector.production.orders.Orders.new(), Plans.new())
-        let (fronts, sections, ways, walked): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        let (fronts, sections, ways, walked, still): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let front_rows: Map<uint.U128, record.tables.domains.land.FrontRow> = Map.new()
+        let plan_rows: Map<uint.U128, record.tables.domains.land.ArmyOrderPlanRow> = Map.new()
+        let army_rows: Map<uint.U128, record.tables.domains.land.OrdersGroupPlanRow> = Map.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
         for hour in 0i32..400 {
             field.mend()
             for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) { field.stir() }
@@ -166,6 +170,15 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
                     plain.each_picture() { mut picture => picture.begins_alone() }
                     read_field(mut plain, orders, hour)
                     assert_same(plans, plain)
+                    // What a recording takes in of the kept ones is what the others say as a whole.
+                    let times = collector.timing.TableTimes.new()
+                    let told = plans.tell(collector.production.at(hour), stretch, mut times)
+                    let whole = plain.tell(collector.production.at(hour), stretch, mut times)
+                    if told.fronts is .Same { .. } { still += 1 }
+                    let (all_fronts, all_plans, all_armies): (Map<uint.U128, record.tables.domains.land.FrontRow>, Map<uint.U128, record.tables.domains.land.ArmyOrderPlanRow>, Map<uint.U128, record.tables.domains.land.OrdersGroupPlanRow>) = (Map.new(), Map.new(), Map.new())
+                    assert collector.sorties.take_in(told.fronts, mut front_rows) == collector.sorties.take_in(whole.fronts, mut all_fronts) && collector.sorties.has_all(front_rows, all_fronts.values_view().to_vec())
+                    assert collector.sorties.take_in(told.orders, mut plan_rows) == collector.sorties.take_in(whole.orders, mut all_plans) && collector.sorties.has_all(plan_rows, all_plans.values_view().to_vec())
+                    assert collector.sorties.take_in(told.groups, mut army_rows) == collector.sorties.take_in(whole.groups, mut all_armies) && collector.sorties.has_all(army_rows, all_armies.values_view().to_vec())
                 }
             }
             if plans.fronts.end is .Rows(count) { fronts += count }
@@ -181,6 +194,6 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
         // There was something to see, and most of it was seen once.
         assert fronts > 400
         assert sections > 100
-        assert walked < fronts / 2
+        assert walked < fronts / 2 && still > 60
     }
 }

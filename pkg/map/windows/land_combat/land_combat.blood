@@ -27,21 +27,31 @@ pub fn LandCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Upload
     let basis: view map.world.Basis = given.basis
     let layers = basis.layers()
     let names: view content.script.key_names.KeyNames = basis.names.names
-    let database = content.military.combat_tactics.read(layers, names)?
-    let (division_names, misread) = content.texts.division_names.read(layers, names)?
-    for own in misread { notes.push(own.text.clone()) }
     let files = map.windows.land_combat.texts.CommanderFiles { layers, names, rules: basis.rules, terrain: basis.terrain }
-    let commanders = map.windows.land_combat.texts.Commanders.read(files, .None, mut notes)?
+    // None of these rests on another one.
+    let ((tactics_read, names_read), (terrain_read, commanders_read)) = map.world.beside({ =>
+        map.world.beside({ => try content.military.combat_tactics.read(layers, names) }, { => try content.texts.division_names.read(layers, names) })
+    }, { => map.world.beside({ => try basis.combat_terrain() }, { => try commanders_of(files) }) })
+    let database = (move tactics_read)?
+    let (division_names, misread) = (move names_read)?
+    for own in misread { notes.push(own.text.clone()) }
+    let (commanders, told) = (move commanders_read)?
+    for own in told { notes.push(own.clone()) }
     for reason in commanders.leaders.traits.unsupported {
         notes.push("Combat UI: $reason; no trait sprite is loaded for those names.")
         notes.push("Combat tactics: has_trait: $reason.")
     }
     LandCombat {
         rules: (try LandRules.read(basis.rules)).map_err({ move failure => failure.why }), scores: (try map.reads.combat.ScoreDefines.read(basis.rules)).map_err({ move failure => failure.why })
-        terrain: basis.combat_terrain()?, commanders: .Ok(commanders), division_names, tactics: TacticBook.of(database, mut notes), language: basis.language.clone()
+        terrain: (move terrain_read)?, commanders: .Ok(commanders), division_names, tactics: TacticBook.of(database, mut notes), language: basis.language.clone()
         labels: map.base.RecordedLabels.prepare(basis.language, basis.texts.language, layers)
         modifier_names: record.derive.modifiers.ModifierNames { held: match layers.words().keywords { .Ok(tables) => .Some([name.clone() for name in tables.modifier_names]), .Err(_) => .None } }
     }
+}
+priv fn commanders_of(files: map.windows.land_combat.texts.CommanderFiles) -> (map.windows.land_combat.texts.Commanders, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let notes: Vec<str> = []
+    let commanders = map.windows.land_combat.texts.Commanders.read(files, .None, mut notes)?
+    (commanders, notes)
 }
 /// The shaders that the first picture needs of it: none. Its window is drawn with those of the interface, which M12 has.
 pub fn LandCombat.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
@@ -51,7 +61,7 @@ pub fn LandCombat.release(_part: LandCombat) needs { wgpu.Gpu } {}
 
 /// Traits and levels of commanders as the files alone have them, for whoever has no hour. A window asks its desk, which settles them with the recording's modifiers.
 pub fn LandCombat.commanders(part: LandCombat) -> view map.windows.land_combat.texts.Commanders from { part } fails { content.Refused } { read_of(part.commanders)? }
-/// What the files say of the ground: the category of each province, the widths of a battle on it, and what it changes. M21's window of a state reads it too.
+/// What the files say of the ground: the category of each province, the widths of a battle on it, and what it changes.
 pub fn LandCombat.terrain(part: LandCombat) -> view map.base.TerrainContent from { part } { part.terrain }
 /// What decides how long the sides of a battle hold out: `map.reads.combat.side_scores`.
 pub fn LandCombat.scores(part: LandCombat) -> map.reads.combat.ScoreDefines fails { content.Refused } { match part.scores { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } } }

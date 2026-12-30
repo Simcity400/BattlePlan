@@ -274,7 +274,7 @@ fn ExportHeld.stamp(e: ExportHeld, fm: Form, look: app.bars.Look) -> draw.marks.
             d.u8(13)
             d.u32(progress.frame)
             d.u32(progress.frames)
-            d.u8(match progress.phase { .Preparing => 0, .Rendering => 1, .Finalising => 2 })
+            d.u8(match progress.phase { .Preparing => 0, .Rendering => 1, .Finalising => 2, .Comparing => 3 })
             d.text(e.left)
         }
         .Done { .. } => d.u8(14)
@@ -556,7 +556,7 @@ priv fn ExportHeld.foot(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) need
                 let (phase, done) = progress_text(progress)
                 m.boxed(app.menus.grow(ui.flex.column(c.menu_item_gap + c.menu_item_gap))) { mut m =>
                     m.boxed(ui.flex.row(c.popover_gap)) { mut m =>
-                        m.text(phase, .LabelStrong, c.overlay_ink)
+                        m.label(phase, .LabelStrong, c.overlay_ink)
                         m.label("$done${e.left}", .Label, c.overlay_quiet_ink)
                     }
                     let share: f32 = if progress.frames > 0 { progress.frame.to_f32() / progress.frames.to_f32() } else { 0.0 }

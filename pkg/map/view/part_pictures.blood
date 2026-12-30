@@ -87,13 +87,13 @@ fn FiguresShown.begin_part(mut own: FiguresShown, world: map.world.World, kind: 
     own.ways[at] = map.models.Ways.new(kind.shaders())
 }
 
-/// Makes the ways of the models that have their pictures, for so many nanoseconds. Whether some are left.
-fn FiguresShown.open_part(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, relief: map.world.Relief, kind: FigureKind, share: u64) -> bool needs { map.world.Loading } {
+/// Make ways for the models whose pictures are loaded.
+fn FiguresShown.open_part(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, relief: map.world.Relief, kind: FigureKind) needs { map.world.Loading } {
     own.begin_part(world, kind)
-    let .Some(library) = part_library(world, kind) else { return false }
+    let .Some(library) = part_library(world, kind) else { return }
     let at = kind.place()
     let painted = own.parts[at].painted()
-    own.models.open_some(opening, relief, library, own.parts[at].art, mut own.ways[at], painted, share)
+    own.models.open(opening, relief, library, own.parts[at].art, mut own.ways[at], painted)
 }
 
 /// Takes in pictures that were read. Their models are still to be opened.

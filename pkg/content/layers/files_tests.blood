@@ -1,0 +1,8 @@
+/// The order in which the game takes the files of a folder.
+namespace content.layers
+
+test "a folder's own files come before those of its folders, each below the folder as it was asked for" {
+    let paths: Vec<Vec<u8>> = [std.bytes.of_str(own) for own in ["gfx/b/one.txt", "GFX/z.txt", "gfx/a/two.txt", "gfx/a.txt", "gfx/a/c/three.txt", "gfx/x.dds", "gfx/"]]
+    let sorted = [std.text.from_utf8_lossy(own) for own in load_order("gfx/", ".txt", paths)]
+    assert sorted == ["gfx/a.txt", "gfx/z.txt", "gfx/a/two.txt", "gfx/a/c/three.txt", "gfx/b/one.txt"]
+}

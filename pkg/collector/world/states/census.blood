@@ -33,22 +33,26 @@ struct Census {
     priv tokens: Map<u64, Option<u32>>
     priv infrastructure: Vec<Option<(engine.world.StateInfrastructureMapHeld, engine.world.StateInfrastructureMapProof)>>
     priv cache: engine.world.StateInfrastructureMapCache
+    panel: Panel
 }
 /// What every row hangs on besides its state.
 @derive(Eq)
-priv struct Roots { header: Option<[u8; 16]>, globals: Option<engine.world.StateGlobals>, slots: Vec<u64> }
+priv struct Roots { plans: Option<engine.world.StateBuildingPlans>, header: Option<[u8; 16]>, globals: Option<engine.world.StateGlobals>, slots: Vec<u64> }
 fn Census.new() -> Census {
     Census {
         sources: [], rows: [], names: [], fractions: [], listed: .Unavailable(NOT_YET), went: .Unavailable(NOT_YET), marked: .None, number: 0, game: 0, look: 0
-        picture: collector.raw.Picture.new("States"), roots: .None, counted: [], places: Map.new(), categories: [], tokens: Map.new(), infrastructure: [], cache: engine.world.StateInfrastructureMapCache.new()
+        picture: collector.raw.Picture.new("States"), roots: .None, counted: [], places: Map.new(), categories: [], tokens: Map.new(), infrastructure: [], cache: engine.world.StateInfrastructureMapCache.new(), panel: Panel.new()
     }
 }
 /// Another world, or a lost frame. The picture stays in its hour.
 fn Census.forget(mut census: Census) {
     let (picture, number) = (std.mem.replace(mut census.picture, collector.raw.Picture.new("States")), census.number)
     picture.forget()
+    let panel = std.mem.replace(mut census.panel, Panel.new())
+    panel.forget()
     census = Census { number, ..Census.new() }
     census.picture = move picture
+    census.panel = move panel
 }
 priv const NOT_YET: str = "clock unavailable"
 
@@ -131,6 +135,9 @@ fn Census.read(mut census: Census, at: collector.projection.At, maps: collector.
         census.read_infrastructure(at.game)
         census.keep_pieces(at.game)
     }
+    if census.went is .Rows(_) && census.roots is .Some(roots) {
+        if census.panel.read(at.game, roots.plans, census.sources) { census.number += 1 }
+    } else { census.panel.rows.clear() }
     census.game = at.game
     census.look = at.look
 }
@@ -154,7 +161,7 @@ priv fn roots_of(game: u64) -> Roots needs { engine.memory.Game } {
     let slots: Vec<u64> = []
     let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
     if state.list(engine.world.GameState.STATES, 8) is .Some(list) { if (try engine.world.State.read_slots(list, mut slots)).is_err() { slots.clear() } }
-    Roots { header: engine.world.State.header(game), globals: engine.world.State.globals(), slots: move slots }
+    Roots { plans: (try engine.world.StateBuildingPlans.read()).ok(), header: engine.world.State.header(game), globals: engine.world.State.globals(), slots: move slots }
 }
 /// After everything was read: a piece for each state, building and category, so that the next hour has something to stand on.
 priv fn Census.keep_pieces(mut census: Census, game: u64) needs { engine.memory.Game } {

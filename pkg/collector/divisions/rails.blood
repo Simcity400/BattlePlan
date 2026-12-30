@@ -1,0 +1,66 @@
+/// What the railway says hangs on a country, on a state and on how two countries stand to each other, and on nothing that runs on. So whoever asks for many divisions in every hour keeps the answers, and what each was read from is a piece of a kept picture.
+///
+/// An hour: `begins` has read again what is another one, the readers of `engine.army` are given `memo` and read for themselves what nobody has asked yet, and behind the last of them `keeps` makes pieces of that as well.
+namespace collector.divisions
+
+struct Rails {
+    picture: collector.raw.Picture
+    memo: engine.army.RedeploymentMemo
+    /// Of a state for a country and the one that has its divisions: the key is the place in this list.
+    priv states: Vec<(u64, u32, u32)>
+    /// How many pieces the first hour had, since everything was forgotten last.
+    priv first: u64
+}
+fn Rails.new(name: str) -> Rails { Rails { picture: collector.raw.Picture.new(name), memo: engine.army.RedeploymentMemo.new(), states: [], first: 0 } }
+fn Rails.forget(mut rails: Rails) {
+    rails.picture.forget()
+    rails.memo = engine.army.RedeploymentMemo.new()
+    rails.states = []
+    rails.first = 0
+}
+
+/// What lies in the highest byte of a key.
+priv const PAYER: u64 = 1
+priv const STATE: u64 = 2
+priv const RAIL_BITS: u32 = 56
+priv const RAILS: u32 = 1
+/// So many pieces may be left of those who don't go by rail any more.
+priv const TOO_MANY: u64 = 256
+
+/// Behind the pass, before anybody asks. A test shows its picture to no pass, and nothing is kept there.
+fn Rails.begins(mut rails: Rails, game: u64) needs { engine.memory.Game } {
+    rails.memo.next_hour()
+    if !rails.picture.is_begun() || rails.picture.len() > rails.first * 2 + TOO_MANY { return rails.forget() }
+    if !asks_rails(mut rails.picture, mut rails.memo, rails.states, game) { rails.forget() }
+}
+priv fn asks_rails(mut picture: collector.raw.Picture, mut memo: engine.army.RedeploymentMemo, states: [(u64, u32, u32)], game: u64) -> bool needs { engine.memory.Game } { picture.again({ key, mut log => ask_rail(mut log, key, mut memo, states, game) }).is_some() }
+/// Behind the last who asks: `fresh` is what was asked for the first time, by whomever, and each once. It is read once more, for the picture, also when `memo` has the answer already: only what is a piece is heard of again.
+fn Rails.keeps(mut rails: Rails, game: u64, fresh: [engine.army.RailAsked]) needs { engine.memory.Game } {
+    if !rails.picture.is_begun() { return }
+    let keys: Vec<u64> = []
+    for one in fresh {
+        match one {
+            .Payer(at) => if at >> RAIL_BITS == 0 { keys.push(PAYER << RAIL_BITS | at) }
+            .State(of) => {
+                // One that couldn't be read has its place already.
+                let place = rails.states.find_index({ known => known == of }) ?? rails.states.len()
+                if place == rails.states.len() { rails.states.push(of) }
+                keys.push(STATE << RAIL_BITS | place)
+            }
+        }
+    }
+    keep_rails(mut rails.picture, keys, mut rails.memo, rails.states, game)
+    if rails.first == 0 { rails.first = rails.picture.len() }
+}
+priv fn keep_rails(mut picture: collector.raw.Picture, keys: [u64], mut memo: engine.army.RedeploymentMemo, states: [(u64, u32, u32)], game: u64) needs { engine.memory.Game } { for key in keys { let _ = picture.piece(key) { mut log => ask_rail(mut log, key, mut memo, states, game) } } }
+priv fn ask_rail(mut log: collector.raw.Log, key: u64, mut memo: engine.army.RedeploymentMemo, states: [(u64, u32, u32)], game: u64) needs { engine.memory.Game } {
+    let at = key & ((1u64 << RAIL_BITS) - 1)
+    let asked: engine.army.RailAsked = if key >> RAIL_BITS == PAYER { .Payer(at) } else { .State(states[at]) }
+    let is_read = false
+    // What the hour knows of the countries already would stand in no log.
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        is_read = memo.renew(game, asked)
+        log.add(collector.raw.Noted.taken())
+    }
+    if !is_read { log.fail_tables(RAILS) }
+}

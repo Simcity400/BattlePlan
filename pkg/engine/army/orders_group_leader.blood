@@ -18,33 +18,39 @@ priv fn define<T: engine.memory.Raw>(rva: exe.Rva) -> T needs { engine.memory.Ga
     value
 }
 
-/// The game counts hours, and any part of a day as a whole one.
-priv fn leader_enroute_days(game_state: u64, group: engine.memory.Object<OrdersGroup>, mut registry: engine.equipment.HeaderResolver) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// What of an army's new leader holds him up: the hour of his own date, if he waits for one, and the days in which his headquarters forms. The clock isn't in it, so it stays what it is while the days run down.
+@derive(Copy, Eq)
+pub struct LeaderWay { until: Option<i32> = .None, forming: i32 = 0 }
+/// In how many days he is there. The game counts hours, and any part of a day as a whole one. `.None` when he waits for a date and `now`, the hour of the game, isn't known.
+pub fn LeaderWay.days(way: LeaderWay, now: Option<i32>) -> Option<i32> {
+    let .Some(end) = way.until else { return .Some(way.forming) }
+    .Some((end.wrapping_add((23i32).wrapping_sub(now?)) / 24).wrapping_add(way.forming))
+}
+/// The hour by which a leader's days are counted.
+pub fn LeaderWay.now(game_state: u64) -> Option<i32> needs { engine.memory.Game } { if game_state == 0 { .None } else { (try cooldown_hour(game_state.wrapping_add(engine.world.GameState.CURRENT_DATE.offset))).ok() } }
+
+priv fn leader_way(group: engine.memory.Object<OrdersGroup>, mut registry: engine.equipment.ScopedResolver) -> LeaderWay needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = group.expect(OrdersGroup.LEADER, NO_OPERAND)?
-    if pointer == 0 { return 0 }
+    if pointer == 0 { return LeaderWay {} }
     let (kind, reference_type, id) = UnitLeader.identity(pointer)?
     if kind != UnitLeader.KIND_ARMY || id == 0 { return refused("HQ cooldown needs an authenticated army leader")? }
     if registry.resolve(reference_type.to_u64() | (id.to_u64() << 32))? != .Some(pointer) { return refused("HQ cooldown leader registry identity mismatch")? }
 
     let leader = object<ArmyLeader>(pointer)
-    let days: i32 = 0
-    if leader.expect(COOLDOWN_TYPE, NO_OPERAND)? != 0 {
-        if game_state == 0 { return refused("HQ cooldown current game date absent")? }
-        let end = cooldown_hour(leader.address_of(COOLDOWN_END))?
-        let now = cooldown_hour(game_state.wrapping_add(engine.world.GameState.CURRENT_DATE.offset))?
-        days = end.wrapping_add((23i32).wrapping_sub(now)) / 24
-    }
+    let way = LeaderWay {}
+    if leader.expect(COOLDOWN_TYPE, NO_OPERAND)? != 0 { way.until = .Some(cooldown_hour(leader.address_of(COOLDOWN_END))?) }
     let formation = leader.expect(ArmyLeader.FORMATION_REFERENCE, NO_OPERAND)?
-    let .Some(address) = registry.resolve(formation)? else { return days }
+    let .Some(address) = registry.resolve(formation)? else { return way }
     if formation.to_u32() != game.values.native.orders_group.REFERENCE_TYPE || formation >> 32 == 0 || OrdersGroup.plan_pointer_handle(address)? != formation {
         return refused("HQ cooldown formation identity mismatch")?
     }
     let army = object<OrdersGroup>(address)
-    if army.expect(OrdersGroup.DEPLOYMENT_PENDING, NO_OPERAND)? == 0 { return days }
+    if army.expect(OrdersGroup.DEPLOYMENT_PENDING, NO_OPERAND)? == 0 { return way }
     let template = army.expect(OrdersGroup.HQ_TEMPLATE, NO_OPERAND)?
     let manpower: i32 = 0
     if registry.resolve(template)? is .Some(found) { manpower = template_manpower(found, template)? }
-    days.wrapping_add(deployment_days(manpower)?)
+    way.forming = deployment_days(manpower)?
+    way
 }
 priv fn cooldown_hour(address: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(table) = engine.memory.read<u64>(address) else { return refused(NO_OPERAND)? }

@@ -158,11 +158,14 @@ priv fn Queue.division_tips(queue: Queue, place: u64) -> Vec<widget.table.TipLin
     for need in needs { tips.push(widget.table.TipLine { divider: tips.is_empty(), ..widget.table.TipLine.words(text_in(queue.text(TRAINEE, need)) ?? EQUIPMENT_LABEL, items_told(queue.figure(ITEMS_HELD, need), queue.figure(ITEMS_NEEDED, need))) }) }
     tips
 }
-/// "40 / 120", or "120 needed" with the reason why nobody knows what is there.
+/// "40 / 120", or just the recorded holdings or the known requirement when the other is unavailable.
 fn items_told(held: value.Value<value.number.Fixed>, needed: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
-    let .Some(all) = whole_items(needed) else { return no_words(NOT_AT_THIS_HOUR) }
+    let .Some(all) = whole_items(needed) else {
+        if whole_items(held) is .Some(own) { return own_words("$own held, need unknown") }
+        return no_words(NOT_AT_THIS_HOUR)
+    }
     if whole_items(held) is .Some(own) { return own_words("$own / $all") }
-    if held is .Absent { gap: .NotRecorded, reason } { if own_text("$all needed") is .Some(text) { return .Part { value: text, reason: reason.clone(), bound: .Partial } } }
+    if held is .Absent { gap: .NotRecorded, reason } { if own_text("$all needed") is .Some(text) { return .Known(text) } }
     no_words(NOT_AT_THIS_HOUR)
 }
 priv fn whole_items(figure: value.Value<value.number.Fixed>) -> Option<str> {

@@ -70,11 +70,13 @@ line = "a locked document becomes readable or a different document arrives befor
 lines = 0
 shown = "pkg/settings/files/files_tests.blood opens settings, pages, notes and simulator under read denial, releases it and checks edits, retry and all originals."
 reason = "Rust writes the edited defaults over the good file after the lock clears. Blood retries unsaved edits, checks the last complete file read or written under the writer lock and keeps a different original beside the edited copy. The notice names that file. Shared folder edits go only to the recorder's folders.json."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "documents"
 line = "a preference edit and a recorder folder change while settings.json is from a newer version"
 shown = "pkg/settings/files/shared_tests.blood preserves version 999, reloads the chosen folder and checks automatic and explicit retries."
 reason = "The recorder can use the new folder independently. Blood publishes it, keeps the preference edit marked unsaved and pauses automatic retries of the unsupported file until another edit or an explicit save."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"

@@ -45,11 +45,37 @@ test "a type that cannot be converted has no conversions, and the option about t
     assert all.opens.is_empty() && parts[0].part.key.text == UNKNOWN_CATEGORY && parts[0].children[0].children.len() == 1
 }
 
-test "a whole that is not recorded is at least what its parts come to" {
+test "a whole that is not recorded sums its recorded parts" {
     let parts: Vec<views.shared.TreePart> = [part_like("a", 4, []), part_like("b", 3, [])]
     assert whole_of(parts, amount(9)) == amount(7)
-    assert whole_of(parts, missing_figure("Not read")) == bounded(value.number.Fixed.integer(7), value.Reason.of("Not read"), .AtLeast)
+    assert whole_of(parts, missing_figure("Not read")) == .Known(value.number.Fixed.integer(7))
     assert whole_of([], missing_figure("Not read")) == missing_figure("Not read")
+}
+
+test "civilian IC starts at the first measured rate without inventing an earlier bank" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 32 }, [0, 0, 0, 5, 5, 0, 0])
+    answer.push(facts.production.USE_SINCE, .Known(32))
+    answer.push(facts.production.USE_IC, .Known(1_400_000))
+    answer.push(facts.production.USE_FACTORY_SUM, .Known(0))
+    answer.push(facts.production.USE_IC_SUM, facts.kit.Figure.missing("No earlier output"))
+    assert given_by(answer, 0, 32).is_absent()
+    assert given_by(answer, 0, 56) == amount(14)
+}
+
+test "a stopped use with unpriced hours stays beside construction and prevents a partial whole" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 60819105 }, [0, 0, 0, 5, 5, 0, 0])
+    answer.push(facts.production.USE_SINCE, .Known(60816742))
+    answer.push(facts.production.USE_IC, .Known(0))
+    answer.push(facts.production.USE_FACTORY_SUM, .Known(17_309_000_000))
+    answer.push(facts.production.USE_IC_SUM, facts.kit.Figure.missing("Earlier work was unpriced"))
+    let projects = part_like("national-projects", 0, [])
+    projects.part.figure = given_by(answer, 0, 60819105)
+    assert projects.part.figure.is_absent()
+    let built = part_like("construction", 17, [])
+    assert civilian_total([built.clone(), projects]).is_absent()
+    assert civilian_total([built, part_like("consumer-goods", 4, [])]) == amount(21)
+    answer.figures[facts.production.USE_IC].units[0] = 500_000
+    assert given_by(answer, 0, 60819105).is_absent()
 }
 
 test "a conversion says what became what, below its type" {
@@ -62,8 +88,11 @@ test "a conversion says what became what, below its type" {
 }
 
 test "a loss belongs to the branch of its category, and ships to the navy whatever they are" {
-    assert branch_of("combat-log-0", "interface_category_armor") == .Some(.Land) && branch_of("combat-log-0", "interface_category_air") == .Some(.Air)
-    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY) is .None
+    assert branch_of("combat-log-0", "interface_category_armor", .None) == .Some(.Land) && branch_of("combat-log-0", "interface_category_air", .Some(.Land)) == .Some(.Air)
+    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY, .None) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY, .None) is .None
+    assert branch_of("destruction-land_combat", UNKNOWN_CATEGORY, .Some(.Land)) == .Some(.Land)
+    assert branch_of("destruction-attrition", UNKNOWN_CATEGORY, .Some(.Air)) == .Some(.Air)
+    assert branch_of("destruction-stockpile", UNKNOWN_CATEGORY, .Some(.Naval)) == .Some(.Naval)
     assert Lost.LandAndAir.takes(.Air) && !Lost.LandAndAir.takes(.Naval) && !Lost.Land.takes(.Air)
     assert is_missed("sunk-ships", .Naval, "") && !is_missed("sunk-ships", .Air, "") && is_missed("~combat-log-unread", .Land, SOURCE_COMBAT_LOG) && !is_missed("~destruction-unread", .Land, SOURCE_COMBAT_LOG)
 }
@@ -148,6 +177,21 @@ priv fn some_production() -> Produced {
 }
 priv fn scope_of(produced: Produced) -> ProducedScope { ProducedScope { produced, is_naval: false, reworks: true, by_units: false, countries: .None } }
 
+test "recorded domains keep the country and IC when the installed production categories are unavailable" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 50 }, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    put_country(mut answer, 1)
+    put_design(mut answer, 1, 7, 10, -1, [(5, .Some(70)), NOT_MADE])
+    put_design(mut answer, 1, 8, 11, -2, [(4, .Some(30)), NOT_MADE])
+    put_design(mut answer, 1, 9, 12, -3, [(1, .Some(50)), NOT_MADE])
+    let (own, _) = Produced.unnamed(answer, 50)
+    assert !own.countries[0].lacks_categories && own.kinds.len() == 3
+    assert own.kinds[1].group.domain == .Air && own.kinds[1].group.category is .None
+    let scope = scope_of(own)
+    assert scope.whole(.Top) == amount(100) && scope.children(.Top).len() == 2
+    scope.is_naval = true
+    assert scope.whole(.Top) == amount(50) && scope.children(.Top).len() == 1
+}
+
 test "a part that has nearly all of the whole is shown by its own parts" {
     let produced = some_production()
     assert produced.countries.len() == 2 && produced.kinds.len() == 3 && produced.designs.len() == 4 && produced.leaves.len() == 5
@@ -162,7 +206,7 @@ test "a part that has nearly all of the whole is shown by its own parts" {
 test "how much a part has goes by its worth, not by the places that it is written with" {
     let produced = some_production()
     // 400.00001 IC of tanks beside 1,100 on land. The Rust app adds up 40,000,001 and 1,100, and keeps such a group shut.
-    for leaf in mut produced.leaves { if produced.kinds[leaf.kind.to_u64()].category == .Armor { leaf.ic = 40_000_001 } }
+    for leaf in mut produced.leaves { if produced.kinds[leaf.kind.to_u64()].group.category == .Some(.Armor) { leaf.ic = 40_000_001 } }
     assert scope_of(produced).level([.Top], widget.core.Kept { opened: [], colours: [] }).opened == .Some("c:interface_category_land")
 }
 test "a type is split by what was made new, and that by the designs of each country" {
@@ -192,18 +236,35 @@ test "a step that leads nowhere is told by its place, and a type is found by the
     assert types.token("tank", .Armor) == .Some(12) && types.exact_token("tank", .Armor) is .None && types.exact_token("infantry", .Land) == .Some(10)
 }
 
-test "a sum of counts is at least what is known of it, with the first reason" {
+test "an unread count is empty until the first measurement" {
     let produced = Produced { countries: [], kinds: [], designs: [], leaves: [], categories: [], whys: ["First", "Second"] }
     let sum = CountSum.NOTHING
-    assert sum.value(produced, 0, .None) == amount(0)
+    assert sum.value(produced, 0) == amount(0)
     sum.add(0, 2)
-    assert sum.value(produced, 0, .None) == missing_figure("Second")
+    assert sum.value(produced, 0) == missing_figure("Second")
     sum.add(5, 0)
     sum.add(0, 1)
-    assert sum.value(produced, 0, .Some(value.Reason.of("Missed"))) == bounded(value.number.Fixed.integer(5), value.Reason.of("Second"), .AtLeast)
-    let whole = CountSum.NOTHING
-    whole.add(5, 0)
-    assert whole.value(produced, 0, .Some(value.Reason.of("Missed"))) == bounded(value.number.Fixed.integer(5), value.Reason.of("Missed"), .AtLeast)
+    assert sum.value(produced, 0) == .Known(value.number.Fixed.integer(5))
+}
+
+test "only a measured combined IC can show that factory totals are missing" {
+    let points = facts.kit.Points.new(0, 2, .None)
+    let why = points.why("IC unknown")
+    let whole = facts.shared.part_line(1, facts.production.EVERY_TYPE)
+    let factories = facts.shared.part_line(1, facts.production.MILITARY_TYPES)
+    points.put(whole, .Missing(why))
+    points.hour = 1
+    points.put(whole, .Value(0))
+    points.put(factories, .Missing(why))
+    points.hour = 2
+    points.put(factories, .Value(0))
+    let lines = facts.kit.Lines.nothing(2)
+    lines.take_open(mut points)
+    assert !lacks_totals(lines)
+    lines.frame.last = 1
+    assert lacks_totals(lines)
+    lines.frame.last = 2
+    assert !lacks_totals(lines)
 }
 
 test "units are only counted for one type, and a period only for all of its IC" {
@@ -214,19 +275,6 @@ test "units are only counted for one type, and a period only for all of its IC" 
     let by_units = greyed("ships-produced", PERIOD, .Some("week"), { name => if name == DRILL_PATH { .Some("t:destroyer") } else if name == COUNTING { .Some("units") } else { .None } })
     assert by_units == .Some("IC With Refits Only")
     assert greyed("ships-produced", SPLIT_BARS, .None, { name => if name == DRILL_PATH { .Some("t:destroyer/p:new") } else { .None } }) == .Some(ALWAYS_BY_DESIGN) && greyed("army-size", COUNTING, .Some(COUNT_UNITS), { _ => .None }) is .None
-}
-
-test "a missing construction log records a diagnostics gap without failing the breakdown" {
-    let why = "Construction projects are not known at this hour"
-    assert construction_log_gap(.Ok(()))? is .None
-    assert construction_log_gap(.Err(views.shared.not_recorded(why.clone())))? == .Some(("production.construction-log", why.clone()))
-    let tree = views.shared.PartTree { format: .Integer, whole: amount(10), parts: [part_like("a", 10, [])], unaccounted: .Some(("production.construction-log", why.clone())) }
-    assert tree.unaccounted == .Some(("production.construction-log", why.clone()))
-    // The log is there, and only its last hours are dark.
-    let page = facts.kit.Page { answer: facts.kit.Answer.refused(record.file.RunHour { run: 0, hour: 12 }, [], value.missing.Missing.whole("")), rows: [], total: 0, bounded: true, gaps: [], reasons: ["Earlier", why.clone()], light: .Blind(1) }
-    assert construction_log_dark(page) == .Some(("production.construction-log", why))
-    page.light = .Lit
-    assert construction_log_dark(page) is .None
 }
 
 test "a chart of what was produced asks for the lines that it draws, and for none where something has to be chosen first" {
@@ -256,4 +304,47 @@ test "a chart of what was produced asks for the lines that it draws, and for non
         } } } } } }
     }
     assert drawn >= 10 && without > drawn
+}
+
+test "listed designs without module or upgrade rows still open the Equipment Designer" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("USA")])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+    let ans = facts.kit.Answer.new(at, [0, 5, 5, 5])
+    for (variant, can_edit) in [(101u64, 0i64), (102u64, 1i64)] {
+        ans.keys.push(facts.kit.RowKey { high: 5u64 << 32, low: variant })
+        ans.push(facts.production.CUSTOMISABLE, .Known(can_edit))
+        ans.push(facts.production.DESIGN_COST, .Known(50_000))
+        ans.push(facts.production.RELIABILITY, .Known(90_000))
+        ans.push(facts.production.TOP_SPEED, .Known(400_000))
+        for id in [5u64, variant, 0, 0] { ans.ids.push(.Number(id)) }
+    }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(desk, at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_of([(.EquipmentDesigns, ans)])
+        work.stand_at(facts.all.Places { rows: [0] })
+        let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("USA")))
+        chosen.insert(SHOW_ALL.clone(), .Toggle(true))
+        let options = views.shared.Options.of(ProductionView.EquipmentDesigns.sheet(), chosen)?
+        let model = design_list(options, on, false, mut work)?
+        let readonly_row = model.rows.find_index({ row => row.key.ends_with("/101") })
+        let editable_row = model.rows.find_index({ row => row.key.ends_with("/102") })
+        assert editable_row is .Some(b) && model.rows[b].info.detail == .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject: "design:102" })
+        assert readonly_row is .Some(a) && model.rows[a].info.detail == .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject: "design:101" })
+    }
 }

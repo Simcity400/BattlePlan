@@ -154,6 +154,8 @@ pub fn RenderPass.end(move pass: RenderPass) needs { Gpu } {
 
 /// From here to `end_count` the card counts the samples that are drawn, at place `at` of the pass's set. Only whether there
 /// were any is the same on every card.
+/// The same as `Encoder.time` between two draws, for a card with `Feature.TIMES_WITHIN_PASSES`.
+pub fn RenderPass.time(mut pass: RenderPass, set: QuerySet, at: u32) needs { Gpu } { Calls.write_time_within(pass.raw, set, at) }
 pub fn RenderPass.begin_count(mut pass: RenderPass, at: u32) needs { Gpu } { Calls.begin_count(pass.raw, at) }
 pub fn RenderPass.end_count(mut pass: RenderPass) needs { Gpu } { Calls.end_count(pass.raw) }
 

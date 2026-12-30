@@ -9,6 +9,7 @@
     "heights = [0, 0, 0]",
     "usual = [[]]",
     "said = lambda sources, nodes: {**{key: ([source.get(key) for source in sources if isinstance(source.get(key), str)] + [None])[0] for key in ('title', 'body', 'reason', 'says', 'control', 'faults')}, 'nodes': [f\"{node.role}: {node.name or ''}\" + ('' if node['value'] is None else f\" = {node['value']}\") + ('' if node.hour is None else f' @{node.hour}') for node in nodes or []]}",
+    "unfinished = lambda answers: [name for name, told in answers.items() if told['body'] in ('absent', 'loading', 'loading-labelled', 'waiting', 'held', 'failed-retry', None)]",
     "seen = {}"]},
   {"for": "view", "in": "$(views)", "do": [
     {"check": [
@@ -25,6 +26,7 @@
   {"fresh": "profile"},
   {"pages": "$({f'war-{at + 1}': widgets for at, widgets in enumerate(usual)})"},
   [["session", "start", "war", "--size", "1920x4000", "--scale", "1.1111112", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "show", "analytics"]],
   [["app", "open", "$(campaign)", "--hour", "60820000", "--timeout", "600"]],
   {"for": "sheet", "in": "$(sheets)", "do": [
     [["app", "show", "page:$(sheet.id)", "--timeout", "60"]],
@@ -36,6 +38,8 @@
       "drawn = {each.placement: each for each in read_json(it.path).dashboard.widgets if each.hidden is False and each.excluded is False}",
       "before = now",
       "now = {number: said([each], each.semantics) for number, each in drawn.items()}",
+      "unfinished(now) == []",
+      "all(number in drawn and any(node.role == 'Row' and 'Battle of ' in (node.name or '') for node in drawn[number].semantics or []) for number, view in sheet.widgets if view == 'land-battles/default')",
       "now == before"]},
     [["app", "state", "--fields", "page"],
       "told = {each.n: each for each in it.page.widgets}",
@@ -43,7 +47,7 @@
       "seen = {**seen, **{view: said([told.get(number) or {}, drawn[number]], drawn[number].semantics) for number, view in sheet.widgets}}"]]},
   {"check": [
     "len(seen) == len(views)",
-    "[name for name, told in seen.items() if told['body'] in ('absent', 'loading', 'loading-labelled', 'waiting', 'held', 'failed-retry', None)] == []",
+    "unfinished(seen) == []",
     "len([name for name, told in seen.items() if told['body'] == 'picture']) > 150"]},
   {"kept": "every-view-of-a-war", "is": "$(seen)", "digest": true}
  ]

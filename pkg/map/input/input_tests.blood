@@ -1,16 +1,12 @@
 /// What the live map decides without a card and without a recording.
 namespace map.input
 
-test "the map warns for its displayed hour even with diagnostics closed" {
+test "the map leaves the numbers alone and keeps actionable diagnostics on request" {
     let limits = ListOfLimits {}
-    let shown = map.view.ShownHour { line: 3, hour: 107, viewer: .None, doubt: .Some(.HalfDone) }
-    assert limits.notices(.None, false) is .None
-    assert limits.notices(.Some(shown), false) is .Some(note) && note.diagnostics is .Some(details) && details.warned == [("This hour", "Read during a change. Some values may not agree.")]
+    assert limits.notices(false) is .None
     limits.is_wanted = true
     limits.lines = ["Missing art"]
-    assert limits.notices(.Some(map.view.ShownHour { doubt: .Some(.Newer), ..shown }), false) is .Some(note) && note.diagnostics is .Some(details) && details.warned[0].1.contains("Read late") && details.warnings == ["Missing art"]
-    limits.is_wanted = false
-    assert limits.notices(.Some(map.view.ShownHour { hour: 108, doubt: .None, ..shown }), false) is .None
+    assert limits.notices(false) is .Some(note) && note.diagnostics is .Some(details) && details.warned.is_empty() && details.warnings == ["Missing art"]
 }
 
 test "the province report spells the painted country and its RGB bytes in order" {
@@ -63,20 +59,56 @@ priv const CAMERA_RULES: map.base.MapDefines = map.base.MapDefines {
     country_names_cutoff: 260.0f32, gradient_field: NO_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 220.0f32, map_objects_cutoff: 350.0f32
     railway_cutoff: 300.0f32, railway_cutoff_speed: 1.0f32, projection: .FitHeight
 }
-test "a map that nobody has moved shows the whole height of the world in every window, and one that was moved stays" {
-    provide { sys.maths.C } {
-        let (world, small, wide) = (map.base.MapSize { width: 5632, height: 2048 }, [1434u32, 822u32], [3440u32, 1440u32])
-        let camera = map.base.Camera.opening(world, map.base.MapDefines { projection: window_projection(1.125), ..CAMERA_RULES }, small, .Some(2700.0))
-        let eye = MapEye { map: [camera] }
-        eye.fit(window_projection(1.125), small)
-        assert eye.map[0].placement() == camera.placement()
-        eye.fit(window_projection(1.125), wide)
-        assert camera.visible_ground(wide, 0.0) is .Some(much) && much[3] - much[1] > 2100.0f32
-        assert eye.map[0].center[0] == 2700.0f32 && eye.map[0].visible_ground(wide, 0.0) is .Some(seen) && seen[3] - seen[1] < 2049.0f32
-        let moved = MapEye { map: [camera], is_manual: true }
-        moved.fit(window_projection(1.125), small)
-        moved.fit(window_projection(1.125), wide)
-        assert moved.map[0].placement() == camera.placement()
+test "the live map keeps the campaign opening through a small window and back" {
+    provide { sys.maths.C, wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let (small, wide) = ([900u32, 600u32], [3440u32, 1440u32])
+        let world = live.eye.map[0].map
+        let place = campaign_place(world, CAMERA_RULES, .Some([2700.0f32, 1400.0f32]))
+        let start = map.base.Placement.over([place.x, place.z], place.height)
+        live.eye.put(start.on(world, CAMERA_RULES))
+        let page = MapNow { at: .Page, sample: game.time.Sample { branch: 1, position: 100.0, playing: false, hours_per_second: 0.0, generation: 0 }, seconds: 1.0, size: wide, scale: 1.125f32 }
+        live.eye.fit(page)
+        let full = live.eye.map[0].placement()
+        live.eye.fit(MapNow { size: small, ..page })
+        let compact = live.eye.map[0]
+        live.eye.fit(page)
+        let again = live.eye.map[0].placement()
+        live.eye.is_manual = true
+        live.eye.put(compact)
+        live.eye.fit(MapNow { size: [1280, 720], ..page })
+        let kept = live.eye.map[0].placement()
+        close_test_map(move live)
+        assert start == map.base.Placement.over([2700.0f32, 1400.0f32], 310.0f32)
+        assert window_projection(1.125, [1280, 720]) == .FitHeight && compact.defines.projection == .ReferenceHeight(1215.0f32)
+        let limits = map.base.MapDefines { heights: [40.0f32, 240.0f32], ..CAMERA_RULES }
+        assert campaign_place(world, limits, .None) == settings.map.Place { x: 3046.0f32, z: 768.0f32, height: 240.0f32 }
+        let small_world = map.base.MapSize { width: 64, height: 64 }
+        assert campaign_place(small_world, limits, .None) == settings.map.Place { x: 38.0f32, z: 64.0f32, height: 240.0f32 }
+        assert full == start && again == start && compact.height > 310.0f32
+        assert compact.center[0] == 2700.0f32 && kept == compact.placement()
+    }
+}
+
+test "a film of an untouched map keeps the source window in both directions" {
+    provide { sys.maths.C, wgpu.Calls, wgpu.Memory } {
+        let (small, large) = ([960u32, 540u32], [1920u32, 1080u32])
+        for (source, output) in [(small, large), (large, small)] {
+            let live = without_card()
+            let start = map.base.Placement.over([2700.0f32, 1400.0f32], 310.0f32)
+            let world = live.eye.map[0].map
+            live.eye.put(start.on(world, CAMERA_RULES))
+            let page = MapNow { at: .Page, sample: game.time.Sample { branch: 1, position: 100.0, playing: false, hours_per_second: 0.0, generation: 0 }, seconds: 1.0, size: source, scale: 1.0f32 }
+            live.eye.fit(page)
+            let seen = live.eye.map[0]
+            let step = FilmStep { hours_per_second: 5.0, starts: true, projection_scale: seen.defines.projection.scale_for(source), viewport: .Some(source) }
+            live.eye = MapEye { map: [start.on(seen.map, CAMERA_RULES)] }
+            live.eye.fit(MapNow { at: .Film(step), size: output, ..page })
+            let filmed = live.eye.map[0]
+            close_test_map(move live)
+            assert filmed.placement() == seen.placement()
+            assert filmed.visible_ground(output, 0.0f32) == seen.visible_ground(source, 0.0f32)
+        }
     }
 }
 
@@ -129,7 +161,7 @@ test "player counters follow the country on screen and travel with the map to a 
 
 test "the app hears how much of the game's picture the window shows, so that an export shows the same" {
     let live = without_card()
-    let now = MapNow { at: .Page, sample: game.time.Sample { branch: 1, position: 100.0, playing: false, hours_per_second: 0.0, generation: 0 }, seconds: 1.0, size: [1280, 720], scale: 1.0f32 }
+    let now = MapNow { at: .Page, sample: game.time.Sample { branch: 1, position: 100.0, playing: false, hours_per_second: 0.0, generation: 0 }, seconds: 1.0, size: [1279, 720], scale: 1.0f32 }
     live.tell_scale(now)
     let first = live.next_change()
     live.tell_scale(now)
@@ -141,7 +173,8 @@ test "the app hears how much of the game's picture the window shows, so that an 
     live.tell_scale(MapNow { size: [1280, 1080], scale: 2.0f32, ..now })
     let larger = live.next_change()
     provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
-    assert first == .Some(.ProjectionScale(.Some(720.0f32 / 1080.0f32))) && again is .None && of_others is .None && larger == .Some(.ProjectionScale(.Some(0.5f32)))
+    assert first == .Some(.ProjectionScale(.Some(720.0f32 / 1080.0f32))) && again is .None && of_others is .None
+    assert larger == .Some(.ProjectionScale(.None))
 }
 
 test "a picture after a film preview has the same water and stripes as a fresh export" {
@@ -224,6 +257,36 @@ test "a reader follows the map's lower edge and a resized or replaced control at
     assert page.who(wider.nodes[3].id) is .None && page.node_of(stop_key(live.stops[0])) is .Some(_)
     provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
 }
+test "what a lane learned stays for the next round, with a bench for each hours task" {
+    provide { sys.maths.C } {
+        let benches = MapBenches.new()
+        defer benches.close()
+        let first = benches.of(.Hours).with { mut held => std.mem.take(mut held) }
+        first[0].has_parts = true
+        assert !benches.other_hours().with({ mut own => own[0].has_parts })
+        benches.of(.Hours).with { mut held => held = std.mem.take(mut first) }
+        assert !benches.of(.Telling).with({ mut own => own[0].has_parts })
+        assert benches.of(.Hours).with({ mut own => own[0].has_parts })
+    }
+}
+
+test "the map has not settled until the next picture takes the pending input" {
+    let live = without_card()
+    live.ear.key(.K, window.input.Mods { shift: true }, false)
+    assert live.moving().is_some()
+    live.ear.forget()
+    live.ear.edits.push(.Text("Zedland"))
+    assert live.moving().is_some()
+    live.ear.forget()
+    live.ear.moved([12.0f32, 30.0f32], 0.0)
+    assert live.moving().is_some()
+    live.ear.forget()
+    live.ear.wheel(1.0f32, .Points)
+    assert live.moving().is_some()
+    live.ear.forget()
+    assert live.moving() is .None
+    provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+}
 test "a camera that is sent somewhere isn't at rest, also before time has passed" {
     let live = without_card()
     assert live.moving() is .None
@@ -272,17 +335,17 @@ test "the map takes Escape and the two close controls of raid windows" {
         let key: u64 = 2362232012884
         let kinds: Vec<map.reads.combat.Selection> = [.Raid(key), .RaidReport(key)]
         for kind in kinds {
-            live.over[0].window.open(kind, .Some([320.0, 290.0]))
-            assert live.over[0].window.selection == .Some(kind)
+            live.over[0].windows[MAIN_WINDOW].open(kind, .Some([320.0, 290.0]))
+            assert live.over[0].windows[MAIN_WINDOW].selection == .Some(kind)
             assert live.hear(.Key { key: .Escape, mods: window.input.Mods {}, repeat: false }, area, 1.0)
-            assert !live.over[0].window.is_open()
-            live.over[0].window.open(kind, .Some([320.0, 290.0]))
-            live.over[0].window.drawn.close = .Some([500.0, 10.0, 20.0, 20.0])
-            assert live.over[0].window.press("close") && !live.over[0].window.is_open()
+            assert !live.over[0].windows[MAIN_WINDOW].is_open()
+            live.over[0].windows[MAIN_WINDOW].open(kind, .Some([320.0, 290.0]))
+            live.over[0].windows[MAIN_WINDOW].drawn.close = .Some([500.0, 10.0, 20.0, 20.0])
+            assert live.over[0].windows[MAIN_WINDOW].press("close") && !live.over[0].windows[MAIN_WINDOW].is_open()
         }
-        live.over[0].window.open(.RaidReport(key), .Some([320.0, 290.0]))
-        live.over[0].window.drawn.dismiss = .Some([220.0, 270.0, 80.0, 30.0])
-        assert live.over[0].window.press("dismiss") && !live.over[0].window.is_open()
+        live.over[0].windows[MAIN_WINDOW].open(.RaidReport(key), .Some([320.0, 290.0]))
+        live.over[0].windows[MAIN_WINDOW].drawn.dismiss = .Some([220.0, 270.0, 80.0, 30.0])
+        assert live.over[0].windows[MAIN_WINDOW].press("dismiss") && !live.over[0].windows[MAIN_WINDOW].is_open()
         let ring = wgpu.Ring.new()
         live.close(mut ring)
         ring.close()
@@ -341,29 +404,77 @@ test "map question: a late state cannot replace the battle opened by the next cl
         live.over[0].counters.battles.hits.push(battle_hit(.Land(7)))
         let _ = live.begin_map_click(.Some(.LandBattle(0)), [500.0f32, 500.0f32])
         deliver(mut live, ticket, question, state_answer(3))
-        let seen = live.over[0].window.selection
+        let seen = live.over[0].windows[MAIN_WINDOW].selection
         close_test_map(move live)
         assert seen == .Some(.Land(7))
+    }
+}
+/// The window of a state at hour 100, read with what of the still map there is.
+priv fn read_state(mut live: LiveMap, still: map.windows.land_combat.host.StillStamp) {
+    let at = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 100 }, seek: 1 }
+    let .Some(ask) = live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) else {
+        assert false
+        return
+    }
+    let read: map.windows.land_combat.host.WindowRead = .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) }
+    live.over[0].windows[MAIN_WINDOW].offer(map.windows.land_combat.host.WindowHour { ask, at: at.at, seek: 1, held: record.hour.Held { from: 100, until: 101 }, read, still })
+    let _ = live.over[0].windows[MAIN_WINDOW].show(.Some(at))
+}
+test "a map isn't whole while its open window was read before a part that has come since, unless that reading is refused" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let parts = map.world.Parts.nothing()
+        for at in 0..map.world.STEPS { parts.faults[at] = .Some("no file") }
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let before = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
+        read_state(mut live, before)
+        let stands = live.has_all(parts.bare(), [])
+        // The part of the regions arrives: nothing is awaited any more, and the window still says what it said without it.
+        parts.version += 1
+        let after = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
+        let lacks = !live.has_all(parts.bare(), []) && !live.sees_all(parts.bare(), []) && !live.over[0].loading_hour()
+        // Only a reading that would be refused once more is over: not one from before the part, nor one that the file has left open.
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: before, ..refused_passes(FINE) }]
+        let is_asked_again = !live.has_all(parts.bare(), [])
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: after, again: .Some(1), ..refused_passes(FINE) }]
+        let is_left_open = !live.has_all(parts.bare(), [])
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: after, ..refused_passes(FINE) }]
+        let is_over = live.has_all(parts.bare(), [])
+        live.refusals.clear()
+        read_state(mut live, after)
+        let is_whole = live.has_all(parts.bare(), [])
+        // The scripts count like a part.
+        let lacks_scripts = !live.has_all(parts.bare(), [], true)
+        live.over[0].windows[MAIN_WINDOW].close()
+        let is_closed = live.has_all(parts.bare(), [], true)
+        close_test_map(move live)
+        assert stands && lacks
+        assert is_asked_again && is_left_open && is_over
+        assert is_whole && lacks_scripts && is_closed
     }
 }
 test "a click is awaited from the turn that hears it until its window has something to show" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
         picture(mut live, 1, 100)
-        let before = live.awaits_click()
+        let before = live.awaits_click(true)
+        live.ear.pressed([10.0f32, 20.0f32], .Primary, false, window.input.Mods {}, 1.0)
+        let pending = live.awaits_click(true) && !live.awaits_click()
+        live.ear.forget()
         let _ = live.begin_map_click(.None, [10.0f32, 20.0f32])
         live.ask_click(.Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, window.input.Mods {})
         let clicked = live.awaits_click()
         deliver(mut live, live.ticket(.Click), live.question(), state_answer(3))
         // The window is open, and no turn has looked at it yet.
         let opened = live.clicked is .None && live.awaits_click()
-        live.over[0].window.set_playing(true)
+        live.over[0].windows[MAIN_WINDOW].set_playing(true)
         let plays = live.awaits_click()
-        live.over[0].window.set_playing(false)
-        live.over[0].window.close()
+        live.over[0].windows[MAIN_WINDOW].set_playing(false)
+        live.over[0].windows[MAIN_WINDOW].close()
         let closed = live.awaits_click()
         close_test_map(move live)
-        assert !before && clicked && opened && !plays && !closed
+        assert !before && pending && clicked && opened && !plays && !closed
     }
 }
 test "map question: an answer about raid targets of the hour before does not open their list" {
@@ -386,7 +497,7 @@ test "map question: an answer about raid targets of the hour before does not ope
 priv fn questions(mut live: LiveMap) -> Vec<u64> {
     picture(mut live, 1, 100)
     let tickets: Vec<u64> = []
-    for kind in [AskedFor.Click, .Card, .Pointer, .Window, .Names] { tickets.push(live.ticket(kind)) }
+    for kind in [AskedFor.Click, .Card, .Pointer, .Window(MAIN_WINDOW), .Names] { tickets.push(live.ticket(kind)) }
     tickets
 }
 priv fn still_wanted(live: LiveMap, tickets: [u64]) -> Vec<u64> {
@@ -413,7 +524,7 @@ test "map question: a click made while the time runs is answered at the hour tha
         let (ticket, question) = (live.ticket(.Click), live.question())
         for hour in 100i32..110i32 { picture(mut live, 1, hour) }
         deliver(mut live, ticket, question, state_answer(3))
-        let opened = live.over[0].window.selection == .Some(.State(3)) && live.clicked is .None && live.refused.is_empty()
+        let opened = live.over[0].windows[MAIN_WINDOW].selection == .Some(.State(3)) && live.clicked is .None && live.refused.is_empty()
         close_test_map(move live)
         assert opened
     }
@@ -423,10 +534,10 @@ test "map question: hours that pass never put a second read of a kind into the l
         let live = without_card()
         let tickets = questions(mut live)
         for hour in 101i32..140i32 { picture(mut live, 1, hour) }
-        let still = live.is_asked(.Window) && live.is_asked(.Card) && still_wanted(live, tickets).len() == tickets.len()
+        let still = live.is_asked(.Window(MAIN_WINDOW)) && live.is_asked(.Card) && still_wanted(live, tickets).len() == tickets.len()
         // Neither do jumps: the read that is of no use any more has to come back first.
         live.show_input(.Some(Shown { recording: 7, branch: 1, at: record.file.RunHour { run: 0, hour: 12 }, seek: 2, viewer: .Some(1) }))
-        let void = still_wanted(live, tickets).is_empty() && live.is_asked(.Window) && live.wants(tickets[3])
+        let void = still_wanted(live, tickets).is_empty() && live.is_asked(.Window(MAIN_WINDOW)) && live.wants(tickets[3])
         close_test_map(move live)
         assert still && void
     }
@@ -443,7 +554,7 @@ test "map question: a card of the hour before is asked for again, and why that h
         deliver(mut live, first, before, .Card(CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.at(100) }))
         live.card.follow(CardUnder { now: .Ask(ask), rect: [0.0f32; 4] }, record.file.RunHour { run: 0, hour: 101 }, still)
         let again = !live.card.is_whole && live.card.wanted.len() == 1 && !live.is_asked(.Card)
-        let (second, now) = (live.ticket(.Window), live.question())
+        let (second, now) = (live.ticket(.Window(MAIN_WINDOW)), live.question())
         picture(mut live, 1, 102)
         let dropped = live.take_ticket(second, now, .None, true) is .None
         close_test_map(move live)
@@ -500,10 +611,10 @@ test "map question: a late reply cannot consume a newer click on the same ground
         let (newer, now) = (live.ticket(.Click), live.question())
         deliver(mut live, old, before, state_answer(3))
         deliver(mut live, newer, before, state_answer(3))
-        let waiting = live.wants(newer) && live.clicked is .Some(_) && !live.over[0].window.is_open()
+        let waiting = live.wants(newer) && live.clicked is .Some(_) && !live.over[0].windows[MAIN_WINDOW].is_open()
         deliver(mut live, newer, now, state_answer(8))
         deliver(mut live, old, before, state_answer(3))
-        let current = live.over[0].window.selection == .Some(.State(8)) && !live.wants(newer) && live.clicked is .None
+        let current = live.over[0].windows[MAIN_WINDOW].selection == .Some(.State(8)) && !live.wants(newer) && live.clicked is .None
         close_test_map(move live)
         assert waiting && current
     }
@@ -582,7 +693,7 @@ test "map question: the same hour and history in another recording cannot claim 
         let now = live.question()
         live.show_input(.Some(Shown { seek: 2, ..other }))
         deliver(mut live, ticket, now, state_answer(5))
-        let empty = !live.over[0].window.is_open() && live.clicked is .None && live.refused.len() == 1
+        let empty = !live.over[0].windows[MAIN_WINDOW].is_open() && live.clicked is .None && live.refused.len() == 1
         close_test_map(move live)
         assert left.is_empty() && empty
     }
@@ -685,7 +796,29 @@ priv fn BattleWindow.hear(mut battle: BattleWindow, question: Question, why: str
     let done = MapDone.with(11, .Battle([BattleHour { hour: 99, at: .None, read: .Err(why.clone()), flags: [], is_absent }]))
     done.question = .Some(question)
     battle.take(move done)
-    battle.advance()
+    battle.advance((battle.advanced_in ?? 0) + 1)
+}
+test "every hour of a battle that is ready is seen, however often its window is laid out for one picture" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let battle = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new(), epoch: 1 }
+        // A slow read has brought three hours together behind the hour 100, and the second of them is refused.
+        for hour in 101i32..104 { battle.queue.push(if hour == 102 { ReadHour { hour, why: .Some("a gap") } } else { ReadHour { hour, at: .Some(record.file.RunHour { run: 0, hour }) } }) }
+        let seen: Vec<(i32, bool)> = []
+        for turn in [7u64, 8, 9] {
+            // It takes another size meanwhile, or another window opens: up to three times more in one turn.
+            for _ in 0..4 {
+                battle.advance(turn)
+                if battle.at is .Some(_) {
+                    battle.shown = battle.at
+                    battle.refused = .None
+                }
+            }
+            if battle.refused is .Some(why) { seen.push((why.0, false)) } else if battle.shown is .Some(screen) { seen.push((screen.at.hour, true)) }
+        }
+        let is_empty = battle.queue.is_empty()
+        battle.close()
+        assert is_empty && seen == [(101, true), (102, false), (103, true)]
+    }
 }
 test "a battle that is opened before the still map has what its window is written with waits for that, and not for what never comes" {
     let parts = map.world.Parts.nothing()
@@ -700,7 +833,7 @@ test "a battle that is opened before the still map has what its window is writte
 test "a refused hour of a battle is read again once more is there than when it was read, and its reason stays until then" {
     provide { wgpu.Calls, wgpu.Memory } {
         let parts = map.world.Parts.nothing()
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
         let before = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
         let (battle, question) = asked_battle(before)
         battle.hear(question, "nobody knows who looks", false)
@@ -724,7 +857,7 @@ test "a refused hour of a battle is read again once more is there than when it w
 test "an hour that the recording lacks is read again for a newer state of it and for no part of the map" {
     provide { wgpu.Calls, wgpu.Memory } {
         let parts = map.world.Parts.nothing()
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
         let before = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
         let (battle, question) = asked_battle(before)
         battle.hear(question, "a gap", true)
@@ -738,7 +871,7 @@ test "an hour that the recording lacks is read again for a newer state of it and
         battle.has_grown()
         battle.hear(question, "a gap", true)
         let side = game.model.battle_link.Observer { slot: 1, tag: "SPR" }
-        let asked = BattleAsked { combat: .Land(5), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [], size: [1, 1], scale: 1.0f32, seconds: 0.0 }
+        let asked = BattleAsked { combat: .Land(5), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [], size: [1, 1], scale: 1.0f32, seconds: 0.0, turn: 0 }
         // Nothing else moves in a window that rests, so it says itself that the next picture is due.
         let late = battle.read_again(given) == .Some((99, false)) && battle.next_turn(given, asked) == .Some(0.0f32)
         battle.close()
@@ -758,21 +891,17 @@ test "a report of an hour whose raids nobody has worked out says that it lacks t
         slot.out.scripts[0].raid_icons.waits = true
         live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()].push(slot)
         assert live.lacks_raids()
-        // Behind a play that stopped those of an hour before stand there for a moment: they aren't this hour's.
-        live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()][0].out.scripts[0].raid_icons.waits = false
-        live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()][0].out.scripts[0].raid_icons.lags = true
-        assert live.lacks_raids()
         // Nobody waits for them while the time plays, where they are switched off, or when it was said why they can't be told.
-        live.over[0].window.set_playing(true)
+        live.over[0].windows[MAIN_WINDOW].set_playing(true)
         assert !live.lacks_raids()
-        live.over[0].window.set_playing(false)
+        live.over[0].windows[MAIN_WINDOW].set_playing(false)
         live.choices.options.graphics.raid_icons = false
         assert !live.lacks_raids()
         live.choices.options.graphics.raid_icons = true
         live.refusals = [JobRefused { asked: .Scripts, ..refused_passes(FINE) }]
         assert !live.lacks_raids()
         live.refusals.clear()
-        live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()][0].out.scripts[0].raid_icons.lags = false
+        live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()][0].out.scripts[0].raid_icons.waits = false
         assert !live.lacks_raids() && live.what_lacks().is_empty()
         // The same of what a layer was built without.
         let slot_ = map.layers.run.LayerSlot.of(.NavalMissions, map.layers.run.LayerOut.of(.NavalMissions), 0)
@@ -784,7 +913,7 @@ test "a report of an hour whose raids nobody has worked out says that it lacks t
         live.refusals = [JobRefused { asked: .Scripts, ..refused_passes(FINE) }]
         assert live.what_lacks().len() == 1
         live.refusals.clear()
-        live.over[0].window.set_playing(true)
+        live.over[0].windows[MAIN_WINDOW].set_playing(true)
         assert live.what_lacks().is_empty()
         let ring = wgpu.Ring.new()
         live.close(mut ring)
@@ -819,6 +948,14 @@ test "neither does the cover go nor a picture pass for whole before the view has
         live.is_shown_whole = false
         assert !live.has_all(parts.bare(), first) && live.is_shown_whole
         live.lacks_scripts = false
+        assert live.has_all(parts.bare(), first)
+        // The trees are still to be read: the map isn't whole, but what is seen of it is, unless the camera shows trees or something else is missing.
+        parts.faults[map.world.Step.Trees.index()] = .None
+        assert !live.has_all(parts.bare(), first) && live.sees_all(parts.bare(), first) && !live.sees_all(parts.bare(), [.Sprawl, .Trees])
+        live.lacks_scripts = true
+        assert !live.has_all(parts.bare(), first) && !live.sees_all(parts.bare(), first)
+        live.lacks_scripts = false
+        parts.faults[map.world.Step.Trees.index()] = .Some("no file")
         assert live.has_all(parts.bare(), first)
         // Pictures belong to the still map, so every map waits for them, whoever asked. A reading that has begun has taken the marks, and nothing is there yet.
         let .Ok(sprites) = try map.gui.sprites.Sprites.bare() else {
@@ -938,6 +1075,50 @@ test "a muted map with raid offers gives the zoom hint at the height where its i
     assert raids_of(layers, options, .Some(eye)) is .None
 }
 
+test "a paused map can grow after its one pixel strip was refused" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let strip = map.view.ViewShape { size: [1280, 1], ..SHAPE }
+        live.wanted_shape = .Some(strip)
+        let first_ticket = live.ticket(.Shape)
+        let first = card_refused(first_ticket, JobRefusal { why: "no post seed", lost: false, shape: .Some(strip) })
+        let accepted = live.accept(first, NEVER_THERE)
+        if accepted is .Some(asked) { live.take_refusal(asked, first.refused[0], NEVER_THERE) }
+        first.discard()
+        assert accepted == .Some(.Shape) && live.is_refused(.Shape)
+        let held = live.refusals[0].clone()
+        live.refusals.clear()
+        let second_ticket = live.ticket(.Shape)
+        let second = card_refused(second_ticket, JobRefusal { why: "no post seed", lost: false, shape: .Some(strip) })
+        live.wanted_shape = .Some(SHAPE)
+        let arrived = live.accept(second, NEVER_THERE)
+        if arrived is .Some(asked) { live.take_refusal(asked, second.refused[0], NEVER_THERE) }
+        second.discard()
+        let late = live.is_asked(.Shape)
+        close_test_map(move live)
+        assert arrived == .Some(.Shape)
+        assert (try strip.check(4096)) is .Err(_) && (try SHAPE.check(4096)) is .Ok(_)
+        assert held.holds(.Some(100), strip, NEVER_THERE)
+        assert !held.holds(.Some(100), SHAPE, NEVER_THERE)
+        assert !late
+    }
+}
+
+test "a late refusal of passes is only for the quality that was asked for" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let failure = JobRefusal { why: "no pass", lost: false, quality: .Some(FINE) }
+        live.wanted_shape = .Some(map.view.ViewShape { quality: map.ground.Quality { samples: 1, ..FINE }, ..SHAPE })
+        live.take_refusal(.Passes, failure, NEVER_THERE)
+        let late = live.is_asked(.Passes)
+        live.wanted_shape = .Some(map.view.ViewShape { size: [640, 480], ..SHAPE })
+        live.take_refusal(.Passes, failure, NEVER_THERE)
+        let current = live.is_asked(.Passes)
+        close_test_map(move live)
+        assert !late && current
+    }
+}
+
 test "passes that the card refused are asked for again with another quality or more of the map, and not with every hour" {
     let (held, still) = (refused_passes(FINE), map.windows.land_combat.host.StillStamp { parts: 2, art: 5 })
     assert held.holds(.Some(100), SHAPE, still) && held.holds(.Some(101), SHAPE, still) && held.holds(.Some(101), map.view.ViewShape { size: [640, 480], ..SHAPE }, still)
@@ -992,14 +1173,11 @@ test "while a round ends for one long job the next hours of a play are worked ou
         queue.put(MapJob { lane: .Making, ticket: 1, what: .Cursors })
         // Flags and sprites once took 4.6 s here, and the map stood 3.8 s while time played on.
         let came: Vec<Option<u64>> = []
-        scope {
-            let coming = fork { queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }
-            let more = fork { queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }
+        beside_hours({ => queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }, { => queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }) { => scope {
             let making = fork { queue.serve(.Making, { move job =>
                 let _ = begun.send(job.ticket)
                 let _ = may_go.recv_timeout(5_000_000_000)
             }) }
-            queue.wait_for_hours()
             let _ = begun.recv_timeout(5_000_000_000)
             queue.end_others()
             for ticket in [2u64, 3, 4] {
@@ -1014,9 +1192,7 @@ test "while a round ends for one long job the next hours of a play are worked ou
             came.push(if queue.are_others_idle() && !queue.is_idle() { .Some(1) } else { .None })
             queue.end()
             queue.put(MapJob { lane: .Hours, ticket: 6, what: .Cursors })
-            coming.join_ok()
-            more.join_ok()
-        }
+        } }
         assert came == [.Some(2u64), .Some(3), .Some(4), .None, .Some(1)] && queue.is_idle() && hours.len() == 0
         begun.release()
         may_go.release()
@@ -1026,42 +1202,43 @@ test "while a round ends for one long job the next hours of a play are worked ou
     }
 }
 
-/// The next hour is worked out.
-priv fn note_there(ticket: u64, hours: std.sync.Channel<u64>, is_there: std.sync.Latch) {
-    let _ = hours.send(ticket)
-    is_there.count_down()
+/// Works out hours of four layers each, as `Layers.build` does.
+priv fn serve_layers(queue: MapQueue, hours: std.sync.Channel<u64>, is_there: std.sync.Latch) needs { std.tasks.Tasks } {
+    queue.serve(.Hours, { move job =>
+        let all = 0u64
+        let layers = std.tasks.par_map_dynamic([1u64, 2, 3, 4], 1) { own => own * job.ticket }
+        for own in layers { all += own }
+        let _ = hours.send(all)
+        is_there.count_down()
+    })
 }
-test "a step of the hours that takes every place of the pool begins behind the tasks of the next hour, so that a playing map does not stand for it" {
+test "the hour that a picture waits for is worked out while other work holds every place of the pool, and spreads over it" {
     provide { sys.process.Native, std.tasks.PoolTasks } {
         let queue = MapQueue.new()
         let (holding, is_there, hours) = (std.sync.Channel.unbounded<u64>(), std.sync.Latch.new(1), std.sync.Channel.unbounded<u64>())
-        queue.put(MapJob { lane: .Hours, ticket: 1, what: .Cursors })
         let places = std.tasks.Tasks.width()
+        let took = 0u64
         scope {
-            // As `with_scripts` of the app begins a round: the step is `what the hours before tell`, on as many threads as there are.
+            // Reads that wait for a file, or a step of the hours.
             let reading = fork {
-                queue.wait_for_hours()
                 std.tasks.parallel_for(places * 2) { _ =>
                     let _ = holding.send(1)
-                    let until = std.perf.now_ns() + 2_000_000_000
+                    let until = std.perf.now_ns() + 3_000_000_000
                     while !is_there.try_wait() && std.perf.now_ns() < until {}
                 }
             }
-            // The step has every chance to be first. Behind `wait_for_hours` it can't be.
-            let until = std.perf.now_ns() + 200_000_000
-            while holding.len() < places && std.perf.now_ns() < until { let _ = try std.tasks.sleep(std.time.Duration { ns: 1_000_000 }) }
+            let until = std.perf.now_ns() + 1_000_000_000
+            for _ in 0..places { let _ = holding.recv_timeout(until.saturating_sub(std.perf.now_ns())) }
             let begun = std.perf.now_ns()
-            let coming = fork { queue.serve(.Hours, { move job => note_there(job.ticket, hours, is_there) }) }
-            let more = fork { queue.serve(.Hours, { move job => note_there(job.ticket, hours, is_there) }) }
-            is_there.wait()
-            let took = std.perf.now_ns() - begun
-            queue.end()
+            beside_hours({ => serve_layers(queue, hours, is_there) }, { => serve_layers(queue, hours, is_there) }) { =>
+                queue.put(MapJob { lane: .Hours, ticket: 1, what: .Cursors })
+                is_there.wait()
+                took = std.perf.now_ns() - begun
+                queue.end()
+            }
             reading.join_ok()
-            coming.join_ok()
-            more.join_ok()
-            assert took < 1_000_000_000
         }
-        assert hours.len() == 1
+        assert took < 1_000_000_000 && hours.try_recv() == .Ok(10u64) && hours.len() == 0
         holding.release()
         hours.release()
         assert queue.close().is_empty()
@@ -1091,56 +1268,18 @@ test "a card that is being written holds up nothing that somebody clicks" {
     }
 }
 
-test "what nobody has asked for makes room at once, and an ended round never waits for it" {
-    let queue = MapQueue.new()
-    let way: Option<view map.base.GiveWay> = .Some(queue.way())
-    let begins = !map.base.gives_way(way)
-    queue.hold_ahead(true)
-    let is_held = map.base.gives_way(way)
-    queue.hold_ahead(false)
-    let goes_on = !map.base.gives_way(way)
-    queue.end()
-    queue.hold_ahead(false)
-    let is_over = map.base.gives_way(way)
-    let _ = queue.close()
-    // What somebody asked for himself goes through to its end.
-    assert begins && is_held && goes_on && is_over && !map.base.gives_way(.None)
-    assert !JobWhat.Cursors.is_ahead()
-}
-
-test "nothing is written ahead while the shown hour or a click lacks something, and what gave way comes first again" {
+test "picture and script answers wake the map" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
-        picture(mut live, 1, 100)
-        live.rests = true
-        live.is_whole = true
-        let is_free = live.may_go_ahead()
-        // The app knows that the hour's raids are still missing; its scripts are at work; a jump; a click.
-        live.is_free = false
-        let for_raids = live.may_go_ahead()
-        live.is_free = true
-        let ticket = live.ticket(.Scripts)
-        let for_scripts = live.may_go_ahead()
-        live.has_arrived(ticket)
-        let own = live.ticket(.Ready)
-        let beside_its_like = live.may_go_ahead()
-        live.has_arrived(own)
-        live.is_whole = false
-        let for_layers = live.may_go_ahead()
-        live.is_whole = true
-        let (same, other) = (live.turns_away(100), live.turns_away(101))
-        live.hold_click(.SeaBase(5), window.input.Mods {}, .None)
-        let (for_click, clicked) = (live.may_go_ahead(), live.turns_away(100))
-        let at = record.file.RunHour { run: 0, hour: 100 }
-        live.readied = .Some(at)
-        live.unready = [.Division]
-        live.take_cut(.Some((at, ReadyPart.State(7))))
-        let comes_first = live.unready.len() == 2 && live.unready[0] == .State(7)
-        live.take_cut(.Some((record.file.RunHour { hour: 99, ..at }, ReadyPart.Place(7))))
-        let is_of_the_hour = live.unready.len() == 2
+        let sprites = live.ticket(.Sprites)
+        live.is_restless = false
+        live.has_arrived(sprites)
+        assert live.is_restless
+        let scripts = live.ticket(.Scripts)
+        live.is_restless = false
+        let _ = live.take_ticket(scripts, .None, .None, false)
+        assert live.is_restless
         close_test_map(move live)
-        assert is_free && beside_its_like && !for_raids && !for_scripts && !for_layers && !for_click
-        assert !same && other && clicked && comes_first && is_of_the_hour
     }
 }
 
@@ -1186,6 +1325,75 @@ test "a card stands in the hours that it was read for, and another thing under t
     assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
     card.show_nothing()
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
+}
+
+test "what lies under the pointer asks for every part that its card is written from until it has moved on" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let place = map.cards.ModeCard.Location { category: false }
+        let wanted: Vec<(CardAsk, Vec<map.world.Step>)> = [
+            (.LandBattle(7), [.LandCombat]), (.SeaBattle(8), [.NavalCombat, .LandCombat]), (.Terrain { province: 5, is_sea: true, routes: [] }, [.Regions])
+            (.Of(.Province { province: 5, card: place, routes: [], units: [], wings: [] }), [.Buildings]), (.Raid(.Offers([])), [.Raids])
+            (.Figures { met: map.input.clicks.FiguresMet {}, under: .Some(5), recorded: .None, ground: [.Terrain { province: 5, is_sea: true, routes: [] }] }, [.Regions])
+        ]
+        let live = without_card()
+        let at = record.file.RunHour { run: 0, hour: 100 }
+        let still = map.windows.land_combat.host.StillStamp { parts: 2 }
+        let (is_asked, is_kept, is_partial, is_written_again, is_left) = (true, true, true, true, true)
+        for (ask, own) in move wanted {
+            live.card.follow(CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4] }, at, still)
+            is_asked = is_asked && asks_for(live, own) && asks_for(live, [.Cards, .UnitRules])
+            // It was written without them: nobody takes it for whole, and they are asked for until they have come.
+            live.card.asked = [CardAsked { ask: ask.clone(), at, ticket: 9, still, lacks_parts: true }]
+            live.card.take(9, CardMade { tip: map.base.Tooltip { title: "Half", ..map.base.Tooltip.default() }, held: record.hour.Held.EVER })
+            live.card.follow(CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4] }, at, still)
+            is_kept = is_kept && live.card.wanted.is_empty() && asks_for(live, own)
+            is_partial = is_partial && live.card.lacks_parts && live.awaits_card()
+            live.card.follow(CardUnder { now: .Ask(ask), rect: [0.0f32; 4] }, at, map.windows.land_combat.host.StillStamp { parts: 3 })
+            is_written_again = is_written_again && live.card.wanted.len() == 1
+            live.card.show_nothing()
+            is_left = is_left && !asks_for(live, own) && !live.awaits_card()
+        }
+        close_test_map(move live)
+        assert is_asked && is_kept && is_partial
+        assert is_written_again && is_left
+    }
+}
+priv fn asks_for(live: LiveMap, wanted: [map.world.Step]) -> bool {
+    let steps: Vec<map.world.Step> = []
+    live.add_asked_steps(mut steps)
+    for step in wanted { if !steps.contains(step) { return false } }
+    true
+}
+
+test "a map hover waits for the active window's tooltip delay even when the card has nothing left to read" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let defines = map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [1.5f32, 2.0f32, 0.1f32] }
+        let hover = map.windows.land_combat.host.MapHover { text: "Area", later: .Some("Details"), rect: [0.0, 0.0, 50.0, 50.0], province: .None }
+        let point = [10.0f32, 20.0f32]
+        let _ = live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 0)
+        assert !live.awaits_card()
+        live.over[0].tip_source = AIR_WINDOW
+        assert !live.card.awaits() && live.awaits_card()
+        assert live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 1_750_000_000)
+        assert live.awaits_card()
+        assert live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 2_250_000_000)
+        assert !live.awaits_card()
+        close_test_map(move live)
+    }
+}
+
+test "a card that was asked for before the files were compared is awaited, and written again whatever the comparison says" {
+    let card = CardHeld {}
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let before = map.windows.land_combat.host.StillStamp { parts: 2, is_vouched: false, is_compared: false }
+    card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: 9, still: before, lacks_parts: true }]
+    card.take(9, CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.EVER })
+    card.follow(under, at, before)
+    assert card.awaits() && card.wanted.is_empty()
+    card.follow(under, at, map.windows.land_combat.host.StillStamp { is_compared: true, ..before })
+    assert card.awaits() && card.wanted.len() == 1
 }
 
 test "a card that was made for one country says nothing to another" {
@@ -1289,6 +1497,28 @@ priv fn miss_once(mut done: MapDone) needs { record.file.Reading, std.tasks.Task
     assert filled && dropped && answered
 }
 
+test "a film waits for the snow and reports a failure once the part has answered" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.at = .Film(FilmStep { hours_per_second: 0.0, starts: true })
+        let parts = map.world.Parts.nothing()
+        for at in 0..map.world.STEPS { if map.world.Step.of(at) != .Snow { parts.faults[at] = .Some("no file") } }
+        let wave = map.layers.run.Layer.Snow.wave()
+        let slot = map.layers.run.LayerSlot.of(.Snow, map.layers.run.LayerOut.of(.Snow), 0)
+        if (try parts.bare().snow()) is .Err(why) { slot.fault = .Some(why.clone()) }
+        live.view_[0].slot.layers.waves[wave].push(slot)
+        live.is_whole = live.has_all(parts.bare(), [])
+        let waits = !live.is_whole && live.refused_layers().is_empty()
+        parts.faults[map.world.Step.Snow.index()] = .Some("no file")
+        if (try parts.bare().snow()) is .Err(why) { live.view_[0].slot.layers.waves[wave][0].fault = .Some(why.clone()) }
+        live.is_whole = live.has_all(parts.bare(), [])
+        let refused = live.is_whole && live.refused_layers() == ["snow: The map's snow are not shown: no file"]
+        close_test_map(move live)
+        assert waits
+        assert refused
+    }
+}
+
 test "a film names a refused sprite and the next delivery can arrive without land counters" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
@@ -1300,7 +1530,7 @@ test "a film names a refused sprite and the next delivery can arrive without lan
         live.wait_for_file(.Sprites, "busy", still)
         let waits = live.refused_layers().is_empty()
         live.refusals.clear()
-        live.take_refusal(.Sprites, "missing texture", still)
+        live.take_refusal(.Sprites, JobRefusal { why: "missing texture", lost: false }, still)
         let refused = live.refused_layers()
         live.refusals.clear()
         let ticket = live.ticket(.Sprites)
@@ -1320,11 +1550,10 @@ test "a film names a refused sprite and the next delivery can arrive without lan
 test "a locked picture can be asked for again and its arrival retires the warning" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
-        live.has_asked_later = true
         let bench = MapBench.new()
         let first = MapDone.new(live.ticket(.Sprites))
         first.check_reads(mut bench, false, .Ok(()), .Some("picture locked"))
-        let waits = live.accept(first, NEVER_THERE) is .None && !live.has_asked_later && live.unread is .Some(_)
+        let waits = live.accept(first, NEVER_THERE) is .None && live.unread is .Some(_)
         first.discard()
         live.refusals.clear()
         let again = live.ticket(.Sprites)
@@ -1381,25 +1610,25 @@ test "live recording: a window that was read while the recorder laid the file an
     provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
         let live = without_card()
         picture(mut live, 1, 100)
-        live.over[0].window.open(.State(3), .None)
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
         let on = [map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour }, seek: 1 } for hour in [100i32, 101]]
-        let .Some(ask) = live.over[0].window.ask(.Recorded, true, false) else { assert false; return }
-        live.over[0].window.offer(a_window(ask, 100, filled("Saxony")))
-        let is_there = live.over[0].window.show(.Some(on[0])) == .Fresh && live.over[0].window.is_showing()
+        let .Some(ask) = live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) else { assert false; return }
+        live.over[0].windows[MAIN_WINDOW].offer(a_window(ask, 100, filled("Saxony")))
+        let is_there = live.over[0].windows[MAIN_WINDOW].show(.Some(on[0])) == .Fresh && live.over[0].windows[MAIN_WINDOW].is_showing()
         // The next hour, asked through the hand that the map still has on the state before.
         picture(mut live, 1, 101)
-        let is_wanted = live.over[0].window.lacks(on[1], NEVER_THERE) && live.over[0].window.show(.Some(on[1])) == .Loading && live.over[0].window.is_showing()
-        let ticket = live.ticket(.Window)
+        let is_wanted = live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE) && live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && live.over[0].windows[MAIN_WINDOW].is_showing()
+        let ticket = live.ticket(.Window(MAIN_WINDOW))
         let is_dropped = left_open(mut live, ticket, live.question(), .Window(a_window(ask, 101, .Refused(REWRITTEN.clone()))))
-        let stays = live.over[0].window.show(.Some(on[1])) == .Loading && live.over[0].window.is_showing() && live.over[0].window.title() == .Some("Saxony") && live.over[0].window.not_shown() is .None
-        let rests = live.is_asked(.Window) && live.next_due() is .Some(_)
+        let stays = live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && live.over[0].windows[MAIN_WINDOW].is_showing() && live.over[0].windows[MAIN_WINDOW].title() == .Some("Saxony") && live.over[0].windows[MAIN_WINDOW].not_shown() is .None
+        let rests = live.is_asked(.Window(MAIN_WINDOW)) && live.next_due() is .Some(_)
         live.has_grown(.None)
-        let is_asked_again = !live.is_asked(.Window) && live.over[0].window.lacks(on[1], NEVER_THERE)
-        live.over[0].window.offer(a_window(ask, 101, filled("Thuringia")))
-        let is_new = live.over[0].window.show(.Some(on[1])) == .Fresh && live.over[0].window.title() == .Some("Thuringia")
+        let is_asked_again = !live.is_asked(.Window(MAIN_WINDOW)) && live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE)
+        live.over[0].windows[MAIN_WINDOW].offer(a_window(ask, 101, filled("Thuringia")))
+        let is_new = live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Fresh && live.over[0].windows[MAIN_WINDOW].title() == .Some("Thuringia")
         // What stands is read once more behind every newer state, and stands until then.
         live.has_grown(.None)
-        let is_older = live.over[0].window.lacks(on[1], NEVER_THERE) && live.over[0].window.show(.Some(on[1])) == .Kept
+        let is_older = live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE) && live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Kept
         close_test_map(move live)
         assert is_there && is_wanted && is_dropped && stays && rests
         assert is_asked_again && is_new && is_older
@@ -1413,21 +1642,22 @@ test "live recording: a window reply from before the save cannot settle the same
                 let live = without_card()
                 picture(mut live, 1, 100)
                 live.open_window(selection)
+                let slot = window_of(selection)
                 let now = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 100 }, seek: 1 }
-                let .Some(ask) = live.over[0].window.ask(.Recorded, true, false) else { assert false; return }
-                live.over[0].window.offer(a_window(ask, 100, filled("shown")))
-                assert live.over[0].window.show(.Some(now)) == .Fresh
-                let ticket = live.ticket(.Window)
+                let .Some(ask) = live.over[0].windows[slot].ask(.Recorded, true, false) else { assert false; return }
+                live.over[0].windows[slot].offer(a_window(ask, 100, filled("shown")))
+                assert live.over[0].windows[slot].show(.Some(now)) == .Fresh
+                let ticket = live.ticket(.Window(slot))
                 let question = live.question()
                 // A reply can be waiting to be shown, or come with pictures after the hand changed.
                 if arrives_late { live.has_grown(.None) }
                 deliver(mut live, ticket, question, .Window(a_window(ask, 100, .Refused(REWRITTEN))))
                 if !arrives_late { live.has_grown(.None) }
-                let asks = !live.is_asked(.Window) && live.over[0].window.lacks(now, NEVER_THERE)
-                let stays = live.over[0].window.show(.Some(now)) == .Kept && live.over[0].window.title() == .Some("shown")
-                let next = live.ticket(.Window)
+                let asks = !live.is_asked(.Window(slot)) && live.over[0].windows[slot].lacks(now, NEVER_THERE)
+                let stays = live.over[0].windows[slot].show(.Some(now)) == .Kept && live.over[0].windows[slot].title() == .Some("shown")
+                let next = live.ticket(.Window(slot))
                 deliver(mut live, next, question, .Window(a_window(ask, 100, filled("new"))))
-                let fresh = live.over[0].window.show(.Some(now)) == .Fresh && live.over[0].window.title() == .Some("new") && !live.over[0].window.lacks(now, NEVER_THERE)
+                let fresh = live.over[0].windows[slot].show(.Some(now)) == .Fresh && live.over[0].windows[slot].title() == .Some("new") && !live.over[0].windows[slot].lacks(now, NEVER_THERE)
                 close_test_map(move live)
                 assert asks && stays && fresh
             }
@@ -1457,7 +1687,7 @@ test "live recording: a card, a click, a name and the pointer that the file has 
         let still_the_same = live.clicked is .Some(held) && held.question == asked
         let next = live.input_job(.Click, asked, .Cursors)
         deliver(mut live, next.ticket, question, state_answer(3))
-        let is_open = live.over[0].window.selection == .Some(.State(3)) && live.clicked is .None
+        let is_open = live.over[0].windows[MAIN_WINDOW].selection == .Some(.State(3)) && live.clicked is .None
         close_test_map(move live)
         assert is_dropped && waits && is_plain
         assert is_asked_again && still_the_same && is_open
@@ -1493,6 +1723,121 @@ test "a battle's window asks once for the pictures that it lacks, and for no mor
     }
 }
 
+test "the first hour of a battle that was read beside its link is shown without another reading, and only to the country that it was read for" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let at = record.file.RunHour { run: 0, hour: 99 }
+        let told: Vec<(bool, bool, u64)> = []
+        for tag in ["GER", "ITA"] {
+            let own = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new() }
+            own.window.set_strict(true)
+            own.window.open(.Land(7), .None)
+            own.epoch = 4
+            own.expects(11)
+            let side = game.model.battle_link.Observer { slot: 1, tag: "GER" }
+            let asked = BattleAsked { combat: .Land(7), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [game.model.battle_link.HourSpan { first: 99, last: 120 }], size: [10, 10], scale: 1.0f32, seconds: 0.0, turn: 0 }
+            let country: map.layers.run.Country = .Slot { slot: 1, tag: "GER" }
+            if own.window.ask(country, true, false) is .Some(ask) { own.family = [ask] }
+            let read = map.windows.land_combat.host.WindowAsk { country: .Slot { slot: 1, tag: tag.clone() }, tactics: false, strict: true, is_unseen: false, ..map.windows.land_combat.host.WindowAsk.unseen(.Land(7), false) }
+            // Nothing is there yet, and nobody else is asked meanwhile.
+            let early = own.take_read_ahead(at, asked) || !own.wants(11)
+            own.take(MapDone.with(11, .Battle([BattleHour { hour: 99, at: .Some(at), read: .Ok(a_window(read, 99, .Refused(""))), flags: [] }])))
+            let is_over = !own.wants(11) && own.opening is .None
+            let taken = own.take_read_ahead(at, asked)
+            told.push((!early && is_over, taken, own.queue.len()))
+            if taken {
+                let place = map.windows.land_combat.host.OnScreen { at, seek: 4 }
+                assert own.next == .Some(100) && own.window.show(.Some(place)) != .Loading
+            }
+            own.close()
+        }
+        assert told == [(true, true, 1u64), (true, false, 0)]
+    }
+}
+
+test "a battle window never takes an unseen or lacking read-ahead, and read_again asks again when waiting for an hour without sprites" {
+    provide { wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        let at = record.file.RunHour { run: 0, hour: 99 }
+        let side = game.model.battle_link.Observer { slot: 1, tag: "GER" }
+        let asked = BattleAsked { combat: .Land(7), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [game.model.battle_link.HourSpan { first: 99, last: 120 }], size: [10, 10], scale: 1.0f32, seconds: 0.0, turn: 0 }
+        let country: map.layers.run.Country = .Slot { slot: 1, tag: "GER" }
+        let results: Vec<bool> = []
+        for (unseen_flag, lacking_flag) in [(true, false), (false, true)] {
+            let own = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new() }
+            own.window.set_strict(true)
+            own.window.open(.Land(7), .None)
+            own.epoch = 4
+            own.expects(11)
+            if own.window.ask(country, true, false) is .Some(ask) { own.family = [ask] }
+            let read_ask = map.windows.land_combat.host.WindowAsk { country: .Slot { slot: 1, tag: "GER" }, tactics: false, strict: true, is_unseen: unseen_flag, ..map.windows.land_combat.host.WindowAsk.unseen(.Land(7), false) }
+            let made = a_window(read_ask, 99, .Refused(""))
+            made.is_lacking = lacking_flag
+            own.take(MapDone.with(11, .Battle([BattleHour { hour: 99, at: .Some(at), read: .Ok(made), flags: [] }])))
+            results.push(own.take_read_ahead(at, asked))
+            own.close()
+        }
+        // If a lacking window is already offered and waiting for art with no sprites requested, read_again must re-ask.
+        let bench = map.windows.host.Bench.of("")?
+        let (parts, passes, shaders) = (map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+        let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+        let stuck = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new() }
+        stuck.window.set_strict(true)
+        stuck.window.open(.Land(7), .None)
+        stuck.epoch = 4
+        if stuck.window.ask(country, true, false) is .Some(ask) {
+            stuck.family = [ask.clone()]
+            let made = a_window(ask, 99, .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) })
+            made.seek = stuck.epoch
+            made.is_lacking = true
+            made.lacks_tactics = true
+            made.still = map.windows.land_combat.host.StillStamp.of(given.world, false)
+            stuck.window.offer(made)
+        }
+        let place = map.windows.land_combat.host.OnScreen { at, seek: 4 }
+        stuck.at = .Some(place)
+        stuck.next = .Some(100)
+        let _ = stuck.window.show(.Some(place))
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([100, 100]) }
+        let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [100.0, 100.0], time: 0.0, art_stamp: bench.art.version, flag_stamp: 0 }
+        let _ = stuck.window.present(picture, mut stuck.walk)
+        let waits_hour = stuck.window.is_waiting_for_hour()
+        let asks_again = stuck.read_again(given) == .Some((99, false))
+        let window_wants = stuck.window.wants(place, given.world, false, true) == .Some(false)
+        let opening_is_visible = !opening_ask(7, 1, "GER", false).is_unseen
+        // A second lacking replacement for the same hour must pop from the queue and still re-ask; a full replacement must clear loading art.
+        let second = a_window(stuck.family[0].clone(), 99, .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) })
+        second.seek = stuck.epoch
+        second.is_lacking = true
+        second.lacks_tactics = true
+        second.still = map.windows.land_combat.host.StillStamp.of(given.world, false)
+        stuck.take_hour(BattleHour { hour: 99, at: .Some(at), read: .Ok(second), flags: [] })
+        stuck.advance(1)
+        let _ = stuck.window.show(stuck.at)
+        let _ = stuck.window.present(picture, mut stuck.walk)
+        let second_asks_again = stuck.queue.is_empty() && stuck.window.is_waiting_for_hour() && stuck.read_again(given) == .Some((99, false))
+        let full = a_window(stuck.family[0].clone(), 99, .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) })
+        full.seek = stuck.epoch
+        full.is_lacking = false
+        full.lacks_tactics = true
+        full.still = map.windows.land_combat.host.StillStamp.of(given.world, false)
+        stuck.take_hour(BattleHour { hour: 99, at: .Some(at), read: .Ok(full), flags: [] })
+        stuck.advance(2)
+        let _ = stuck.window.show(stuck.at)
+        let _ = stuck.window.present(picture, mut stuck.walk)
+        let third_clears = stuck.queue.is_empty() && !stuck.window.is_waiting_for_hour()
+        stuck.close()
+        passes.close()
+        shaders.close()
+        assert results == [false, false] && waits_hour && asks_again && window_wants && opening_is_visible && second_asks_again && third_clears
+    }
+}
+
+test "what a hand has asked for goes at the level of the task that draws, and what nobody waits for doesn't" {
+    let ground = map.input.clicks.ClickAsk { what: .Ground { province: .None, met: map.input.clicks.FiguresMet {} }, by: map.input.clicks.ClickBy { mode: .Stock(.Default), viewer: .None, recorded: .None, shift: false, ctrl: false, is_pinned: false, hears: false }, selected: map.input.clicks.Selected.nothing() }
+    let click = MapLane.Telling.job(1, .Click { ask: ground, at: record.file.RunHour { run: 0, hour: 1 } })
+    let window = MapJob { opens: true, ..MapLane.Telling.job(2, .Cursors) }
+    assert click.is_for_hand() && window.is_for_hand() && !MapLane.Telling.job(3, .Cursors).is_for_hand()
+}
+
 test "the state of the shown hour has every column that a chosen unit asks for" {
     let wishes = state_wishes()
     let without: Vec<str> = []
@@ -1512,7 +1857,7 @@ test "a battle's hour is read again with the pictures that it brought, and only 
         own.epoch = 1
         let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [], joins: [], gaps: [], live: false }
         let side = game.model.battle_link.Observer { slot: 1, tag: "GER" }
-        let asked = BattleAsked { combat: .Land(7), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [], size: [10, 10], scale: 1.0f32, seconds: 0.0 }
+        let asked = BattleAsked { combat: .Land(7), hour: 99, jumps: 0, sequence: 0, played_from: 99, side, live: [], size: [10, 10], scale: 1.0f32, seconds: 0.0, turn: 0 }
         let at = record.file.RunHour { run: 0, hour: 99 }
         let (told, tickets): (Vec<bool>, Vec<u64>) = ([], [])
         for is_lacking in [true, false] {
@@ -1589,7 +1934,7 @@ test "a map without a book of sounds says nothing to the player, who would open 
         let parts = map.world.Parts.nothing()
         let live = without_card()
         live.has_jumped = true
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
         let (line, player) = media.sound.open(media.sound.How { silent: true, log: .None })
         live.sound(map.view.MapGiven { world: parts.bare(), passes, shaders }, mut line)
         assert !live.has_jumped && line.status().device is .None && player.told.len() == 0
@@ -1605,25 +1950,12 @@ test "a map without a book of sounds says nothing to the player, who would open 
         close_test_map(move live)
     }
 }
-test "a map part that could not be drawn is named with the Map prefix" {
-    provide { wgpu.Calls, wgpu.Memory } {
-        let parts = map.world.Parts.nothing()
-        parts.faults[map.world.Step.Sprawl.index()] = .Some("map/default.map is not a bitmap")
-        let live = without_card()
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
-        let notes = live.not_drawn(map.view.MapGiven { world: parts.bare(), passes, shaders })
-        passes.close()
-        shaders.close()
-        close_test_map(move live)
-        assert notes == ["Map city sprawl not drawn: map/default.map is not a bitmap"]
-    }
-}
 /// Whether a job for pictures brings the flags of all hours, and whether nobody waits for it.
-priv fn pictures_asked(job: Option<MapJob>) -> Option<(bool, bool)> {
+priv fn pictures_asked(job: Option<MapJob>) -> Option<bool> {
     let .Some(own) = job else { return .None }
-    match own.what { .Sprites { more, of_campaign } => .Some((of_campaign, more.for_later)), _ => .None }
+    match own.what { .Sprites { more } => .Some(more.for_later), _ => .None }
 }
-test "once the map stands whole the flags of all hours are read, once, and behind what a picture looks for" {
+test "only sprites and flags asked for by the shown picture are read, never all campaign flags ahead" {
     provide { wgpu.Calls, wgpu.Memory } {
         let parts = map.world.Parts.nothing()
         for at in 0..map.world.STEPS { parts.faults[at] = .Some("no file") }
@@ -1634,27 +1966,526 @@ test "once the map stands whole the flags of all hours are read, once, and behin
         parts.sprites.push(sprites)
         parts.faults[map.world.Step.Sprites.index()] = .None
         let live = without_card()
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
         let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
-        // Those of closed windows are asked for with the files' own names, which nobody has here.
-        live.has_asked_later = true
         assert live.ask_for_pictures(given) is .None
         live.is_shown_whole = true
         assert parts.sprites[0].art.sheet(map.gui.files.SpriteId { at: 0 }) is .None
-        assert pictures_asked(live.ask_for_pictures(given)) == .Some((false, false))
+        assert pictures_asked(live.ask_for_pictures(given)) == .Some(false)
         live.has_arrived(live.next_ticket)
         assert parts.sprites[0].art.take_asked().len() == 1
-        assert pictures_asked(live.ask_for_pictures(given)) == .Some((true, true))
-        live.has_arrived(live.next_ticket)
         assert live.ask_for_pictures(given) is .None
-        // The file left it open: then it is asked again.
-        live.wait_for_file(.Sprites, "busy", map.windows.land_combat.host.StillStamp {})
-        live.refusals.clear()
-        live.has_asked_later = true
-        assert pictures_asked(live.ask_for_pictures(given)) == .Some((true, true))
         passes.close()
         shaders.close()
         close_test_map(move live)
+    }
+}
+test "what a window that somebody waits for looks for in vain is read by whoever writes it, and by nobody beside him" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let parts = map.world.Parts.nothing()
+        let .Ok(sprites) = try map.gui.sprites.Sprites.bare() else {
+            assert false
+            return
+        }
+        parts.sprites.push(sprites)
+        let live = without_card()
+        picture(mut live, 1, 100)
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
+        let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+        assert parts.sprites[0].art.sheet(map.gui.files.SpriteId { at: 0 }) is .None && parts.sprites[0].is_asked()
+        parts.sprites[0].claim()
+        let beside = live.ask_for_pictures(given)
+        // The mark stays for the one who brings the picture, and for the map should he not.
+        let stays = parts.sprites[0].is_asked()
+        parts.sprites[0].unclaim()
+        assert beside is .None && stays && pictures_asked(live.ask_for_pictures(given)) == .Some(false)
+        // Only a window that waits for its first picture holds others back: one that plays on never does.
+        let .Some(question) = live.question() else { assert false; return }
+        let opens: Vec<bool> = []
+        for selection in [Option.Some(map.reads.combat.Selection.State(3)), .None] {
+            if selection is .Some(own) { live.over[0].windows[MAIN_WINDOW].open(own, .None) } else { live.over[0].windows[MAIN_WINDOW].close() }
+            opens.push(live.input_job(.Window(MAIN_WINDOW), question, .Cursors).opens)
+        }
+        opens.push(live.input_job(.Card, question, .Cursors).opens)
+        passes.close()
+        shaders.close()
+        close_test_map(move live)
+        assert opens == [true, false, false]
+    }
+}
+/// How far a window has come in each picture that is made so many seconds behind its first one, on a map that somebody looks at. `late`: its pictures arrive some hundredths of a second behind the window itself.
+priv fn slid(files: str, at: MapAt, source: map.view.Source, seconds: [f64], late: bool) -> Vec<[i32; 2]> needs { std.sys.Fs, sys.maths.C, sys.maths.C64, wgpu.Gpu } fails { content.Failure } {
+    let bench = map.windows.host.Bench.of(files)?
+    let (live, parts, passes, shaders) = (without_card(), map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+    picture(mut live, 1, 1_010)
+    let (viewer, looks, keymap) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual())
+    let shown = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
+    let wants = MapWants { options: viewer, settings: shown, camera: looks, keymap, interface_scale: 1.0f32 }
+    let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+    let sample = game.time.Sample { branch: 1, position: 1_010.0, playing: false, hours_per_second: 0.0, generation: 1 }
+    live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+    let on = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 1_010 }, seek: 1 }
+    let places: Vec<[i32; 2]> = []
+    let begins = 5.0f64
+    if live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) is .Some(ask) {
+        let times: Vec<f64> = if late { [begins - 0.04] } else { [] }
+        for own in seconds { times.push(begins + own) }
+        for number in 0..times.len() {
+            let is_early = late && number == 0
+            if number == 0 || late && number == 1 {
+                let made = a_window(ask, 1_010, filled("Corsica"))
+                made.is_lacking = is_early
+                live.over[0].windows[MAIN_WINDOW].offer(made)
+            }
+            live.follow_wants(given, source, MapNow { at, sample, seconds: times[number], size: [1920, 1080], scale: 1.0f32 }, wants)
+            let _ = live.over[0].windows[MAIN_WINDOW].show(.Some(on))
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([1920, 1080]) }
+            let input = live.pointer_input()
+            let _ = live.present_window(map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time: times[number].to_f32(), art_stamp: if is_early { 1 } else { 2 }, flag_stamp: 0 }, input, [])
+            if live.over[0].windows[MAIN_WINDOW].is_drawn { places.push(live.over[0].windows[MAIN_WINDOW].root[0].root.instance.position()) }
+        }
+    }
+    passes.close()
+    shaders.close()
+    close_test_map(move live)
+    places
+}
+test "a map at rest asks for no state, card or window until somebody clicks" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [], joins: [], gaps: [], live: false }
+        let looking = without_card()
+        let options = looking.choices.options.clone()
+        close_test_map(move looking)
+        let (held, _) = map.view.Held.at_first(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+        let source = map.view.Source { on, held, line }
+        let live = without_card()
+        let (parts, passes, shaders) = (map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+        let shelf = record.hour.StateShelf.new([])
+        let given = map.view.MapGiven { world: parts.bare(), passes, shaders, state: .Some(shelf) }
+        let at = record.file.RunHour { run: 3, hour: 1_010 }
+        live.view_[0].slot.shown = .Some(map.view.ShownHour { line: 1, hour: at.hour, viewer: .Some(1) })
+        live.show_input(.Some(Shown { recording: held.history.recording, branch: 1, at, seek: 1, viewer: .Some(1) }))
+        live.is_whole = true
+        // The bare view has no graphics card.
+        for part in [AskedFor.Shape, .Passes, .Cursors] {
+            live.refusals.push(JobRefused { asked: part, why: "no card", hour: .Some(at.hour), shape: SHAPE, still: map.windows.land_combat.host.StillStamp.of(given.world, false) })
+        }
+        let quiet = live.next_job(given, source) is .None
+        live.ask_click(.Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, window.input.Mods {})
+        let clicked = live.next_job(given, source) is .Some(job) && job.what is .Click { .. }
+        shelf.close()
+        passes.close()
+        shaders.close()
+        close_test_map(move live)
+        assert quiet && clicked
+    }
+}
+test "a window that somebody opens on the map slides in from the place, in the time and in the way that its file says, and begins with its first whole picture" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [], joins: [], gaps: [], live: false }
+        let looking = without_card()
+        let options = looking.choices.options.clone()
+        close_test_map(move looking)
+        let (held, _) = map.view.Held.at_first(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+        let source = map.view.Source { on, held, line }
+        // From the left in 300 ms, fast at first: 1 - (4u + 1)^-2 of the way, over 0.96 (Rust: `Instance::update_movement`).
+        let from_left = "containerWindowType = { name = countrystateview position = { x = -416 y = 100 } show_position = { x = -6 y = 100 } animation_type = decelerated animation_time = 300 size = { width = 100 height = 60 } clipping = no }"
+        let way: Vec<[i32; 2]> = [[-416, 100], [-95, 100], [-36, 100], [-15, 100], [-6, 100]]
+        let film: MapAt = .Film(FilmStep { hours_per_second: 1.0, starts: true })
+        for (at, late) in [(MapAt.Page, false), (MapAt.Page, true), (film, false)] { assert slid(from_left, at, source, [0.0, 0.075, 0.15, 0.225, 0.31], late)? == way }
+        // One of a mod, from above, in 400 ms and slow at both ends.
+        let from_above = "containerWindowType = { name = countrystateview position = { x = 10 y = -200 } show_position = { x = 10 y = 100 } animation_type = smoothstep animation_time = 400 size = { width = 100 height = 60 } clipping = no }"
+        assert slid(from_above, .Page, source, [0.0, 0.1, 0.2, 0.3, 0.35, 0.41], false)? == [[10, -200], [10, -180], [10, -50], [10, 81], [10, 99], [10, 100]]
+        // A picture that takes two tenths of a second moves it by one, as in the game.
+        assert slid(from_above, .Page, source, [0.0, 0.1, 0.3, 0.35, 0.41], false)? == [[10, -200], [10, -180], [10, -50], [10, 29], [10, 87]]
+    }
+}
+test "a raid answers on the map without a free camera" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let bench = map.windows.host.Bench.of("")?
+        let batch = map.gui.sprites.Batch.new()
+        let canvas = map.raids.RaidCanvas.new()
+        let panel = map.raids.RaidHit { part: .Panel, province: 7, rect: [1.0f32, 2.0f32, 10.0f32, 10.0f32], layer: 2, is_supported: true }
+        canvas.raids = [panel, map.raids.RaidHit { province: 8, ..panel }]
+        let land = map.counters.land.LandHits.nothing()
+        let sea = map.counters.naval.SeaHits.nothing()
+        let hits = map.input.clicks.MapHits {
+            batch, art: map.gui.sprites.WindowArt { art: bench.art }, interface: bench.interface, is_free: false
+            land, sea, raids: canvas, pins: [], battles: [], occupation: [], straits: []
+        }
+        let point = [6.0f32, 7.0f32]
+        assert hits.top(point) == .Some(.Raid(1))
+        assert hits.layer_of(.Raid(1)) == .Some((.Raids, 2))
+        assert hits.top([12.0f32, 7.0f32]) is .None
+        assert map.input.clicks.MapHits { is_free: true, ..hits }.top(point) is .None
+    }
+}
+test "two towns at one point keep both names on the live map" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = victory_point_mapicon size = { width = 120 height = 32 } iconType = { name = icon spriteType = GFX_late } instantTextBoxType = { name = text font = made maxWidth = 100 maxHeight = 30 position = { x = 25 y = 2 } } }")?
+        bench.art.take(map.windows.host.delivery_of([(2, map.windows.host.shown_sprite([300, 10], 15, 4))], false))
+        // Layout resolves the game's text effect even when no GPU draws the glyphs.
+        let shaders = shade.Store.open(.None)
+        defer shaders.close()
+        let effect = shaders.effect_of(shade.empty_file(), [], [], .None, false)
+        bench.art.ways.files.push(map.gui.sprites.ShaderFile {
+            name: map.gui.files.TEXT_EFFECT, raw: std.bytes.of_str(map.gui.files.TEXT_EFFECT), masked: false, animations: .None
+            effect: .Ok(effect), ways: Vec.filled(13, .None), slots: 1
+        })
+        let live = without_card()
+        let camera = map.base.Camera { height: 100.0f32, ..live.eye.map[0] }
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([1280, 720]) }
+        let now = map.gui.sprites.Presenting { given: map.gui.files.Given.of(bench.interface, bench.texts, art), viewport: [1280, 720], time: .Some(1.0f32), stamp: 1 }
+        let given = map.names.IconsGiven { now, camera, size: [1280, 720], shows: map.modes.MapMode.Stock(.Default).shows() }
+        let at = [100.0f32, map.base.WATER_HEIGHT, 100.0f32]
+        let rules = map.names.LabelRules {
+            after: [0.0f32, 5.0f32], dot_cutoff: [200.0f32, 400.0f32], text_cutoff: [200.0f32, 300.0f32], max_points_for_percent: 50.0f32, capital_cutoff: [900.0f32, 700.0f32]
+            anchors: [.None, .Some(at), .Some(at)], lands: [false, true, true]
+        }
+        let icons = map.names.GroundIcons {
+            labels: rules, resources: .Err(""), marks: .Err(""), states: .Err(""), priorities: map.counters.land.Priorities { rows: [[0i8; 18]; 13] }
+            straits: map.names.Straits { icons: [], cutoff: .Err(""), provinces: [], refused: [], build: "" }
+        }
+        let labels = map.names.Labels.nothing()
+        labels.places = [map.names.LabelPlace { province: 1, victory_points: 1, capital: false, side: .Ours, name: 0 }, map.names.LabelPlace { province: 2, victory_points: 3, capital: false, side: .Ours, name: 1 }]
+        labels.names = [.Text("AB"), .Text("BA")]
+        let batch = map.gui.sprites.Batch.new()
+        batch.begin(bench.art)
+        let walk = map.gui.files.Walk.new()
+        live.over[0].labels.paint(labels, icons, given, { _ => true }, mut walk, mut batch)
+        batch.done()
+        let places = live.over[0].labels.placed
+        let both = places.len() == 2 && places[0].shown && places[1].shown
+        let painted = [item.province for item in live.over[0].labels.drawing]
+        let warnings = live.over[0].labels.warnings()
+        close_test_map(move live)
+        assert both
+        assert warnings.is_empty()
+        assert painted == [1u32, 2u32]
+    }
+}
+/// The windows that lie over the map, in pictures of a thirtieth of a second.
+priv struct OverMap { bench: map.windows.host.Bench, live: LiveMap, seconds: f32 }
+priv fn OverMap.of(files: str) -> OverMap needs { wgpu.Gpu } fails { content.Failure } { OverMap { bench: map.windows.host.Bench.of(files)?, live: without_card(), seconds: 5.0 } }
+/// The next picture as the map asks for it. True: something in it is another.
+priv fn OverMap.present(mut own: OverMap, pixels: [i32; 2] = [1920, 1080], extent: [f32; 2] = [1920.0, 1080.0]) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    own.seconds += 1.0f32 / 30.0f32
+    own.live.over[0].settle()
+    let art = map.gui.sprites.WindowArt { art: own.bench.art, flags: .None, physical_viewport: .Some(pixels) }
+    let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(own.bench.interface, own.bench.texts, art), extent, time: own.seconds, art_stamp: own.bench.art.version, flag_stamp: 0 }
+    let input = own.live.pointer_input()
+    let is_other = own.live.present_window(picture, input, [])
+    own.live.present_question(picture, input) || is_other
+}
+priv fn OverMap.answer(mut own: OverMap, read: map.windows.land_combat.host.WindowRead) {
+    let on = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 1_010 }, seek: 1 }
+    let slot = own.live.over[0].window_order()[1]
+    if own.live.over[0].windows[slot].ask(.Recorded, true, false) is .Some(ask) { own.live.over[0].windows[slot].offer(a_window(ask, 1_010, read)) }
+    let _ = own.live.over[0].windows[slot].show(.Some(on))
+}
+test "the air region and each kind of battle have one window each, with one slide and one sound across selections" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let pairs: Vec<(map.reads.combat.Selection, map.reads.combat.Selection)> = [(.AirRegion(3), .AirRegion(4)), (.Land(3), .Land(4)), (.Naval(3), .Naval(4))]
+        let stayed: Vec<bool> = []
+        for (first, second) in pairs {
+            let name = map.windows.land_combat.host.window_name(first)
+            let over = OverMap.of("containerWindowType = { name = $name position = { x = -200 y = 100 } show_position = { x = 10 y = 100 } animation_type = decelerated animation_time = 300 show_sound = menu_open_window hide_sound = closes size = { width = 100 height = 60 } }")?
+            over.live.open_window(first)
+            over.answer(filled("First"))
+            for _ in 0..12 { let _ = over.present() }
+            over.live.take_interface_sounds()
+            over.live.over[0].windows[window_of(first)].drag_by([120.0, 40.0])
+            let _ = over.present()
+            over.live.open_window(second)
+            let _ = over.present()
+            let stands = over.live.has_window() && over.live.is_over_window([135.0, 145.0])
+            over.answer(filled("Second"))
+            let _ = over.present()
+            over.live.take_interface_sounds()
+            let heard: Vec<str> = [sound.effect.clone() for sound in over.live.sounds]
+            let changed = over.live.over[0].windows[window_of(first)].title() == .Some("Second") && over.live.is_over_window([135.0, 145.0])
+            stayed.push(stands && changed && heard == ["menu_open_window"])
+            close_test_map(move over.live)
+        }
+        assert stayed == [true, true, true]
+    }
+}
+priv fn OverMap.chart(mut own: OverMap) {
+    let place = own.bench.art.places[3].to_u64()
+    own.bench.art.here[place].info.kind = .LineChart { size: [80, 40] }
+    own.bench.art.here[place].half_width = 1.0
+    let out = map.windows.land_combat.host.Bindings.new()
+    out.air_chart = [map.windows.land_combat.host.Chart { graphs: [[[1.0, 0.0, 0.0, 0.2], [1.0, 0.0, 0.0, 0.8]]] }]
+    own.answer(.Show { is_shown: true, bindings: Box.new(out) })
+}
+priv fn OverMap.paint(mut own: OverMap, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } {
+    let _ = own.present()
+    batch.begin(own.bench.art)
+    own.live.over[0].windows[AIR_WINDOW].paint(1, 0, own.bench.art, mut batch)
+    batch.done()
+}
+test "the air chart stays on screen while another region loads and while its window leaves" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let over = OverMap.of("containerWindowType = { name = strategicairview position = { x = -200 y = 100 } show_position = { x = 10 y = 100 } animation_type = decelerated animation_time = 300 size = { width = 100 height = 60 } containerWindowType = { name = details_wnd size = { width = 100 height = 60 } iconType = { name = linechart spriteType = GFX_plain } } }")?
+        let batch = map.gui.sprites.Batch.new()
+        over.live.open_window(.AirRegion(3))
+        over.chart()
+        for _ in 0..12 { over.paint(mut batch) }
+        let opened = batch.now.quads.len()
+        over.live.open_window(.AirRegion(4))
+        over.paint(mut batch)
+        let waiting = batch.now.quads.len()
+        let _ = over.live.escape()
+        over.paint(mut batch)
+        let leaving = batch.now.quads.len()
+        for _ in 0..12 { over.paint(mut batch) }
+        close_test_map(move over.live)
+        assert opened == 1 && waiting == 1 && leaving == 1 && batch.is_empty()
+    }
+}
+test "the air chart follows the opacity of the details pane in both directions" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let over = OverMap.of("containerWindowType = { name = strategicairview size = { width = 100 height = 60 } containerWindowType = { name = details_wnd fade_type = linear fade_time = 300 size = { width = 100 height = 60 } iconType = { name = linechart spriteType = GFX_plain } } }")?
+        let batch = map.gui.sprites.Batch.new()
+        over.live.open_window(.AirRegion(3))
+        over.live.over[0].windows[AIR_WINDOW].configure_air(true, 0, 1)
+        over.chart()
+        let fades: Vec<bool> = []
+        for shown in [true, false] {
+            if !shown {
+                over.live.over[0].windows[AIR_WINDOW].configure_air(false, 0, 1)
+                let hidden = map.windows.land_combat.host.Bindings.new()
+                hidden.values.hide("details_wnd")
+                over.answer(.Show { is_shown: true, bindings: Box.new(hidden) })
+            }
+            let follows = true
+            let between = false
+            for _ in 0..12 {
+                over.paint(mut batch)
+                let instance: view map.gui.files.Instance = over.live.over[0].windows[AIR_WINDOW].root[0].root.instance
+                let opacity = instance.windows[1].opacity
+                if opacity > 0.0 && opacity < 1.0 { between = true }
+                let line = if batch.now.quads.is_empty() { 0.0f32 } else { batch.now.quads[0].color[3] }
+                if line != opacity { follows = false }
+            }
+            fades.push(between && follows && batch.is_empty() != shown)
+        }
+        close_test_map(move over.live)
+        assert fades == [true, true]
+    }
+}
+test "the air window and a state or battle stay up together and close separately" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let selections: Vec<map.reads.combat.Selection> = [.State(2), .Land(4), .Naval(7)]
+        for other in selections {
+            let name = map.windows.land_combat.host.window_name(other)
+            let over = OverMap.of("containerWindowType = { name = strategicairview position = { x = 500 y = 100 } show_sound = air size = { width = 100 height = 60 } } containerWindowType = { name = $name position = { x = 100 y = 100 } show_sound = main size = { width = 100 height = 60 } }")?
+            over.live.open_window(.AirRegion(3))
+            over.answer(filled("Air"))
+            let _ = over.present()
+            over.live.take_interface_sounds()
+            over.live.open_window(other)
+            over.answer(filled("Other"))
+            let _ = over.present()
+            over.live.take_interface_sounds()
+            let both = over.live.is_over_window([510.0, 110.0]) && over.live.is_over_window([110.0, 110.0])
+            let _ = over.live.escape()
+            let _ = over.present()
+            let one = over.live.is_over_window([510.0, 110.0]) && !over.live.is_over_window([110.0, 110.0])
+            let _ = over.live.escape()
+            let _ = over.present()
+            let heard: Vec<str> = [sound.effect.clone() for sound in over.live.sounds]
+            let gone = !over.live.has_window()
+            close_test_map(move over.live)
+            assert both && one && gone && heard == ["air", "main"]
+        }
+    }
+}
+test "two map windows receive their own rows even in reverse order and a change of country ends the air view" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.open_window(.State(4))
+        live.open_window(.AirRegion(3))
+        let question = live.question()
+        let now = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 100 }, seek: 1 }
+        let .Some(main) = live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) else { assert false; return }
+        let .Some(air) = live.over[0].windows[AIR_WINDOW].ask(.Recorded, true, false) else { assert false; return }
+        let first = live.ticket(.Window(MAIN_WINDOW))
+        let second = live.ticket(.Window(AIR_WINDOW))
+        deliver(mut live, second, question, .Window(a_window(air, 100, filled("Air"))))
+        deliver(mut live, first, question, .Window(a_window(main, 100, filled("State"))))
+        for window in mut live.over[0].windows { let _ = window.show(.Some(now)) }
+        let both = live.over[0].windows[MAIN_WINDOW].title() == .Some("State") && live.over[0].windows[AIR_WINDOW].title() == .Some("Air")
+        live.show_input(.Some(Shown { recording: 7, branch: 1, at: now.at, seek: 1, viewer: .Some(2) }))
+        let state = live.over[0].open_windows() == (true, false)
+        close_test_map(move live)
+        assert both && state
+    }
+}
+test "opening All Map Modes under Find keeps Find above the list on the live map" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.over[0].controls.find.toggle(1.0f32)
+        live.over[0].settle()
+        live.over[0].controls.bar.open = .All
+        live.over[0].settle()
+        let top = live.over[0].stack.top()
+        live.over[0].stack.compact = true
+        live.over[0].stack.raise(.Modes)
+        let compact = live.over[0].stack.top()
+        live.over[0].stack.compact = false
+        live.over[0].settle()
+        let restored = live.over[0].stack.top()
+        close_test_map(move live)
+        assert top == .Some(.Find) && compact == .Some(.Modes) && restored == top
+    }
+}
+test "showing a state does not raise it across an open Find" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.over[0].controls.find.toggle(1.0f32)
+        live.over[0].settle()
+        live.open_window(.State(3))
+        let top = live.over[0].stack.top()
+        live.over[0].stack.compact = true
+        live.open_window(.State(4))
+        let compact = live.over[0].stack.top()
+        close_test_map(move live)
+        assert top == .Some(.Find) && compact == .Some(.Window)
+    }
+}
+test "opening and replacing a state at its authored anchor even over the click" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let over = OverMap.of("containerWindowType = { name = countrystateview position = { x = 10 y = 100 } size = { width = 100 height = 60 } iconType = { name = back spriteType = GFX_plain } }")?
+        let click = [15.0f32, 105.0f32]
+        over.live.over[0].windows[MAIN_WINDOW].open(.State(3), .Some(click))
+        over.answer(filled("Corsica"))
+        let logical = [960.0f32, 540.0f32]
+        let _ = over.present([960, 540], logical)
+        let small = over.live.over[0].windows[MAIN_WINDOW].drawn.rect
+        let _ = over.present([1920, 1080], logical)
+        let first = over.live.over[0].windows[MAIN_WINDOW].drawn.rect
+        over.live.open_window(.State(4))
+        over.answer(filled("Sardinia"))
+        let _ = over.present()
+        let second = over.live.over[0].windows[MAIN_WINDOW].drawn.rect
+        close_test_map(move over.live)
+        assert small[0] != first[0]
+        assert first[0] == 10.0f32 && first == second
+    }
+}
+test "the live camera projects icons across the near plane and rejects an undefined projection" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let camera = live.eye.map[0]
+        let matrix: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+        matrix[3] = [0.5f32, -1.0f32, -2.0f32, -1.0f32]
+        let point = [100.0f32, 0.0f32, 100.0f32]
+        let back = camera.project_map_icon_with(matrix, point, [1280, 720])
+        matrix[3][3] = 1.0f32
+        let near = camera.project_map_icon_with(matrix, point, [1280, 720])
+        matrix[3][3] = 0.0f32
+        let none = camera.project_map_icon_with(matrix, point, [1280, 720])
+        close_test_map(move live)
+        assert back is .Some(place) && place.position == [320.0f32, 0.0f32] && place.depth == 2.0f32
+        assert near is .Some(other) && other.position == [960.0f32, 720.0f32] && none is .None
+    }
+}
+test "the question that somebody answers on the map fades away and is gone, in the time of its file or at once, and the map rests" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        for (fade, longest) in [("fade_time = 200 fade_type = linear", 8u64), ("", 1u64)] {
+            let over = OverMap.of("containerWindowType = { name = default_confirmation_popup position = { x = 10 y = 10 } $fade size = { width = 100 height = 60 } }")?
+            let told: Vec<(bool, u64, bool, bool)> = []
+            for _ in 0..2 {
+                over.live.over[0].question.ask("Title", "Text")
+                for _ in 0..12 { let _ = over.present() }
+                let was_there = over.live.over[0].question.contains([20.0, 20.0])
+                let closes = over.live.escape()
+                let pictures: u64 = 0
+                while over.present() && pictures < 60 { pictures += 1 }
+                told.push((was_there && closes, pictures, over.live.over[0].question.is_active(), over.live.over[0].question.placed.is_empty() && over.live.over[0].question.hovers().is_empty()))
+            }
+            close_test_map(move over.live)
+            for (was_there, pictures, is_active, is_empty) in told { assert was_there && pictures >= 1 && pictures <= longest && !is_active && is_empty }
+        }
+    }
+}
+test "a question fading in asks for no pictures while walking or flying without the interface" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        for camera in [settings.map.CameraMode.Walk, .Fly] {
+            let over = OverMap.of("containerWindowType = { name = default_confirmation_popup position = { x = 10 y = 10 } fade_time = 200 fade_type = linear size = { width = 100 height = 60 } }")?
+            over.live.over[0].question.ask("Title", "Text")
+            let _ = over.present()
+            let _ = over.present()
+            let began = over.live.over[0].is_running()
+            over.live.choose_camera(camera, false)
+            over.live.look_freely()
+            let rests = !over.live.over[0].is_running()
+            over.live.choose_camera(.Map, true)
+            for _ in 0..12 { let _ = over.present() }
+            let back = over.live.over[0].question.contains([20.0, 20.0]) && !over.live.over[0].is_running()
+            close_test_map(move over.live)
+            assert began && rests && back
+        }
+    }
+}
+test "a window that was sliding out when the map was left is gone on return" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let over = OverMap.of("containerWindowType = { name = countrystateview position = { x = -200 y = 100 } show_position = { x = 10 y = 100 } animation_type = decelerated animation_time = 300 hide_sound = closes size = { width = 100 height = 60 } }")?
+        over.live.open_window(.State(3))
+        over.answer(filled("Corsica"))
+        for _ in 0..12 { let _ = over.present() }
+        let _ = over.live.escape()
+        let _ = over.present()
+        let going = over.live.over[0].windows[MAIN_WINDOW].is_active()
+        over.live.leave()
+        let heard: Vec<str> = [sound.effect.clone() for sound in over.live.sounds]
+        let back = over.present()
+        close_test_map(move over.live)
+        assert going && !back && heard == ["closes"]
+    }
+}
+test "whoever leaves the interface while windows and the question go leaves none of them behind" {
+    provide { sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let over = OverMap.of("containerWindowType = { name = countrystateview position = { x = -416 y = 100 } show_position = { x = 10 y = 100 } show_animation_type = decelerated hide_animation_type = accelerated animation_time = 300 hide_sound = closes size = { width = 100 height = 60 } } containerWindowType = { name = default_confirmation_popup position = { x = 10 y = 10 } fade_time = 200 fade_type = linear size = { width = 100 height = 60 } }")?
+        let on = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 1_010 }, seek: 1 }
+        over.live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        if over.live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) is .Some(ask) { over.live.over[0].windows[MAIN_WINDOW].offer(a_window(ask, 1_010, filled("Corsica"))) }
+        let _ = over.live.over[0].windows[MAIN_WINDOW].show(.Some(on))
+        over.live.over[0].question.ask("Title", "Text")
+        for _ in 0..12 { let _ = over.present() }
+        let was_open = over.live.over[0].windows[MAIN_WINDOW].is_drawn
+        over.live.over[0].question.close()
+        over.live.choose_camera(.Fly, false)
+        let goes = over.live.over[0].windows[MAIN_WINDOW].is_active() && over.live.over[0].question.is_active()
+        over.live.look_freely()
+        let rests = !over.live.over[0].windows[MAIN_WINDOW].is_active() && !over.live.over[0].question.is_active()
+        let heard: Vec<str> = [sound.effect.clone() for sound in over.live.sounds]
+        let _ = over.present()
+        let stays_gone = !over.present()
+        close_test_map(move over.live)
+        assert was_open && goes && rests && stays_gone && heard == ["closes"]
     }
 }
 /// What the picture of `hour` was asked for.
@@ -1710,4 +2541,145 @@ test "nobody asks for more of an hour that the next picture leaves, and the firs
         close_test_map(move live)
         assert !first && later && !rests && !by_nobody && by_key && !by_hand && passed && !landed
     }
+}
+
+test "another number of the clock's jumps makes an hour a sought one, and another branch is worked out beside the pictures" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let stretch = record.hour.Stretch { run: 3, first: 1_000, last: 1_039, read_from: 1_000, began: 1_000 }
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [stretch], joins: [], gaps: [], live: false }
+        let other = record.hour.Line { id: 2, ..line.clone() }
+        let (parts, passes, shaders) = (map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+        let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+        let sample = game.time.Sample { branch: 1, position: 1_020.0, playing: true, hours_per_second: 24.0, generation: 7 }
+        let now = MapNow { at: .Page, sample, seconds: 1.0, size: SHAPE.size, scale: 1.0f32 }
+        let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
+        let told: Vec<(str, bool)> = []
+        // Played on to the hour; gone there, by the clock's number alone; the same hour of another branch; gone there while models came for the picture before, as with nearly every hour of a drag.
+        for (name, seek, line_) in [("played", 7u64, line.clone()), ("gone", 8, line.clone()), ("branch", 7, other), ("models", 8, line.clone())] {
+            let live = without_card()
+            live.is_shown_whole = true
+            let options = live.choices.options.clone()
+            let (held, first) = map.view.Held.at_first(on, options, heights, CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+            live.view_[0].slot = map.view.HourSlot.new(held.history)
+            live.view_[0].slot.begin_with(first, held.history)
+            live.view_[0].slot.shown = .Some(map.view.ShownHour { line: 1, hour: 1_010, viewer: .None })
+            live.view_[0].is_served_ahead = true
+            live.view_[0].on_screen = [options.clone()]
+            live.view_[0].sight = [map.view.Sight.of(live.view_[0].camera, SHAPE.size)]
+            let was = view_asked(live, 1_010)
+            was.recording = held.history.stamp
+            live.view_[0].asked = [was]
+            if name == "models" { live.view_[0].has_received() }
+            let _ = live.view_[0].sought.pace(asked_at(now, 1), .None)
+            let wish = MapNow { sample: game.time.Sample { generation: seek, ..sample }, ..now }
+            let nobody = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+            assert turn_at(wish, map.view.Clocks { ambient: 1.0f32, gliding: 1.0f32 }, live.view_[0].camera, options, nobody).seek == seek
+            let job = live.sought_job(given, map.view.Source { on, held, line: line_ }, wish)
+            told.push((name.clone(), job is .Some(own) && own.what is .NextHour(_) && live.awaits_sought()))
+            close_test_map(move live)
+        }
+        passes.close()
+        shaders.close()
+        assert told == [("played", false), ("gone", true), ("branch", true), ("models", true)]
+    }
+}
+
+test "map motion names separate camera easing and tooltip hiding from continuous ambient drift" {
+    let live = without_card()
+    let ambient: Vec<str> = []
+    live.motion_names(mut ambient)
+    live.limits.tip_due = .Some(50_000_000)
+    let tip_future: Vec<str> = []
+    live.motion_names(mut tip_future)
+    live.limits.tip_due = .Some(0)
+    let tip_due_now: Vec<str> = []
+    live.motion_names(mut tip_due_now)
+    live.limits.tip_due = .None
+    live.limits.tip_changed = true
+    let tip_hid: Vec<str> = []
+    live.motion_names(mut tip_hid)
+    live.limits.tip_changed = false
+    live.eye.go_to(map.windows.controls.CameraWish { center: [500.0f32, 500.0f32], height: .Some(200.0f32), notches: 0 }, map.base.PickedLand { width: 0, height: 0, provinces: .None, heights: [] })
+    let camera: Vec<str> = []
+    live.motion_names(mut camera)
+    live.eye.sets_out = false
+    live.eye.moves = true
+    let camera_easing: Vec<str> = []
+    live.motion_names(mut camera_easing)
+    provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+    assert !std.slice.any(ambient, { one => one == "map.camera" || one == "map.tooltip" })
+    assert !std.slice.any(tip_future, { one => one == "map.tooltip" })
+    assert tip_due_now == ["map.tooltip"]
+    assert tip_hid == ["map.tooltip"]
+    assert camera == ["map.camera"] && camera_easing == ["map.camera"]
+}
+
+test "middle-button pan suppresses hover picking and tooltip cards" {
+    assert !is_panning(.None, false)
+    assert is_panning(.Some([10.0f32, 20.0f32]), false)
+    assert is_panning(.None, true)
+    assert is_panning(.Some([10.0f32, 20.0f32]), true)
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("pan_hover", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_005))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("pan_hover", .Today, mut unpacker)?
+        defer on.close()
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [record.hour.Stretch { run: 1, first: 1_000, last: 1_004, read_from: 1_000, began: 1_000 }], joins: [], gaps: [], live: false }
+        let (parts, passes, shaders) = (map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+        let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+        let live = without_card()
+        let (held, _) = map.view.Held.at_first(on, live.choices.options.clone(), map.layers.run.Heights { height: 900.0f32, target: .None }, CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_000 }, read_from: 1_000 })
+        let source = map.view.Source { on, held, line }
+        let now = MapNow { at: .Page, sample: game.time.Sample { branch: 1, position: 1_000.0, playing: false, hours_per_second: 1.0, generation: 1 }, seconds: 1.0, size: SHAPE.size, scale: 1.0f32 }
+        live.ear.moved([400.0f32, 300.0f32], 1.0)
+        let hovering = live.can_point(now)
+        live.pulled = .Some([400.0f32, 300.0f32])
+        let while_pulled = live.pointed(given, source, now)
+        let can_while_pulled = live.can_point(now)
+        live.pulled = .None
+        live.ear.pressed([400.0f32, 300.0f32], .Middle, true, window.input.Mods {}, 1.01)
+        let while_middle = live.pointed(given, source, now)
+        let can_while_middle = live.can_point(now)
+        live.ear.pressed([400.0f32, 300.0f32], .Middle, false, window.input.Mods {}, 1.02)
+        let after_pan = live.can_point(now)
+        close_test_map(move live)
+        passes.close()
+        shaders.close()
+        assert hovering && !can_while_pulled && while_pulled.point is .None && !can_while_middle && while_middle.point is .None && after_pan
+    }
+}
+
+test "battle selections request UnitRules beside combat and cards parts" {
+    let land: Vec<map.world.Step> = []
+    add_selection_steps(.Land(1), mut land)
+    let naval: Vec<map.world.Step> = []
+    add_selection_steps(.Naval(2), mut naval)
+    let result: Vec<map.world.Step> = []
+    add_selection_steps(.NavalResult(3), mut result)
+    assert land.contains(.UnitRules) && land.contains(.LandCombat) && land.contains(.Cards)
+    assert naval.contains(.UnitRules) && naval.contains(.NavalCombat) && naval.contains(.LandCombat) && naval.contains(.Cards)
+    assert result.contains(.UnitRules) && result.contains(.NavalCombat) && result.contains(.LandCombat) && result.contains(.Cards)
+}
+
+test "the window of a state waits for no part that it takes nothing from" {
+    let state: Vec<map.world.Step> = []
+    add_selection_steps(.State(1), mut state)
+    let sea: Vec<map.world.Step> = []
+    add_selection_steps(.NavalRegion(1), mut sea)
+    assert state == [.Regions, .Cards] && sea == [.Regions, .Cards]
 }

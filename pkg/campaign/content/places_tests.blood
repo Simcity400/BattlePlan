@@ -1,5 +1,14 @@
 namespace campaign.content
 
+/// The made-up game has no program to supply the words of its scripts.
+fn Files.use_sample_words(mut files: Files) {
+    files.mounts[0].words = content.script.sample_words()
+    let grounds = files.grounds.with { held => held.clone() }
+    grounds.words = content.script.sample_words()
+    let before = std.mem.replace(mut files.grounds, std.sync.Shared.new(grounds))
+    before.release()
+}
+
 priv const SEA_THEN: str = "strategic_region = { id = 7 name = MADE_SEA provinces = { 1 } }"
 priv fn refuses<T>(asked: Result<T, content.Refused>, part: str) -> bool { if asked is .Err(refused) { refused.why.contains(part) } else { false } }
 
@@ -41,12 +50,7 @@ test "of a region or a province that an update changed nobody hears whether it i
             let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: "$root/recorder" }
             let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
             let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
-            // The words of the game's scripts, which the made-up program has not.
-            files.mounts[0].words = content.script.sample_words()
-            let grounds = files.grounds.with { held => held.clone() }
-            grounds.words = content.script.sample_words()
-            let before = std.mem.replace(mut files.grounds, std.sync.Shared.new(grounds))
-            before.release()
+            files.use_sample_words()
             defer files.close()
             let own = Content.nothing(files)
             defer own.close()

@@ -4,7 +4,7 @@ namespace parity_m5
 priv const SIZE: map.ground.Quality = map.ground.Quality {}
 
 fn land(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
-    let input = Input.open(bench.args[6])?
+    let input = Input.open(bench.args[5])?
     let count = input.u()
     let from_ = input.at
     let (copies, words, offsets): (Vec<u32>, Vec<u32>, Vec<f32>) = ([], [], [])
@@ -74,7 +74,7 @@ fn trees(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
     out.lines("tree forms", lines)
     let relief = relief_of(bench, mut card, mut others)?
     defer relief.release()
-    let input = Input.open(bench.args[6])?
+    let input = Input.open(bench.args[5])?
     let passes = shade.Passes.open()
     let view_ = map.ground.TreesView.open(part, relief, opening(bench, card, passes, SIZE))
     let (constants, words, offsets): (map.base.Constants, Vec<u32>, Vec<f32>) = (map.base.Constants {}, [], [])
@@ -84,7 +84,13 @@ fn trees(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
         map.ground.copies_in_view(camera, size, mut offsets)
         words.push(map.ground.tree_fade(camera.defines, camera.height).to_bits())
         constants.begin()
-        let _ = view_.prepare(part, map.ground.Seen { camera, size, copies: offsets, shadows: .Some(map.ground.Shadows { cast: nothing, received: nothing }) }, mut constants)
+        let writes = map.base.Writes {}
+        let done = try view_.prepare(part, map.ground.Seen { camera, size, copies: offsets, shadows: .Some(map.ground.Shadows { cast: nothing, received: nothing }) }, card, mut constants, mut writes)
+        if done is .Err(fault) {
+            view_.release()
+            passes.close()
+            fail Broken { why: fault.why.clone() }
+        }
         view_.told(mut words)
     }
     out.words("tree batches", words)
@@ -108,8 +114,8 @@ fn snow(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { B
     }
     out.words("winter", words)
     out.lines("volumes", told_volumes(bench)?)
-    let input = Input.open(bench.args[6])?
-    let hours = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let input = Input.open(bench.args[5])?
+    let hours = std.sys.Fs.read(bench.args[6]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let hour = map.ground.SnowHour {}
     for line in std.text.lines(std.text.from_utf8_lossy(hours)) {
         if std.text.trim(line).is_empty() { continue }

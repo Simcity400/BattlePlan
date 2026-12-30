@@ -84,6 +84,7 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         std.meta.ImplFn { name: "round", overflow: .Default, body: quote { ..$rounds; } },
         // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
         std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
+        std.meta.ImplFn { name: "is_byte", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_lacking", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "lacking", overflow: .Default, body: quote { $never_lacking()? } },
@@ -117,6 +118,7 @@ priv fn plan_coded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         std.meta.ImplFn { name: "has_steps", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "round", overflow: .Default, body: quote { () } },
         std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
+        std.meta.ImplFn { name: "is_byte", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_lacking", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "lacking", overflow: .Default, body: quote { $never_lacking()? } },

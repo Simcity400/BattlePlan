@@ -1,0 +1,141 @@
+/// Stability, war support and research.
+namespace oracle.recount
+
+/// The three sums of each country's operands. How they are added up is the game's own rule in `record.tables.country`, which the recorder
+/// uses too: what this proves is that each country has the sums of its own operands of this hour.
+fn check_stability(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = captured.frame.complete()?
+    let book = Book.new(3)
+    for row in inputs {
+        let .Some(country) = countries.by_number(row.country) else { continue }
+        if country.id != row.country { continue }
+        let command: Option<record.tables.domains.politics.CountryCommandPowerRow> = captured.frame.find_by(country.canonical_slot.to_u64())?
+        let key = one_key(row.country.to_u64())
+        book.add(key, 0, record.tables.country.stability(row).value)
+        book.add(key, 1, record.tables.country.war_support(row).value)
+        book.add(key, 2, record.tables.country.max_command_power(row, command).value)
+    }
+    check(captured, .CountryStability, ["stability", "war_support", "max_command_power"], book, mut report)?
+}
+
+/// What the research page shows of each slot, against the slots and the technologies that are held against the save, and the names and
+/// costs of the game's own list.
+fn check_research(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let inputs: Vec<record.tables.domains.politics.ResearchInputRow> = captured.frame.complete()?
+    let slots: Vec<record.tables.domains.politics.ResearchSlotRow> = captured.frame.complete()?
+    let technologies: Vec<record.tables.domains.politics.ResearchTechnologyRow> = captured.frame.complete()?
+    let definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow> = captured.frame.complete()?
+    // Slots are read daily. Inputs and progress each rotate through owners.
+    // A later day's work is not a disagreement with the previous reading.
+    let staggered = report.read_hours.is_some() && !report.full_refresh()
+    let slot_hour: Option<i32> = if captured.frame.table(.ResearchSlots) is .Some(held) { held.sampled } else { .None }
+    let skipped: Set<u32> = Set.new()
+    let seen: u64 = 0
+    for input in inputs {
+        let name = "ResearchInputs ${input.country}:${input.index}"
+        let place = input.country.to_u64() << 32
+        if staggered {
+            let slices = captured.slices()?
+            let when = slices.read_hour(.ResearchInputs, input.country)
+            if when.is_none() || when != slot_hour || input.technology_present != 0 && when != slices.read_hour(.ResearchTechnologies, input.country) {
+                let _ = skipped.insert(input.country)
+                continue
+            }
+        }
+        let .Some(at) = oracle.found(slots.len(), { at => slots[at].country.to_u64() << 32 | slots[at].index.to_u64() }, place | input.index.to_u64()) else {
+            report.miscounted(name, "a row", "none")
+            continue
+        }
+        seen += 1
+        let slot = slots[at]
+        same(mut report, name, "technology_handle", input.technology_handle.to_i64(), slot.technology_handle.to_i64())
+        same(mut report, name, "technology_present", input.technology_present.to_i64(), slot.technology_present.to_i64())
+        same(mut report, name, "research_speed_raw", input.research_speed_raw, slot.research_speed_raw)
+        same(mut report, name, "banked_days_raw", input.banked_days_raw, slot.banked_days_raw)
+        same(mut report, name, "applied_days_raw", input.applied_days_raw, slot.applied_days_raw)
+        same(mut report, name, "cost_debug", input.cost_debug.to_i64(), inputs[0].cost_debug.to_i64())
+        if input.technology_present == 0 {
+            // An empty slot has nothing that a technology has.
+            for (field, value) in [("classifier", input.classifier.to_i64()), ("level", input.level.to_i64()), ("progress_raw", input.progress_raw), ("cost_raw", input.cost_raw), ("ahead_reduction_raw", input.ahead_reduction_raw), ("speed_bonus_raw", input.speed_bonus_raw), ("bonus_count", input.bonus_count.to_i64()), ("token", input.token.len().to_i64())] { same(mut report, name, field, value, 0) }
+            continue
+        }
+        let index: Option<i32> = if slot.database_index is .Value(own) { .Some(own) } else { .None }
+        let recorded: Option<i32> = if input.database_index is .Value(own) { .Some(own) } else { .None }
+        if recorded != index { report.miscounted("$name.database_index", recorded, index) }
+        let number = (index ?? 0).to_u32().to_u64()
+        if oracle.found(technologies.len(), { at => technologies[at].country.to_u64() << 32 | technologies[at].database_index.to_u32().to_u64() }, place | number) is .Some(own) {
+            let technology = technologies[own]
+            same(mut report, name, "classifier", input.classifier.to_i64(), technology.classifier.to_i64())
+            same(mut report, name, "level", input.level.to_i64(), technology.level.to_i64())
+            same(mut report, name, "progress_raw", input.progress_raw, technology.progress_raw)
+            same(mut report, name, "ahead_reduction_raw", input.ahead_reduction_raw, technology.ahead_reduction_years_raw)
+            same(mut report, name, "bonus_count", input.bonus_count.to_i64(), technology.applied_bonus_count.to_i64())
+        } else { report.miscounted(name, "a technology", "none of this country") }
+        if oracle.found(definitions.len(), { at => definitions[at].database_index.to_u32().to_u64() }, number) is .Some(own) {
+            same(mut report, name, "cost_raw", input.cost_raw, definitions[own].research_cost_raw)
+            if input.token != definitions[own].id { report.miscounted("$name.token", oracle.text_of(input.token), oracle.text_of(definitions[own].id)) }
+        } else { report.miscounted(name, "a technology", "none in the game's list") }
+    }
+    if seen != slots.len() {
+        for slot in slots {
+            if staggered && (slot_hour.is_none() || captured.slices()?.read_hour(.ResearchInputs, slot.country) != slot_hour) {
+                let _ = skipped.insert(slot.country)
+                continue
+            }
+            if oracle.found(inputs.len(), { at => inputs[at].country.to_u64() << 32 | inputs[at].index.to_u64() }, slot.country.to_u64() << 32 | slot.index.to_u64()).is_none() { report.miscounted("ResearchInputs ${slot.country}:${slot.index}", "no row", "one") }
+        }
+    }
+    if skipped.len() != 0 {
+        report.not_recounted(.ResearchInputs, "${skipped.len()} countries lack a common read hour for inputs, slots and active technologies")
+    }
+    report.recounted(.ResearchInputs, seen)
+    report.recount_leaves_out("ResearchInputs.speed_bonus_raw", "the bonus that is spent on a technology (speed_bonus_raw) stands in no other table")
+}
+priv fn same(mut report: oracle.Report, name: str, field: str, recorded: i64, counted: i64) { if recorded != counted { report.miscounted("$name.$field", recorded, counted) } }
+
+/// The land and the factories of every faction, over its members. The members stand in the save, and the land was counted before.
+fn check_factions(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = captured.frame.complete()?
+    let book = Book.new(TERRITORY.len() + FACTORIES.len())
+    for member in members {
+        if member.faction == 0 { continue }
+        let key = one_key(member.faction)
+        let country = countries.by_number(member.country)
+        let slot: u32 = if country is .Some(own) { own.canonical_slot } else { record.tables.derived.TagHolderRow.NONE }
+        let number: u32 = if country is .Some(own) { own.id } else { record.tables.derived.TagHolderRow.NONE }
+        let land = captured.frame.spot(.TerritoryTotals, one_key(slot.to_u64()))
+        for column in 0..TERRITORY.len() { book.add(key, column, if land is .Some(own) { number_in(own, column) } else { .None }) }
+        let factories = captured.frame.spot(.CountryFactories, one_key(number.to_u64()))
+        for at in 0..FACTORIES.len() {
+            // Seven sums for each way to count: one for every choice of the three kinds of factories.
+            let (way, choice) = (at / 7, at % 7 + 1)
+            let sum = NOTHING
+            for kind in 0u64..3 { if choice >> kind & 1 == 1 { sum.add(if factories is .Some(own) { record.derive.economy.factory_count({ column => number_in(own, column) }, kind, way) } else { .None }) } }
+            book.add(key, TERRITORY.len() + at, sum.known())
+        }
+    }
+    let columns: Vec<str> = []
+    for name in TERRITORY { columns.push(name.clone()) }
+    for name in FACTORIES { columns.push(name.clone()) }
+    check(captured, .FactionTotals, columns, book, mut report)?
+}
+/// In the order of the columns of TerritoryTotals.
+priv const TERRITORY: [str; 12] = [
+    "owned_states", "controlled_states", "occupied_states", "owned_provinces", "controlled_provinces", "occupied_provinces", "owned_victory_points", "controlled_victory_points", "occupied_victory_points"
+    "owned_area", "controlled_area", "occupied_area"
+]
+priv const FACTORIES: [str; 21] = [
+    "free1", "free2", "free3", "free4", "free5", "free6", "free7", "built1", "built2", "built3", "built4", "built5", "built6", "built7", "top_bar1", "top_bar2", "top_bar3", "top_bar4", "top_bar5", "top_bar6", "top_bar7"
+]
+priv fn number_in(spot: record.derive.Spot, column: u64) -> Option<i64> { if spot.recorded(column) is .Value(number) { number } else { .None } }
+
+/// The threat of all countries together.
+fn check_threat(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let threats = captured.frame.column(.ThreatCountryAggregates, "total_raw")?
+    let book = Book.new(1)
+    let _ = book.row(one_key(0))
+    for at in 0..threats.len() { book.add(one_key(0), 0, .Some(threats.number(at))) }
+    check(captured, .ThreatTotals, ["sum"], book, mut report)?
+}

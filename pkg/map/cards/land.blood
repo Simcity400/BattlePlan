@@ -38,7 +38,7 @@ fn land_card(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>
         .Ok(true) => ()
     }
     if desk.part_card(ask, mut voice, mut out) { return out }
-    let handled = if ask.is_gun { desk.gun_text(ask, moves, mut out) } else { desk.division_text(ask, mut out) }
+    let handled = if ask.is_gun { desk.gun_text(ask, moves, mut out) } else { desk.division_text(ask, moves, mut out) }
     if ask.is_gun { desk.part_lines(ask, mut out) }
     if !ask.coarse && ask.authored is .Some(tip) {
         match handled {
@@ -52,12 +52,12 @@ fn land_card(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>
 fn Desk.is_there(desk: Desk, is_gun: bool, unit: u64) -> bool fails { content.Refused } {
     let table: record.tables.Table = if is_gun { .RailwayGunCounterInputs } else { .Divisions }
     desk.whole(table)?
-    if desk.frame().table(table) is .Some(held) { held.place_of(record.file.Key { high: 0, low: unit }) is .Some(_) } else { false }
+    told(try desk.frame().has_row(table, record.file.Key { high: 0, low: unit }))?
 }
 
 // Divisions
 
-priv fn Desk.division_text(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) -> Result<bool, str> {
+priv fn Desk.division_text(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>, mut out: map.base.Tooltip) -> Result<bool, str> {
     if why_of(try desk.whole(.Divisions)) is .Some(why) {
         miss(mut out, "division census", why)
         return .Err(why)
@@ -83,7 +83,7 @@ priv fn Desk.division_text(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) 
             handled = .Err(refusal.why.clone())
         }
         .Ok(movement) => if movement.path_total.to_i32() > 0 && movement.target == 0 {
-            handled = desk.arrival_line(ask, movement, mut out)
+            handled = desk.arrival_line(ask, movement, moves, mut out)
             desk.put(mut out, true, "next location", try desk.next_line(members))
         }
     }
@@ -95,7 +95,7 @@ priv fn Desk.division_text(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) 
     handled
 }
 /// When the first member arrives. A unit that is not ours and not seen says nothing.
-priv fn Desk.arrival_line(desk: Desk, ask: LandAsk, movement: record.tables.domains.land.DivisionMovementRow, mut out: map.base.Tooltip) -> Result<bool, str> {
+priv fn Desk.arrival_line(desk: Desk, ask: LandAsk, movement: record.tables.domains.land.DivisionMovementRow, moves: Option<view map.reads.moves.Moves>, mut out: map.base.Tooltip) -> Result<bool, str> {
     if !ask.ours && ask.hidden { return .Ok(false) }
     let goes = try desk.has_destination(movement.path, movement.path_total)
     if goes is .Ok(false) { return .Ok(false) }
@@ -103,7 +103,7 @@ priv fn Desk.arrival_line(desk: Desk, ask: LandAsk, movement: record.tables.doma
         miss(mut out, "arrival", why)
         return .Err(why)
     }
-    let remaining = try desk.division_remaining(movement.division, ask.ours)
+    let remaining = try desk.division_remaining(moves, movement, ask.ours)
     match remaining {
         .Err(refusal) => {
             miss(mut out, "arrival", refusal.why)

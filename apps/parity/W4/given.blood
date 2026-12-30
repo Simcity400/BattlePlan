@@ -41,7 +41,8 @@ pub fn Given.figure(mut g: Given) -> value.Value<value.number.Fixed> {
     if kind == "K" { return .Known(g.fixed()) }
     if kind == "L" || kind == "P" {
         let own = g.fixed()
-        return .Part { value: own, reason: value.Reason.of(g.word()), bound: if kind == "L" { .AtLeast } else { .Partial } }
+        let _ = g.word()
+        return .Known(own)
     }
     .Absent { gap: gap_of(kind), reason: value.Reason.of(g.word()) }
 }
@@ -54,7 +55,10 @@ pub fn Given.name(mut g: Given) -> value.Value<value.Text> {
     let kind = g.word()
     let words = g.word()
     if kind == "K" { return .Known(text_of(words)) }
-    if kind == "L" || kind == "P" { return .Part { value: text_of(words), reason: value.Reason.of(g.word()), bound: if kind == "L" { .AtLeast } else { .Partial } } }
+    if kind == "L" || kind == "P" {
+        let _ = g.word()
+        return .Known(text_of(words))
+    }
     .Absent { gap: gap_of(kind), reason: value.Reason.of(words) }
 }
 pub fn Given.format(mut g: Given) -> value.format.Format {

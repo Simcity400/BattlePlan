@@ -3,8 +3,8 @@ namespace map.windows.land_combat
 
 fn Land.career_text(land: Land, mut speech: map.windows.land_combat.host.Speech, division: u64) -> Told fails { content.Refused } {
     let (frame, words) = (land.frame(), land.words())
-    if frame.table(.DivisionHistory) is .None { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
-    if frame.table(.DivisionHistory) is .Some(held) && held.stand is .NotRecorded { .. } { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
+    if frame.stand(.DivisionHistory) is .None { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
+    if frame.stand(.DivisionHistory) is .Some(stand) && stand is .NotRecorded { .. } { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
     let rows: Vec<record.tables.domains.land.DivisionHistoryRow> = told(try frame.between(career_key(division, 0), career_key(division, 0x3_ffff_ffff)))?
     if rows.is_empty() || rows[0].list != record.tables.domains.land.DivisionHistoryRow.SUMMARY { fail content.Refused { why: "division history summary unavailable" } }
     if rows[0].available == 0 { fail content.Refused { why: std.text.from_utf8_lossy(rows[0].reason) } }

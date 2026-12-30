@@ -1,0 +1,262 @@
+/// `parity_finish_1s COMMAND ..`: the end of a recording in milliseconds, part by part.
+namespace parity_finish_1s
+
+struct Failed { why: str }
+priv const USAGE: str = "again FILE INTO [HOURS [RUN]] [fault=1 to 7] [batch=HOURS]\n    writes every run of a finished recording anew, hour by hour, with the findings beside it, and compares them with a sweep over the new file\nsweep FILE [each]\n    makes the findings of every run and says what each takes; each: every finding alone as well\nlong COPY HOURS [plain]\n    has the longest run of a finished recording go on for so many hours, with and without findings, and says what its end takes. It writes into the file\nlooks FILE\n    works the looks of the map out, for all hours of each run and for its last 168 and 504\ncheck FILE\n    compares the findings that every run of a recording holds with a sweep over it\nend FOLDER RECORDING FACTS [GAME USER CACHE] [over=HOURS] [cut=HOURS] [capture=NUMBER]\n    writes a journal into a recording as the recorder does, ends it, and says what the end took\npass FILE\n    the pass after play\nsame A B\n    whether two recordings hold the same\ntwo FOLDER_A FACTS_A FOLDER_B FACTS_B INTO first=HOURS second=HOURS\n    plays the first campaign so many hours, then the second one, and ends both"
+
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+fn ms(nanoseconds: u64) -> str { game.text.fixed(nanoseconds.to_f64() / 1e6, 1) }
+
+/// The clock and the processor time of the whole program.
+@derive(Copy)
+struct Since { clock: u64, all: u64 }
+fn Since.now() -> Since needs { publish.Outside } { Since { clock: std.perf.now_ns(), all: sys.process.process_ns() } }
+fn Since.tell(since: Since, what: str) needs { publish.Outside } { line("$what: ${ms(std.perf.now_ns() - since.clock)} ms by the clock, ${ms(sys.process.process_ns() - since.all)} of processors") }
+
+fn opened(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { publish.Outside } fails { Failed } { record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) } }
+
+/// What the bytes of tables take, plain and packed.
+fn packed_bytes(tables: [record.write.FoundTable]) -> (u64, u64) needs { publish.Outside } {
+    let (plain, small) = (0u64, 0u64)
+    let presses = record.write.Presses.new()
+    for table in tables {
+        for column in table.columns {
+            for row in 0..column.len() {
+                let raw = column.bytes(row).to_vec()
+                plain += raw.len()
+                if (try presses.press(.Settled, move raw)) is .Ok(pressed) { small += pressed.bytes.len() }
+            }
+        }
+    }
+    (plain, small)
+}
+
+priv fn sweep_file(path: str, is_each: bool) needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let stop = record.write.Stop.new()
+    for run in on.runs {
+        let hours = run.directory.through.to_i64() - run.directory.first.to_i64() + 1
+        let since = Since.now()
+        let made = facts.all.find(on, run, facts.all.FINDINGS, stop, mut unpacker) catch { why => fail failed(why.text()) }
+        since.tell("run ${run.directory.run}, $hours hours: sweep, whole ${made.is_whole}")
+        since = Since.now()
+        let tables = facts.all.tables_for(on, run, facts.all.FINDINGS, stop, mut unpacker) catch { why => fail failed(why.text()) }
+        since.tell("  sweep and tables")
+        since = Since.now()
+        let (plain, small) = packed_bytes(tables)
+        since.tell("  packing $plain bytes to $small")
+        if !is_each { continue }
+        for finding in facts.all.FINDINGS {
+            let own = Since.now()
+            let tables = facts.all.tables_for(on, run, [finding], stop, mut unpacker) catch { why => fail failed(why.text()) }
+            let (plain, small) = packed_bytes(tables)
+            own.tell("  ${facts.all.name_of(finding)}: $plain bytes, $small packed")
+        }
+    }
+}
+
+/// Any numbers do for what it takes.
+const SOME_RULES: [i64; 6] = [20_000, 40_000, 60_000, 90_000, 60_000, 4]
+fn looks(path: str) needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let rules = record.looks.Rules.of(SOME_RULES)
+    for run in 0..on.runs.len() {
+        let (first, through) = (on.runs[run].directory.first, on.runs[run].directory.through)
+        for hours in [std.i32.MAX, 504, 168] {
+            let from = std.num.max(first, through.saturating_sub(hours) + 1)
+            let since = Since.now()
+            let made = record.looks.work_out_from(on, run, from, rules, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+            since.tell("run $run, looks of the last ${through - from + 1} hours, ${made.encode(rules).len()} bytes")
+        }
+    }
+}
+
+/// Holds what is in a recording against a sweep over it.
+/// Whether the marks of battles that a run holds are those that its hours make. Nothing when it holds none.
+priv fn are_marks_same(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<bool> needs { publish.Outside } fails { Failed } {
+    let .Some(marks) = record.derive.engaged.marks_in_file(on, run.directory, run.directory.first, run.directory.through) else { return .None }
+    let own = marks.found() catch { record.Invalid { why } => fail Failed { why } }
+    let made = facts.all.tables_for(on, run, [.MapEngaged], record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+    .Some(made.len() == 1 && made[0].columns[0].bytes(0) == own.columns[0].bytes(0))
+}
+
+fn check(path: str) needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let differ: u64 = 0
+    for run in on.runs {
+        let since = Since.now()
+        let held = facts.all.held_in(on, run, facts.all.FINDINGS)
+        since.tell("run ${run.directory.run}, ${run.directory.through.to_i64() - run.directory.first.to_i64() + 1} hours, its findings read")
+        let made = facts.all.find(on, run, facts.all.FINDINGS, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+        let (same, other, none): (u64, u64, u64) = (0, 0, 0)
+        match are_marks_same(on, run, mut unpacker)? {
+            .None => none += 1
+            .Some(true) => same += 1
+            .Some(false) => { other += 1; line("  DIFFERS: ${facts.all.name_of(.MapEngaged)}") }
+        }
+        for finding in facts.all.FINDINGS {
+            if finding == .MapEngaged { continue }
+            let there = held.bytes_of(finding)
+            if there is .None { none += 1 } else if there == made.found.bytes_of(finding) { same += 1 } else { other += 1; line("  DIFFERS: ${facts.all.name_of(finding)}") }
+        }
+        line("  findings: $same the same as by a sweep, $other others, $none not there")
+        differ += other + none
+    }
+    if differ > 0 { fail failed("$differ findings are others or not there") }
+}
+
+priv fn end_journal(args: [str], lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let capture = number_in(args, "capture=", 0).to_u32()
+    let start = publish.encode.journal_start(args[0], capture) catch { publish.Failed { why } => fail failed(why) }
+    let pack = publish.encode.facts_pack(args[2], start.session.identity, true) catch { publish.Failed { why } => fail failed(why) }
+    let (over, cut): (Option<u64>, Option<u64>) = (.None, .None)
+    for arg in args {
+        if arg.starts_with("over=") { over = try_number("${arg[5..]}") }
+        if arg.starts_with("cut=") { cut = try_number("${arg[4..]}") }
+    }
+    // The first recorder is gone without a word once it wrote so many hours.
+    if cut is .Some(hours) { write_until(args, capture, pack, hours, .None, lent)? }
+    write_until(args, capture, pack, std.u64.MAX, over, lent)?
+}
+priv fn write_until(args: [str], capture: u32, pack: Vec<u8>, most: u64, over: Option<u64>, lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let writer = publish.encode.open(args[1], capture, lent) catch { publish.Failed { why } => fail failed(why) }
+    defer writer.close()
+    let journal = record.journal.Journal.open(args[0], capture, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail failed(why.text()) }
+    let orders = publish.live.Orders.everything()
+    orders.rhythm = publish.live.WHILE_PLAYING
+    orders.facts = .Held(pack.clone())
+    let heard = publish.live.Heard.nothing()
+    let (began, since) = (Since.now(), Since.now())
+    loop {
+        if over is .None { since = Since.now() }
+        if over is .Some(hours) && !orders.is_over && heard.written.count >= hours {
+            began.tell("$hours hours beside the game")
+            // From here on somebody waits. The collector takes so many milliseconds to let go, and only then the end is told.
+            since = Since.now()
+            let leaves = number_in(args, "leaves=", 0) * 1_000_000
+            if args.any({ one => one == "ahead" }) {
+                lent.pace.promote()
+                let early = Since.now()
+                writer.work_ahead(orders, mut heard, lent) catch { why => fail failed(why.text()) }
+                early.tell("  committed before the end")
+                if leaves == 0 { since = Since.now() }
+            }
+            let gone = std.perf.now_ns() - since.clock
+            if gone < leaves { std.sys.Clock.sleep(std.time.nanos(leaves - gone)) }
+            orders.is_over = true
+            orders.rhythm = publish.live.AT_THE_END
+            lent.pace.promote()
+        }
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { _ => true }) catch { why => fail failed(why.text()) }
+        for one in std.mem.replace(mut heard.compactions, []) { line("  at ${heard.written.count} hours: ${one.text()}") }
+        if heard.written.count >= most { line("cut off behind ${heard.written.count} hours"); return }
+        if progress == .Waiting {
+            began.tell("${heard.written.count} hours")
+            if over is .None { since = Since.now() }
+            orders.is_over = true
+            orders.rhythm = publish.live.AT_THE_END
+            lent.pace.promote()
+            writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail failed(why.text()) }
+            break
+        }
+        if progress == .Finished { began.tell("${heard.written.count} hours and the end"); break }
+        if progress != .Paused { fail failed("the journal waits for somebody") }
+    }
+    since.tell("the end: ${heard.written.count} hours are in the recording with their findings")
+}
+
+/// What the recorder does behind it today.
+priv fn after(path: str) needs { publish.Outside } fails { Failed } {
+    line("  ${length_in(path)?} bytes")
+    let since = Since.now()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    let made = try recorder.after.work_out(on, .None, record.write.Stop.new())
+    on.close()
+    let worked = match move made { .Ok(worked) => worked, .Err(why) => fail failed(why.text()) }
+    since.tell("findings")
+    since = Since.now()
+    let revised = publish.live.revise(path, recorder.after.WorkedOut.added(move worked)) catch { why => fail failed(why.text()) }
+    since.tell("putting them in (${revised.left_out} without room, ${revised.revision.length} bytes)")
+    since = Since.now()
+    let outcome = recorder.after.complete(path, .Some(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }), record.write.Stop.new())
+    since.tell("the pass: ${std.json.encode(outcome)}")
+}
+
+/// Whether two recordings of one session hold the same, whenever they were committed: every cell of every hour, logs, words, facts, and what the recorder noted of its sessions.
+priv fn same(one: str, other: str) needs { publish.Outside } fails { Failed } {
+    let first = record.file.Container.open(one, .Today) catch { why => fail failed(why.text()) }
+    defer first.close()
+    let second = record.file.Container.open(other, .Today) catch { why => fail failed(why.text()) }
+    defer second.close()
+    let hours: i64 = 0
+    for run in second.runs { hours += run.through.to_i64() - run.first.to_i64() + 1 }
+    record.write.tells_the_same_hours(first, second, record.write.Stop.new()) catch { why => fail failed("OTHER: ${why.text()}") }
+    if noted_in(first)? != noted_in(second)? { fail failed("OTHER: the recorder's records differ") }
+    line("the same $hours hours")
+}
+
+priv fn noted_in(container: record.file.Container) -> Vec<u8> needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    let read = try record.session.read_records(container, mut unpacker)
+    unpacker.close()
+    let (records, runs) = match move read { .Ok(held) => move held, .Err(why) => fail failed(why.text()) }
+    records.cursors = []
+    record.session.encode_records(records, runs) catch { record.Invalid { why } => fail failed(why) }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let done: Result<(), Failed> = if args[0] == "again" && args.len() >= 3 { try again(args[1], args[2], if args.len() > 3 { std.num.parse_u64(args[3]) ?? 1_000_000 } else { 1_000_000u64 }, if args.len() > 4 { try_number(args[4]) } else { .None }, number_in(args, "fault=", 0), std.num.max(number_in(args, "batch=", 24), 1).to_i32()) } else if args[0] == "sweep" { try sweep_file(args[1], args.len() > 2) } else if args[0] == "check" { try check(args[1]) } else if args[0] == "looks" { try looks(args[1]) } else if args[0] == "long" && args.len() >= 3 { try long(args[1], try_number(args[2]) ?? 336, args.contains("plain"), args.contains("apart")) } else if args[0] == "end" && args.len() >= 4 { try with_writer(args.slice(1, args.len()), false) } else if args[0] == "two" && args.len() >= 6 { try with_writer(args.slice(1, args.len()), true) } else if args[0] == "same" && args.len() == 3 { try same(args[1], args[2]) } else if args[0] == "pass" { try after(args[1]) } else { .Err(failed(USAGE)) }
+        if done is .Err(Failed { why }) {
+            line(why)
+            return 1
+        }
+    }
+    0
+}
+fn number_in(args: [str], name: str, otherwise: u64) -> u64 {
+    for arg in args { if arg.starts_with(name) { return try_number("${arg[name.len()..]}") ?? otherwise } }
+    otherwise
+}
+priv fn try_number(text: str) -> Option<u64> { let read: Option<u64> = try std.num.parse_u64(text); read }
+priv fn with_writer(args: Vec<str>, is_two: bool) needs { publish.Outside } fails { Failed } {
+    let (pace, beside, finder) = (record.session.Pace.new(), publish.live.Beside.new(), recorder.after.finder())
+    let installed = if is_two || args.len() < 6 { content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } } else { content.layers.ResolveOptions { game_dir: args[3].clone(), user_dir: args[4].clone(), cache_dir: args[5].clone() } }
+    let done: Result<(), Failed> = scope {
+        let works = fork { beside.work(pace) }
+        let finds = fork { recorder.after.find_beside(finder, pace) }
+        let lent = publish.live.Lent { pace, beside: .Some(beside), installed, finder: .Some(finder) }
+        let done = if is_two { try two(args, lent) } else { try end_journal(args, lent) }
+        beside.end()
+        finder.end()
+        works.join_ok()
+        finds.join_ok()
+        done
+    }
+    beside.close()
+    finder.close()
+    pace.close()
+    done?
+    // What the file holds before any pass is what counts (`check`).
+    if !is_two { line("  ${length_in(args[1])?} bytes") }
+}
+priv fn length_in(path: str) -> u64 needs { publish.Outside } fails { Failed } { (std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { error => fail failed("$error") }).len }

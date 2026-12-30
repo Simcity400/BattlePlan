@@ -1,0 +1,48 @@
+namespace parity_read_once
+
+/// The rows of a table made straight from the planes against those made cell by cell: how many there are, and in how many hours they or the words of their refusal differ.
+priv struct Alike { rows: u64, refused: u64, differ: u64 }
+priv fn Alike.look<T: record.rows.Row + std.Eq>(mut own: Alike, on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let read = record.hour.rows(on, record.hour.Kept.nothing(), run, [table], hour)
+    let .Ok(held) = read[0] else { return }
+    let all = record.rows.all_columns<T>()
+    let many: Result<Vec<T>, record.Invalid> = try record.rows.rows_from_planes(record.rows.columns_read<T>(held.columns, all), held.rows, { at => held.keys[held.rows[at].to_u64()] })
+    let cells = record.rows.Cells.new()
+    let alone: Result<Vec<T>, record.Invalid> = try { [held.typed(place.to_u64(), mut cells)? for place in held.rows] }
+    own.differ += match (many, alone) {
+        (.Ok(ours), .Ok(theirs)) => {
+            own.rows += ours.len()
+            let same = ours.len() == theirs.len()
+            for at in 0..std.num.min(ours.len(), theirs.len()) { if ours[at] != theirs[at] { same = false } }
+            if same { 0 } else { 1 }
+        }
+        (.Err(ours), .Err(theirs)) => { own.refused += 1; if ours.why == theirs.why { 0 } else { 1 } }
+        _ => 1
+    }
+}
+/// Tables with every kind of cell, some of them with columns that older recordings lack.
+priv fn Alike.look_at_many(mut own: Alike, on: record.file.Recording, run: record.file.Run, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    own.look<record.tables.domains.projects.ProjectRow>(on, run, .Projects, hour)
+    own.look<record.tables.domains.projects.RaidRow>(on, run, .Raids, hour)
+    own.look<record.tables.domains.intelligence.CharacterRow>(on, run, .Characters, hour)
+    own.look<record.tables.domains.intelligence.AdvisorRoleRow>(on, run, .AdvisorRoles, hour)
+    own.look<record.tables.domains.intelligence.UnitLeaderRow>(on, run, .UnitLeaders, hour)
+    own.look<record.tables.domains.land.ArmyOrderPlanRow>(on, run, .ArmyOrderPlans, hour)
+    own.look<record.tables.domains.land.DivisionRow>(on, run, .Divisions, hour)
+    own.look<record.tables.domains.presentation.DivisionTemplateIconRow>(on, run, .DivisionTemplateIcons, hour)
+    own.look<record.tables.domains.presentation.CountryCounterInputRow>(on, run, .CountryCounterInputs, hour)
+    own.look<record.tables.domains.economy.IndustrialOrganisationDetailsRow>(on, run, .IndustrialOrganisationDetails, hour)
+    own.look<record.tables.domains.politics.StateResistanceRow>(on, run, .StateResistance, hour)
+    own.look<record.tables.domains.politics.ResearchModifierRow>(on, run, .ResearchModifiers, hour)
+    own.look<record.tables.domains.politics.ScriptVariablesRow>(on, run, .ScriptVariables, hour)
+    own.look<record.tables.domains.world.ProvinceRow>(on, run, .Provinces, hour)
+}
+
+fn tell_alike(on: record.file.Recording, seed: u64, count: u64) needs { Asks } fails { Failed } {
+    let (alike, hour_dice) = (Alike { rows: 0, refused: 0, differ: 0 }, Dice { state: seed })
+    for _ in 0..std.num.min(count / 40 + 1, 12) {
+        let run: view record.file.Run = on.runs[hour_dice.below(on.runs.len())]
+        alike.look_at_many(on, run, run.directory.first + hour_dice.below((run.directory.through - run.directory.first).to_u64() + 1).to_i32())
+    }
+    say("ROWS|${alike.rows} rows made both ways, ${alike.refused} tables refused by both, ${alike.differ} differ")?
+}

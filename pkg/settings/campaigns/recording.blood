@@ -69,6 +69,7 @@ pub struct LostHours { pub after: i32, pub hour: i32 }
 pub enum Notice {
     @game.json.Serde(fields: true) Partial(Detail)
     @game.json.Serde(fields: true) Damaged(DamagedParts)
+    @game.json.Serde(fields: true) History(Detail)
     @game.json.Serde(fields: true) UnrecognisedBuild(GameVersion)
     @game.json.Serde(fields: true) Mods(Detail)
     @game.json.Serde(fields: true) ArtMissing(Detail)

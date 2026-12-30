@@ -5,39 +5,55 @@
 ///     let told = abilities.tell(stretch, at, mut times)                  // once the game goes on
 ///     abilities.settled()                                                // the frame with the table is staged, and only then
 ///
-/// **Nobody vouches for this table,** in Rust neither: no hook tells of an ability that begins or ends, so it is read whole at every hour.
-///
-/// **What it costs.** Every hour: the list of countries, the head of one list for each country (16 bytes), and of each ability its record, its definition, its commander and its strategic region.
-/// The rows are compared with those of the hour before, and only what differs is made and told; Rust makes the table anew each time.
+/// **No hook vouches for this table,** in Rust neither. All that its reader looks at is one kept piece: the list of countries, the head of one list for each country (16 bytes), and of each ability its record, its definition, its commander and its strategic region. As long as
+/// no byte of it is another one the rows stand, and in such an hour this part isn't called at all (`collector.capture.sampling`, resting.blood). Else it is read whole, and only what differs is made and told; Rust makes the table anew each time.
 namespace collector.characters.abilities
 
 pub struct Abilities {
     /// `ActiveAbilities`, when this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
-    /// What `walk` has read: a row for each ability, their names one behind the other, and how it ended.
-    priv rows: Vec<engine.land.ActiveAbilityRecordRow>
-    priv names: Vec<u8>
-    priv outcome: engine.memory.Outcome
+    priv read: collector.governance.Whole<Found>
+    /// The countries, which the reader takes from what the hour knows of them.
+    priv roster: collector.economy.Roster
     /// What was told last. Its note is a row whose `token_start` is 0; the name stands in the record.
     priv held: collector.projection.Held<engine.land.ActiveAbilityRecordRow>
 }
+
+/// What was read: a row for each ability, their names one behind the other, and how it ended.
+priv struct Found { rows: Vec<engine.land.ActiveAbilityRecordRow>, names: Vec<u8>, outcome: engine.memory.Outcome }
 
 priv const TABLE: record.tables.Table = .ActiveAbilities
 priv const NOT_READ: str = "active abilities weren't read this hour"
 
 pub fn Abilities.new() -> Abilities {
-    Abilities { withheld: collector.memory.Withheld.nothing(), rows: [], names: [], outcome: .Unavailable(NOT_READ), held: collector.projection.Held.new() }
+    Abilities { withheld: collector.memory.Withheld.nothing(), read: collector.governance.Whole.new("ActiveAbilities"), roster: collector.economy.Roster.nobody(), held: collector.projection.Held.new() }
 }
+pub fn Abilities.each_picture(mut abilities: Abilities, visit: (mut collector.raw.Picture) -> ()) { abilities.read.each_picture(visit) }
+/// What an hour can rest on: the picture, and the countries, which are asked for all parts at once.
+pub fn Abilities.goes_by(mut abilities: Abilities, mut ground: collector.capture.sampling.Ground) { abilities.read.each_picture() { mut picture => ground.picture(picture) } }
 
-/// Behind the closed gate.
+/// Behind the closed gate, and behind the pass.
 pub fn Abilities.walk(mut abilities: Abilities, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
-    abilities.rows.clear()
-    abilities.names.clear()
-    times.timed(TABLE) { mut _times => abilities.outcome = read_abilities(at.game, mut abilities.rows, mut abilities.names, mut abilities.withheld) }
+    if !abilities.roster.goes_on(at.game) { abilities.read.forget() }
+    times.timed(TABLE) { mut _times =>
+        let withheld = std.mem.replace(mut abilities.withheld, collector.memory.Withheld.nothing())
+        let _ = withheld.reading(TABLE, { => read_abilities(mut abilities.read, at.game) })
+        abilities.withheld = move withheld
+    }
 }
-priv fn read_abilities(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordRow>, mut names: Vec<u8>, mut withheld: collector.memory.Withheld) -> engine.memory.Outcome needs { collector.core.Reading } {
-    let read = withheld.reading(TABLE, { => try walk_countries(game, mut rows, mut names) })
-    engine.memory.Outcome.of(read, mut rows, 0)
+/// The countries are the same as long as the roster is, so nothing but the bytes counts.
+priv const HERE: u64 = 1
+priv fn read_abilities(mut read: collector.governance.Whole<Found>, game: u64) -> bool needs { engine.memory.Game } {
+    read.read(HERE) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let (rows, names): (Vec<engine.land.ActiveAbilityRecordRow>, Vec<u8>) = ([], [])
+            let walked = try walk_countries(game, mut rows, mut names)
+            log.add(collector.raw.Noted.taken())
+            if walked is .Err(_) { log.fail_tables(1) }
+            let outcome = engine.memory.Outcome.of(walked, mut rows, 0)
+            Found { rows: move rows, names: move names, outcome: move outcome }
+        }
+    }
 }
 /// One ability that can't be read refuses the table, as in Rust.
 priv fn walk_countries(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -50,9 +66,20 @@ priv fn walk_countries(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordR
 
 /// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
 pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.projection.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { std.sys.Clock } {
-    let moment = stretch.at(TABLE, at.hour)
-    let outcome = std.mem.replace(mut abilities.outcome, .Unavailable(NOT_READ))
-    times.timed(TABLE) { mut _times => tell_abilities(mut abilities.held, moment, outcome, abilities.rows, abilities.names) }
+    times.timed(TABLE) { mut _times => abilities.tell_found(stretch.at(TABLE, at.hour)) }
+}
+priv fn Abilities.tell_found(mut abilities: Abilities, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
+    if !abilities.read.take_look() { return tell_abilities(mut abilities.held, moment, .Unavailable(NOT_READ), [], []) }
+    if !abilities.read.is_other() { if abilities.held.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let has_rows = false
+    let told: collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> = .NotRead
+    if abilities.read.found() is .Some(found) {
+        told = tell_abilities(mut abilities.held, moment, found.outcome, found.rows, found.names)
+        has_rows = found.outcome is .Rows(_)
+    }
+    abilities.held.vouch(collector.governance.STANDS)
+    abilities.read.is_told(has_rows)
+    told
 }
 priv fn tell_abilities(mut held: collector.projection.Held<engine.land.ActiveAbilityRecordRow>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.land.ActiveAbilityRecordRow], names: [u8]) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
     held.tell_noted(moment, outcome, rows, { row, mut record =>
@@ -89,4 +116,7 @@ pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.
 pub fn Abilities.settled(mut _abilities: Abilities) { }
 
 /// Another world, or a frame that was lost.
-pub fn Abilities.forget(mut abilities: Abilities) { abilities.held.forget() }
+pub fn Abilities.forget(mut abilities: Abilities) {
+    abilities.read.forget()
+    abilities.held.forget()
+}

@@ -273,31 +273,3 @@ fn Following.nothing() -> Following { Following { wars: 0, view: .None, open: []
 /// The groups of one war, by their places in the scene.
 @derive(Eq)
 struct WarGroups { index: u64, id: WarId, groups: Vec<u64> }
-/// The wars of a scene in the order of their first groups. `groups`: the relations of each, and the one that it is called after. Two groups that
-/// were one war may be two when the same scene is looked at again: a group that joined a war for a relation that it shared with another group
-/// does not find it any more once the war is taken by a third.
-fn Following.see(mut following: Following, view: (u32, u32), groups: [game.model.war_overview.SeenGroup<WarRelation>], hour: i32) -> Vec<WarGroups> {
-    if following.view != .Some(view) { following.open = [] }
-    following.view = .Some(view)
-    let open: Vec<game.model.war_overview.OpenWar<WarRelation>> = [game.model.war_overview.OpenWar { id: war.index, relations: war.relations.clone() } for war in following.open]
-    let assigned = game.model.war_overview.assignment(following.wars, open, groups)
-    let seen: Vec<WarGroups> = []
-    for group in 0..assigned.len() {
-        if seen.find_index({ war => war.index == assigned[group] }) is .Some(place) { seen[place].groups.push(group) } else { seen.push(WarGroups { index: assigned[group], id: WarId { first_hour: hour, number: 0 }, groups: [group] }) }
-    }
-    let born: u32 = 0
-    let next: Vec<OpenWar> = []
-    for war in mut seen {
-        if following.open.find_index({ held => held.index == war.index }) is .Some(place) { war.id = following.open[place].id } else {
-            following.wars += 1
-            war.id = WarId { first_hour: hour, number: born }
-            born += 1
-        }
-        let relations: Vec<WarRelation> = []
-        let known: Set<WarRelation> = Set.new()
-        for group in war.groups { for relation in groups[group].relations { if known.insert(relation) { relations.push(relation) } } }
-        next.push(OpenWar { index: war.index, id: war.id, relations })
-    }
-    following.open = next
-    seen
-}

@@ -21,7 +21,7 @@ struct Part {
     knowledge: Option<Knowledge> = .None
     withheld: collector.memory.Withheld
     times: collector.timing.TableTimes
-    /// False when a thread that helped has trapped.
+    /// False when there was no memory for the jobs.
     is_whole: bool = true
 }
 fn Part.of(given: Given, grounds: collector.governance.Grounds) -> Part { Part { given, grounds: grounds.clone(), withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new() } }
@@ -79,7 +79,7 @@ priv fn Part.work(mut part: Part) needs { collector.core.Reading, collector.work
     part.withheld = move withheld
 }
 
-/// Does all of them. `.None` when one has trapped: then what they held is lost with the recording. The crew helps when everything is read; in any other hour the most stands by its pictures, and what is left is shorter than waking somebody.
+/// Does all of them. `.None` when there was no memory for the jobs: then what they held is lost. The crew helps when everything is read; in any other hour the most stands by its pictures, and what is left is shorter than waking somebody.
 fn work_off(move parts: Vec<Part>, is_everything: bool) -> Option<Vec<Part>> needs { collector.core.Reading, collector.workers.Crews } {
     if is_everything && hands() > 1 { return collector.workers.Crew.Readers.map<Part, Part>(collector.workers.Crews.intel_part(), move parts) }
     let done: Vec<Part> = Vec.with_capacity(parts.len())

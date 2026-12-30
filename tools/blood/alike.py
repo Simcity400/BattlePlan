@@ -5,6 +5,7 @@ line with the same bytes, anything else byte by byte. A file that only one side 
 hold nothing.
 """
 from dataclasses import dataclass, field
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -29,10 +30,12 @@ STEPS = 2
 
 @dataclass
 class Found:
-    """What a comparison looked at and what differed. `first` says where, with both sides."""
+    """What a comparison looked at and what differed. `first` says where, with both sides. `parts` has each file that differs, with
+    how much of it does, or in words why it can't be counted: a picture of another size is no single difference."""
     compared: dict = field(default_factory=dict)
     differ: int = 0
     first: str = ""
+    parts: dict = field(default_factory=dict)
 
     def add(self, unit, amount):
         self.compared[unit] = self.compared.get(unit, 0) + amount
@@ -46,6 +49,7 @@ class Found:
         for unit, amount in other.compared.items():
             self.add(unit, amount)
         self.part(other.differ, other.first)
+        self.parts |= other.parts
 
     def __str__(self):
         amount = ", ".join(f"{amount:,} {unit}" for unit, amount in self.compared.items()) or "nothing"
@@ -182,14 +186,16 @@ def slow_row(how, line, above, channels):
     return line
 
 
-def picture(ours, theirs, name, others=()):
+def picture(ours, theirs, name, others=(), *, approved=(), diffs=None):
     """Two pictures, texel by texel. If theirs has other versions, each texel of ours has to be that of one of them."""
     found = Found()
     left = pixels(ours)
     right = left if ours == theirs else pixels(theirs)
     found.add("pixels", max(left.shape[0] * left.shape[1], right.shape[0] * right.shape[1]))
     if left.shape != right.shape:
-        found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
+        sizes = f"ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}"
+        found.part(1, f"{name}: {sizes}")
+        found.parts[name] = sizes
         return found
     parted = (left != right).any(axis=2)
     if others:
@@ -197,22 +203,32 @@ def picture(ours, theirs, name, others=()):
         found.add("pixels with more versions", int(numpy.any([(right != version).any(axis=2) for version in versions], axis=0).sum()))
         for version in versions:
             parted &= (left != version).any(axis=2)
+    for part in approved:
+        x, y, stop, bottom = part["box"]
+        if not (0 <= x < stop <= left.shape[1] and 0 <= y < bottom <= left.shape[0]):
+            continue
+        area = numpy.s_[y:bottom, x:stop]
+        if (hashlib.sha256(left[area].tobytes()).hexdigest() == part["ours"]
+                and hashlib.sha256(right[area].tobytes()).hexdigest() == part["reference"]):
+            found.add(f"approved pixels ({part['name']})", int(parted[area].sum()))
+            parted[area] = False
     if count := int(parted.sum()):
         y, x = (int(at) for at in numpy.argwhere(parted)[0])
         rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
         found.part(count, f"{name}, {x},{y}: ours {left[y, x].tolist()}, theirs {right[y, x].tolist()}; "
                           f"all lie in {columns[0]},{rows[0]} to {columns[-1]},{rows[-1]}")
+        if diffs is not None:
+            target = Path(diffs) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(marked(right, parted))
     return found
 
 
-def marked(ours, theirs):
-    """A picture that shows where two of the same size differ: theirs in faint grey, each differing pixel in red."""
-    left, right = pixels(ours), pixels(theirs)
-    if left.shape != right.shape:
-        return None
+def marked(right, parted):
+    """The reference in faint grey with just the unexplained pixels in red."""
     faint = (right[:, :, :3].mean(axis=2) // 4 + 160).astype(numpy.uint8)
     out = numpy.stack([faint, faint, faint], axis=2)
-    out[(left != right).any(axis=2)] = (220, 0, 0)
+    out[parted] = (220, 0, 0)
     return png_of(out)
 
 
@@ -286,7 +302,28 @@ def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 
 
-def folders(ours, theirs, diffs=None, texts=text):
+def renewed_replies(ours, reference, digest):
+    """Count only exact 3-to-4 changes to the outer reply versions in the pinned file."""
+    if hashlib.sha256(reference).hexdigest() != digest:
+        return 0
+    try:
+        entries = json.loads(reference)
+        if not isinstance(entries, list) or printed(entries).encode() != reference:
+            return 0
+    except ValueError:
+        return 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("reply"), dict):
+            return 0
+        reply = entry["reply"]
+        version = reply.get("schemaVersion")
+        if type(version) is not int or version != 3:
+            return 0
+        reply["schemaVersion"] = 4
+    return len(entries) if printed(entries).encode() == ours else 0
+
+
+def folders(ours, theirs, diffs=None, texts=text, *, approved=None):
     """Compares two folders file by file. `diffs` is a folder for pictures of what differs, `texts` what compares two texts.
     NAME.png.or1 and so on beside a picture of theirs are other versions that they showed as well."""
     found = Found()
@@ -294,22 +331,34 @@ def folders(ours, theirs, diffs=None, texts=text):
     others = {}
     for name in [name for name in right if VERSION.search(name)]:
         others.setdefault(VERSION.sub("", name), []).append(right.pop(name).read_bytes())
-    for name in sorted(left.keys() | right.keys()):
+    rules = approved or {}
+    sequences = {name for name in rules if name.endswith(".nodes.json")}
+    for name in sorted(left.keys() | right.keys(), key=lambda name: (name in sequences, name)):
         if name not in left or name not in right:
-            found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
+            whose = f"only {'theirs' if name in right else 'ours'}"
+            found.part(1, f"{whose} has {name}")
+            found.parts[name] = whose
             continue
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
         if left[name].suffix == ".png":
-            one = picture(mine, wanted, name, others.get(name, ()))
-            if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
-                target = Path(diffs) / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(drawn)
+            one = picture(mine, wanted, name, others.get(name, ()), approved=rules.get(name, ()), diffs=diffs)
+        elif name == "replies.json" and name in rules and (count := renewed_replies(mine, wanted, rules[name])):
+            found.add("approved reply versions", count)
+            continue
+        elif name in sequences:
+            shot = name.removesuffix(".nodes.json") + ".png"
+            pair = [hashlib.sha256(data).hexdigest() for data in (mine, wanted)]
+            if shot in left and shot in right and shot not in found.parts and pair in rules[name]:
+                found.add("approved spoken sequences", 1)
+                continue
+            one = texts(mine, wanted, name)
         elif left[name].suffix in TEXT:
             one = texts(mine, wanted, name)
         else:
             one = raw(mine, wanted, name)
+        if one.differ:
+            one.parts.setdefault(name, one.differ)
         found.join(one)
     if not any(amount for unit, amount in found.compared.items() if unit != "files"):
         found.part(1, "neither side holds anything, so nothing was compared")

@@ -1,34 +1,34 @@
 {
  "looks": {
   "dark@1": {
-   "program": "f9dbc16b06",
-   "script": "7473bffac28fcfa8",
+   "program": "5cab099c3a",
+   "script": "af45f777df0bd0e6",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
     "software": false
    },
-   "day": "2026-12-26",
+   "day": "2026-12-30",
    "files": {
-    "01-log.nodes.json": "71fe618e874fa5d6fa7e5f530f8d4aa7e4c038178465922241c3e9042dc97a6c",
-    "01-log.png": "66423d3ea8a9a208f96cdffee5703586fa541debac4cc330200f0db643a46d92",
-    "01-log.state.json": "0a4edd86b0cab0c67be9db03a5a0ede24335bbe297450ec4c8c8c78025325d1b",
-    "02-details.nodes.json": "543735b675abcfc5d4aa405574c4ec5a75efdd81bf416a38228b3312e87589d3",
-    "02-details.png": "155d9dc5789bcc01af1bdc9209b66d7efb1752483ae0706f1528c274bf5fb44b",
-    "02-details.state.json": "b3756d866a4642ff8e79a33e03f49b7c5f08024d04433d367a7ee4dd217663e0",
-    "03-map-side.nodes.json": "543735b675abcfc5d4aa405574c4ec5a75efdd81bf416a38228b3312e87589d3",
-    "03-map-side.png": "3f5da018731dc9de61b83500598382b5fec38585d334d27ddcdb2e237fcb25bc",
-    "03-map-side.state.json": "13b65fb19a0cdff9835c5874462d10d8f118378bd56e279baeaa5f2b6d965a49",
-    "04-folded.nodes.json": "f9e4582dc585d63d11f65639f8068235360fc7a1158c4040e098a65308c699c7",
-    "04-folded.png": "38ed40fcba52673d02168a55dfc5e6346683a967a30585fc31957f0707d50023",
-    "04-folded.state.json": "80c1e5a15de355cd7d3a0b1f41d64d55accf7d3b3c6ef5c5c0794b69a82fa7aa",
-    "replies.json": "7394094ee161323d47386eb919454ccfc52f25c279ced7e6191cc372c27984c9"
+    "01-log.nodes.json": "79e375af7d767be0b4cca8608ce20bd74d8d8171ef436b6dfe188ce2398ce3dc",
+    "01-log.png": "e75b04608dfb133fbf95dd9538e197d8321e3185e43adaf1c2384321f05602f0",
+    "01-log.state.json": "ed9b93d160fa9b5bcc785b29eae62d040a39fc2c11abc7ad0db66ae8641e7194",
+    "02-details.nodes.json": "4af3a4c1618f7b163477ba406d9b3d1c2b553ae6551c5560b6e99b5ce64cf635",
+    "02-details.png": "cfe3c2874e0225344a3caecf31c4937381c85116a7c15abf0ce498fb4b9cbc3d",
+    "02-details.state.json": "22db92860e72f279f1ae86d31cb93f040a3de0dfc6e5521d0872433b2ca869ff",
+    "03-map-side.nodes.json": "93fbc09095cf9e6ecb738c17d13f355a00a6b2b4475b6a971f0a7521184a5afa",
+    "03-map-side.png": "b01cdbc3ecf9aeec9ae8bf857ce3d2299618a1ed3f947359a7084ee574a9b21a",
+    "03-map-side.state.json": "9dec3fd57cfcb24661c53729a0bde912beabb495c2dff28987852ee857ec499c",
+    "04-folded.nodes.json": "2ff12884cf46fa42207fbb614009d09cd0c2f9b7380d93a28e0457fed0badfc0",
+    "04-folded.png": "fabac6a99bf18954489b34c91881efd843f8300898f390045415aba95dd6021b",
+    "04-folded.state.json": "5c6723422f275c75280a86dc55fc54079615510333cff69efcd0521209bc1fce",
+    "replies.json": "9cede7d7539ecf721f6f05ac22d0f1cfdb70e15af83ce5fdae5ae2b9c675206a"
    },
    "shows": {
-    "01-log.png": "the first of its kind, measured against nothing; look whether page, widget before it did something",
-    "02-details.png": "442,931 texels from 218,122 to 1485,940",
-    "03-map-side.png": "204 texels from 823,433 to 836,453",
-    "04-folded.png": "32,173 texels from 887,255 to 1336,801"
+    "01-log.png": "the first of its kind, measured against nothing; look whether page, widget, wait before it did something",
+    "02-details.png": "439,751 texels from 218,122 to 1485,940",
+    "03-map-side.png": "261,670 texels from 399,223 to 1340,804",
+    "04-folded.png": "31,697 texels from 399,255 to 1336,801"
    }
   }
  }

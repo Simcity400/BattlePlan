@@ -49,7 +49,7 @@ struct Running { identity: [u64; 4], rows: Vec<u64>, places: Vec<u64> }
 priv const NO_FIELDS: str = "technology fields unreadable"
 fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
 
-/// Behind the closed gate. False when a thread that helps has trapped.
+/// Behind the closed gate. False when there was no memory for the jobs.
 fn Technologies.read(mut own: Technologies, at: collector.projection.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.begin(countries)
     own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)

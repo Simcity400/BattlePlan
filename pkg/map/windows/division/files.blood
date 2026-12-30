@@ -9,6 +9,8 @@ pub struct DivisionFiles {
     broken: Vec<(u64, str)>
     /// Why the lists end before the last file.
     groups_gap: Option<str>
+    /// What the list of a division is called (`map.windows.equipment.names_in`).
+    called: Map<str, str>
 }
 /// A list of names, as its file has it: which countries may take it, and what must be true for them.
 struct NameGroup {
@@ -23,7 +25,7 @@ priv const NAMES: str = "common/units/names_divisions"
 
 /// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
 pub fn DivisionFiles.read(layers: content.layers.Layers) -> DivisionFiles needs { content.Reading } {
-    let files = DivisionFiles { groups: [], broken: [], groups_gap: .None }
+    let files = DivisionFiles { groups: [], broken: [], groups_gap: .None, called: map.windows.equipment.names_in(layers, NAMES) }
     if (try files.add_groups(layers)) is .Err(failure) { files.groups_gap = .Some(failure.why.clone()) }
     files
 }

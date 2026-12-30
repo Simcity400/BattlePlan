@@ -91,6 +91,19 @@ test "a click on land opens its state, with shift it does nothing while somethin
     assert missing.notes == ["the clicked province's state: Provinces province 99 is absent"] && missing.window == .Keep
 }
 
+test "of two hits the nearer icon counts, then the higher layer, then the later" {
+    let top = Topmost {}
+    let key = HitKey { rank: 1, layer: 5, pass: 4, order: 0 }
+    top.offer(key, .Raid(0))
+    assert top.hit == .Some(.Raid(0))
+    top.offer(HitKey { order: 1, ..key }, .Intel(0))
+    top.offer(HitKey { layer: 4, ..key }, .Raid(1))
+    top.offer(HitKey { rank: 0, layer: 9, ..key }, .Raid(2))
+    assert top.hit == .Some(.Intel(0))
+    top.offer(HitKey { rank: 2, layer: 0, ..key }, .Raid(3))
+    assert top.hit == .Some(.Raid(3))
+}
+
 test "the pointer goes by what is selected and what lies under it" {
     let ground = PointerState { at: .Ground(.FriendlyMove), with: .Other }
     assert ground.cursor() == .FriendlyMove && PointerState { is_pressed: true, ..ground }.cursor() == .Normal && PointerState { has_wings: true, ..ground }.cursor() == .AssignAir

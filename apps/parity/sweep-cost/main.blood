@@ -1,0 +1,130 @@
+/// What it costs to go through a recording for a finding, for everybody and for one country, and what is found: the bytes in which the recorder keeps it, so two states of the source can be held against each other.
+///
+///     RECORDING SLOT ROUNDS whole|part|reads|names FINDING[,FINDING ..]|all
+///
+///     FOUND|finding|whole or part|run|bytes|digest|processor ms of the quickest round|ms of it
+///     NAMES|run|countries|events of their parts|that the whole tells otherwise     with `names`: what the ideas of each of ROUNDS countries from SLOT on are called, by a pass over their ideas alone and by one over all
+///     READS|finding|run|table.column|kilobytes unpacked, those of a bundle at each of its columns|epochs|changes        with `reads`
+namespace parity_sweep_cost
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+bundle Asks = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs, sys.process.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() != 5 { fail failed("RECORDING SLOT ROUNDS whole|part FINDINGS") }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { costs(args[0], number(args[1])?.to_u32(), number(args[2])?, args[3], args[4])? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+priv fn number(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail failed("$word is no number") } }
+priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+priv fn chosen(said: str) -> Vec<facts.all.Finding> fails { Failed } {
+    let own: Vec<facts.all.Finding> = []
+    if said == "all" {
+        for finding in facts.all.FINDINGS { if finding != .Temperatures && finding != .MapEngaged { own.push(finding) } }
+        return own
+    }
+    for name in said.split(",") {
+        // The parts of a finding have its name.
+        if name == "naval-battles.log" { own.push(.NavalBattleLog); continue }
+        if name == "land-battles.links" { own.push(.LandBattleLinks); continue }
+        let .Some(at) = facts.all.FINDINGS.find_index({ held => facts.all.name_of(held) == name }) else { fail failed("no finding $name") }
+        own.push(facts.all.FINDINGS[at])
+    }
+    own
+}
+priv fn costs(path: str, slot: u32, rounds: u64, mode: str, said: str) needs { Asks } fails { Failed } {
+    let in_part = mode == "part"
+    let findings = chosen(said)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    if mode == "reads" { on.hold_epochs() }
+    if mode == "names" { for place in 0..on.runs.len() { same_names(on, place, slot, rounds.to_u32())? }; return }
+    for finding in findings {
+        if mode == "reads" { for place in 0..on.runs.len() { reads(on, place, finding, mut unpacker)? }; continue }
+        if in_part && !finding.comes_by_country() { continue }
+        for place in 0..on.runs.len() { one(on, place, slot, rounds, in_part, finding)? }
+    }
+}
+priv fn say(line: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn reads(on: record.file.Recording, place: u64, finding: facts.all.Finding, mut unpacker: record.file.Unpacker) needs { Asks } fails { Failed } {
+    let run: view record.file.Run = on.runs[place]
+    for wanted in facts.kit.wanted(facts.all.reads_of(finding)) {
+        let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+        if table.shape == .Log {
+            let raw: u64 = 0
+            for block in table.log_blocks { raw += block.section.extent.raw.to_u64() }
+            say("READS|${facts.all.name_of(finding)}|${run.directory.run}|table ${wanted.table}, a log|${raw / 1024}|${table.log_blocks.len()}|0")?
+            continue
+        }
+        for column in table.columns {
+            let name = match column.field { .Alive => "alive", .Value(number) => if wanted.fields.any({ field => field.column == number }) { "column $number" } else { continue }, _ => continue }
+            let extents: Vec<record.file.Extent> = []
+            on.container.sections_of(column, mut extents)
+            let (epochs, changes): (u64, u64) = (0, 0)
+            for own in on.container.every_epoch(column, mut unpacker) catch { why => fail failed(why.text()) } { epochs += 1; changes += own.entry.changes.to_u64() }
+            say("READS|${facts.all.name_of(finding)}|${run.directory.run}|table ${wanted.table} $name|${record.file.raw_bytes_of(move extents) / 1024}|$epochs|$changes")?
+        }
+    }
+}
+/// A name as it is told, in words and not by their places: the hour, the idea, whose row, the character, and what the look rests on.
+priv fn spelled(own: facts.politics.IdeaNamings, event: facts.politics.NameEvent) -> str {
+    let said = "${event.hour} ${event.idea} ${worded(own, event.tag)} ${event.character ?? 0}"
+    if event.look == facts.politics.NO_LOOK { return "$said none" }
+    let look = own.looks[event.look.to_u64()]
+    let parts = [look.seat, look.own, look.literal, look.no_characters, look.no_words, look.country, look.refused, look.cosmetic, look.name_tag, look.original]
+    "$said ${worded(own, .Some(look.token))} ${look.slot} ${std.text.join([worded(own, part) for part in parts], " ")}"
+}
+priv fn worded(own: facts.politics.IdeaNamings, place: Option<u32>) -> str { if place is .Some(at) { "'${std.text.from_utf8_lossy(own.texts[at.to_u64()])}'" } else { "-" } }
+priv fn same_names(on: record.file.Recording, place: u64, first: u32, count: u32) needs { Asks } fails { Failed } {
+    let (run, never) = (on.runs[place].directory.run, record.write.Stop.new())
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let made = facts.all.find(on, on.runs[place], [.IdeaNames, .Ideas], never, mut unpacker) catch { why => fail failed(why.text()) }
+    let (.Some(whole), .Some(ideas)) = (made.found.idea_names, made.found.ideas) else { fail failed("nobody can tell the names") }
+    let (countries, events, wrong): (u64, u64, u64) = (0, 0, 0)
+    for slot in first..first + count {
+        let told = facts.all.find_part(on, [run], [], [.IdeaNames], .Slots([slot]), never, mut unpacker) catch { why => fail failed(why.text()) }
+        let .Some(parts) = move told else { fail failed("no part for slot $slot") }
+        let .Some(part) = parts[0].idea_names else { fail failed("no names for slot $slot") }
+        let (own, tags): (Set<u32>, Set<str>) = (Set.new(), Set.new())
+        for event in part.events { if event.tag is .None { let _ = own.insert(event.idea) } else { let _ = tags.insert(worded(part, event.tag)) } }
+        // Whatever the country ever held has to be there.
+        for span in ideas.spans.spans { if span.key >> 32 == slot.to_u64() && !own.contains(span.key.to_u32()) { wrong += 1 } }
+        let mine: Vec<str> = [spelled(part, event) for event in part.events]
+        let its: Vec<str> = [spelled(whole, event) for event in whole.events if own.contains(event.idea) && (event.tag is .None || tags.contains(worded(whole, event.tag)))]
+        if !part.events.is_empty() { countries += 1 }
+        events += mine.len()
+        for at in 0..std.num.max(mine.len(), its.len()) { if at >= mine.len() || at >= its.len() || mine[at] != its[at] { wrong += 1 } }
+    }
+    say("NAMES|$run|$countries|$events|$wrong")?
+    if wrong > 0 { fail failed("a part tells names otherwise than the whole") }
+}
+priv fn one(on: record.file.Recording, place: u64, slot: u32, rounds: u64, in_part: bool, finding: facts.all.Finding) needs { Asks } fails { Failed } {
+    let run = on.runs[place].directory.run
+    let (least, passed, digest, bytes): (u64, u64, str, u64) = (std.u64.MAX, std.u64.MAX, "nothing", 0)
+    for _ in 0..rounds {
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        let (clock, cpu, never) = (std.time.Timer.start(), sys.process.process_ns(), record.write.Stop.new())
+        let found: Vec<facts.all.Found> = []
+        if in_part {
+            let told = facts.all.find_part(on, [run], [], [finding], .Slots([slot]), never, mut unpacker) catch { why => fail failed(why.text()) }
+            if move told is .Some(own) { found = move own }
+        } else {
+            let made = facts.all.find(on, on.runs[place], [finding], never, mut unpacker) catch { why => fail failed(why.text()) }
+            found.push(move made.found)
+        }
+        let spent = sys.process.process_ns() - cpu
+        if spent < least { least = spent; passed = clock.elapsed_ns() }
+        // The log of battles at sea is stored with the other two, and without them says nothing of these.
+        if !found.is_empty() && found[0].bytes_of(if finding == .NavalBattleLog { .NavalBattles } else { finding }) is .Some(raw) { bytes = raw.len(); digest = std.enc.hex_str(std.hash.blake3(raw)) }
+    }
+    say("FOUND|${facts.all.name_of(finding)}|${if in_part { "part" } else { "whole" }}|$run|$bytes|$digest|${ms(least)}|${ms(passed)}")?
+}

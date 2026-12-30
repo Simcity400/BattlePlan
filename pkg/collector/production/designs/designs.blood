@@ -15,7 +15,7 @@
 /// and in an hour in which nobody can say what was changed. In Rust the four tables are also due at 22, but it doesn't read them then either as long as its hooks vouch (`census_certified`).
 ///
 /// **What it costs a frame.** An hour in which nobody touched a design asks the watches and reads nothing of the game but the modifiers of the countries that were worked out anew. A touched design that was read
-/// before costs one copy of the places that it was read from, some 3 KB, and a sum over them (witness.blood); only one that comes out different is read, 1,204 bytes and its lists. From 64 touched designs on, and
+/// before is checked in a batched gather over its own fields and lists against its saved digest (witness.blood); only one that comes out different is read in full, batched with any other changed designs. From 64 touched designs on, and
 /// for all designs, the readers' crew helps.
 ///
 /// | File | |

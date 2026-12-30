@@ -307,3 +307,159 @@ priv fn visit_named_sources(variant: u64, each: (u64, u32, u32) -> () fails E) -
     }
     .Some((owner, status))
 }
+
+/// Every recorded part of `CEquipmentVariant` for batched digesting without reading unrecorded gaps.
+priv const DIGEST_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.ordered([
+    engine.memory.Part { from: 0, length: 16 }.kept()
+    EquipmentVariant.EQUIPMENT_TOKEN.span(13).kept()
+    EquipmentVariant.DISPLAY_NAME.span(2 * engine.memory.Text.STRIDE).kept()
+    EquipmentVariant.UPGRADES.span(24).kept()
+    engine.memory.Part { from: EquipmentVariant.MODULES.offset + 8, length: 16 }.kept()
+    EquipmentVariant.BONUS_SOURCES.through(EquipmentVariant.NAMED_BONUSES.span(engine.memory.List.HEADER)).kept()
+    EquipmentVariant.STATS.span(78 * 8).grown()
+    MISSION_GROUPS.through(BUILD_RESOURCES.span(engine.memory.List.HEADER)).moved()
+    EquipmentVariant.DEFINITION.through(EquipmentVariantDesign.PARENT.part()).moved()
+    EquipmentVariant.CLASSIFIER_FLAGS.span(12).moved()
+    MODULE_PRIORITY_SUM.through(IS_FRAME.part()).moved()
+    MANPOWER.through(ROLE_ICON_INDEX.part()).moved()
+    EquipmentVariant.EXPLICIT_ENTITY.span(engine.memory.Text.STRIDE).moved()
+    EquipmentVariant.ICON_OVERRIDE_ACTIVE.span(40).moved()
+    EquipmentVariantDesign.DIVISION_NAMES_GROUP.through(EquipmentVariantDesign.DESIGN_TEAM_TRAITS.part()).moved()
+])
+priv const MAX_DIGEST_ITEMS: u32 = 4096
+
+/// One digest per design address over its recorded fields, strings, lists and parent header, or `.None` when a field or list cannot be read cleanly.
+pub fn EquipmentVariantDesign.digests(addresses: [u64]) -> Vec<Option<u64>> needs { engine.memory.Memory, exe.sites.Sites } {
+    let out: Vec<Option<u64>> = Vec.with_capacity(addresses.len())
+    if addresses.is_empty() { return out }
+    let shape = DIGEST_SHAPE.now()
+    let room = engine.memory.GatherRoom.new()
+    let scratch: Vec<u8> = Vec.with_capacity(2048)
+    let tmp: Vec<u8> = Vec.with_capacity(1024)
+    let groups_tmp: Vec<u8> = Vec.with_capacity(512)
+    let first: u64 = 0
+    while first < addresses.len() {
+        let count = std.num.min(addresses.len() - first, VARIANT_BATCH)
+        let rows = room.gather(addresses[first..first + count], shape)
+        for i in 0..count { out.push(digest_row(rows, i, mut scratch, mut tmp, mut groups_tmp)) }
+        first += count
+    }
+    out
+}
+
+priv fn digest_row(rows: engine.memory.GatheredRows<EquipmentVariant>, i: u64, mut scratch: Vec<u8>, mut tmp: Vec<u8>, mut groups_tmp: Vec<u8>) -> Option<u64> needs { engine.memory.Memory, exe.sites.Sites } {
+    if !rows.is_whole(i) { return .None }
+    let stat_bytes = exe.sites.stat_count() * 8
+    scratch.clear()
+    scratch.push_bytes(rows.bytes(i, 0, 16)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.EQUIPMENT_TOKEN.offset, 13)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.UPGRADES.offset, 8)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.STATS.offset, stat_bytes)?)
+    scratch.push_bytes(rows.bytes(i, BUILD_COST.now().offset, 8)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.DEFINITION.now().offset, 16)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.CLASSIFIER_FLAGS.now().offset, 12)?)
+    scratch.push_bytes(rows.bytes(i, MODULE_PRIORITY_SUM.now().offset, 7)?)
+    scratch.push_bytes(rows.bytes(i, MANPOWER.now().offset, 16)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.ICON_OVERRIDE_ACTIVE.now().offset, 1)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariant.ICON_OVERRIDE_KIND.now().offset, 4)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariantDesign.DIVISION_NAMES_GROUP.now().offset, 16)?)
+    scratch.push_bytes(rows.bytes(i, EquipmentVariantDesign.DESIGN_TEAM_TRAITS.now().offset, 4)?)
+
+    if !digest_text(rows.bytes(i, EquipmentVariant.DISPLAY_NAME.offset, 32)?, mut scratch) { return .None }
+    if !digest_text(rows.bytes(i, EquipmentVariant.VARIANT_NAME.offset, 32)?, mut scratch) { return .None }
+    if !digest_text(rows.bytes(i, EquipmentVariant.EXPLICIT_ENTITY.now().offset, 32)?, mut scratch) { return .None }
+    if !digest_text(rows.bytes(i, EquipmentVariant.ICON_OVERRIDE_TOKEN.now().offset, 32)?, mut scratch) { return .None }
+
+    let parent = rows.get(i, EquipmentVariantDesign.PARENT.now())?
+    if parent != 0 {
+        let head: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(parent, mut head) { return .None }
+        scratch.push_bytes(head)
+    }
+
+    if !digest_list_head(rows.bytes(i, EquipmentVariant.UPGRADES.offset + 8, 16)?, 16, 9, mut scratch, mut tmp) { return .None }
+    if !digest_list_pair(rows.bytes(i, EquipmentVariant.MODULES.offset + 8, 16)?, 16, mut scratch, mut tmp) { return .None }
+    if !digest_list_raw(rows.bytes(i, EquipmentVariant.BONUS_SOURCES.offset, 16)?, 8, mut scratch) { return .None }
+    if !digest_list_raw(rows.bytes(i, EquipmentVariant.NAMED_BONUSES.offset, 16)?, 4, mut scratch) { return .None }
+    if !digest_mission_groups(rows.bytes(i, MISSION_GROUPS.now().offset, 16)?, mut scratch, mut groups_tmp, mut tmp) { return .None }
+    if !digest_list_head(rows.bytes(i, MODULE_MISSION_EXCLUSIONS.now().offset, 16)?, 16, 12, mut scratch, mut tmp) { return .None }
+    if !digest_list_raw(rows.bytes(i, EquipmentVariantDesign.TERRAIN_ATTRITION.now().offset, 16)?, 8, mut scratch) { return .None }
+    if !digest_list_raw(rows.bytes(i, NICHES.now().offset, 16)?, 4, mut scratch) { return .None }
+    if !digest_list_head(rows.bytes(i, BUILD_RESOURCES.now().offset, 16)?, 16, 12, mut scratch, mut tmp) { return .None }
+    if !digest_list_pair(rows.bytes(i, DESIGN_TEAM_BONUS.now().offset, 16)?, 16, mut scratch, mut tmp) { return .None }
+    .Some(std.hash.wyhash(scratch, 0))
+}
+
+priv fn digest_text(header: [u8], mut scratch: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    let .Some(place) = engine.memory.TextPlace.of(0, header) else { return false }
+    scratch.push_u64_le(place.length)
+    if place.is_inline {
+        let inline = place.held(header)
+        if inline[place.length] != 0 { return false }
+        scratch.push_bytes(inline[..place.length])
+        return true
+    }
+    if place.source == 0 || plus(place.source, place.length).is_none() || place.length > 65_536 { return false }
+    let start = scratch.len()
+    scratch.resize_u8(start + place.length + 1, 0)
+    if !engine.memory.read_bytes(place.source, mut scratch[start..start + place.length + 1]) || scratch[start + place.length] != 0 { return false }
+    scratch.truncate(start + place.length)
+    true
+}
+
+priv fn digest_list_raw(header: [u8], stride: u64, mut scratch: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    let .Some(list) = engine.memory.List.from_header(header, stride) else { return false }
+    if list.count > MAX_DIGEST_ITEMS { return false }
+    scratch.push_u32_le(list.count)
+    if list.count == 0 { return true }
+    let size = list.count.to_u64() * stride
+    let start = scratch.len()
+    scratch.resize_u8(start + size, 0)
+    engine.memory.read_bytes(list.data, mut scratch[start..start + size])
+}
+
+/// Copies a list of `stride`-byte elements and hashes the first `keep` bytes of each element (excluding trailing padding).
+priv fn digest_list_head(header: [u8], stride: u64, keep: u64, mut scratch: Vec<u8>, mut tmp: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    let .Some(list) = engine.memory.List.from_header(header, stride) else { return false }
+    if list.count > MAX_DIGEST_ITEMS { return false }
+    scratch.push_u32_le(list.count)
+    if list.count == 0 { return true }
+    let size = list.count.to_u64() * stride
+    if tmp.len() < size { tmp.resize_u8(size, 0) }
+    if !engine.memory.read_bytes(list.data, mut tmp[..size]) { return false }
+    for j in 0..list.count.to_u64() { scratch.push_bytes(tmp[j * stride..j * stride + keep]) }
+    true
+}
+
+/// Copies a list of 16-byte `(u32, pad4, u64)` entries and hashes bytes `0..4` and `8..16` of each entry.
+priv fn digest_list_pair(header: [u8], stride: u64, mut scratch: Vec<u8>, mut tmp: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    let .Some(list) = engine.memory.List.from_header(header, stride) else { return false }
+    if list.count > MAX_DIGEST_ITEMS { return false }
+    scratch.push_u32_le(list.count)
+    if list.count == 0 { return true }
+    let size = list.count.to_u64() * stride
+    if tmp.len() < size { tmp.resize_u8(size, 0) }
+    if !engine.memory.read_bytes(list.data, mut tmp[..size]) { return false }
+    for j in 0..list.count.to_u64() {
+        let base = j * stride
+        scratch.push_bytes(tmp[base..base + 4])
+        scratch.push_bytes(tmp[base + 8..base + 16])
+    }
+    true
+}
+
+priv fn digest_mission_groups(header: [u8], mut scratch: Vec<u8>, mut groups_tmp: Vec<u8>, mut tmp: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    let .Some(groups) = engine.memory.List.from_header(header, 40) else { return false }
+    if groups.count > MAX_DIGEST_ITEMS { return false }
+    scratch.push_u32_le(groups.count)
+    if groups.count == 0 { return true }
+    let size = groups.count.to_u64() * 40
+    if groups_tmp.len() < size { groups_tmp.resize_u8(size, 0) }
+    if !engine.memory.read_bytes(groups.data, mut groups_tmp[..size]) { return false }
+    for j in 0..groups.count.to_u64() {
+        let base = j * 40
+        scratch.push_bytes(groups_tmp[base..base + 4])
+        if !digest_list_pair(groups_tmp[base + 16..base + 32], 16, mut scratch, mut tmp) { return false }
+    }
+    true
+}

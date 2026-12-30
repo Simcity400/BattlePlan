@@ -25,7 +25,20 @@ priv const WANTED: u32 = 0xffff_ffff
 const REFUSED: u32 = 0xffff_fffe
 
 /// `exactly`: the file lies in an archive, which the game opens only by the very name.
+@derive(content.kept.Keep)
 priv struct FlagFile { key: str, path: str, exactly: bool }
+
+/// The sorted flag indexes of all three sizes, kept on disk for warm starts.
+@derive(content.kept.Keep)
+struct FlagIndex { small: Vec<FlagFile>, medium: Vec<FlagFile>, large: Vec<FlagFile> }
+fn FlagIndex.read(layers: content.layers.Layers) -> FlagIndex needs { content.Reading } {
+    let paths = FlagPaths.of(layers)
+    let built: Vec<Vec<FlagFile>> = std.tasks.par_map_dynamic([content.gui.flags.FlagSet.Small, content.gui.flags.FlagSet.Medium, content.gui.flags.FlagSet.Normal], 1) { set => Flags.build_index(paths, set) }
+    let large = built.pop() catch { std.NotFound {} => [] }
+    let medium = built.pop() catch { std.NotFound {} => [] }
+    let small = built.pop() catch { std.NotFound {} => [] }
+    FlagIndex { small, medium, large }
+}
 
 /// A letter's capital, if it is a single one.
 priv fn capital(letter: u32) -> u32 {
@@ -68,8 +81,8 @@ priv fn is_flag(path: [u8]) -> bool { path.len() > FLAG_FOLDER.len() && content.
 
 priv struct FlagEntry { key: str, raw: str, path: str, exactly: bool }
 
-/// Which flags of a size there are, and how large they are.
-pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags fails { content.Failure } {
+/// Builds the sorted, case-folded flag list for one flag size.
+pub fn Flags.build_index(paths: FlagPaths, set: content.gui.flags.FlagSet) -> Vec<FlagFile> {
     let folder = set.directory()
     let folder_len = folder.len()
     // Of names that differ only in capitals the first counts.
@@ -95,11 +108,19 @@ pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 
         if !index.is_empty() && index[index.len() - 1].key == key { continue }
         index.push(FlagFile { key, path, exactly })
     }
+    index
+}
+/// Builds a `Flags` atlas table from a pre-sorted `FlagFile` index.
+pub fn Flags.from_index(move index: Vec<FlagFile>, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags fails { content.Failure } {
     let count = index.len()
     Flags {
-        index, pages: map.base.CellPages.plan(cell, limit, folder)?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }
+        index, pages: map.base.CellPages.plan(cell, limit, set.directory())?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }
         given: [], on_card: [], refused: 0, version: first_version()
     }
+}
+/// Which flags of a size there are, and how large they are.
+pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags fails { content.Failure } {
+    Flags.from_index(Flags.build_index(paths, set), set, cell, limit)?
 }
 
 pub fn Flags.len(flags: Flags) -> u64 { flags.index.len() }

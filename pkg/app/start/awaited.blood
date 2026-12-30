@@ -19,6 +19,13 @@ fn Awaited.ended(awaited: Awaited) { let _ = awaited.left.fetch_sub(1, std.sync.
 /// Whether one is left when `patience` is over.
 fn Awaited.hang(awaited: Awaited, patience: Patience, is_saving: () -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } { patience.is_outlasted({ => awaited.left.load(std.sync.Ordering.Acquire) == 0 }, is_saving) }
 
+/// A client may be partway through reading a finished reply. Give the pipe its
+/// own deadline even when there are no files left to save.
+fn Awaited.hang_for_reply(replies: Awaited) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let within = agent.channel.FINAL_REPLY_WAIT
+    replies.hang(Patience { reads: within, saves: within }, { => false })
+}
+
 /// How long work that was told to stop is waited for, in nanoseconds. `reads`: when nothing is saved any more. What is left then is a map or the game's files that are being read, or a driver that
 /// still starts: nobody loses anything by it, and a program that was closed is to be gone within a second. `saves`: when something that the user has set is still on its way to the disk, although
 /// `App.finish` has given up on it. As soon as that is written too, `reads` counts again.

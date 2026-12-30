@@ -23,22 +23,34 @@ pub fn OwnerReads.new() -> OwnerReads {
 
 priv fn key_of(table: u64, owner: u32) -> u64 { (table << 32) | owner.to_u64() }
 
-/// The owners of some rows, rising. The owner stands in the highest 32 bits of a key.
+/// The owners of some rows, rising. The owner stands in the highest 32 bits of a key, and what is told rises by its keys: so all rows of an owner lie together, and are leapt over.
 priv fn owners_of(rows: record.tables.TableRows, table: record.tables.Table) -> Vec<u32> fails { record.Invalid } {
-    let bits = table.key_bits()
     let owners: Vec<u32> = []
-    if bits < 32 { return owners }
+    if table.key_bits() < 32 { return owners }
+    let shift = table.key_bits() - 32
     let cells = record.rows.Cells.new()
-    for row in 0..rows.len() {
-        cells.clear()
-        let key = rows.put_cells(row, 0, mut cells)?
-        let owner = key.shr(bits - 32).low_u64().to_u32()
-        if owners.is_empty() || owners[owners.len() - 1] != owner { owners.push(owner) }
+    cells.only_asked = true
+    let (count, row): (u64, u64) = (rows.len(), 0)
+    while row < count {
+        let owner = owner_at(rows, row, shift, mut cells)?
+        owners.push(owner)
+        let (low, step): (u64, u64) = (row + 1, 1)
+        while low + step <= count && owner_at(rows, low + step - 1, shift, mut cells)? == owner {
+            low += step
+            step *= 2
+        }
+        let high = std.num.min(low + step - 1, count)
+        while low < high {
+            let middle = low + (high - low) / 2
+            if owner_at(rows, middle, shift, mut cells)? == owner { low = middle + 1 } else { high = middle }
+        }
+        row = low
     }
     owners.sort()
     owners.dedup()
     owners
 }
+priv fn owner_at(rows: record.tables.TableRows, row: u64, shift: u64, mut cells: record.rows.Cells) -> u32 fails { record.Invalid } { rows.put_cells(row, 0, mut cells)?.shr(shift).low_u64().to_u32() }
 
 priv fn owners_in(keys: [uint.U128], table: record.tables.Table) -> Vec<u32> {
     let bits = table.key_bits()
@@ -53,7 +65,8 @@ priv fn owners_in(keys: [uint.U128], table: record.tables.Table) -> Vec<u32> {
 pub fn OwnerReads.note(mut reads: OwnerReads, hour: Hour, table: record.tables.Table, selection: collector.workers.owners.Selection) {
     if table == .TechnologyDefinitions || selection.hour != hour.head.hour { return }
     let at = std.arena.Ordinal.index(table)
-    match hour.given(table) {
+    // The place itself: what `Hour.given` lends would be copied with all its rows.
+    match hour.given.tables[at] {
         .Whole(rows) => if (try owners_of(rows, table)) is .Ok(owners) { reads.take(at, owners, selection) }
         .Changed { rows, .. } => if (try owners_of(rows, table)) is .Ok(owners) { reads.take(at, owners, selection) }
         .ChangedCells { cells, .. } => reads.take(at, owners_in(cells.keys(), table), selection)
@@ -69,8 +82,24 @@ pub fn OwnerReads.note(mut reads: OwnerReads, hour: Hour, table: record.tables.T
     }
 }
 
+/// Whether the owners are those of the hour before and each has rows only if he is one of them: then only those who were read say another hour.
+fn OwnerReads.renews(mut reads: OwnerReads, table: u64, returned: [u32], selection: collector.workers.owners.Selection) -> bool {
+    // They rise, as those do whom it has seen.
+    let walk = collector.workers.owners.Walk.new()
+    for owner in returned { if !walk.is_there(selection, owner) { return false } }
+    let read: Vec<u64> = []
+    if !selection.each_read(reads.hours[table], { one => one.0 }, { place => read.push(place) }) { return false }
+    for place in read {
+        let (owner, before) = reads.hours[table][place]
+        if before == selection.hour { continue }
+        reads.hours[table][place] = (owner, selection.hour)
+        reads.touched.push(key_of(table, owner))
+    }
+    true
+}
 /// Who has rows, who was read, and who was there before: three lists that rise, gone through side by side.
 fn OwnerReads.take(mut reads: OwnerReads, table: u64, returned: [u32], selection: collector.workers.owners.Selection) {
+    if reads.renews(table, returned, selection) { return }
     let read = selection.read_owners()
     reads.next.clear()
     let count = reads.hours[table].len()

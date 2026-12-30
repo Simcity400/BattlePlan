@@ -95,31 +95,80 @@ fn remove_active(active: str, session: str) needs { Files } fails { publish.Fail
     std.sys.Fs.remove(active) catch { refused => fail failed(words_for(active, refused)) }
 }
 
-/// Removes everything of a discarded session but its record, and the wish of `dev detach`, which the recorder may not have looked for yet.
+/// Earlier recorders treat cleanup_pending as permission to remove the entire session.
+/// Only an explicit discard can give that permission. A cancelled session needs a recount.
+const CLEANUP_IF_EMPTY: str = "cleanup_if_empty"
+fn needs_cleanup(completed: std.json.Value) -> bool { is_true(completed, CLEANUP_IF_EMPTY) || is_true(completed, "cleanup_pending") }
+fn cancel_cleanup(mut completed: std.json.Value) {
+    let _ = game.json.put(mut completed, "cleanup_pending", game.json.of_bool(false))
+    let _ = game.json.put(mut completed, CLEANUP_IF_EMPTY, game.json.of_bool(false))
+}
+
+/// A recorder predating the final recount could call off a session before the first
+/// hour reached disk. Withdraw its permission before looking, even if the look fails.
+priv fn reopen_if_written(session: str, mut completed: std.json.Value) -> bool needs { System } fails { publish.Failed } {
+    if !needs_cleanup(completed) || is_true(completed, "discarded") { return false }
+    if is_true(completed, "cleanup_pending") {
+        let _ = game.json.put(mut completed, "cleanup_pending", game.json.of_bool(false))
+        let _ = game.json.put(mut completed, CLEANUP_IF_EMPTY, game.json.of_bool(true))
+        publish.session.write_json(path_in(session, COMPLETED_FILE), completed)?
+    }
+    let written = publish.session.written_campaigns(session)?
+    for campaign in publish.session.spools_apart(session)? { if !written.contains(campaign) { written.push(campaign.clone()) } }
+    if written.is_empty() { return false }
+    let issues = texts_at(completed, "issues")
+    issues.push("recorded hours await recovery; spool retained")
+    let _ = game.json.put(mut completed, "issues", game.json.of_texts(issues))
+    let _ = game.json.put(mut completed, "partial", game.json.of_bool(true))
+    let _ = game.json.put(mut completed, "nothing_recorded", game.json.of_bool(false))
+    cancel_cleanup(mut completed)
+    let _ = game.json.put(mut completed, UNFINISHED, game.json.of_texts(written))
+    true
+}
+
 fn discard_session(session: str) needs { System } fails { publish.Failed } {
+    if !finish_cleanup(session)? { fail failed_at(session, "recorded hours await recovery; spool retained") }
+}
+
+/// False asks the recovery pass to bring the hours into a recording now. Another pass
+/// may already have done so since we first saw the request, so decide under its lock.
+fn finish_cleanup(session: str) -> bool needs { System } fails { publish.Failed } {
+    let lock = completion_lock(session)?
+    let done = try cleanup_locked(session)
+    lock.release()
+    done?
+}
+
+priv fn is_work_folder(name: str) -> bool {
+    name == "bin" || name == HISTORY_REQUESTS || name == "history-completed" || name == "refresh-requests"
+}
+
+priv fn cleanup_locked(session: str) -> bool needs { System } fails { publish.Failed } {
     let path = path_in(session, COMPLETED_FILE)
-    if read_status(path).is_none() { fail failed(NOT_DISCARDED) }
+    let .Some(completed) = read_status(path) else { fail failed(NOT_DISCARDED) }
+    if !needs_cleanup(completed) { return !is_unfinished(completed) }
+    if is_true(completed, "unload_pending") || game.json.bool_at(completed, "collector_loaded") != .Some(false) { fail failed(COLLECTOR_UNLOAD_WARNING) }
+    if reopen_if_written(session, mut completed)? {
+        publish.session.write_json(path, completed)?
+        return false
+    }
     let entries = std.sys.Fs.list(session) catch { refused => fail refused_at(session, refused) }
     for entry in entries {
         if entry.name == COMPLETED_FILE || entry.name == STOP_REQUEST || entry.name == "completion.lock" { continue }
+        // Only an explicit discard can recursively remove a campaign. Even a journal
+        // set aside as .kept is irreplaceable and no longer appears in written_campaigns.
+        if entry.kind == .Dir && !is_true(completed, "discarded") && !is_work_folder(entry.name) { continue }
         let own = path_in(session, entry.name)
         let removed = if entry.kind is .Dir { try std.sys.Fs.remove_tree(own) } else { try std.sys.Fs.remove(own) }
         if removed is .Err(refused) && !(refused.kind is .NotFound) { fail failed("discard $own: ${words_for(own, refused)}") }
     }
-    let lock = completion_lock(session)?
-    let settled = try settle_cleanup(path)
-    lock.release()
-    settled?
-    let _ = try std.sys.Fs.remove(path_in(session, "completion.lock"))
-}
-priv fn settle_cleanup(path: str) needs { System } fails { publish.Failed } {
-    let .Some(completed) = read_status(path) else { fail failed(NOT_DISCARDED) }
-    let _ = game.json.put(mut completed, "cleanup_pending", game.json.of_bool(false))
+    cancel_cleanup(mut completed)
     publish.session.write_json(path, completed)?
+    true
 }
 fn is_session_discarded(session: str) -> bool needs { std.sys.Fs } { if read_status(path_in(session, COMPLETED_FILE)) is .Some(completed) { is_true(completed, "discarded") } else { false } }
 
-/// Notes whether the collector is gone. Whether the session's files are to be removed now.
+/// Notes whether the collector is gone. True when cleanup or recovery is still needed.
 fn refresh_unload_completion(session: str, presence: CollectorPresence) -> bool needs { System } fails { publish.Failed } {
     let lock = completion_lock(session)?
     let noted = try note_unload(session, presence)
@@ -130,8 +179,10 @@ priv fn note_unload(session: str, presence: CollectorPresence) -> bool needs { S
     let path = path_in(session, COMPLETED_FILE)
     let .Some(completed) = read_status(path) else { fail failed(NO_RECORD) }
     completion_presence(session, mut completed, presence, false)
+    let requested = needs_cleanup(completed) || is_unfinished(completed)
+    if presence.is_gone() { let _ = reopen_if_written(session, mut completed)? }
     publish.session.write_json(path, completed)?
-    is_true(completed, "discarded") || is_true(completed, "cleanup_pending")
+    requested
 }
 
 /// The collector on its way out of the game, after everything is saved. No other recording of this game may begin before `finish` came back.
@@ -157,9 +208,10 @@ priv fn Leaving.look(leaving: Leaving) -> CollectorPresence needs { System } {
     }
 }
 fn Leaving.finish_with(leaving: Leaving, presence: CollectorPresence) needs { System } fails { publish.Failed } {
-    let is_discarded = refresh_unload_completion(leaving.session, presence)?
+    let cleanup = refresh_unload_completion(leaving.session, presence)?
     if !presence.is_gone() { fail failed(COLLECTOR_UNLOAD_WARNING) }
-    if is_discarded { discard_session(leaving.session)? }
+    // The helper takes what it still adds off the record itself.
+    if cleanup && !is_being_added(leaving.session) { discard_session(leaving.session)? }
 }
 
 // The reports of a recording that failed and was discarded.

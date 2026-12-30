@@ -39,5 +39,6 @@ u32 core_cores_cover(u32 processor, u32 threads) { (void)processor; (void)thread
 u32 core_processor(void) { return CORE_NOBODY; }
 void core_keep_away(u32 processor) { (void)processor; }
 void core_read_away(void) {}
+void core_may_go_anywhere(void) {}
 
 DWORD core_two_ticks(void) { enum { AS_ON_WINDOWS = 32 }; return AS_ON_WINDOWS; }

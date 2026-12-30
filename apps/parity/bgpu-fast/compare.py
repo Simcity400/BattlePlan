@@ -1,9 +1,9 @@
 """Lists of commands that are kept and sent again, against the same commands recorded anew each time (standard library only).
 
-    python compare.py --program PARITY_KEPT --card NAME/BACKEND [--card ..] [--seeds 8] [--pictures 200] [--quick]
+    python compare.py --program PARITY_KEPT --card NAME/vulkan [--card ..] [--seeds 8] [--pictures 200] [--quick]
         [--z5 Z5 --frames FOLDER .. --lists 7 --shown 60]
 
-Each --card is a part of the adapter's name and vulkan or dx12. With --z5 the frames that the viewer captured are drawn as well, so many
+Each --card is a part of the adapter's name and vulkan. With --z5 the frames that the viewer captured are drawn as well, so many
 pictures in a row while their numbers change. Everything runs on our own library: wgpu-native keeps nothing. --quick leaves out the runs
 with freed memory overwritten and guarded. Exit code 1 if a byte differs or a program ends badly."""
 import argparse
@@ -45,6 +45,8 @@ def main():
         homes = {name: home for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
         for card in ask.card:
             name, _, backend = card.partition("/")
+            if backend != "vulkan":
+                parser.error("choose a card as NAME/vulkan")
             for memory in ("",) if ask.quick else ("", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD"):
                 env = {**os.environ, **homes, "WGPU_ADAPTER_NAME": name, "WGPU_BACKEND": backend, **({memory: "1"} if memory else {})}
                 where = f"{card}{f' with {memory}' if memory else ''}"

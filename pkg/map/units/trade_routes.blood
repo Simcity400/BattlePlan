@@ -119,8 +119,7 @@ pub fn TradeRouteDefines.read(defines: content.defines_values.Defines) -> TradeR
         let trade: Trade = std.arena.Ordinal.of(at)
         colors[at] = trade_color(defines, trade.color_define())?
     }
-    let passes = defines.int32(GRAPHICS, "TRADEROUTE_SMOOTHEN_PASSES")?
-    if passes < 0 { fail content.Failure.invalid("NDefines.NGraphics.TRADEROUTE_SMOOTHEN_PASSES is negative") }
+    let passes = map.view.ribbons.passes_of(defines.int32(GRAPHICS, "TRADEROUTE_SMOOTHEN_PASSES")?, "NGraphics.TRADEROUTE_SMOOTHEN_PASSES")?
     let most_lines = defines.int32(GRAPHICS, "TRADE_ROUTE_MAX_LINES")?
     if most_lines <= 0 { fail content.Failure.invalid("NDefines.NGraphics.TRADE_ROUTE_MAX_LINES is not positive") }
     let bad_color = trade_color(defines, "TRADE_ROUTE_BAD_EFFICIENCY_ROUTE_COLOR")?
@@ -137,7 +136,7 @@ pub fn TradeRouteDefines.read(defines: content.defines_values.Defines) -> TradeR
         cutoff: finite_define(defines, "UNITS_DISTANCE_CUTOFF")?
     }
     let intersect_distance = finite_define(defines, "TRADE_ROUTE_INTERSECT_DISTANCE_MULT")?
-    TradeRouteDefines { colors, bad_color, hotspot_color, regional_threshold, smoothness, smoothing_passes: passes.to_u32(), line_offset, most_lines: most_lines.to_u32(), intersect_distance, convoys }
+    TradeRouteDefines { colors, bad_color, hotspot_color, regional_threshold, smoothness, smoothing_passes: passes, line_offset, most_lines: most_lines.to_u32(), intersect_distance, convoys }
 }
 
 /// The route of a line as the recording names it: country, class and the other end.

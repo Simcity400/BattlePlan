@@ -18,10 +18,11 @@ priv const NOTCH: f32 = 1.35f32
 // Time.
 
 /// Tells everything that counts time by itself that so many seconds have passed. A clock that is held stands, though what glides goes on.
-fn App.pass_time(mut a: App, seconds: f64) needs { Drawing } {
+fn App.pass_time(mut a: App, seconds: f64) needs { Drawing } { a.pass_time_as(seconds, seconds) }
+fn App.pass_time_as(mut a: App, seconds: f64, play_seconds: f64) needs { Drawing } {
     let undo_before = app.base.undo_seconds_shown(a.state.frames().state())
     let queue: Vec<settings.app.AppEvent> = []
-    if !a.advance_finish(seconds) { let _ = a.step(.Tick(if a.clock.is_held { 0.0 } else { seconds }), mut queue) }
+    if !a.advance_finish(seconds) { let _ = a.step(.Tick(if a.clock.is_held { 0.0 } else { play_seconds }), mut queue) }
     if app.base.undo_seconds_shown(a.state.frames().state()) != undo_before { a.clock.is_due = true }
     if !a.clock.is_held {
         let again = a.state.retry_unsaved(seconds)
@@ -126,6 +127,10 @@ priv fn App.is_heard_first(mut a: App, event: window.input.Event) -> bool needs 
                 let _ = a.tell_input(.KeyUp(settings.app.KeyReleased { code }))
                 return false
             }
+            // A recording can open between input rounds. Check who owns playback before the first key.
+            let given = bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said)
+            let speed = a.ui.bars.has_speed_keys(given, a.ui.router)
+            if speed != a.state.input().has_speed_keys() { let _ = a.tell_input(.SpeedKeys(speed)) }
             a.ui.typed_shortcut = .None
             a.tell_input(.KeyDown(settings.app.KeyPressed { code, key: app.base.key_of(key, physical, pad), mods: app.base.mods_of(mods), repeat }))
         }
@@ -212,8 +217,8 @@ fn owner_of(placement: settings.pages.PlacementId) -> settings.pages.PlacementId
 /// How long a turn of the wheel stays with whom it began, in seconds.
 priv fn App.gesture(a: App) -> f64 { a.dress.styles.view().chrome.wheel_gesture_ms.to_f64() / 1000.0 }
 
-/// Whether the pointer is on something other than a widget or the map, which say themselves whether a move over them shows.
-fn is_on_control(router: ui.route.Router) -> bool { router.inner is .None && !router.hovered.is_empty() }
+/// Whether the pointer is on a control or an inner surface (widget, map, or game detail window): moving over any of them can change a hover, tip or card.
+fn is_on_control(router: ui.route.Router) -> bool { !router.hovered.is_empty() || router.inner is .Some(_) }
 /// Whether a round of input asks for a picture: a control that is pointed at or used looks different, and a menu that it opens is made only for the next picture.
 fn shows(events: [window.input.Event], was_on_control: bool, router: ui.route.Router) -> bool { events.any({ event => !(event is .Moved(_) | .Pulled(_) | .Left) }) || !events.is_empty() && (was_on_control || is_on_control(router)) }
 
@@ -304,11 +309,12 @@ priv fn App.hear_edit(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawin
 fn App.is_page_shown(a: App) -> bool { a.state.page() is .Analytics && a.state.campaigns().shown() is .Some(_) }
 /// What the router told of the widgets, and the wheel over what lies between them.
 priv fn App.hear_page(mut a: App) needs { Drawing } {
-    if !a.is_page_shown() { return }
+    if !a.is_page_shown() { a.ui.late.clear(); return }
+    a.hear_late()
     let all = std.mem.replace(mut a.ui.hearing, [])
     for told in all {
         match told {
-            .Into { key, what } => if a.page.at_key(key) is .Some(at) { a.hear_widget(at, what) }
+            .Into { key, what } => if a.page.at_key(key) is .Some(at) { if a.page.is_out(at) { a.hold_input(at, what) } else { a.hear_widget(at, what) } }
             .Wheel { layer, by, unit, mods, .. } => if (layer == .Some(draw.marks.Key.of(PAGE_LAYER)) || layer == .Some(app.dialogs.EditLayout.layer_key()) || layer is .None) && !mods.ctrl { a.scroll_page(by, unit) }
             .Key { .. } => if key_for_page(told, a.ui.surfaces.is_any_open(.None)) is .Some(key) { a.scroll_by_key(key) }
             _ => {}
@@ -322,7 +328,7 @@ priv fn App.hear_page(mut a: App) needs { Drawing } {
 fn key_for_page(told: ui.route.Told, is_covered: bool) -> Option<window.input.Key> { if told is .Key { to: .None, key, .. } && !is_covered { .Some(key) } else { .None } }
 /// Whether a key takes the widget that has the page back to its place. Below its own subject Escape is a step back up, and the widget stays as large as it is.
 fn leads_out(what: ui.route.Inner, is_expanded: bool, is_drilled: bool) -> bool { what is .Key { key: .Escape, .. } && is_expanded && !is_drilled }
-priv fn App.hear_widget(mut a: App, at: u64, what: ui.route.Inner) needs { Drawing } {
+fn App.hear_widget(mut a: App, at: u64, what: ui.route.Inner) needs { Drawing } {
     let placement = a.page.widgets()[at].placement
     if !a.is_windowed { if what is .Pressed { .. } { a.counted.traced.presses.push(placement.number) } else if what is .Released { .. } { a.counted.traced.releases.push(placement.number) } }
     if what is .Pressed { at: point, button, .. } {
@@ -368,7 +374,7 @@ priv fn App.give_widget(mut a: App, at: u64, what: ui.route.Inner) -> dash.page.
     let cx = a.dress.look(a.design, a.drawings, .Full).cx
     let handled = a.page.input(at, what, (a.clock.now * 1000.0).to_u64(), cx)
     if !handled.asked.is_empty() { a.do_asked(at, handled.asked) }
-    if !(what is .Moved(_)) || handled.is_used { a.clock.is_due = true }
+    a.clock.is_due = true
     handled
 }
 /// Two quick presses on the empty part of a header give the widget the whole page.
@@ -431,7 +437,7 @@ fn App.reveal(mut a: App, placement: settings.pages.PlacementId) {
 }
 
 /// What a widget asks of the app.
-priv fn App.do_asked(mut a: App, at: u64, asked: [dash.page.Asked]) needs { Drawing } {
+fn App.do_asked(mut a: App, at: u64, asked: [dash.page.Asked]) needs { Drawing } {
     if at >= a.page.widgets().len() { return }
     let placement = a.page.widgets()[at].placement
     let is_map = a.page.widgets()[at].is_map
@@ -589,9 +595,13 @@ priv fn App.tell_focus(mut a: App) needs { Drawing } {
         if now is .Text(.Search) { let _ = a.act(.Library(.Refresh)) }
         a.clock.is_due = true
     }
-    let given = bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said)
-    let speed = a.ui.bars.has_speed_keys(given, a.ui.router)
-    if speed != a.state.input().has_speed_keys() { let _ = a.tell_input(.SpeedKeys(speed)) }
+}
+fn App.focus_page_name(mut a: App) needs { Drawing } {
+    if a.ui.surfaces.popups.is_dialog_open() { return }
+    let .Some(key) = a.ui.bars.take_name_focus() else { return }
+    a.list_places()
+    a.ui.router.focus(a.ui.layers, .Some(key), mut a.ui.told)
+    a.tell_focus()
 }
 /// A field can go without an input: whoever names a page or switches sections by a command ends the naming in the same turn. While the state still believes that somebody types, no shortcut counts.
 fn App.leave_ended_field(mut a: App) needs { Drawing } {
@@ -605,6 +615,23 @@ fn is_field_over(told: settings.app.Surface, now: settings.app.Surface) -> bool 
 /// The state has given the keyboard to somebody by itself, as to a widget that gets the whole page or whose window closes: the router goes there, and the page follows whoever works with keys.
 priv fn App.follow_focus(mut a: App) {
     let wanted = a.state.input().focus()
+    // The layers of a covered window go away. Remember its owner, never its pressed control.
+    if a.shell.shape.full_screen && a.state.map_place() == .Some(.Page) {
+        if wanted is .Detail(id) {
+            a.ui.covered_detail = .Some(id)
+            a.ui.focus_told = wanted
+            a.ui.router.focus_quietly(a.ui.layers, map_layer(), mut a.ui.told)
+            return
+        }
+    } else if std.mem.replace(mut a.ui.covered_detail, .None) is .Some(id) {
+        if wanted == a.ui.focus_told && (wanted is .Map(0) || wanted is .Chrome && a.ui.router.focused is .None) && a.state.page() is .Map && a.state.details().window(id) is .Some(held) && held.seen {
+            a.ui.router.focus_quietly(a.ui.layers, draw.acts.DetailAct.Body.key(id.number), mut a.ui.told)
+        }
+    }
+    // Find can still have a caret when the map returns from behind Settings.
+    if a.ui.router.focused is .None && wanted is .Chrome && a.state.location() is .Map && a.own.maps.stands() is .Some(map) && map.is_typing {
+        a.ui.router.focus_quietly(a.ui.layers, map_layer(), mut a.ui.told)
+    }
     if wanted == a.ui.focus_told { return }
     a.ui.focus_told = wanted
     if a.key_of(wanted) is .Some(key) { a.ui.router.focus(a.ui.layers, .Some(key), mut a.ui.told) }
@@ -644,7 +671,8 @@ fn pressed_as(key: draw.marks.Key, action: window.access.Action) -> window.acces
 priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Drawing } {
     a.clock.is_due = true
     let .Some((group, key, _)) = a.ui.spoken.who(request.node) else { return a.announce(app.base.STALE) }
-    if request.given is .Text(text) && a.ui.surfaces.write_in(key, text) { return }
+    // Deliver each edit before the next request can read or replace the same settings.
+    if request.given is .Text(text) && a.ui.surfaces.write_in(key, text) { return a.hear_round([]) }
     if request.given is .TextSelection(marks) {
         let wishes: Vec<app.bars.Wish> = []
         let marked = if a.ui.surfaces.mark_in(key, marks) {
@@ -662,9 +690,8 @@ priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Draw
     let action = pressed_as(key, request.action)
     if key == app.bars.page_bar_key() && request.action is .Click && a.is_page_shown() && a.said.page_way is .Some(way) { return a.ui.scrolls.jump(a.state.pages().shown(), way.middle() * a.dress.scale, a.page.most_offset()) }
     if a.is_page_shown() && !is_arranging(a.state) && a.page.at_key(group) is .Some(at) && request.action is .Click {
-        let cx = a.dress.look(a.design, a.drawings, .Full).cx
-        let handled = a.page.activate(at, key, cx)
-        return a.do_asked(at, handled.asked)
+        if a.page.is_out(at) { return a.ui.late.push(LateInput { visit: a.page.visits(), placement: a.page.widgets()[at].placement, what: .Clicked(key) }) }
+        return a.click_widget(at, key)
     }
     a.list_places()
     a.ui.hearing = []
@@ -690,11 +717,15 @@ priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Draw
 }
 /// A slider goes up or down by one step. False: nobody has this one.
 priv fn App.adjust(mut a: App, key: draw.marks.Key, by: i32) -> bool needs { Drawing } {
+    if a.ui.surfaces.adjust(key, by) {
+        a.hear_round([])
+        return true
+    }
     let look = a.dress.look(a.design, a.drawings, .Full)
     let wishes: Vec<app.bars.Wish> = []
     let adding = adding_given(a.said, a.own.films)
     let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
-    let is_done = a.ui.surfaces.adjust(key, by) || a.own.windows.adjust(key, by)
+    let is_done = a.own.windows.adjust(key, by)
         || a.ui.bars.adjust(key, by, bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), look, mut wishes)
         || a.ui.dialogs.adjust(key, by, dialogs_given(a.state, a.shelf, a.said, adding, film), look, mut wishes)
         || a.ui.edit.adjust(key, by, edit_given(a.state, a.ui.surfaces, a.said, a.dress.scale), mut wishes)

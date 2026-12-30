@@ -10,11 +10,23 @@ test "a picture is found, or it is said how it was lost" {
 
 test "without the models' files there is no list of them, and why is said" {
     let none = app.details.games.HeldModels.of(.Err("gfx is not there"))
-    assert none.all.is_empty() && none.roster() is .Err(why) && why == "gfx is not there"
+    assert none.all.is_empty() && none.lost == "gfx is not there"
 }
 
 test "what can't be read of an hour leaves it with its reason" {
     let of = app.details.games.HourAsked { hour: 50, what: .Organisation(.Traits) }
     let lost = app.details.games.GameHour.nothing(of, "outside the recorded hours")
     assert lost.of == of && lost.lost == .Some("outside the recorded hours") && lost.names.is_empty() && lost.division.is_empty() && lost.designs is .Err(_) && lost.tables == 0
+}
+
+test "resolved design icons are folded straight into the same picture fetch" {
+    let first = map.gui.sprites.Wanted.nothing()
+    let _ = first.sprites.insert(b"GFX_root")
+    let found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)> = [
+        (.Sprite("GFX_ship_hull"), .Found { icon: .Sprite("GFX_ship_hull"), label: "base" })
+        (.File("gfx/interface/ship.dds"), .Found { icon: .File("gfx/interface/ship.dds"), label: "base" })
+        (.Sprite("GFX_missing"), .Missing("absent"))
+    ]
+    let merged = join_found_wanted([first], found)
+    assert merged.sprites.contains(b"GFX_root") && merged.sprites.contains(b"GFX_ship_hull") && !merged.sprites.contains(b"GFX_missing") && merged.textures.contains(b"gfx/interface/ship.dds")
 }

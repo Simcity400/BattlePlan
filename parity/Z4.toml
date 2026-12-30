@@ -78,6 +78,21 @@ what = "parity/Z4/pace.py: what a recorder costs the game, measured from outside
 kind = "game"
 what = "parity/Z4/game.py, B1 to B9, with the computer playing every country. B1 and B2 passed in the game on 25 December: 43 checks, and the game stood still for 0.39 and 0.43 ms. Each further run is the lead's decision"
 
+[[case]]
+name = "told side by side"
+kind = "test"
+what = "ledger_test.c (clang alone, on Linux): one thread stands between its clock and the end of telling, another tells meanwhile, and the reader waits for the first; eight threads tell 1,600,000 events while the reader numbers them, each comes once, in its thread's order, without a gap; a rush gives its memory back, and a quiet hour asks for none; in each of six hours another thread is refused its memory twice, in the last one four of them; a thousand events that are all refused are kept in each of three hours, and every event is kept (569d66d562 left the reserve with the first thread, and the next refusal ended the recording); in an hour of 1,024 events each of its 25 requests is refused once, alone and with the one behind it, and every event is kept in its order (79bf6306cd asked for memory to put them in order, so one refusal ended the recording from 143 events on); a thread that is refused while the reader numbers keeps its own order, and so does one that writes a note behind the reader's look and then tells an event itself; what a thread told waits while the reader goes past it and leaves its notes (e175228d11 numbered it before them). Planted: an order that asks for memory, no cut through the lists, a cut behind the notes, events of a passed thread that don't wait, a refused event that names no thread, a reserve whose last block stays in the list or that never comes back, nobody who asks the list for all, an event in both lists, no order, a block that goes back too early, what was left for the next hour forgotten, blocks that stay: 13 of 13 noticed"
+
+[[case]]
+name = "waits by the hour"
+kind = "test"
+what = "moments_test.c (clang alone, on Linux): four threads wait for known times in each hour of three days; each wait counts for the hour of the day that was read last, those before the first hour and of a world without one for none, and both sums are those by length and by cause. Without the hour's number it fails"
+
+[[case]]
+name = "what an event costs"
+kind = "timing"
+what = "`measure` in the made-up game, the library before and after by turns, three rounds under Wine: a place that only looks and tells one event, four threads at once: 1374, 464, 639 ns before, 40, 48, 74 after; one thread 66, 58, 104 and 36, 47, 81. An empty hook: 14 to 22 ns warm. ledger alone, 100 events of a thread in an hour: four threads 196 to 210 ns before, 17 to 19 after"
+
 [[allowed]]
 where = "status.json, `state` of a DLL that must stay"
 why = "It says `pinned` where Rust says `detach_refused`: here the recording is always finished first. Today's recorder decides by the events and `drain_complete`."

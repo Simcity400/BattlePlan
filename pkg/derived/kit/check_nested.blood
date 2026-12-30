@@ -1,0 +1,240 @@
+/// Validates nested columns directly in the store without allocating row structs, for `Hour.stored`.
+namespace derived.kit
+
+priv const AUT_PREVIOUS: u64 = column(.Autonomy, "previous")
+priv const AUT_NEXT: u64 = column(.Autonomy, "next")
+
+priv const APP_OLD_NAME: u64 = column(.CountryAppearance, "old_name")
+priv const APP_OLD_ADJ: u64 = column(.CountryAppearance, "old_adjective")
+priv const APP_OLD_DEF: u64 = column(.CountryAppearance, "old_definite_name")
+priv const APP_SUBJECTS: u64 = column(.CountryAppearance, "subjects")
+priv const APP_CONVOYS: u64 = column(.CountryAppearance, "transport_convoys")
+
+priv const CCI_OWNED_STATES: u64 = column(.CountryCounterInputs, "owned_states")
+priv const CCI_CONTROLLED_STATES: u64 = column(.CountryCounterInputs, "controlled_states")
+priv const CCI_CORE_STATES: u64 = column(.CountryCounterInputs, "core_states")
+priv const CCI_ARMY_LEADERS: u64 = column(.CountryCounterInputs, "army_leaders")
+priv const CCI_NAVY_LEADERS: u64 = column(.CountryCounterInputs, "navy_leaders")
+priv const CCI_MIO_POLICIES: u64 = column(.CountryCounterInputs, "mio_policies")
+priv const CCI_NEIGHBORS: u64 = column(.CountryCounterInputs, "neighbors")
+priv const CCI_CO_BELLIGERENTS: u64 = column(.CountryCounterInputs, "co_belligerents")
+priv const CCI_ZERO_WAR: u64 = column(.CountryCounterInputs, "zero_war")
+priv const CCI_MOVEMENT: u64 = column(.CountryCounterInputs, "movement")
+priv const CCI_ZERO_SUBJECT: u64 = column(.CountryCounterInputs, "zero_subject")
+priv const CCI_PRIDE_NAME: u64 = column(.CountryCounterInputs, "pride_name")
+priv const CCI_FORWARD_VISIBILITY: u64 = column(.CountryCounterInputs, "forward_visibility")
+priv const CCI_ATTACK: u64 = column(.CountryCounterInputs, "attack")
+priv const CCI_DIRECTED_WARS: u64 = column(.CountryCounterInputs, "directed_wars")
+priv const CCI_ATTACK_MODIFIERS: u64 = column(.CountryCounterInputs, "attack_modifiers")
+priv const CCI_MOVEMENT_MODIFIERS: u64 = column(.CountryCounterInputs, "movement_modifiers")
+priv const CCI_RECRUITMENT_MODIFIERS: u64 = column(.CountryCounterInputs, "recruitment_modifiers")
+priv const CCI_SENT_EXPEDITIONARIES: u64 = column(.CountryCounterInputs, "sent_expeditionaries")
+priv const CCI_AIR_MODIFIERS: u64 = column(.CountryCounterInputs, "air_modifiers")
+priv const CCI_MINES_REDUCTION: u64 = column(.CountryCounterInputs, "mines_effect_reduction")
+priv const CCI_NAVAL_DETECTION: u64 = column(.CountryCounterInputs, "naval_detection")
+
+priv fn slots_for(hour: Hour, table: record.tables.Table) -> Vec<u64> {
+    let own: view record.columnar.store.Held = hour.held(table)
+    let rows = hour.table(table)
+    if own.view() is .Some(seen) {
+        let slots: Vec<u64> = [slot.to_u64() for slot in seen]
+        slots.sort_unstable_by { a, b => rows.key(a).cmp(rows.key(b)) }
+        return slots
+    }
+    let slots: Vec<u64> = Vec.with_capacity(rows.rows())
+    let rises = true
+    let slot = rows.next(0)
+    while slot != NONE {
+        if rises && !slots.is_empty() && !rows.key(slots[slots.len() - 1]).lt(rows.key(slot)) { rises = false }
+        slots.push(slot)
+        slot = rows.next(slot + 1)
+    }
+    if !rises { slots.sort_unstable_by { a, b => rows.key(a).cmp(rows.key(b)) } }
+    slots
+}
+
+@inline
+priv fn check_opt_bytes(bytes: [u8], mut at: u64) fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => ()
+        1 => {
+            let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+            if !record.codec.fits(count, 1, bytes.len() - at) { fail record.Invalid { why: "truncated field" } }
+            at += count
+        }
+        _ => fail record.Invalid { why: "invalid nested option tag" }
+    }
+}
+
+@inline
+priv fn check_opt_vec_u32(bytes: [u8], mut at: u64) fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => ()
+        1 => {
+            let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+            if !record.codec.fits(count, 1, bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+            for _ in 0..count { let _ = record.codec.take_varint_u32(bytes, mut at)? }
+        }
+        _ => fail record.Invalid { why: "invalid nested option tag" }
+    }
+}
+
+@inline
+priv fn check_opt_vec_u64(bytes: [u8], mut at: u64) fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => ()
+        1 => {
+            let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+            if !record.codec.fits(count, 2, bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+            for _ in 0..count { let _ = record.codec.take_handle(bytes, mut at)? }
+        }
+        _ => fail record.Invalid { why: "invalid nested option tag" }
+    }
+}
+
+@inline
+priv fn check_vec_i32(bytes: [u8], mut at: u64) fails { record.Invalid } {
+    let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+    if !record.codec.fits(count, 1, bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+    for _ in 0..count { let _ = record.codec.take_zigzag_i32(bytes, mut at)? }
+}
+
+priv fn check_opt_directed_wars(bytes: [u8], mut at: u64) fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => return
+        1 => ()
+        _ => fail record.Invalid { why: "invalid nested option tag" }
+    }
+    let held = record.rows.take_mask(bytes, mut at, 7)?
+    let _: record.tables.base.PacketHour = record.rows.take_field(held, 0, bytes, mut at)?
+    let _: i32 = record.rows.take_field(held, 1, bytes, mut at)?
+    let _: u32 = record.rows.take_field(held, 2, bytes, mut at)?
+    let _: u32 = record.rows.take_field(held, 3, bytes, mut at)?
+    let _: bool = record.rows.take_field(held, 4, bytes, mut at)?
+    if (held >> 5) & 1 != 0 {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if !record.codec.fits(count, 1, bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        for _ in 0..count { let _: record.tables.domains.presentation.WarCell = record.rows.Value.take(bytes, mut at)? }
+        if count == 0 { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+    }
+    if (held >> 6) & 1 != 0 {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if !record.codec.fits(count, 1, bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        for _ in 0..count { let _ = record.codec.take_varint_u32(bytes, mut at)? }
+        if count == 0 { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+    }
+}
+
+@inline
+priv fn check_required_opt_bytes(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { fail record.Invalid { why: "uncatalogued absent row field" } }
+    let bytes = col.list(slot)
+    let at: u64 = 0
+    check_opt_bytes(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+}
+
+@inline
+priv fn check_rec_opt_bytes(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { return }
+    let bytes = col.list(slot)
+    let at: u64 = 0
+    check_opt_bytes(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+}
+
+@inline
+priv fn check_rec_opt_u32s(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { return }
+    let bytes = col.list(slot)
+    let at: u64 = 0
+    check_opt_vec_u32(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+}
+
+@inline
+priv fn check_rec_opt_u64s(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { return }
+    let bytes = col.list(slot)
+    let at: u64 = 0
+    check_opt_vec_u64(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+}
+
+@inline
+priv fn check_rec_nothing(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { return }
+    record.codec.finish(col.list(slot), 0)?
+}
+
+@inline
+priv fn check_rec_copy<T: record.rows.Value>(col: record.columnar.table.Column, slot: u64) fails { record.Invalid } {
+    if !col.is_recorded(slot) { return }
+    let bytes = col.list(slot)
+    let at: u64 = 0
+    let _: T = record.rows.Value.take(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+}
+
+fn Hour.check_autonomy(hour: Hour, held: record.derive.Held) fails { record.Invalid } {
+    if held.keys.is_empty() { return }
+    let rows = hour.table(.Autonomy)
+    for slot in slots_for(hour, .Autonomy) {
+        record.rows.check_key<record.tables.domains.politics.AutonomyRow>(rows.key(slot))?
+        check_required_opt_bytes(rows.columns[AUT_PREVIOUS], slot)?
+        check_required_opt_bytes(rows.columns[AUT_NEXT], slot)?
+    }
+}
+
+fn Hour.check_country_appearance(hour: Hour, held: record.derive.Held) fails { record.Invalid } {
+    if held.keys.is_empty() { return }
+    let rows = hour.table(.CountryAppearance)
+    for slot in slots_for(hour, .CountryAppearance) {
+        record.rows.check_key<record.tables.domains.presentation.CountryAppearanceRow>(rows.key(slot))?
+        check_required_opt_bytes(rows.columns[APP_OLD_NAME], slot)?
+        check_required_opt_bytes(rows.columns[APP_OLD_ADJ], slot)?
+        check_required_opt_bytes(rows.columns[APP_OLD_DEF], slot)?
+        if rows.columns[APP_SUBJECTS].is_recorded(slot) {
+            let bytes = rows.columns[APP_SUBJECTS].list(slot)
+            let at: u64 = 0
+            check_vec_i32(bytes, mut at)?
+            record.codec.finish(bytes, at)?
+        }
+        check_rec_nothing(rows.columns[APP_CONVOYS], slot)?
+    }
+}
+
+fn Hour.check_country_counter_inputs(hour: Hour, held: record.derive.Held) fails { record.Invalid } {
+    if held.keys.is_empty() { return }
+    let rows = hour.table(.CountryCounterInputs)
+    for slot in slots_for(hour, .CountryCounterInputs) {
+        record.rows.check_key<record.tables.domains.presentation.CountryCounterInputRow>(rows.key(slot))?
+        check_rec_opt_u32s(rows.columns[CCI_OWNED_STATES], slot)?
+        check_rec_opt_u32s(rows.columns[CCI_CONTROLLED_STATES], slot)?
+        check_rec_opt_u32s(rows.columns[CCI_CORE_STATES], slot)?
+        check_rec_opt_u64s(rows.columns[CCI_ARMY_LEADERS], slot)?
+        check_rec_opt_u64s(rows.columns[CCI_NAVY_LEADERS], slot)?
+        check_rec_opt_u32s(rows.columns[CCI_MIO_POLICIES], slot)?
+        check_rec_opt_u32s(rows.columns[CCI_NEIGHBORS], slot)?
+        check_rec_opt_u32s(rows.columns[CCI_CO_BELLIGERENTS], slot)?
+        check_rec_copy<Option<[u8; 2]>>(rows.columns[CCI_ZERO_WAR], slot)?
+        check_rec_nothing(rows.columns[CCI_MOVEMENT], slot)?
+        check_rec_copy<Option<record.tables.base.ZeroSubjectInputs>>(rows.columns[CCI_ZERO_SUBJECT], slot)?
+        check_rec_opt_bytes(rows.columns[CCI_PRIDE_NAME], slot)?
+        check_rec_copy<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>(rows.columns[CCI_FORWARD_VISIBILITY], slot)?
+        check_rec_copy<record.rows.Witnessed<record.tables.base.CountryAttackInputs>>(rows.columns[CCI_ATTACK], slot)?
+        if rows.columns[CCI_DIRECTED_WARS].is_recorded(slot) {
+            let bytes = rows.columns[CCI_DIRECTED_WARS].list(slot)
+            let at: u64 = 0
+            check_opt_directed_wars(bytes, mut at)?
+            record.codec.finish(bytes, at)?
+        }
+        check_rec_copy<Option<record.tables.base.CountryAttackModifiers>>(rows.columns[CCI_ATTACK_MODIFIERS], slot)?
+        check_rec_copy<Option<record.tables.base.CountryMovementModifiers>>(rows.columns[CCI_MOVEMENT_MODIFIERS], slot)?
+        check_rec_copy<Option<[Option<i64>; 4]>>(rows.columns[CCI_RECRUITMENT_MODIFIERS], slot)?
+        check_rec_opt_u64s(rows.columns[CCI_SENT_EXPEDITIONARIES], slot)?
+        check_rec_copy<Option<[Option<i64>; 10]>>(rows.columns[CCI_AIR_MODIFIERS], slot)?
+        check_rec_copy<Option<Option<i64>>>(rows.columns[CCI_MINES_REDUCTION], slot)?
+        check_rec_copy<Option<Option<i64>>>(rows.columns[CCI_NAVAL_DETECTION], slot)?
+    }
+}

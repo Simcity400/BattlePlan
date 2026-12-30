@@ -29,24 +29,27 @@ priv const DETAIL_WINDOW: str = "industrial_organisation_detail_window"
 priv const POLICY_WINDOW: str = "industrial_organisation_policy_window"
 fn Tab.window(tab: Tab) -> str { if tab == .Policy { POLICY_WINDOW } else { DETAIL_WINDOW } }
 
-/// What the game's files say of organisations. Read once for a campaign, beside the pictures: tens of milliseconds. A part that can't be read costs
+/// What the game's files say of organisations, lent by whoever has read it: the traits are those that scripts ask for, the organisations and their policies those that effects are told with. A part that can't be read costs
 /// what needs it. N2 reads the traits and policies of a design's company from it.
 pub struct Organisations {
-    pub traits: Result<content.military.mio_traits.Catalog, str>
-    pub database: Result<content.military.industrial_organisations.Database, str>
+    pub traits: Result<view content.military.mio_traits.Catalog, str>
+    pub database: Result<view content.military.industrial_organisations.Database, str>
     funds: Result<FundsRule, str>
 }
-pub fn Organisations.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines) -> Organisations needs { content.Reading } {
-    let traits: Result<content.military.mio_traits.Catalog, str> = match move (try content.military.mio_traits.read(layers, names)) {
+pub fn Organisations.of(move traits: Result<view content.military.mio_traits.Catalog, str>, move database: Result<view content.military.industrial_organisations.Database, str>, defines: content.defines_values.Defines) -> Organisations from { traits, database } {
+    let funds: Result<FundsRule, str> = match (try FundsRule.read(defines)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
+    Organisations { traits, database, funds }
+}
+/// The traits, where no script has asked for them so far.
+pub fn read_traits(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Result<content.military.mio_traits.Catalog, str> needs { content.Reading } {
+    let read = try layers.kept_after("organisations", "3", ["names"], { stack => try content.military.mio_traits.read(stack, names) })
+    match move read {
         .Ok(own) => {
             own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
             .Ok(own)
         }
         .Err(lost) => .Err(lost.why)
     }
-    let database: Result<content.military.industrial_organisations.Database, str> = match (try content.military.industrial_organisations.read(layers, names)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
-    let funds: Result<FundsRule, str> = match (try FundsRule.read(defines)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
-    Organisations { traits, database, funds }
 }
 priv fn FundsRule.read(defines: content.defines_values.Defines) -> FundsRule fails { content.Failure } {
     FundsRule {

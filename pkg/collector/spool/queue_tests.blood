@@ -79,10 +79,43 @@ test "the witness names the hours that aren't in the spool" {
     assert queue.witness().branch.is_none() && missing_in(queue).is_none()
 }
 
+test "a lost acknowledgement and a second recorder cannot lend the same campaign twice" {
+    for kind in [Asked.Lend, .Release] {
+        let queue = a_queue()
+        assert queue.ask("old", CAMPAIGN, kind, 0) == .Waits
+        assert queue.due(0).len() == 1
+        queue.answer("old", .Done)
+        assert queue.ask("old", CAMPAIGN, kind, 0) == .Done
+        // The questions thread trapped after hearing from the writer, before or after writing the acknowledgement.
+        assert queue.ask("new", CAMPAIGN, kind, 0) == .Waits && queue.due(0).is_empty()
+        assert queue.ask("old", CAMPAIGN, kind, 0) == .Done
+        assert queue.ask("new", CAMPAIGN, .TakeBack, 0) == .Done && queue.due(0).is_empty()
+        assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Waits && queue.due(0)[0].asked == .TakeBack
+        queue.answer("old", .Refused("still in use"))
+        assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Refused("still in use")
+        assert queue.ask("new", CAMPAIGN, kind, 0) == .Waits && queue.due(0).is_empty()
+        assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Waits
+        queue.answer("old", .Done)
+        assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Done
+        assert queue.ask("new", CAMPAIGN, kind, 0) == .Waits && queue.due(0)[0].token == "new"
+        assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Done && queue.due(0).len() == 1
+    }
+}
+
+test "a loan still on the way when its recorder returns it must be taken back by the writer" {
+    let queue = a_queue()
+    assert queue.ask("old", CAMPAIGN, .Lend, 0) == .Waits
+    assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Waits && queue.due(0)[0].asked == .Lend
+    queue.answer("old", .Done)
+    assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Waits && queue.due(0)[0].asked == .TakeBack
+    queue.answer("old", .Done)
+    assert queue.ask("old", CAMPAIGN, .TakeBack, 0) == .Done && queue.questions.is_empty()
+}
+
 test "a question waits for the captures and hours before it, and is answered once" {
     let queue = a_queue()
     let _ = push_hour(mut queue, a_head(FIRST, 1))?
-    assert queue.ask("a", CAMPAIGN, .Release, 7) == .Waits && queue.ask("b", CAMPAIGN, .Lend, 7) == .Waits
+    assert queue.ask("a", CAMPAIGN, .Release, 7) == .Waits && queue.ask("b", OTHER, .Lend, 7) == .Waits
     // The capture is still under way. Letting go of the file has no need of it.
     let early = queue.due(6)
     assert early.len() == 1 && early[0].token == "b"
@@ -96,7 +129,10 @@ test "a question waits for the captures and hours before it, and is answered onc
     assert queue.due(8).len() == 1 && queue.ask("a", CAMPAIGN, .Release, 9) == .Waits
     queue.answer("a", .Refused("the campaign is recording"))
     assert queue.due(8).is_empty()
-    assert queue.ask("a", CAMPAIGN, .Release, 9) == .Refused("the campaign is recording") && queue.ask("b", CAMPAIGN, .Lend, 9) == .Done
+    assert queue.ask("a", CAMPAIGN, .Release, 9) == .Refused("the campaign is recording") && queue.ask("b", OTHER, .Lend, 9) == .Done
+    assert queue.ask("b", OTHER, .TakeBack, 9) == .Waits
+    queue.answer("b", .Done)
+    assert queue.ask("b", OTHER, .TakeBack, 9) == .Done
     assert queue.questions.is_empty()
 }
 

@@ -58,7 +58,7 @@ pub struct RaidStateInputsScope { pub everything: bool, pub countries: bool }
 priv const NO_STATE_ADDRESS: str = "raid state input address overflow"
 priv const STATE_FACTOR: u32 = game.values.modifier_keys.STATE_RESOURCES_FACTOR
 priv const PER_INFRASTRUCTURE: u32 = game.values.modifier_keys.LOCAL_RESOURCE_GAIN_EFFICIENCY_PER_INFRASTRUCTURE
-priv const RECRUITMENT: [u32; 4] = [
+pub const RECRUITMENT: [u32; 4] = [
     game.values.modifier_keys.LOCAL_MANPOWER
     game.values.modifier_keys.LOCAL_NON_CORE_MANPOWER
     game.values.modifier_keys.RECRUITABLE_POPULATION
@@ -135,10 +135,10 @@ priv fn fill_from(game_state: u64, descriptors: [ResourceDescriptor], chosen: Ch
 
 /// A strategic resource, and the modifiers that add to it in a state, multiply it, and make it cost more.
 @derive(Copy)
-priv struct ResourceDescriptor { token: u32, keys: [u32; 3] }
+pub struct ResourceDescriptor { pub token: u32, pub keys: [u32; 3] }
 
 /// The resources that the game knows, by their numbers from 1 on.
-priv fn resource_descriptors() -> Vec<ResourceDescriptor> needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn resource_descriptors() -> Vec<ResourceDescriptor> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let missing = "resource database pointer unreadable or null"
     let database = object<engine.parts.StrategicResourceDatabase>(some(engine.memory.read<u64>(site(engine.parts.StrategicResourceDatabase.SINGLETON_RVA, NO_STATE_ADDRESS)?), missing)?)
     if database.address == 0 { return refused(missing)? }

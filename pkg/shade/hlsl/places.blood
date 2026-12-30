@@ -1,0 +1,454 @@
+/// Variables become values. The steps and their order are those of the optimiser whose arithmetic we have to meet: what is still a variable
+/// when the rules look the first time is out of their sight.
+namespace shade.hlsl
+
+/// The local variables, which all stand in the first block.
+priv fn Draft.locals(m: Draft) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i = m.blocks[m.order[0].to_u64()].first
+    while i != NONE {
+        if m.is_local(i) { out.push(i) }
+        i = m.step(i).after
+    }
+    out
+}
+
+/// Within a block a load takes what was stored or loaded last.
+fn Draft.forward_in_blocks(mut m: Draft) {
+    let count = m.steps.len()
+    // By variable the last store and the last load in the block at hand, the block they belong to, and whether the store is still needed.
+    let (stored, loaded, round): (Vec<u32>, Vec<u32>, Vec<u32>) = (Vec.filled(count, NONE), Vec.filled(count, NONE), Vec.filled(count, NONE))
+    let needed: Vec<bool> = Vec.filled(count, false)
+    for at in 0..m.order.len() {
+        let block = m.order[at]
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            let after = m.step(i).after
+            let op = m.op(i)
+            if op == LOAD || op == STORE {
+                let place = m.a(i, 0)
+                let own = m.root(place)
+                if m.is_local(own) {
+                    let v = own.to_u64()
+                    if round[v] != block {
+                        round[v] = block
+                        stored[v] = NONE
+                        loaded[v] = NONE
+                    }
+                    if op == STORE {
+                        if place != own {
+                            stored[v] = NONE
+                            loaded[v] = NONE
+                        } else {
+                            if stored[v] != NONE && !needed[stored[v].to_u64()] { m.drop(stored[v]) }
+                            if loaded[v] != NONE && loaded[v] == m.a(i, 1) {
+                                stored[v] = NONE
+                                m.drop(i)
+                            } else {
+                                stored[v] = i
+                                loaded[v] = NONE
+                            }
+                        }
+                    } else if place == own {
+                        let value = if stored[v] != NONE { m.a(stored[v], 1) } else { loaded[v] }
+                        if value != NONE {
+                            m.replace(i, value)
+                            m.drop(i)
+                        } else {
+                            loaded[v] = i
+                        }
+                    } else if stored[v] != NONE {
+                        needed[stored[v].to_u64()] = true
+                    }
+                }
+            }
+            i = after
+        }
+    }
+}
+
+/// Whether something is stored through a place.
+priv fn Draft.takes_store(m: Draft, place: u32) -> bool {
+    for user in m.users_of(place) { if m.op(user) == STORE && m.a(user, 0) == place || m.op(user) == CHAIN && m.takes_store(user) { return true } }
+    false
+}
+
+/// Whether one step stands before another on every way.
+priv fn Draft.is_before(m: Draft, one: u32, other: u32) -> bool {
+    let (a, b) = (m.step(one).block, m.step(other).block)
+    if a != b { return m.is_above(a, b) }
+    let i = m.step(one).after
+    while i != NONE {
+        if i == other { return true }
+        i = m.step(i).after
+    }
+    false
+}
+
+/// A variable that is stored to once gives that value to every load behind the store.
+fn Draft.forward_single_stores(mut m: Draft) {
+    m.find_ways()
+    // The place of a step in its block, so that nothing is walked for each load.
+    let places: Vec<u32> = Vec.filled(m.steps.len(), 0u32)
+    let place: u32 = 0
+    for block in m.order {
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            place += 1
+            places[i.to_u64()] = place
+            i = m.step(i).after
+        }
+    }
+    for v in m.locals() {
+        let users = m.users_of(v)
+        let (store, is_single) = (if m.count(v) > 0 { v } else { NONE }, true)
+        for user in users {
+            match m.op(user) {
+                STORE => {
+                    if store != NONE || m.a(user, 0) != v { is_single = false }
+                    store = user
+                }
+                CHAIN => if m.takes_store(user) { is_single = false }
+                LOAD => ()
+                _ => is_single = false
+            }
+        }
+        if !is_single || store == NONE { continue }
+        let value = if store == v { m.a(v, 0) } else { m.a(store, 1) }
+        for user in users {
+            if m.op(user) != LOAD { continue }
+            let (a, b) = (m.step(store).block, m.step(user).block)
+            let is_behind = if a == b { places[store.to_u64()] < places[user.to_u64()] } else { m.is_above(a, b) }
+            if is_behind {
+                m.replace(user, value)
+                m.drop(user)
+            }
+        }
+    }
+}
+
+/// Whether a place is only read and written, itself or through chains.
+priv fn Draft.is_only_moved(m: Draft, place: u32) -> bool {
+    for user in m.users_of(place) {
+        match m.op(user) {
+            CHAIN => if m.a(user, 0) != place || !m.is_only_moved(user) { return false }
+            LOAD => ()
+            STORE => if m.a(user, 1) == place { return false }
+            _ => return false
+        }
+    }
+    true
+}
+
+/// A variable that holds a record or a list, and is only read at places that stand fixed, becomes one variable for each member.
+fn Draft.split_variables(mut m: Draft) {
+    let todo = m.locals()
+    let at: u64 = 0
+    while at < todo.len() {
+        let v = todo[at]
+        at += 1
+        let shape = m.type_at(m.ty(v))
+        if shape.shape != .Record && shape.shape != .List || !m.is_only_moved(v) { continue }
+        let users = m.users_of(v)
+        let is_fixed = true
+        for user in users { if m.op(user) == CHAIN && (!m.is_known(m.a(user, 1)) || m.bits(m.a(user, 1)) >= shape.count) { is_fixed = false } }
+        if !is_fixed { continue }
+        let parts: Vec<u32> = []
+        for k in 0..shape.count { parts.push(m.member_variable(v, k)) }
+        for user in users {
+            match m.op(user) {
+                CHAIN => {
+                    let part = parts[m.bits(m.a(user, 1)).to_u64()]
+                    if m.count(user) == 2 {
+                        m.replace(user, part)
+                        m.drop(user)
+                    } else {
+                        let way = [part].to_vec()
+                        for k in 2..m.count(user) { way.push(m.a(user, k)) }
+                        m.become(user, CHAIN, way, [])
+                        m.settle(user)
+                    }
+                }
+                LOAD => {
+                    let reads: Vec<u32> = []
+                    for part in parts { reads.push(m.make_before(user, LOAD, m.ty(part), [part], [])) }
+                    m.become(user, CONSTRUCT, reads, [])
+                    m.settle(user)
+                }
+                _ => {
+                    let value = m.a(user, 1)
+                    for k in 0..parts.len() {
+                        let part = m.make_before(user, EXTRACT, m.ty(parts[k]), [value], [k.to_u32()])
+                        let _ = m.make_before(user, STORE, NONE, [parts[k], part], [])
+                    }
+                    m.drop(user)
+                }
+            }
+        }
+        m.drop(v)
+        todo.append_copy(parts)
+    }
+}
+
+/// The variable for one member of another.
+priv fn Draft.member_variable(mut m: Draft, v: u32, at: u32) -> u32 {
+    let ty = m.part_type(m.ty(v), at)
+    let made = if m.count(v) == 0 { m.make(VARIABLE, ty, [], [IN_FUNCTION]) } else {
+        let whole = m.a(v, 0)
+        let part = if m.op(whole) == CONSTANT_NULL { m.nothing(ty) } else { m.a(whole, at) }
+        m.make(VARIABLE, ty, [part], [IN_FUNCTION])
+    }
+    m.put_first(m.order[0], made)
+    made
+}
+
+/// Reading or writing a part of a local variable becomes reading or writing all of it.
+fn Draft.move_whole(mut m: Draft) {
+    // By variable: 1 when that can be done, 2 when not.
+    let known: Vec<u8> = Vec.filled(m.steps.len(), 0u8)
+    for at in 0..m.order.len() {
+        let i = m.blocks[m.order[at].to_u64()].first
+        while i != NONE {
+            let after = m.step(i).after
+            let op = m.op(i)
+            if op == LOAD || op == STORE {
+                let place = m.a(i, 0)
+                let v = m.root(place)
+                if place != v && m.is_local(v) {
+                    if known[v.to_u64()] == 0 { known[v.to_u64()] = if m.has_fixed_parts(v) { 1 } else { 2 } }
+                    if known[v.to_u64()] == 1 { m.move_part(i, place, v) }
+                }
+            }
+            i = after
+        }
+    }
+}
+
+/// A place behind the end of a list is seen here at the latest, however its number came about. What lies there no compiler promises.
+priv fn Draft.has_fixed_parts(mut m: Draft, v: u32) -> bool {
+    for user in m.users_of(v) {
+        match m.op(user) {
+            LOAD | STORE => ()
+            CHAIN => {
+                let ty = m.ty(v)
+                for k in 1..m.count(user) {
+                    let at = m.a(user, k)
+                    if !m.is_known(at) { return false }
+                    if m.bits(at) >= m.type_at(ty).count {
+                        m.is_unsure = true
+                        return false
+                    }
+                    ty = m.part_type(ty, m.bits(at))
+                }
+                for own in m.users_of(user) { if m.op(own) != LOAD && m.op(own) != STORE { return false } }
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn Draft.move_part(mut m: Draft, i: u32, place: u32, v: u32) {
+    let way: Vec<u32> = [m.bits(m.a(place, k)) for k in 1..m.count(place)]
+    let whole = m.make_before(i, LOAD, m.ty(v), [v], [])
+    if m.op(i) == LOAD { m.become(i, EXTRACT, [whole], way) } else {
+        let changed = m.make_before(i, INSERT, m.ty(v), [m.a(i, 1), whole], way)
+        m.become(i, STORE, [v, changed], [])
+    }
+    m.settle(i)
+}
+
+/// A chain that begins at another chain begins where that one does.
+fn Draft.join_chains(mut m: Draft) {
+    for at in 0..m.order.len() {
+        let i = m.blocks[m.order[at].to_u64()].first
+        while i != NONE {
+            if m.op(i) == CHAIN && m.op(m.a(i, 0)) == CHAIN {
+                let way = m.values_of(m.a(i, 0)).to_vec()
+                for k in 1..m.count(i) { way.push(m.a(i, k)) }
+                m.become(i, CHAIN, way, [])
+                m.settle(i)
+            }
+            i = m.step(i).after
+        }
+    }
+}
+
+/// Finds what a variable holds at a place in the text.
+priv struct Reader {
+    /// The variables at hand, and by step which of them it is, one more than its place here.
+    variables: Vec<u32>
+    numbers: Vec<u32>
+    /// By block and variable what it holds at the beginning, and what is stored to it last.
+    begins: Vec<u32>
+    ends: Vec<u32>
+    /// Meetings of values whose ways are still to be looked at: the step, the block and the variable.
+    open: Vec<(u32, u32, u64)>
+}
+
+priv fn Reader.at(own: Reader, block: u32, v: u64) -> u64 { block.to_u64() * own.variables.len() + v }
+
+priv fn Reader.at_end(mut own: Reader, mut m: Draft, block: u32, v: u64) -> u32 {
+    let last = own.ends[own.at(block, v)]
+    if last != NONE { last } else { own.at_begin(mut m, block, v) }
+}
+
+priv fn Reader.at_begin(mut own: Reader, mut m: Draft, block: u32, v: u64) -> u32 {
+    let place = own.at(block, v)
+    if own.begins[place] != NONE { return own.begins[place] }
+    let variable = own.variables[v]
+    let ty = m.ty(variable)
+    let from: Vec<u32> = [one for one in m.leading_to(block) if m.reaches(one)]
+    let value = if block == m.order[0] { if m.count(variable) > 0 { m.a(variable, 0) } else { m.undefined(ty) } } else if from.len() == 1 { own.at_end(mut m, from[0], v) } else {
+        let made = m.make(PHI, ty, [], [])
+        own.open.push((made, block, v))
+        made
+    }
+    own.begins[place] = value
+    value
+}
+
+/// Variables that are only read and written as a whole become values, which meet where ways join.
+fn Draft.to_values(mut m: Draft) {
+    m.find_ways()
+    let own = Reader { variables: [], numbers: Vec.filled(m.steps.len(), 0u32), begins: [], ends: [], open: [] }
+    for v in m.locals() {
+        let (is_moved, is_read) = (true, false)
+        for user in m.users_of(v) {
+            if m.op(user) == LOAD { is_read = true } else if m.op(user) != STORE || m.a(user, 1) == v { is_moved = false }
+        }
+        if !is_moved { continue }
+        if !is_read {
+            for user in m.users_of(v) { m.drop(user) }
+            m.drop(v)
+            continue
+        }
+        own.variables.push(v)
+        own.numbers[v.to_u64()] = own.variables.len().to_u32()
+    }
+    if own.variables.is_empty() { return }
+    own.begins = Vec.filled(m.blocks.len() * own.variables.len(), NONE)
+    own.ends = own.begins.clone()
+    for block in m.shape.ways {
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            if m.op(i) == STORE && own.numbers[m.a(i, 0).to_u64()] != 0 { own.ends[own.at(block, own.numbers[m.a(i, 0).to_u64()].to_u64() - 1)] = m.a(i, 1) }
+            i = m.step(i).after
+        }
+    }
+    // By load the value that it comes to, which may itself be a load that comes to another.
+    let instead: Vec<u32> = Vec.filled(m.steps.len(), NONE)
+    let now: Vec<u32> = Vec.filled(own.variables.len(), NONE)
+    let gone: Vec<u32> = []
+    for at in 0..m.shape.ways.len() {
+        let block = m.shape.ways[at]
+        for v in 0..now.len() { now[v] = NONE }
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            let op = m.op(i)
+            if op == LOAD || op == STORE {
+                let v = own.numbers[m.a(i, 0).to_u64()].to_u64()
+                if v != 0 {
+                    if op == STORE { now[v - 1] = m.a(i, 1) } else {
+                        let value = if now[v - 1] != NONE { now[v - 1] } else { own.at_begin(mut m, block, v - 1) }
+                        instead[i.to_u64()] = value
+                    }
+                    gone.push(i)
+                }
+            }
+            i = m.step(i).after
+        }
+    }
+    let meetings: Vec<u32> = []
+    let at: u64 = 0
+    while at < own.open.len() {
+        let (i, block, v) = own.open[at]
+        at += 1
+        let ways = m.leading_to(block).to_vec()
+        let values: Vec<u32> = []
+        for from in ways { values.push(if m.reaches(from) { own.at_end(mut m, from, v) } else { m.undefined(m.ty(i)) }) }
+        m.become(i, PHI, values, ways)
+        meetings.push(i)
+    }
+    m.place_meetings(own.open, meetings, mut instead)
+    for i in gone {
+        if m.op(i) == LOAD {
+            let value = real_value(instead, i)
+            m.replace(i, value)
+        }
+        m.drop(i)
+    }
+    for v in own.variables { m.drop(v) }
+}
+
+priv fn real_value(instead: Vec<u32>, i: u32) -> u32 {
+    let own = i
+    while own.to_u64() < instead.len() && instead[own.to_u64()] != NONE { own = instead[own.to_u64()] }
+    own
+}
+
+/// Puts the meetings of values that are none of one value alone into their blocks.
+priv fn Draft.place_meetings(mut m: Draft, open: Vec<(u32, u32, u64)>, meetings: Vec<u32>, mut instead: Vec<u32>) {
+    while instead.len() < m.steps.len() { instead.push(NONE) }
+    let changed = true
+    while changed {
+        changed = false
+        for i in meetings {
+            if instead[i.to_u64()] != NONE { continue }
+            let (value, is_one) = (NONE, true)
+            for k in 0..m.count(i) {
+                let own = real_value(instead, m.a(i, k))
+                if own == i || own == value { continue }
+                if value != NONE { is_one = false }
+                value = own
+            }
+            if is_one && value != NONE {
+                instead[i.to_u64()] = value
+                changed = true
+            }
+        }
+    }
+    for (i, block, _) in open {
+        if instead[i.to_u64()] != NONE { continue }
+        let (values, ways) = ([real_value(instead, value) for value in m.values_of(i)], m.extras_of(i).to_vec())
+        m.become(i, PHI, values, ways)
+        m.settle(i)
+        m.put_first(block, i)
+    }
+}
+
+/// A local list or vector that is only a copy of an input or of constants from outside is read there.
+fn Draft.read_through_copies(mut m: Draft) {
+    m.find_ways()
+    for v in m.locals() {
+        if m.count(v) > 0 { continue }
+        let users = m.users_of(v)
+        let (store, is_copy) = (NONE, true)
+        for user in users {
+            match m.op(user) {
+                STORE => {
+                    if store != NONE || m.a(user, 0) != v { is_copy = false }
+                    store = user
+                }
+                LOAD => ()
+                CHAIN => if m.takes_store(user) { is_copy = false }
+                _ => is_copy = false
+            }
+        }
+        if !is_copy || store == NONE || m.op(m.a(store, 1)) != LOAD { continue }
+        let from = m.a(m.a(store, 1), 0)
+        let origin = m.root(from)
+        if m.op(origin) != VARIABLE || m.storage(origin) > IN_BLOCK { continue }
+        for user in users { if user != store && !m.is_before(store, user) { is_copy = false } }
+        if !is_copy { continue }
+        for user in users {
+            if user == store { continue }
+            let way = m.values_of(user).to_vec()
+            way[0] = from
+            m.become(user, m.op(user), way, [])
+            m.settle(user)
+        }
+        m.drop(store)
+    }
+    m.join_chains()
+}

@@ -1,0 +1,133 @@
+/// State resources. The state view shows the controller's
+/// resource inputs, even where another country receives the output.
+namespace map.windows.regions
+
+fn tree_total(nodes: [game.values.modifier_breakdown.Node]) -> i64 { if nodes.is_empty() { 0 } else { nodes[0].value } }
+
+/// A daily tree may only explain the independently recorded amount it agrees
+/// with. No stored tree for this kind means all its sources were zero.
+fn resource_trees(sources: record.tables.domains.economy.StateResourceTrees, token: u32, amounts: content.tables.state_resources.ResourceOperands) -> Option<view record.tables.domains.economy.ResourceTrees> from { sources } fails { content.Refused } {
+    let index: Option<u64> = .None
+    for i in 0..sources.resources.len() {
+        if sources.resources[i].token != token { continue }
+        if index.is_some() { fail map.cards.refused("duplicate resource modifier trees") }
+        index = .Some(i)
+    }
+    let addition = 0i64
+    let factor = 0i64
+    let cost = 0i64
+    if index is .Some(at) {
+        let entry: view record.tables.domains.economy.ResourceTrees = sources.resources[at]
+        addition = tree_total(entry.addition)
+        factor = tree_total(entry.factor)
+        cost = tree_total(entry.cost)
+    }
+    if (amounts.gate && addition != amounts.additive) || factor != amounts.factor || cost != amounts.cost || tree_total(sources.global_factor) != amounts.global_factor {
+        fail map.cards.refused("resource sources disagree with the amounts for this hour")
+    }
+    if index is .Some(at) { .Some(sources.resources[at]) } else { .None }
+}
+
+fn Facts.source_lines(facts: Facts, nodes: [game.values.modifier_breakdown.Node], key: u32, indent: str) -> str fails { content.Refused } {
+    if nodes.is_empty() { return "" }
+    let definition = facts.desk.definitions.row(key)?
+    map.windows.naval_combat.breakdown(facts.desk.words, nodes, definition, 100_000, indent, .Some(map.cards.cards_of(facts.desk.world)?.labels))?
+}
+
+priv fn Facts.resource_line(facts: Facts, key: str, number: i64, icon: str) -> str fails { content.Refused } {
+    facts.say(key, [("NUM", .Fixed5(number)), ("RESOURCE", .Text(icon.clone()))])?
+}
+
+fn Facts.resource_hover(facts: Facts, mut names: map.cards.CountryWords, definition: map.base.sight.ResourceDefinition, amounts: content.tables.state_resources.ResourceOperands, read: Result<record.tables.domains.economy.StateBuildingInputRow, content.Refused>) -> Told fails { content.Refused } {
+    let main = facts.heading(facts.say(definition.name_key(), [])?)?
+    let later = facts.say("${definition.name}_desc", [])?
+    let .Some(origin) = amounts.origin else { return Told { main, later } }
+    let inputs = read_of(read)?
+    let .Value(recorded) = inputs.resource_sources else { fail map.cards.refused("resource sources were not recorded") }
+    let controller = facts.slot(facts.state.controller)?
+    if !resource_samples_current(facts.frame(), facts.state.id, facts.desk.links.raws_of(controller)) {
+        return Told { main: "$main\nResource sources were not recorded for this hour.", later }
+    }
+    let .Some(sources) = recorded else { fail map.cards.refused("resource sources were refused when read") }
+    let trees = resource_trees(sources, definition.token, amounts)?
+    let frame = map.cards.present(definition.icon_frame, "the resource has no icon")?
+    let icon = "\u{13}resources_strip|$frame "
+    main = map.base.with_newlines(main, 1)
+    main.push(facts.resource_line("RESOURCES_BASE_TOOLTIP", amounts.template, icon)?)
+    if amounts.gate && amounts.additive != 0 && trees is .Some(own) {
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.source_lines(own.addition, own.keys[0], "")?)
+    }
+    if amounts.pool != 0 {
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.resource_line("RESOURCES_ADDITIONAL_TOOLTIP", amounts.pool, icon)?)
+    }
+    if amounts.factor != 0 && trees is .Some(own) {
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.source_lines(own.factor, own.keys[1], "")?)
+    }
+    if amounts.global_factor != 0 {
+        let factor = std.num.max(0i64, amounts.global_factor.wrapping_add(100_000))
+        main = map.base.with_newlines(main, 2)
+        main.push(facts.say("RESOURCE_FACTOR_TOOLTIP", [("FACTOR", .Fixed5(factor))])?)
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.source_lines(sources.global_factor, game.values.modifier_keys.STATE_RESOURCES_FACTOR, "")?)
+    }
+    if amounts.grants != 0 {
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.resource_line("RESOURCES_ADDITIONAL_FROM_BUILDING_TOOLTIP", amounts.grants, icon)?)
+    }
+    let infrastructure = content.tables.state_resources.infrastructure_factor(origin.infrastructure, origin.bonuses[0])
+    let route = if origin.supply_route { origin.bonuses[1].wrapping_add(100_000) } else { 100_000i64 }
+    for (key, factor) in [("RESOURCE_INFRA_FACTOR_TOOLTIP", infrastructure), ("RESOURCE_SUPPLY_FACTOR_TOOLTIP", route)] {
+        if factor == 100_000 { continue }
+        main = map.base.with_newlines(main, 1)
+        main.push(facts.say(key, [("MULT", .Fixed5(factor))])?)
+    }
+    if trees is .Some(own) && !own.cost.is_empty() {
+        let lines = facts.source_lines(own.cost, own.keys[2], "")?
+        if !lines.is_empty() {
+            let label = facts.say("STATE_RESOURCE_COST", [("VALUE", .Fixed5(amounts.cost))])?
+            // The state view renders this block, then the entry formats it again.
+            for _ in 0..2u64 {
+                main = map.base.with_newlines(main, 2)
+                main.push(label)
+                main = map.base.with_newlines(main, 1)
+                main.push(lines)
+            }
+        }
+    }
+    let key = (facts.state.id.to_u64() << 32) | definition.index.to_u64()
+    let source = facts.frame()
+    let rights = source.column(.ResourceRights, "holder") catch { record.Invalid { why } => fail map.cards.refused(why) }
+    if rights.find(key) is .Some(row) && !facts.is_slot(rights.number(row).to_u32(), facts.slot(facts.state.controller)?) {
+        let country = names.name(facts.frame(), facts.desk.words.texts, facts.slot(rights.number(row).to_u32())?)?
+        main.push("\n${facts.say("STATE_FOREIGN_RESOURCE_OWNER", [("COUNTRY", .Text(country))])?}")
+    }
+    Told { main, later }
+}
+
+/// A different source can have exactly the same total. Check the hour of
+/// each contributing table before using totals to cross-check its trees.
+fn resource_samples_current(frame: record.derive.Frame, state: u32, holders: [u32]) -> bool {
+    for table in [record.tables.Table.StateBuildingInputs, .StateBaseResources, .StateBuildings, .States, .ResourceRights] {
+        if !sampled_now(frame, table) { return false }
+    }
+    for table in [record.tables.Table.StateResourceInputs, .StateResources] {
+        if !slice_current(frame, table, state) { return false }
+    }
+    // A civil war can leave an old number pointing at the same country.
+    // The collector walks its present number once. Check an old number
+    // too if any of its overrides entered the amount in yields_of.
+    let .Ok(countries) = (try frame.loose_column(.Countries, "canonical_slot")) else { return false }
+    let .Ok(overrides) = (try frame.loose_column(.CountryBuildingResources, "count")) else { return false }
+    let present = false
+    for raw in holders {
+        let current = countries.find(raw.to_u64()).is_some()
+        let first = overrides.first_from(raw.to_u64() << 32)
+        let contributes = first < overrides.len() && overrides.keys()[first].low >> 32 == raw.to_u64()
+        if (current || contributes) && !slice_current(frame, .CountryBuildingResources, raw) { return false }
+        if current { present = true }
+    }
+    present
+}

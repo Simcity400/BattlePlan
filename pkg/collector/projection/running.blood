@@ -1,0 +1,97 @@
+/// Numbers that run on in most rows and at every hour, while all the rest of a row stays what it was: how far a division has come on its way, how long its supplies last, the organisation of a ship.
+///
+/// Such a number is told straight from its source as one cell. Nobody makes a note or a row for it, and nobody asks the rest of the row again (`Held.tell_running`).
+namespace collector.projection
+
+/// What runs on in the row at hand. The unit says the numbers one after the other, in the order of the columns that it has named, as the game has them. They are kept as cells say them: a change too small to be recorded is none.
+pub struct Running {
+    /// The columns, rising.
+    priv columns: Vec<u64>
+    priv steps: Vec<Option<record.rows.Step>>
+    /// A bit for each that is stored in steps.
+    priv has_step: u64
+    /// One for each column, of which the first `said` are of this row.
+    priv numbers: Vec<i64>
+    priv said: u64
+    /// A bit for each number that is there.
+    priv there: u64
+}
+@inline
+pub fn Running.number(mut running: Running, number: i64) {
+    let at = running.said
+    running.numbers[at] = if running.has_step >> at & 1 == 0 { number } else { running.units(at, number) }
+    running.there |= 1u64 << at
+    running.said = at + 1
+}
+priv fn Running.units(running: Running, at: u64, number: i64) -> i64 { if running.steps[at] is .Some(step) { step.units(number) } else { number } }
+@inline
+pub fn Running.optional(mut running: Running, number: Option<i64>) {
+    if number is .Some(value) { return running.number(value) }
+    running.numbers[running.said] = 0
+    running.said += 1
+}
+
+fn Running.of<R: record.rows.Row>(columns: [u64]) -> Running {
+    if columns.is_empty() { return Running { columns: [], steps: [], has_step: 0, numbers: [], said: 0, there: 0 } }
+    let all = record.rows.Row.columns<R>()
+    for i in 0..columns.len() { assert all[columns[i]].kind.is_number() && (i == 0 || columns[i - 1] < columns[i]) }
+    let has_step: u64 = 0
+    for i in 0..columns.len() { if all[columns[i]].step.is_some() { has_step |= 1u64 << i } }
+    Running { columns: columns.to_vec(), steps: [all[column].step for column in columns], has_step, numbers: Vec.filled(columns.len(), 0i64), said: 0, there: 0 }
+}
+@inline
+fn Running.clear(mut running: Running) {
+    running.said = 0
+    running.there = 0
+}
+/// A bit for each column that runs.
+fn Running.mask(running: Running) -> u64 {
+    let mask: u64 = 0
+    for column in running.columns { mask |= 1u64 << column }
+    mask
+}
+
+/// The running numbers of all rows as they were told last, row by row.
+struct Ran { numbers: Vec<i64>, there: Vec<u64> }
+fn Ran.nothing() -> Ran { Ran { numbers: [], there: [] } }
+fn Ran.clear(mut ran: Ran) {
+    ran.numbers.clear()
+    ran.there.clear()
+}
+/// Takes over the numbers of a row, and answers a bit for each column that says something else now.
+fn Ran.renew(mut ran: Ran, row: u64, now: Running) -> u64 {
+    let moved: u64 = 0
+    let other = ran.there[row] ^ now.there
+    ran.there[row] = now.there
+    let from = row * now.columns.len()
+    for i in 0..now.columns.len() {
+        if ran.numbers[from + i] == now.numbers[i] && other >> i & 1 == 0 { continue }
+        ran.numbers[from + i] = now.numbers[i]
+        moved |= 1u64 << now.columns[i]
+    }
+    moved
+}
+/// The same for a row behind all others, which stood at `place` among the `old` ones, if it did.
+fn Ran.push(mut ran: Ran, old: Ran, place: Option<u64>, now: Running) -> u64 {
+    let moved = now.mask()
+    if place is .Some(at) {
+        let from = at * now.columns.len()
+        for i in 0..now.columns.len() { if old.numbers[from + i] == now.numbers[i] && (old.there[at] ^ now.there) >> i & 1 == 0 { moved &= ~(1u64 << now.columns[i]) } }
+    }
+    for number in now.numbers { ran.numbers.push(number) }
+    ran.there.push(now.there)
+    moved
+}
+/// Takes away the rows from `row` on, and answers them.
+fn Ran.split(mut ran: Ran, row: u64, columns: u64) -> Ran {
+    if ran.there.len() <= row { return Ran.nothing() }
+    let old = Ran { numbers: ran.numbers[row * columns..].to_vec(), there: ran.there[row..].to_vec() }
+    ran.numbers.truncate(row * columns)
+    ran.there.truncate(row)
+    old
+}
+/// Adds the row to the batch with no more than its numbers in these columns, all of them running ones.
+fn Ran.put(ran: Ran, row: u64, running: Running, key: uint.U128, asked: u64, mut batch: record.columnar.writer.Batch, mut dense: u64) fails { record.Invalid } {
+    let count = running.columns.len()
+    batch.push_numbers(key, asked, running.columns, ran.numbers[row * count..row * count + count], ran.there[row], mut dense)?
+}

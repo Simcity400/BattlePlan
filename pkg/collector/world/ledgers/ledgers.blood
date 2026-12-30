@@ -173,7 +173,7 @@ priv fn told_refreshes(move rows: Result<Vec<record.tables.domains.land.CombatEn
 /// The refreshes in the order of their keys, one for all that are about the same.
 priv fn merged(move rows: Vec<record.tables.domains.land.CombatEngagementRefreshRow>) -> Vec<record.tables.domains.land.CombatEngagementRefreshRow> {
     if rows.is_empty() { return rows }
-    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    record.rows.sort_rows(mut rows)
     let last: u64 = 0
     for i in 1..rows.len() {
         let row = rows[i]
@@ -198,6 +198,8 @@ pub fn Ledgers.missed(mut ledgers: Ledgers, stretch: collector.projection.Stretc
         engagements: collector.projection.whole_missed(ENGAGEMENTS, at.hour, at.is_forced, why)
     }
 }
+/// The highest numbers that were given, for ledgers that begin behind these.
+pub fn Ledgers.last_numbers(ledgers: Ledgers) -> Numbers { Numbers { air_losses: collector.projection.before(ledgers.after.air_losses), bombing: collector.projection.before(ledgers.after.bombing), strikes: collector.projection.before(ledgers.after.strikes) } }
 /// The frame with the last tables is staged: its numbers are given, and the texts that the hooks had kept for it are let go of.
 pub fn Ledgers.settled(mut ledgers: Ledgers) needs { collector.memory.Keeping } {
     ledgers.next = ledgers.after

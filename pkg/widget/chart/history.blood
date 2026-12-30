@@ -423,7 +423,7 @@ priv fn stack_columns(c: TimeChart, l: ChartLayout, layers: [u64], chunk: u64, n
 /// Whether the shares or the amounts of a column can be drawn.
 priv fn column_shown(made: Option<Composition>, share: bool) -> Option<widget.family.Shown> {
     let .Some(own) = made else { return .None }
-    .Some(match own { .Exact => .Exact, .Partial => if share { .Withheld } else { .Exact }, .Dark | .Missing => .Missing, .Negative | .Nothing => .Withheld })
+    .Some(match own { .Exact => .Exact, .Dark | .Missing => .Missing, .Negative | .Nothing => .Withheld })
 }
 /// Puts the layers of a column on each other; none where the column cannot be drawn.
 priv fn add_knots(column: [value.series.Summary], share: bool, known: bool, mut out: Vec<Knot>) -> Option<Composition> {
@@ -540,6 +540,7 @@ priv fn are_joined(cells: [(f32, f32, bool)], knots: [Knot], width: u64, p: u64)
 /// What the chart shows, for scripts.
 pub fn ChartLayout.drawn_facts(l: ChartLayout, c: TimeChart) -> Vec<widget.family.Drawn> needs { sys.maths.C } {
     let out: Vec<widget.family.Drawn> = []
+    for own in l.gaps { add_fact(mut out, c.gaps[own.gap].name(), "gap", .Missing) }
     if l.months is .Some(m) { month_facts(c, m, mut out) } else {
         for chunk in l.chunks.0..l.chunks.1 + 1 {
             if l.panels is .Some(_) { break }
@@ -557,7 +558,6 @@ pub fn ChartLayout.drawn_facts(l: ChartLayout, c: TimeChart) -> Vec<widget.famil
             for line in all_lines(label) { add_fact(mut out, c.lines[line].key.text, "end label", label.shown) }
             if label.is_unshown { add_fact(mut out, c.lines[label.line].key.text, "flag", .Missing) }
         }
-        for own in l.gaps { add_fact(mut out, c.gaps[own.gap].name(), "gap", .Missing) }
         for own in l.marker_gaps { add_fact(mut out, "m${c.marker_gaps[own.gap].name()}", "marker gap", .Missing) }
         if l.hover is .Some(hover) { for dot in hover.dots { add_fact(mut out, c.lines[dot.line].key.text, "point", dot.shown) } }
         for own in l.markers {
@@ -578,10 +578,9 @@ priv fn add_fact(mut out: Vec<widget.family.Drawn>, subject: str, fact: str, sho
 priv fn month_facts(c: TimeChart, m: MonthsPlace, mut out: Vec<widget.family.Drawn>) {
     for slot in m.slots { for i in slot.bars.0..slot.bars.1 + 1 {
         let bar = m.bars[i]
-        if bar.dark is .Some(gap) { add_fact(mut out, c.gaps[gap].name(), "gap", .Missing); continue }
+        if bar.dark is .Some(_) { continue }
         if bar.is_outside { continue }
         if bar.parts.is_empty() || slot.is_folded() { add_fact(mut out, "month", "column", .Missing); continue }
         for part in bar.parts { add_fact(mut out, c.lines[part.line].key.text, "month", .Exact) }
-        if bar.is_least() { add_fact(mut out, "month", "lower bound", .Missing) }
     } }
 }

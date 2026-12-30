@@ -1,0 +1,42 @@
+{
+ "about": "Expand each design and production table twice. All the rows and values visible at rest must be present on the first frame of each expansion.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "steps": [
+  {"pages": {
+    "s0": [{"view": "ship-designs/default", "cell": ["0", 0, "1/3", 8]}],
+    "s1": [{"view": "equipment-produced/table", "cell": ["0", 0, "1/3", 8]}],
+    "s2": [{"view": "production-lines/default", "cell": ["0", 0, "1/3", 8]}],
+    "s3": [{"view": "equipment-designs/default", "cell": ["0", 0, "1/3", 8]}],
+    "s4": [{"view": "equipment-produced/country", "cell": ["0", 0, "1/3", 8]}]
+  }},
+  {"size": "1500x950",
+   "play": [
+    {"opened": "$(campaign)"}, {"seek": 60820000}, 2, "settle", 2,
+    {"app": {"Pages": {"Show": "s0"}}}, 2, "settle", 2,
+    {"press": "Expand Ship Designs"}, 1, {"snapshot": "x0_first"}, 30, "settle", 3, {"snapshot": "x0_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Ship Designs"}, 1, {"snapshot": "x0_again"}, 30, "settle", 3, {"snapshot": "x0_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"app": {"Pages": {"Show": "s1"}}}, 2, "settle", 2,
+    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x1_first"}, 30, "settle", 3, {"snapshot": "x1_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x1_again"}, 30, "settle", 3, {"snapshot": "x1_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"app": {"Pages": {"Show": "s2"}}}, 2, "settle", 2,
+    {"press": "Expand Production Lines"}, 1, {"snapshot": "x2_first"}, 30, "settle", 3, {"snapshot": "x2_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Production Lines"}, 1, {"snapshot": "x2_again"}, 30, "settle", 3, {"snapshot": "x2_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"app": {"Pages": {"Show": "s3"}}}, 2, "settle", 2,
+    {"press": "Expand Equipment Designs"}, 1, {"snapshot": "x3_first"}, 30, "settle", 3, {"snapshot": "x3_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Equipment Designs"}, 1, {"snapshot": "x3_again"}, 30, "settle", 3, {"snapshot": "x3_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"app": {"Pages": {"Show": "s4"}}}, 2, "settle", 2,
+    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x4_first"}, 30, "settle", 3, {"snapshot": "x4_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x4_again"}, 30, "settle", 3, {"snapshot": "x4_again_rest"}, {"key": "Escape"}, 30, "settle", 2
+   ],
+   "so": [
+    "rows = lambda seen: [(p.role, p.name, p['value'], p.hour) for p in parts(seen, 1) if p.role in ('Row', 'Cell') and p['value'] is not None]",
+    "complete = lambda shots: all(s.app.playback.hour == 60820000 and s.app.page.expanded == 1 and widget(s, 1).body == 'picture' for s in shots) and any(p[0] == 'Cell' for p in rows(shots[0])) and all(rows(s) == rows(shots[0]) for s in shots[1:])",
+    "complete([x0_first, x0_first_rest, x0_again, x0_again_rest])",
+    "complete([x1_first, x1_first_rest, x1_again, x1_again_rest])",
+    "complete([x2_first, x2_first_rest, x2_again, x2_again_rest])",
+    "complete([x3_first, x3_first_rest, x3_again, x3_again_rest])",
+    "complete([x4_first, x4_first_rest, x4_again, x4_again_rest])"
+   ]}
+ ]
+}

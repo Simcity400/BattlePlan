@@ -87,8 +87,8 @@ fn card(snapshot: tray.state.Snapshot, held: Option<u64>, answering: Option<Answ
             .Some(.Discarding) => (.Spin, "Discarding", clock, .None)
             _ => (.Red, if problem_of(snapshot) == .Some(.HoursNotRecorded) { "Recording With Gaps" } else { "Recording" }, clock, if snapshot.is_stopping { .None } else { .Some(.Stop) })
         }
-        .Saving => (.Spin, "Saving", clock, .None)
-        .Saved => (.Green, "Saved", tray.state.span_text(snapshot.first_hour, snapshot.hour), if snapshot.recording.is_some() { .Some(.Open) } else { .None })
+        .Saving => (.Spin, "Saving", if snapshot.behind is .Some(left) { .Some("${tray.state.hours_text(left)} Left") } else { clock }, .None)
+        .Saved => if snapshot.behind is .Some(left) { (.Spin, "Saved", .Some(tray.state.adding_text(left)), if snapshot.recording.is_some() { .Some(.Open) } else { .None }) } else { (.Green, "Saved", tray.state.span_text(snapshot.first_hour, snapshot.hour), if snapshot.recording.is_some() { .Some(.Open) } else { .None }) }
         .Discarded => (.Grey, "Session Discarded", .None, .Some(.Record))
         .Unsaved => if problem_of(snapshot) == .Some(.StoppedEarly) { (.Red, "Stopped Early", tray.state.date_text(snapshot.hour), .None) } else { (.Grey, "Not Saved Yet", tray.state.date_text(snapshot.hour), .None) }
     }
@@ -339,7 +339,10 @@ fn rows(snapshot: tray.state.Snapshot) -> Vec<Row> {
     }
     if snapshot.build_warning is .Some(build) { rows.push(Row { key: "build", notice: tray.state.Notice { details: tray.state.worth_showing(build), fix: .Some(.CheckForUpdates), ..tray.state.Notice.new(.Warning, tray.state.UNRECOGNISED_BUILD) }, again: .None }) }
     if snapshot.begun_by is .Some(version) && snapshot.is_live() { rows.push(Row { key: "begun-by", notice: tray.state.Notice { reason: .Some("The next recording uses this version."), ..tray.state.Notice.new(.Quiet, "Recording Begun By Version $version") }, again: .None }) }
-    if snapshot.settings_differ is .Some(how) && snapshot.is_live() { rows.push(Row { key: "settings-differ", notice: tray.state.Notice { reason: .Some("DLC or mods were changed after the game started. The recording follows the game."), details: tray.state.worth_showing(how), ..tray.state.Notice.new(.Warning, "Launcher Settings Changed") }, again: .None }) }
+    if snapshot.settings_differ is .Some(how) && snapshot.is_live() { rows.push(Row { key: "settings-differ", notice: tray.state.Notice { reason: .Some("The recording follows the DLC and mods loaded by the game."), details: tray.state.worth_showing(how), ..tray.state.Notice.new(.Warning, "Launcher Settings Differ") }, again: .None }) }
+    if snapshot.content_incomplete is .Some(why) && snapshot.is_live() {
+        rows.push(Row { key: "content-incomplete", notice: tray.state.Notice { reason: .Some(why.clone()), ..tray.state.Notice.new(.Warning, "Some Game Files Could Not Be Verified") }, again: .None })
+    }
     if snapshot.content_unknown is .Some(why) && snapshot.is_live() { rows.push(Row { key: "content-unknown", notice: tray.state.Notice { reason: .Some("Every hour is recorded. Names from the game\u{2019}s files are withheld."), details: tray.state.worth_showing(why), ..tray.state.Notice.new(.Warning, "Game Files Not Verified") }, again: .None }) }
     if snapshot.omitted is .Some(omitted) { if omitted.notice() is .Some(notice) { rows.push(Row { key: "omitted", notice: notice.clone(), again: .None }) } }
     if snapshot.folders_unread is .Some(why) { rows.push(Row { key: "folders", notice: folders_unreadable(why), again: .None }) }

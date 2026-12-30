@@ -6,6 +6,7 @@ priv const GERMANS: u32 = 1
 priv const ITALIANS: u32 = 2
 priv const FIRST: u64 = 77u64 << 32
 priv const GROUP: u64 = 900
+
 /// The hour at which day number `of` of March 1939 begins; 32 is the first of April.
 fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of - 1) * 24 }
 
@@ -15,7 +16,7 @@ fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of - 1) 
 struct Scene {
     hour: i32, fights: bool = true, units: i64 = 100, later: i32 = 0, readable: bool = true, germans_play: bool = true, players_read: bool = true, is_group: bool = false, italy: bool = true
     /// The army has no order any more, whatever it was.
-    gone: bool = false
+    gone: bool = false, second_design: Option<i64> = .None
 }
 
 priv fn number(value: i64) -> facts.kit.Made { .Number(value) }
@@ -27,7 +28,15 @@ fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
     let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
     let log = facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], whole, [(facts.kit.key(GERMANS.to_u64(), FIRST), [])])
     let months = facts.kit.made_table([MONTH_DATE], .Complete, [(facts.kit.key(GERMANS.to_u64() << 8, 77u64 << 40), [on_the_second(scene.later)])])
-    let listed = facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, [(facts.kit.key(GERMANS.to_u64() << 24, (77u64 << 56) | 3), [on_the_second(scene.later), number(scene.units)])])
+    let designs: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    let tokens: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (design, units) in [(3u64, Option<i64>.Some(scene.units)), (4, scene.second_design)] {
+        if units is .Some(amount) {
+            designs.push((facts.kit.key(GERMANS.to_u64() << 24, (77u64 << 56) | design), [on_the_second(scene.later), number(amount)]))
+            tokens.push((facts.kit.key(0, (design << 32) | DESIGN_REFERENCE), [number(8)]))
+        }
+    }
+    let listed = facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, designs)
     let players = facts.kit.made_table([PLAYER], if scene.players_read { .Complete } else { .InPart }, [(facts.kit.key(0, 1), [number(GERMANS.to_i64())]), (facts.kit.key(0, 2), [number(ITALIANS.to_i64())])])
     if !scene.fights {
         log = facts.kit.without(move log, 0)
@@ -42,7 +51,7 @@ fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
     let orders = facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, FIRST), [number(if scene.is_group { 1 } else { 0 }), number(GROUP.to_i64()), .Missing]), (facts.kit.key(0, GROUP), [number(1), number(0), .Bytes(name.into_vec())])])
     made.push(if scene.gone { facts.kit.without(move orders, 0) } else { move orders })
     made.push(facts.kit.made_table([READ_HOUR], .Complete, [(facts.kit.key(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | GERMANS.to_u64()), [number(march(60).to_i64())])]))
-    made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, [(facts.kit.key(0, (3u64 << 32) | DESIGN_REFERENCE), [number(8)])]))
+    made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, tokens))
     made.push(facts.kit.made_table([WORD], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("rifle")])]))
     let fields = losses_reads()
     for field in LOGGING_READS { fields.push(field) }
@@ -70,7 +79,7 @@ fn find_in(scenes: [Scene], through: i32) -> EquipmentLosses {
 
 /// A row as people read it: its key, its figure and what is said about it.
 fn told(found: EquipmentLosses, scene: Scene, entry: LossEntry, stack: Stack) -> Vec<(str, i64, str)> needs { facts.kit.Content } {
-    rows_of(losses(facts.kit.Tables { hour: scene.hour, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: scene.hour }, found, entry, .Combat, stack))
+    rows_of(losses(facts.kit.Tables { hour: scene.hour, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: scene.hour }, found, entry, .Combat, stack, .All))
 }
 fn rows_of(answer: facts.kit.Answer) -> Vec<(str, i64, str)> {
     let rows: Vec<(str, i64, str)> = []
@@ -82,6 +91,19 @@ fn rows_of(answer: facts.kit.Answer) -> Vec<(str, i64, str)> {
 }
 priv fn whole_line() -> LossEntry { LossEntry.first(march(1)) }
 const SPRING: i32 = 1939 * 12 + 2
+
+test "two designs of one type with a monthly loss beyond i64 name the missing amount" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for more in [0i64, 1] {
+            let scene = Scene { hour: march(1), units: std.i64.MAX, second_design: .Some(more) }
+            let found = find_in([scene], march(2))
+            let rows = told(found, scene, whole_line(), .Type)
+            assert rows[0].0 == "s5/m$SPRING/t:rifle_type"
+            if more == 0 { assert rows[0].1 == std.i64.MAX && rows[0].2 == "" }
+            else { assert rows[0].2 == Unknown.Amount.text() }
+        }
+    }
+}
 
 test "a month keeps what the log held in the last hour that had it, however it is split" {
     let after = Scene { hour: march(7), fights: false }
@@ -114,11 +136,11 @@ test "that nobody played a country later in the month says nothing about what ha
     let found = find_in([Scene { hour: march(1) }, Scene { hour: march(7), fights: false }, last], march(30))
     assert found.own.marks == [FoundMark { hour: march(10), month: SPRING, slot: 5, unread: false }]
     provide { facts.kit.Plain(.Ok(12)) } { assert told(found, last, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "") }
-    // While the log has the month, the figure is a lower bound from then on.
+    // A recorded fight keeps its count even after the player leaves.
     let still = Scene { hour: march(10), germans_play: false }
     let live = find_in([Scene { hour: march(1) }, still], march(30))
     provide { facts.kit.Plain(.Ok(12)) } {
-        assert told(live, Scene { hour: march(9) }, whole_line(), .Type)[0].2 == "" && told(live, still, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
+        assert told(live, Scene { hour: march(9) }, whole_line(), .Type)[0].2 == "" && told(live, still, whole_line(), .Type)[0].2 == ""
     }
 }
 
@@ -144,7 +166,7 @@ test "whose fights are logged may be unknown, which is not the same as not logge
     let found = find_in([scene], march(30))
     provide { facts.kit.Plain(.Ok(12)) } {
         let rows = told(found, scene, whole_line(), .Type)
-        assert rows[0] == ("s5/m$SPRING/t:rifle_type", 100i64, Doubt.LoggingUnread.text()) && rows[1] == ("s6/m$SPRING/", 0i64, Doubt.LoggingUnread.text())
+        assert rows[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "") && rows[1] == ("s6/m$SPRING/", 0i64, Doubt.LoggingUnread.text())
     }
 }
 
@@ -152,11 +174,11 @@ test "a line that enters a run an hour late has only the marks from then on" {
     let found = find_in([Scene { hour: march(1), germans_play: false }, Scene { hour: march(1) + 1 }], march(30))
     let scene = Scene { hour: march(3) }
     provide { facts.kit.Plain(.Ok(12)) } {
-        assert told(found, scene, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
+        assert told(found, scene, whole_line(), .Type)[0].2 == ""
         assert told(found, scene, LossEntry.first(march(1) + 1), .Type)[0].2 == ""
         // Nobody played Germany in that hour either.
         let never = find_in([Scene { hour: march(1), germans_play: false }], march(30))
-        assert told(never, Scene { germans_play: false, ..scene }, LossEntry.first(march(1) + 1), .Type)[0].2 == Doubt.NotLogged.text()
+        assert told(never, Scene { germans_play: false, ..scene }, LossEntry.first(march(1) + 1), .Type)[0].2 == ""
     }
 }
 
@@ -226,7 +248,7 @@ test "a part that only a later run knows is not taken for one of the runs before
     }
 }
 
-test "a load within a month leaves it known when no hour is missing, and doubted when some are" {
+test "a load within a month retains readings and distinguishes unobserved months from quiet ones" {
     let first = find_in([Scene { hour: march(1), units: 40 }], march(10))
     let left = record.file.RunHour { run: 0, hour: march(10) }
     provide { facts.kit.Plain(.Ok(12)) } {
@@ -241,7 +263,7 @@ test "a load within a month leaves it known when no hour is missing, and doubted
         entry.from = march(10) + 4
         entry.joined = false
         let doubted = told(later, Scene { hour: march(15), units: 55 }, entry, .Type)
-        assert doubted == [("s5/m$SPRING/t:rifle_type", 55i64, Doubt.ReadLate.text()), ("s6/m$SPRING/", 0i64, Doubt.ReadLate.text())]
+        assert doubted == [("s5/m$SPRING/t:rifle_type", 55i64, ""), ("s6/m$SPRING/", 0i64, Doubt.ReadLate.text())]
     }
 }
 
@@ -278,9 +300,9 @@ test "a campaign that begins within a month misses none of it, also in an hour t
     provide { facts.kit.Plain(.Ok(12)) } {
         let tables = facts.kit.Tables { hour: march(9), held: tables_of(Scene { hour: march(9) }) }
         let at = record.file.RunHour { run: 0, hour: march(9) }
-        assert months_told_late(losses(tables, at, found, line, .Combat, .Type)) == [SPRING, SPRING]
+        assert months_told_late(losses(tables, at, found, line, .Combat, .Type, .All)) == [SPRING]
         tables.start = .Some(march(5))
-        assert months_told_late(losses(tables, at, found, line, .Combat, .Type)).is_empty()
+        assert months_told_late(losses(tables, at, found, line, .Combat, .Type, .All)).is_empty()
     }
     assert may_be_late([march(1), march(5)], SPRING) && !may_be_late([march(1), march(5)], SPRING + 1) && !may_be_late([march(1)], SPRING)
 }
@@ -308,8 +330,61 @@ priv fn men_tables_custom(hour: i32, losses: [facts.kit.Made; 3], campaign_stand
     facts.kit.standing(hour, fields, [log, men, players, holders, links, orders, campaign]).held.clone()
 }
 
+test "a disbanded army keeps its own losses across a load and a second handle for one log counts once" {
+    let start = march(5)
+    let first = men_tables_custom(start, [number(50), number(4), number(1)], .Complete, start)
+    let next = men_tables_custom(march(9), [number(63), number(4), number(1)], .Complete, start)
+    for table in mut next {
+        if table.table == facts.kit.COMBAT_LOG_GROUPS.id {
+            table = facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], .Complete, [
+                (facts.kit.key(GERMANS.to_u64(), FIRST), [])
+                (facts.kit.key(GERMANS.to_u64(), FIRST + 1), [])
+                (facts.kit.key(GERMANS.to_u64(), 78u64 << 32), [])
+            ])
+        }
+        if table.table == facts.kit.COMBAT_LOG_MANPOWER.id {
+            table = facts.kit.made_table([MEN_DATE, MEN_LOST[0], MEN_LOST[1], MEN_LOST[2]], .Complete, [
+                (facts.kit.key(GERMANS.to_u64(), 77u64 << 32), [on_the_second(0), number(63), number(4), number(1)])
+                (facts.kit.key(GERMANS.to_u64(), 78u64 << 32), [on_the_second(0), number(30), number(3), number(2)])
+            ])
+        }
+    }
+    let entry = LossEntry.first(start)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for (hour, held, expected) in [(start, first.clone(), [50i64, 4, 1]), (march(9), next, [93i64, 7, 3]), (start, first, [50i64, 4, 1])] {
+            let sweep = LossSweep.of_men()
+            let past = facts.sweep.Past.starting_for(sweep, held.clone())
+            past.becomes(hour, hour, held.clone())
+            facts.sweep.Sweep.hour(mut sweep, mut past)
+            facts.sweep.Sweep.end(mut sweep, hour)
+            let found = MenLost.of(move sweep)
+            let tables = facts.kit.Tables { hour, held: held.clone() }
+            let at = record.file.RunHour { run: 0, hour }
+            if hour == start { entry = LossEntry.first(start) }
+            for which in [facts.kit.Which.All, .Of([5])] {
+                let rows = rows_of(men_lost_totals(tables, at, found, entry, .Source, which))
+                assert rows.len() == 3
+                for i in 0..3 { assert rows[i].1 == expected[i] }
+            }
+            entry = LossEntry { from: march(9), joined: false, before: men_lost_handed_on(tables, at, found, entry, .Source) }
+            let all = facts.all.Found.nothing(0)
+            all.men_lost = .Some(move found)
+            let chart = facts.all.Entry { brought: .MenMonth(Box.new(MenMonth.first(start))), lost: false }
+            let drawing = MenLostDrawing.new(.Some(start))
+            let points = facts.sweep.rows_of(tables, all, chart, mut drawing, [.Decimal(0)], at)
+            for i in 0..3 { assert points.figures[0].units[i] == expected[i] }
+        }
+    }
+}
+
 test "point 109: missing manpower source leaves other sources known in losses-month-totals" {
-    let t = men_tables_custom(march(5), [number(50), .Missing, number(10)], .Complete, march(5))
+    let air = missing_source([number(50), .Missing, number(10)])
+    assert air == [("s5/m$SPRING/ground", 50i64, ""), ("s5/m$SPRING/air", 0i64, Unknown.NoAir.text()), ("s5/m$SPRING/navy", 10i64, "")]
+    let sea = missing_source([number(50), number(10), .Missing])
+    assert sea == [("s5/m$SPRING/ground", 50i64, ""), ("s5/m$SPRING/air", 10i64, ""), ("s5/m$SPRING/navy", 0i64, Unknown.NoNavy.text())]
+}
+priv fn missing_source(losses: [facts.kit.Made; 3]) -> Vec<(str, i64, str)> {
+    let t = men_tables_custom(march(5), losses, .Complete, march(5))
     let sweep = LossSweep.of_men()
     let past = facts.sweep.Past.starting_for(sweep, t.clone())
     past.becomes(march(5), march(5), t.clone())
@@ -318,8 +393,7 @@ test "point 109: missing manpower source leaves other sources known in losses-mo
     let found = MenLost.of(move sweep)
     let tables = facts.kit.Tables { hour: march(5), held: t }
     provide { facts.kit.Plain(.Ok(12)) } {
-        let rows = rows_of(men_lost_totals(tables, record.file.RunHour { run: 0, hour: march(5) }, found, LossEntry.first(march(5)), .Source))
-        assert rows == [("s5/m$SPRING/ground", 50i64, ""), ("s5/m$SPRING/air", 0i64, Unknown.NoAir.text()), ("s5/m$SPRING/navy", 10i64, "")]
+        rows_of(men_lost_totals(tables, record.file.RunHour { run: 0, hour: march(5) }, found, LossEntry.first(march(5)), .Source, .All))
     }
 }
 
@@ -336,11 +410,11 @@ test "a dark first hour uses the game's start only until the campaign gives its 
     let all = facts.all.Found.nothing(0)
     all.men_lost = .Some(MenLost.of(move sweep))
     let entry = facts.all.Entry { brought: .MenMonth(Box.new(MenMonth.first(march(5)))), lost: false }
-    for (hour, defined, late) in [(march(5), march(1), true), (march(5), march(5), false), (march(9), march(1), false)] {
+    for (hour, defined) in [(march(5), march(1)), (march(5), march(5)), (march(9), march(1))] {
         let drawing = MenLostDrawing.new(.Some(defined))
         let tables = facts.kit.Tables { hour, held: dark.clone() }
         let answer = facts.sweep.rows_of(tables, all, entry, mut drawing, [.Decimal(0)], record.file.RunHour { run: 0, hour })
-        assert (answer.figures[0].said[0] != 0) == late
+        assert answer.figures[0].said[0] == 0 && answer.figures[0].units[0] == 50
     }
 }
 
@@ -389,7 +463,27 @@ test "point 109: missing manpower date keeps all three source rows with NoDate r
     let found = MenLost.of(move sweep)
     let tables = facts.kit.Tables { hour: march(5), held: t }
     provide { facts.kit.Plain(.Ok(12)) } {
-        let rows = rows_of(men_lost_totals(tables, record.file.RunHour { run: 0, hour: march(5) }, found, LossEntry.first(march(5)), .Source))
+        let rows = rows_of(men_lost_totals(tables, record.file.RunHour { run: 0, hour: march(5) }, found, LossEntry.first(march(5)), .Source, .All))
         assert rows == [("s5/m$SPRING/ground", 0i64, Unknown.NoDate.text()), ("s5/m$SPRING/air", 0i64, Unknown.NoDate.text()), ("s5/m$SPRING/navy", 0i64, Unknown.NoDate.text())]
+    }
+}
+
+test "asking losses for one country matches filtering the whole answer" {
+    let first = find_in([Scene { hour: march(1), units: 40 }], march(33))
+    let left = record.file.RunHour { run: 0, hour: march(33) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let tables = facts.kit.Tables { hour: march(33), held: tables_of(Scene { hour: march(33), units: 40 }) }
+        let before = losses_handed_on(tables, left, first, whole_line(), .Combat, .Type)
+        let second = find_in([Scene { hour: march(34), units: 999 }], march(60))
+        let entry = LossEntry { from: march(34), before, joined: true }
+        let now_tables = facts.kit.Tables { hour: march(36), held: tables_of(Scene { hour: march(36), units: 999 }) }
+        let at = record.file.RunHour { run: 1, hour: march(36) }
+        let all = rows_of(losses(now_tables, at, second, entry, .Combat, .Type, .All))
+        for slot in [5u32, 6] {
+            let prefix = "s$slot/"
+            let only = rows_of(losses(now_tables, at, second, entry, .Combat, .Type, facts.kit.Which.countries([slot])))
+            let expected: Vec<(str, i64, str)> = [row.clone() for row in all if row.0.starts_with(prefix)]
+            assert only == expected
+        }
     }
 }

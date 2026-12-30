@@ -64,7 +64,7 @@ priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refuse
 /// A modifier of a sea in words, and how much of good or bad it is.
 priv fn Site.sea_modifier(site: Site, term: content.script.modifiers.Modifier) -> (str, i64) fails { content.Refused } {
     let texts = site.given.given.texts
-    if site.hour.definitions is .Err(why) { fail refused(why) }
+    if site.given.lists.definitions is .Err(why) { fail refused(why) }
     let .Some(definition) = site.definition_of(term.name) else { fail refused("Unknown naval terrain modifier ${term.name}") }
     let name = text_or_key(texts, std.text.from_utf8_lossy(content.parser.c_string(definition.name_key)))
     let (text, tone): (str, game.values.modifiers.Tone) = match game.values.modifiers.shown(definition.flags, definition.precision, definition.precision, term.value, true, false) {
@@ -180,9 +180,15 @@ fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refus
 /// The badges in their grid.
 fn show_badges(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, kind: Kind, badges: [Badge], mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     if badges.is_empty() { return }
+    let template = if kind == .Ship { "designer_adjuster_entry_with_modifier" } else { "designer_adjuster_entry" }
+    if form.window() is .None {
+        form.want_window(given, template)
+        for badge in badges { if has_sprite(given, badge.sprite) { form.want_sprite(given, badge.sprite) } }
+        return
+    }
     let choices: Vec<Choice> = [Choice { name: own.name.clone(), does: .Tell(own.lines.clone()) } for own in badges]
     let fields: [str; 3] = if kind == .Ship { ["movement", "attack_defense", "other"] } else { ["movement", "attack", "defense"] }
-    show_choices(mut form, given, "info/adjuster_stats/stats_grid", if kind == .Ship { "designer_adjuster_entry_with_modifier" } else { "designer_adjuster_entry" }, choices, mut portraits) { at, mut entry =>
+    show_choices(mut form, given, "info/adjuster_stats/stats_grid", template, choices, mut portraits) { at, mut entry =>
         if has_sprite(given, badges[at].sprite) { entry.sprite(given, "background", badges[at].sprite) }
         for which in 0u64..3 { entry.frame(fields[which], adjuster_frame(badges[at].signs[which])) }
     }

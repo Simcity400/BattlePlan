@@ -22,12 +22,32 @@ priv const NOTHING: [i64; 4] = [0, 0, 0, 0]
 priv const ORGANISATION: Words = Words { withheld: "ship organisation pointer overflow", mismatch: "ship organisation source identity mismatch" }
 priv const NO_ORGANISATION_LIST: str = "ship organisation array invalid or bound exceeded"
 
+/// The country-level dynamic modifier keys read while summing a task force's doctrines.
+@derive(Copy, Eq)
+pub struct DoctrineCountryKeys {
+    pub count: u8 = 0
+    pub overflow: bool = false
+    pub keys: [u32; 8] = [0; 8]
+    pub values: [i64; 8] = [0; 8]
+}
+priv fn DoctrineCountryKeys.note(mut used: DoctrineCountryKeys, key: u32, value: i64) {
+    for i in 0..used.count.to_u64() { if used.keys[i] == key { return } }
+    let at = used.count.to_u64()
+    if at < 8 {
+        used.keys[at] = key
+        used.values[at] = value
+        used.count += 1
+    } else { used.overflow = true }
+}
+
 /// What the task forces of an hour have in common. `reset_hour` before the game moves on.
 pub struct OrganisationMemo {
-    priv doctrine: Option<(u64, [i64; 4])>
+    priv doctrine: Option<(u64, [i64; 4], DoctrineCountryKeys)>
     /// The game's state, the number of the owner and where he lies.
     priv owner: Option<(u64, u32, u64)>
     priv country: Option<(u64, [i64; 4])>
+    priv countries: Map<u64, [i64; 4]>
+    priv country_scalars: Map<(u64, u32), i64>
     priv prides: Map<u64, [u8; 8]>
     priv support: Option<(u64, [i64; 4])>
     priv influences: Map<u64, Option<[i64; 4]>>
@@ -41,6 +61,7 @@ pub struct OrganisationMemo {
     priv doctrine_keys: DoctrineKeys
     priv weather: Option<OrganisationWeather>
     priv skies: Skies
+    priv place_weathers: Map<u64, [i64; 4]>
     priv definitions: engine.world.DefinitionMemo
     priv own: Option<OrganisationOperands>
     /// By which of the four keys are set, the guard that they give now.
@@ -60,8 +81,8 @@ priv fn new_skies() -> Skies { Skies { manager: .None, provinces: .None, penalti
 priv const KNOWN_KEYS: u64 = 256
 pub fn OrganisationMemo.new() -> OrganisationMemo {
     OrganisationMemo {
-        doctrine: .None, owner: .None, country: .None, prides: Map.new(), support: .None, influences: Map.new(), terrains: Map.new(), location: .None, ocean: .None
-        terrain_classes: Map.new(), fleet: .None, leader_classes: Map.new(), doctrine_keys: DoctrineKeys { known: Map.new() }, weather: .None, skies: new_skies()
+        doctrine: .None, owner: .None, country: .None, countries: Map.new(), country_scalars: Map.new(), prides: Map.new(), support: .None, influences: Map.new(), terrains: Map.new(), location: .None, ocean: .None
+        terrain_classes: Map.new(), fleet: .None, leader_classes: Map.new(), doctrine_keys: DoctrineKeys { known: Map.new() }, weather: .None, skies: new_skies(), place_weathers: Map.new()
         definitions: engine.world.DefinitionMemo.try_with_capacity(KNOWN_KEYS), own: .None, guards: [.None; 16]
     }
 }
@@ -69,6 +90,8 @@ pub fn OrganisationMemo.reset_hour(mut memo: OrganisationMemo) {
     memo.doctrine = .None
     memo.owner = .None
     memo.country = .None
+    memo.countries.clear()
+    memo.country_scalars.clear()
     memo.prides.clear()
     memo.support = .None
     memo.influences.clear()
@@ -81,6 +104,7 @@ pub fn OrganisationMemo.reset_hour(mut memo: OrganisationMemo) {
     memo.doctrine_keys.known.clear()
     memo.weather = .None
     memo.skies = new_skies()
+    memo.place_weathers.clear()
     memo.definitions.clear()
     memo.own = .None
     memo.guards = [.None; 16]
@@ -91,13 +115,53 @@ pub fn OrganisationMemo.organisation_operands(memo: OrganisationMemo, ship: u64)
     let own = memo.own?
     if own.ship == ship { .Some(own) } else { .None }
 }
-pub fn OrganisationMemo.hold_doctrine(mut memo: OrganisationMemo, task: u64, contribution: [i64; 4]) { memo.doctrine = .Some((task, contribution)) }
+pub fn OrganisationMemo.hold_doctrine(mut memo: OrganisationMemo, task: u64, contribution: [i64; 4]) { memo.doctrine = .Some((task, contribution, DoctrineCountryKeys {})) }
 pub fn OrganisationMemo.doctrine(memo: OrganisationMemo, task: u64) -> Option<[i64; 4]> {
     let held = memo.doctrine?
     if held.0 == task { .Some(held.1) } else { .None }
 }
+pub fn OrganisationMemo.doctrine_country_keys(memo: OrganisationMemo, task: u64) -> DoctrineCountryKeys {
+    if memo.doctrine is .Some(held) && held.0 == task { held.2 } else { DoctrineCountryKeys { overflow: true } }
+}
 pub fn OrganisationMemo.hold_country(mut memo: OrganisationMemo, country: u64, terms: [i64; 4]) { memo.country = .Some((country, terms)) }
 pub fn OrganisationMemo.country_terms(memo: OrganisationMemo) -> Option<(u64, [i64; 4])> { memo.country }
+/// Reads the four organisation modifiers of a country once an hour.
+pub fn OrganisationMemo.read_country_terms(mut memo: OrganisationMemo, country: u64) -> Option<[i64; 4]> needs { engine.memory.Game } {
+    if country == 0 { return .None }
+    if memo.countries.lookup(country) is .Some(known) { return .Some(known) }
+    let read = try { organisation_values(organisation_part(country, COUNTRY_MODIFIER + ACCUMULATOR)?, memo.definitions)? }
+    let .Ok(terms) = read else { return .None }
+    memo.countries.insert(country, terms)
+    .Some(terms)
+}
+/// Reads one scalar modifier of a country once an hour.
+pub fn OrganisationMemo.read_country_scalar(mut memo: OrganisationMemo, country: u64, key: u32) -> Option<i64> needs { engine.memory.Game } {
+    if country == 0 { return .None }
+    if memo.country_scalars.lookup((country, key)) is .Some(known) { return .Some(known) }
+    let read = try { effective_scalar(organisation_part(country, COUNTRY_MODIFIER + ACCUMULATOR)?, key, memo.definitions)? }
+    let .Ok(value) = read else { return .None }
+    memo.country_scalars.insert((country, key), value)
+    .Some(value)
+}
+/// Reads the clamped naval weather penalty of a country once an hour.
+pub fn OrganisationMemo.read_weather_penalty(mut memo: OrganisationMemo, country: u64) -> Option<i64> needs { engine.memory.Game } {
+    if country == 0 { return .None }
+    if memo.skies.penalties.lookup(country) is .Some(known) { return .Some(known) }
+    let read = try { effective_scalar(organisation_part(country, COUNTRY_MODIFIER + ACCUMULATOR)?, game.values.modifier_keys.NAVY_WEATHER_PENALTY, memo.definitions)? }
+    let .Ok(penalty) = read else { return .None }
+    let clamped = std.num.clamp(penalty.wrapping_add(ONE), 0, ONE)
+    memo.skies.penalties.insert(country, clamped)
+    .Some(clamped)
+}
+/// Reads the province weather modifiers of a weather-province object once an hour.
+priv fn OrganisationMemo.read_province_weather(mut memo: OrganisationMemo, place_at: u64) -> Option<[i64; 4]> needs { engine.memory.Game } {
+    if place_at == 0 { return .None }
+    if memo.place_weathers.lookup(place_at) is .Some(known) { return .Some(known) }
+    let read = try organisation_values(place_at.wrapping_add(WEATHER_PROVINCE_MODIFIER + ACCUMULATOR), memo.definitions)
+    let .Ok(values) = read else { return .None }
+    memo.place_weathers.insert(place_at, values)
+    .Some(values)
+}
 pub fn OrganisationMemo.hold_weather(mut memo: OrganisationMemo, weather: OrganisationWeather) { memo.weather = .Some(weather) }
 pub fn OrganisationMemo.weather(memo: OrganisationMemo) -> Option<OrganisationWeather> { memo.weather }
 /// `definition` is the strategic region of the province.
@@ -117,6 +181,8 @@ pub fn OrganisationMemo.fleet_source(memo: OrganisationMemo, fleet: u64) -> Opti
 }
 pub fn OrganisationMemo.hold_owner(mut memo: OrganisationMemo, owner: (u64, u32, u64)) { memo.owner = .Some(owner) }
 pub fn OrganisationMemo.hold_support(mut memo: OrganisationMemo, task: u64, support: [i64; 4]) { memo.support = .Some((task, support)) }
+/// What the officers attached to a task force add. What the characters among them add is asked for once an hour.
+pub fn OrganisationMemo.read_support(mut memo: OrganisationMemo, task: u64) -> Option<[i64; 4]> needs { engine.memory.Game } { (try support_terms(task, mut memo)).ok() }
 /// Where the owner of the last task force lies.
 pub fn OrganisationMemo.country(memo: OrganisationMemo) -> Option<u64> { .Some(memo.owner?.2) }
 
@@ -228,10 +294,11 @@ pub struct OrganisationWeather {
 pub fn OrganisationWeather.task(weather: OrganisationWeather) -> u64 { weather.sources[1] }
 /// Where the game keeps the weather of the region.
 pub fn OrganisationWeather.area(weather: OrganisationWeather) -> u64 { weather.area_at }
+pub fn OrganisationWeather.country_adjustment(weather: OrganisationWeather) -> i64 { weather.country_adjustment }
 pub fn OrganisationWeather.night_factor(weather: OrganisationWeather) -> u64 { weather.place_at.saturating_add(PLACE_NIGHT) }
-pub fn OrganisationWeather.province_weather_unchanged(weather: OrganisationWeather, memo: OrganisationMemo) -> bool needs { engine.memory.Game } {
+pub fn OrganisationWeather.province_weather_unchanged(weather: OrganisationWeather, mut memo: OrganisationMemo) -> bool needs { engine.memory.Game } {
     if weather.place_at == 0 { return false }
-    (try organisation_values(weather.place_at.wrapping_add(WEATHER_PROVINCE_MODIFIER + ACCUMULATOR), memo.definitions)) == .Ok(weather.of_place)
+    memo.read_province_weather(weather.place_at) == .Some(weather.of_place)
 }
 priv const PLACE_NIGHT: u64 = 0x268
 
@@ -307,7 +374,7 @@ priv fn tree_part<T>(move read: Option<T>, why: str) -> T fails { engine.memory.
 
 /// What the doctrines of the owner add to a task force. The tree is walked here and not by `TreeCursor`, which reads more
 /// of its first node than the game's own sum does.
-priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world.DefinitionMemo, mut keys: DoctrineKeys) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world.DefinitionMemo, mut keys: DoctrineKeys, mut used: DoctrineCountryKeys) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let tree = tree_part(engine.memory.Tree.read(organisation_part(task, TaskForce.DOCTRINES.offset)?), "ship organisation doctrine header unreadable")?
     let (head, count) = (tree.head, tree.count)
     if head == 0 { fail engine.memory.Refused { why: "ship organisation doctrine head invalid" } }
@@ -340,6 +407,8 @@ priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world
             let accumulator = organisation_part(country, COUNTRY_MODIFIER + ACCUMULATOR)?
             let reach = effective_scalar(accumulator, dynamic[0], definitions)?
             let strength = effective_scalar(accumulator, dynamic[1], definitions)?
+            used.note(dynamic[0], reach)
+            used.note(dynamic[1], strength)
             total = plus(total, doctrine_share(raw, reach, strength, std.bytes.load_i32_le(counts, 0), std.bytes.load_i32_le(counts, 4)))
         }
         node = next_node(tree, node, parent, right)?
@@ -481,7 +550,12 @@ priv fn owner_terms(task: u64, mut memo: OrganisationMemo) -> ((u64, u32, u64), 
     }
     let owner = memo.owner ?? (state, number, 0)
     if !(memo.country is .Some(kept) && kept.0 == owner.2) {
-        memo.country = .Some((owner.2, organisation_values(organisation_part(owner.2, COUNTRY_MODIFIER + ACCUMULATOR)?, memo.definitions)?))
+        let terms = if memo.countries.lookup(owner.2) is .Some(known) { known } else {
+            let read = organisation_values(organisation_part(owner.2, COUNTRY_MODIFIER + ACCUMULATOR)?, memo.definitions)?
+            memo.countries.insert(owner.2, read)
+            read
+        }
+        memo.country = .Some((owner.2, terms))
     }
     (owner, (memo.country ?? (0, NOTHING)).1)
 }
@@ -494,8 +568,9 @@ priv fn pride_terms(handle: [u8; 8], pride: [u8; 8], definitions: engine.world.D
 }
 priv fn doctrine_terms(task: u64, country: u64, mut memo: OrganisationMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
     if memo.doctrine(task) is .Some(held) { return held }
-    let terms = doctrine_contribution(task, country, memo.definitions, mut memo.doctrine_keys)?
-    memo.doctrine = .Some((task, terms))
+    let used = DoctrineCountryKeys {}
+    let terms = doctrine_contribution(task, country, memo.definitions, mut memo.doctrine_keys, mut used)?
+    memo.doctrine = .Some((task, terms, used))
     terms
 }
 /// The strategic region of a province and its terrain.
@@ -653,6 +728,28 @@ pub fn Ship.read_maximum_organisation_from_terms(ship: u64, operands: Organisati
     let hits = critical_terms(operands.criticals, memo.definitions)?
     memo.own = .Some(OrganisationOperands { modifier_guard: own.guard | medals.guard, ..operands })
     .Some(Ship.organisation_maximum(operands.base_organisation, combined(terms, shares, operands.weather_factor ?? 0, hits)))
+}
+/// The same for a ship whose `HeldShip` was just renewed against the game: reuses `terms` and untouched medals, and skips looking up an empty ship modifier accumulator. `.None` when the full walk is needed.
+pub fn Ship.read_maximum_organisation_renewed(ship: u64, held: HeldShip, previous: OrganisationOperands, terms: TaskTerms, medals_same: bool, mut memo: OrganisationMemo) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if previous.ship != ship || !held.revalidation_complete() { return .None }
+    let .Some(ship_mods) = held.modifier_list() else { return .None }
+    let .Some(criticals) = held.criticals_list() else { return .None }
+    let none = engine.memory.ModifierValue { raw: 0, present: false }
+    let own_raw = [none; 4]
+    if ship_mods.count != 0 {
+        let rising = [none; 4]
+        engine.world.ModifierAccumulator.lookup_many_in(ship_mods, RISING_KEYS, mut rising)?
+        for i in 0u64..4 { own_raw[i] = rising[RISING_PLACES[i]] }
+    }
+    let medals_raw = if medals_same { previous.modifiers[1] } else {
+        let experience = held.medal_store()
+        contribution(organisation_part(experience, MEDALS_MODIFIER + ACCUMULATOR)?, memo.definitions)?.raw
+    }
+    let operands = OrganisationOperands {
+        ship, handle: held.handle_bytes(), class: .Some(held.class_id()), subunit: .Some(held.subunit_index()), weather_factor: .Some(held.weather_factor())
+        base_organisation: held.base_organisation(), modifiers: [own_raw, medals_raw], criticals, modifier_guard: 0
+    }
+    Ship.read_maximum_organisation_from_terms(ship, operands, terms, mut memo)?
 }
 
 /// The sums of what changes a ship's organisation: the fixed part, its factor and the factor for all units.

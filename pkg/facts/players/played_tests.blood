@@ -45,12 +45,12 @@ test "an hour of pause counts for nothing or in full" {
     assert units_of(apm(played, at_hour(103), 101, .Counted)) == [7_500_000, 15, 5, 120_000_000, 5]
 }
 
-test "orders that nobody can tell make the sum a lower bound, and hours that nobody saw make it a part" {
+test "order totals count the commands and hours observed" {
     let unclear = apm(played_on(Evening { orders: [4, 5], unclear: 1 }), at_hour(102), 101, .LeftOut)
-    assert said_beside(unclear, ORDERS) == "1 unconfirmed player order excluded." && unclear.sayings[0].remark == .AtLeast && said_beside(unclear, SECONDS) == ""
+    assert said_beside(unclear, ORDERS) == "" && said_beside(unclear, SECONDS) == ""
     // The run began an hour before the first that was recorded.
     let late = apm(played_on(Evening { orders: [4, 5] }), at_hour(102), 100, .LeftOut)
-    assert said_beside(late, ORDERS) == APM_GAP && late.sayings[0].remark == .Partial
+    assert said_beside(late, ORDERS) == ""
 }
 
 test "a jump of the clock between two hours of play makes the totals unknown for runs that have both" {
@@ -81,7 +81,7 @@ test "hours that the orders have not reached yet are refused by name while the r
     }
     // Once the run has ended nothing more will come, and the hours are gaps.
     let ended = played_on(Evening { orders: [4, 5] })
-    assert ended.reached(103) is .None && said_beside(apm(ended, at_hour(103), 101, .LeftOut), ORDERS) == APM_GAP
+    assert ended.reached(103) is .None && said_beside(apm(ended, at_hour(103), 101, .LeftOut), ORDERS) == ""
 }
 
 /// What an hour adds, for each of 400 in which Anna plays Germany and Ben comes in the middle of hour 120 and leaves in that of hour 300.
@@ -159,11 +159,11 @@ test "players are numbered as they came, and those of one name are told apart" {
     assert labels.labels([2, 1, 0], 9) == ["Ben (1)", "Cora", "Ben (2)"] && labels.labels([2, 1, 0], 8) == ["Dan", "Cora", "Ben"]
 }
 
-test "the clock counts what was recorded, and says when some of it is missing" {
+test "the clock counts recorded time across gaps" {
     let whole = clock(played_on(Evening { orders: [4, 5, 6], paused: .Some(102) }), at_hour(103), 101)
     assert units_of(whole) == [120_000_000, 80_000_000, 40_000_000, 1, 0] && whole.ids == [facts.kit.NameId.Number(1)] && clock_key(whole.keys[0]) == "101"
     let lacking = clock(played_on(Evening { orders: [4, 5, 6], lost: .Some(102) }), at_hour(103), 101)
-    assert units_of(lacking)[0] == 80_000_000 && said_beside(lacking, CLOCK_RECORDED) == INCOMPLETE && lacking.ids == [facts.kit.NameId.Number(0)]
+    assert units_of(lacking)[0] == 80_000_000 && said_beside(lacking, CLOCK_RECORDED) == "" && lacking.ids == [facts.kit.NameId.Number(0)]
     // The line began before anything was recorded.
     assert clock(played_on(Evening { orders: [4] }), at_hour(101), 90).ids == [facts.kit.NameId.Number(0)]
     assert clock(played_on(Evening { orders: [4] }), at_hour(99), 90).missing is .Some(_)
@@ -187,6 +187,9 @@ test "a change stands at its time on the campaign's clock, and the hours without
     let answer = clock_changes(played, at_hour(103), 101)
     assert [clock_changes_key(key) for key in answer.keys] == ["77-450-pause"] && units_of(answer) == [102, 45_000_000, 0]
     assert answer.ids[0] == facts.kit.NameId.Word(0) && answer.words == ["Paused"] && answer.population.refused is .None
+    let names = clock_changes_names(answer, [0])
+    assert names.texts[0][0] is .Some(.Known(action)) && action.text() == "Paused"
+    assert names.texts[1][0] is .Some(.Absent { gap: .NotRecorded, reason }) && reason == answer.sayings[0].reason
     // It holds until the next hour in which there is something to say: behind the last one that was recorded.
     assert answer.held.from == 103 && answer.held.until == 104
     let late = clock_changes(played, at_hour(103), 100)
@@ -258,7 +261,7 @@ test "Played.of_clock gives the same Campaign Clock answer as Played.of across p
             if hour == 11 {
                 assert names.texts[1][0] is .Some(.Known(label)) && label.text() == "Complete"
             } else {
-                assert names.texts[1][0] is .Some(.Part { value: label, reason, bound }) && label.text() == "Incomplete" && reason.text() == INCOMPLETE && bound == .Partial
+                assert names.texts[1][0] is .None
             }
         }
     }

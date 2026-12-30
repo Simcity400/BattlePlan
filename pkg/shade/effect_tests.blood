@@ -4,7 +4,7 @@ namespace shade
 priv fn nothing_declared() -> content.gui.pdxshader.program.Declarations { content.gui.pdxshader.program.Declarations { samplers: [], structures: [], buffers: [], code: [], entries: [] } }
 
 /// A shader file without a technique.
-priv fn empty_file() -> content.gui.pdxshader.program.Program {
+fn empty_file() -> content.gui.pdxshader.program.Program {
     content.gui.pdxshader.program.Program {
         effect: "gfx/FX/none.shader", identity: [0; 32], dependencies: [], warnings: [], common: nothing_declared(), vertex: nothing_declared(), pixel: nothing_declared()
         techniques: [], blends: [], depth_stencils: [], rasterizers: [], header: content.gui.pdxshader.program.Source { path: "", text: "" }
@@ -19,7 +19,7 @@ priv fn kept_places(store: Store) -> Vec<u64> {
 
 test "what was worked out for an effect goes with it, and nothing else does" {
     let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
-    let store = Store.open("no such library", .None)
+    let store = Store.open(.None)
     let base = store.effect_of(empty_file(), [], [], .None, false)
     let shown = store.effect_of(empty_file(), [], [], .Some(Box.new(base.clone())), false)
     let variant = store.effect_of(empty_file(), [], ["A"], .None, false)
@@ -67,4 +67,28 @@ test "what was worked out for an effect goes with it, and nothing else does" {
     assert stages.len() == 2 && stages.contains(stage[4]) && stages.contains(stage[5])
     assert answers_after.len() == 3 && answers_after.contains(stage[4]) && answers_after.contains(stage[5]) && answers_after.contains(Name.of([20u8; 32])) && links_after == 2
     assert only_new && shelf_empty
+}
+
+test "the seed of the glow takes only numbers, and a scene that is read in another way stays as it is written" {
+    let guard = "\nif ( !( dot( seen, seen ) < 1000000000000.0f ) ) { seen = float4( 0.0f, 0.0f, 0.0f, 0.0f ); }\n"
+    let read = "float4 seen = look( MainScene, In.at );"
+    assert with_numbers_alone("float4 main( VS In )\n{\n\t$read // half\n\treturn seen;\n}") == .Some("float4 main( VS In )\n{\n\t$read$guard // half\n\treturn seen;\n}")
+    // What is only a comment is none of the code.
+    assert with_numbers_alone("float4 main() {\n// $read\n/* $read */\n$read return seen; }") == .Some("float4 main() {\n// $read\n/* $read */\n$read$guard return seen; }")
+    for other in ["{ // $read\n}", "{\n#define SEEN $read\nSEEN }", "{\n#define SEEN \\\n$read\nSEEN }", "{ $read float4 more = look( MainScene, In.at ); }", "{ if( far ) { $read } }", "{ if( far ) $read }", "{ return look( MainScene, In.at ); }", "{ float3 seen = look( MainScene, In.at ).rgb; }", "{ /* $read }"] { assert with_numbers_alone(other) is .None }
+    let file = empty_file()
+    let technique = content.gui.pdxshader.program.Technique { name: "Downsample", vertex: "V", pixel: "P", defines: [], blend: "", depth_stencil: "", rasterizer: "" }
+    file.pixel.entries = [content.gui.pdxshader.program.Entry { name: "P", source: content.gui.pdxshader.program.Source { path: "", text: "{ $read }" } }]
+    assert without_broken_seed(file, technique) is .None
+    file.effect = SEED
+    assert without_broken_seed(file, technique) is .Some(own) && own.pixel.entries[0].source.text.contains(guard)
+}
+
+test "the glow leaves non-ASCII code alone and keeps non-ASCII comments intact" {
+    for code in ["float4\u{a0}seen", "float4 s\u{e9}en"] {
+        assert with_numbers_alone("{ $code = look( MainScene, In.at ); }") is .None
+    }
+    let comment = "/* lumi\u{e8}re */"
+    let changed = with_numbers_alone("{ $comment float4 seen = look( MainScene, In.at ); return seen; }")
+    assert changed is .Some(text) && text.contains(comment)
 }

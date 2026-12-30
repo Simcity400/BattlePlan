@@ -1,0 +1,82 @@
+/// The game chooses one representative per slot and creates the model for it.
+/// A division's own motion offset is separate from this model's clock.
+namespace engine.army
+
+priv const REPRESENTATIVE: u64 = 0x20
+priv const SLOT_STRIDE: u64 = 0x50
+priv const FIGURES: u64 = 0xc00
+priv const OCCUPIED: u64 = 0xd30
+priv const SLOT_COUNT: u64 = (OCCUPIED - FIGURES) / 8
+priv const DEFINITION: u64 = 0x40
+priv const CURRENT_STATE: u64 = 0x48
+priv const CLIP_TIME: u64 = 0x68
+priv const STATE_AGE: u64 = 0x70
+priv const STATES: u64 = 0x138
+priv const STATE_STRIDE: u64 = 0x278
+
+@derive(Copy, Eq)
+pub struct FigureClock { pub name: u32, pub variation: u32, pub age: u64, pub position: u64 }
+
+/// The definition has adjacent alternatives for the same name, compared by a
+/// zero-extended 32-bit hash. The model stores a pointer into that array, and
+/// only its ordinal among alternatives survives the gate.
+priv fn variation_of(definition: u64, state: u64, name: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let list = engine.memory.List.read(definition.wrapping_add(STATES), STATE_STRIDE)?
+    if state < list.data || (state - list.data) % STATE_STRIDE != 0 { return .None }
+    let index = (state - list.data) / STATE_STRIDE
+    if index >= list.count.to_u64() { return .None }
+    let first = index
+    while first > 0 && engine.memory.read<u64>(list.data + (first - 1) * STATE_STRIDE)? == name { first -= 1 }
+    .Some((index - first).to_u32())
+}
+
+/// The animation setter sets position to the chosen offset and age to zero;
+/// frame updates advance age by frame seconds, even when position wraps.
+/// Require a stable state and clock pair across the lookup.
+priv fn playing(entity: u64) -> Option<FigureClock> needs { engine.memory.Memory } {
+    if entity == 0 { return .None }
+    let at = entity.wrapping_add(DEFINITION)
+    let bytes: [u8; 56] = [0; 56]
+    if !engine.memory.read_bytes(at, mut bytes) { return .None }
+    let definition = std.bytes.load_u64_le(bytes, 0)
+    let state = std.bytes.load_u64_le(bytes, CURRENT_STATE - DEFINITION)
+    if definition == 0 || state == 0 { return .None }
+    let age = std.bytes.load_u64_le(bytes, STATE_AGE - DEFINITION)
+    let position = std.bytes.load_u64_le(bytes, CLIP_TIME - DEFINITION)
+    for bits in [age, position] {
+        let seconds = std.f64.from_bits(bits)
+        if !seconds.is_finite() || seconds < 0.0 || !seconds.to_f32().is_finite() { return .None }
+    }
+    let name = engine.memory.read<u64>(state)?
+    if name > std.u32.MAX.to_u64() { return .None }
+    let variation = variation_of(definition, state, name)?
+    let again: [u8; 56] = [0; 56]
+    if !engine.memory.read_bytes(at, mut again) || again != bytes { return .None }
+    .Some(FigureClock { name: name.to_u32(), variation, age, position })
+}
+
+/// A province may have no graphics or may be between pictures. A cached
+/// representative whose model has been removed cannot supply a clock.
+pub fn DivisionSeed.figure_clock(seed: DivisionSeed, graphics: engine.memory.List, province: u32) -> Option<FigureClock> needs { engine.memory.Memory } {
+    if province == 0 || seed.class != .Some(0) { return .None }
+    let slot = graphics.element(province, 8)?
+    let node = engine.memory.read<u64>(slot)?
+    if node == 0 { return .None }
+    let mask = engine.memory.read<u64>(node.wrapping_add(OCCUPIED))?
+    if mask >> SLOT_COUNT != 0 { return .None }
+    let active = mask
+    let found: Option<FigureClock> = .None
+    while active != 0 {
+        let index = active.trailing_zeros()
+        active &= active - 1
+        let unit_at = node.wrapping_add(REPRESENTATIVE + index * SLOT_STRIDE)
+        if engine.memory.read<u64>(unit_at)? != seed.pointer { continue }
+        if found.is_some() { return .None }
+        let entity_at = node.wrapping_add(FIGURES + index * 8)
+        let entity = engine.memory.read<u64>(entity_at)?
+        found = .Some(playing(entity)?)
+        if engine.memory.read<u64>(entity_at)? != entity || engine.memory.read<u64>(unit_at)? != seed.pointer { return .None }
+    }
+    if found.is_some() && (engine.memory.read<u64>(node.wrapping_add(OCCUPIED))? != mask || engine.memory.read<u64>(slot)? != node) { return .None }
+    found
+}

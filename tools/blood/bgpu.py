@@ -1,12 +1,12 @@
 """Our graphics library: vendor/bgpu as a file that can lie where wgpu-native does (Python 3.11+).
 
-    python tools/blood.py bgpu [windows|linux]         the folder that holds it, which is made first if there is none
+    python tools/blood.py bgpu [windows|linux]   the folder that holds it, made first if there is none
     python tools/blood.py bgpu check|lint|test [..]    the compiler's own commands on vendor/bgpu
     python tools/blood.py bgpu proven                  check and test it, once for each state
 
 It is a workspace of its own, so nothing that is done to the app reads it. One build serves every worktree, in the repository's Git
-folder under the hash of the sources, the compiler and the system. `WGPU=bgpu python tools/blood.py libs` lays it into
-pkg/wgpu/lib, and the same without the word lays wgpu-native there again. A program is the same with both: the file beside it
+folder under the hash of the sources, the compiler and the system. `python tools/blood.py libs` lays it into
+pkg/wgpu/lib, and `WGPU=wgpu-native` before it lays the other there. A program is the same with both: the file beside it
 decides."""
 import hashlib
 import os
@@ -22,8 +22,11 @@ from cargo_lib import lines
 from tickets import Refused
 
 FOLDER = blood.TREE / "vendor" / "bgpu"
-SYSTEMS = {"windows": ("wgpu_native.dll", "x86_64-pc-windows-msvc", "bgpu_c.any"), "linux": ("libwgpu_native.so", "x86_64-unknown-linux-gnu", "bgpu_c")}
-HERE = "windows" if os.name == "nt" else "linux"
+SYSTEMS = {
+    "windows": ("wgpu_native.dll", "x86_64-pc-windows-msvc", "pkg/bgpu-c"),
+    "linux": ("libwgpu_native.so", blood.LINUX_TARGET, "pkg/bgpu-c"),
+}
+HERE = os.environ.get("BATTLEPLAN_TARGET") or ("windows" if os.name == "nt" else "linux")
 NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
@@ -52,7 +55,7 @@ def built(system=HERE):
     with tempfile.TemporaryDirectory(dir=shared, prefix="new-", ignore_cleanup_errors=True) as staged:
         made, new = Path(staged) / "made" / name, Path(staged) / "library"
         made.parent.mkdir()
-        words = [root, "--emit", "cdylib", "--rt-prefix", "bgpu", *blood.FINAL, "--target", target, "-o", str(made)]
+        words = [root, "--emit", "cdylib", *blood.FINAL, "--target", target, "-o", str(made)]
         if code := blood.compiler("build", words, tree=FOLDER, BLOOD_CPU="generic", FRESH="1"):
             raise Refused(f"bgpu was not built: exit {code}" + (", which is a computer without memory left: ask again" if code == 247 else ""))
         if blood.wide_instructions(made):
@@ -65,6 +68,12 @@ def built(system=HERE):
         if not folder.is_dir():
             new.rename(folder)
     return folder
+
+
+def lies_in(folder):
+    """Whether tools/blood/libs.py laid our library there, and not wgpu-native."""
+    mark = Path(folder) / ".pinned"
+    return mark.is_file() and mark.read_text(encoding="utf-8").split()[-1].startswith("bgpu-")
 
 
 def proven():

@@ -38,7 +38,7 @@
     "other_pid = it.pid",
     "all(raw(it_folder + '/data/' + ('BattlePlan' if windows else 'battleplan') + '/' + name) == raw(config + '/' + name) for name in ('settings.json', 'pages.json', 'campaign-notes.json'))"],
   [["session", "start"], "own = it.folder", "host = it.pid"],
-  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "60", "--session", "default"], "as": "waiting"},
+  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "10", "--session", "default"], "as": "waiting"},
   {"until": ["session", "list", "default"],
    "so": [
     "it.sessions[0].busy is True"]},

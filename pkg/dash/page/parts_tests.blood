@@ -49,27 +49,33 @@ test "whatever a widget asks was announced with its page" {
     assert looked > 400
 }
 
-test "a chart that can be drawn for one country asks for the slots that this country ever had, and for all while nobody knows them" {
+test "a chart of one country asks for every slot it held, while comparisons and unknown tenures ask for all" {
     let kinds = dash.kinds.Kinds.new()
     let catalogue = kinds.built()
     let (world, nobody) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
     let rows = facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 5, tag: 0, first: 0, last: 40, country: 11 }, facts.shared.TenureSpan { slot: 9, tag: 0, first: 41, last: 100, country: 12 }, facts.shared.TenureSpan { slot: 7, tag: 1, first: 0, last: 100, country: 13 }], tags: [std.bytes.of_str("SPR"), std.bytes.of_str("FRA")] }
     let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 100, rows }])
-    let (looked, lit, names): (u64, u64, Vec<str>) = (0, 0, [])
+    let (sources, ranking, lit): (bool, bool, u64) = (false, false, 0)
     for placement in every_widget(kinds, catalogue) {
         let .Some((at, options)) = begins_with(kinds, catalogue, placement, .Some("SPR"), 100) else { continue }
+        // The same dataset can supply both a chart of one country and a ranking of all countries.
+        let sheet: view views.shared.Sheet = kinds.sheet(at)
+        let single = sheet.offer(views.shared.COUNTRY) is .Some(_) && sheet.offer(views.shared.COUNTRIES) is .None
         for is_told in [false, true] {
             let known = if is_told { views.shared.Known { hour: 100, world, tenures, room: views.shared.Room { across: 512 } } } else { views.shared.Known { hour: 100, world, tenures: nobody, room: views.shared.Room { across: 512 } } }
             let asks = asked_of(kinds, at, options, known, std.BTreeMap.new<str, str>())
             for own in asks.questions.lines {
                 // Bars by month are made of a table and ask of their lines only which hours are known.
                 if own.asks_lights() { lit += 1; continue }
-                if !own.dataset.draws_countries() { assert own.which.is_all(); continue }
-                looked += 1
-                assert if is_told { own.which == facts.kit.Which.Of([5, 9]) } else { own.which.is_all() }
-                if !names.contains(own.dataset.descriptor().name) { names.push(own.dataset.descriptor().name.clone()) }
+                if is_told && single && own.dataset.draws_countries() {
+                    assert own.which == facts.kit.Which.Of([5, 9])
+                    if own.dataset is .Factories { sources = true }
+                } else {
+                    assert own.which.is_all()
+                    if is_told && !single && own.dataset is .Factories { ranking = true }
+                }
             }
         }
     }
-    assert looked >= 4 && names.len() == 2 && lit >= 6
+    assert sources && ranking && lit >= 6
 }

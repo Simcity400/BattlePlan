@@ -2,14 +2,16 @@
 ///
 /// `.. HOUR open WIDTH HEIGHT CAMERA COUNTRY KIND:ID ..`: `battle:ID` is the app's own window of a battle (`BattleWindow`), with `battle:0` the one that has gone on longest, and `late:ID` and `late-land:ID` are windows that are opened before the still map has the window of battles; `land:ID`, `naval:ID`,
 /// `result:ID`, `air:ID`, `state:PROVINCE` and `sea:ID` are the windows of the map itself. First it tells what the state of the hour costs that they look things up in. With MC_PLAIN set there is none and every row
-/// comes from the file; with MC_WARM a battle was read ahead, as in the app once its map stands. A window that is never whole is a fault, and the program says what it still waits for.
+/// comes from the file; with MC_WARM a battle was read ahead, as in the app once its map stands. `opened:ID` is `battle:ID` as the app opens it from a row: its first hour is read while others look for its link, and only
+/// then the window is asked for. `played:ID` opens that battle, plays it on for three hours, which are ready together, and lays its window out three times in each turn, as while the window of another battle opens: every hour has to be
+/// seen in one of the turns. A window that is never whole is a fault, and the program says what it still waits for.
 namespace parity_map_windows
 
 fn opened_windows(bench: Bench, on: record.file.Recording, mut card: wgpu.Card) needs { All } fails { Broken } {
-    if bench.args.len() < 13 { fail Broken { why: "usage: .. HOUR open WIDTH HEIGHT CAMERA COUNTRY KIND:ID .." } }
+    if bench.args.len() < 12 { fail Broken { why: "usage: .. HOUR open WIDTH HEIGHT CAMERA COUNTRY KIND:ID .." } }
     let asked = scripted(bench)?
     // What came late in one start of the app in three: a battle opened from a page before the map stood was black, and stayed so.
-    let (parts, fault) = whole_map(bench, mut card, if bench.args[12..].any({ word => std.text.starts_with(word, "late") }) { [map.world.Step.LandCombat] } else { [] })
+    let (parts, fault) = whole_map(bench, mut card, if bench.args[11..].any({ word => std.text.starts_with(word, "late") }) { [map.world.Step.LandCombat] } else { [] })
     let ring = wgpu.Ring.new()
     let (passes, events, stop, hand) = (shade.Passes.open(), content.events.LazyEvents.new(), content.layers.Stop.new(), card.again())
     let shelf = record.hour.StateShelf.new(map.input.state_wishes())
@@ -25,17 +27,17 @@ fn opened_windows(bench: Bench, on: record.file.Recording, mut card: wgpu.Card) 
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 priv fn open_all(bench: Bench, on: record.file.Recording, lent: Lent, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, mut parts: map.world.Parts, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
-    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
-    let height = (number_of(bench.args[10]) ?? 0).to_f32()
+    let hour = (number_of(bench.args[5]) ?? 0).to_i32()
+    let height = (number_of(bench.args[9]) ?? 0).to_f32()
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
     let (viewer, camera, keymap, kept) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual(), record.hour.Kept.nothing())
-    viewer.country = .Some(bench.args[11].clone())
+    viewer.country = .Some(bench.args[10].clone())
     let shown_with = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
     if lent.state is .Some(shelf) { tell_state(shelf, on, line, moment.at) }
     let options = map.input.options_of(viewer, shown_with, .Full, true, false)
-    let place = settings.map.Place { height, ..map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer, bench.screen, map.input.window_projection(1.0f32)) }
-    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let place = settings.map.Place { height, ..map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer) }
+    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
     let (held, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, bench.basis.limits, own_reads, moment)
     // The hours of the campaign, as a map that stands has them; the memories of its whole line are not there yet, for nobody may wait for these.
     while held.next() is .Some(step) {
@@ -81,13 +83,13 @@ priv fn open_each(of: Scene, held: map.view.Held, moment: map.hour.Moment, mut l
         for line in lacks { std.sys.Stdio.eprintln("not drawn: $line") }
     }
     std.sys.Stdio.eprintln("the map stands after ${millis_since(settling)}")
-    for at in 12..of.bench.args.len() {
+    for at in 11..of.bench.args.len() {
         let words = of.bench.args[at].split(":")
         if words.len() != 2 { fail Broken { why: "no window is called ${of.bench.args[at]}" } }
         let id = (number_of(words[1]) ?? 0).to_u64()
         // Each window opens with benches that know nothing, or with what was read ahead.
         let jobs = if is_warm { std.mem.replace(mut first, map.input.MapBench.new()) } else { map.input.MapBench.new() }
-        let took = if words[0] == "battle" || words[0] == "late" { battle_opened(of, held, moment, id, words[0] == "late", mut parts, mut jobs, mut card)? } else {
+        let took = if words[0] == "battle" || words[0] == "late" || words[0] == "opened" || words[0] == "played" { battle_opened(of, held, moment, id, words[0], mut parts, mut jobs, mut card)? } else {
             let selection: map.reads.combat.Selection = match words[0] {
                 "land" | "late-land" => .Land(id)
                 "naval" => .Naval(id)
@@ -119,7 +121,7 @@ priv fn Waited.job(mut waited: Waited, lane: map.input.MapLane, is_for_still: bo
     let took = (std.perf.now_ns() - began) / 1000
     waited.work += took
     waited.count += 1
-    waited.jobs.push("${match lane { .Telling => "telling", .Cards => "card", .Scripts => "scripts", .Making => "making", .Ahead => "ahead", .Hours => "hours" }}${if is_for_still { " (still)" } else { "" }} $took")
+    waited.jobs.push("${match lane { .Telling => "telling", .Cards => "card", .Scripts => "scripts", .Making => "making", .Hours => "hours" }}${if is_for_still { " (still)" } else { "" }} $took")
 }
 priv fn Waited.tell(waited: Waited, name: str, how: str) needs { All } { std.sys.Stdio.eprintln("$name $how after ${millis_since(waited.began)}, ${waited.turns} turns, jobs ${waited.work} us: ${std.text.join(waited.jobs, ", ")}") }
 
@@ -143,35 +145,76 @@ priv fn longest_battle(of: Scene, moment: map.hour.Moment) -> u64 needs { All } 
     std.sys.Stdio.eprintln("battle $id has gone on for $most hours, one of ${lengths.len()}")
     id
 }
-priv fn battle_opened(of: Scene, held: map.view.Held, moment: map.hour.Moment, asked_id: u64, is_late: bool, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) -> Option<str> needs { All } fails { Broken } {
+priv fn battle_opened(of: Scene, held: map.view.Held, moment: map.hour.Moment, asked_id: u64, how: str, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) -> Option<str> needs { All } fails { Broken } {
     let id = if asked_id == 0 { longest_battle(of, moment)? } else { asked_id }
-    let side = game.model.battle_link.Observer { slot: slot_of(of, moment, of.bench.args[11])?, tag: of.bench.args[11].clone() }
+    let side = game.model.battle_link.Observer { slot: slot_of(of, moment, of.bench.args[10])?, tag: of.bench.args[10].clone() }
     // Two pieces of what the first job of a battle has done, each by itself.
     let lists = std.perf.now_ns()
     let _ = map.cards.AirRosters.read(of.on, of.kept, of.line)
     std.sys.Stdio.eprintln("  the daily lists of air losses of the whole line: ${millis_since(lists)}")
     let waited = Waited { began: std.perf.now_ns() }
     let window = map.input.BattleWindow.open(card, of.files(held).map(parts), .Bgra8Unorm) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let ended = try battle_turns(of, held, moment.at.hour, id, side, is_late, mut window, mut waited, mut parts, mut jobs, mut card)
+    if how == "opened" {
+        let ahead = try read_ahead(of, held, moment.at.hour, id, mut window, mut waited, mut parts, mut jobs, mut card)
+        if ahead is .Err(broken) {
+            window.close()
+            fail Broken { why: broken.why.clone() }
+        }
+    }
+    let ended = try battle_turns(of, held, moment.at.hour, id, side, how, mut window, mut waited, mut parts, mut jobs, mut card)
     window.close()
     match ended {
         .Ok(why) => {
-            waited.tell("battle:$id", if why is .None { "whole" } else { "NEVER WHOLE" })
+            waited.tell("${if how == "played" { "played" } else { "battle" }}:$id", if why is .None { "whole" } else { "NEVER WHOLE" })
             why
         }
         .Err(broken) => fail Broken { why: broken.why.clone() }
     }
 }
-priv fn battle_turns(of: Scene, held: map.view.Held, hour: i32, id: u64, side: game.model.battle_link.Observer, is_late: bool, mut window: map.input.BattleWindow, mut waited: Waited, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) -> Option<str> needs { All } fails { Broken } {
+/// What the app does between the click on the row of a battle and its link.
+priv fn read_ahead(of: Scene, held: map.view.Held, hour: i32, id: u64, mut window: map.input.BattleWindow, mut waited: Waited, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let _ = window.warnings()
+    let files = of.files(held)
+    if move map.input.MapJob.opening(id, hour, files.source, false) is .Some(job) {
+        let (lane, ticket, began) = (job.lane, job.ticket, std.perf.now_ns())
+        window.expects(ticket)
+        let done = job.run(mut jobs, files.map(parts), map.input.MapFiles { takes_both: true, ..files })
+        waited.job(lane, done.is_for_still, began)
+        waited.jobs.push("(${jobs.took()}) ticket ${if ticket == 0 { "none" } else { "one" }}, and here the link is there")
+        if !done.is_for_still {
+            window.take(move done)
+            return
+        }
+        let (own, told) = (move done).split()
+        let (notes, broken): (Vec<str>, Option<str>) = ([], .None)
+        own.arrive(mut parts, mut card, mut notes) catch {
+            content.Failure { why, .. } => { broken = .Some(why) }
+            wgpu.CardFault { why, .. } => { broken = .Some(why) }
+        }
+        window.take(move told)
+        if broken is .Some(why) { fail Broken { why } }
+    }
+}
+/// So many hours more a battle is played on.
+priv const PLAYED_ON: i32 = 3
+priv fn battle_turns(of: Scene, held: map.view.Held, hour: i32, id: u64, side: game.model.battle_link.Observer, how: str, mut window: map.input.BattleWindow, mut waited: Waited, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) -> Option<str> needs { All } fails { Broken } {
     let idle: u64 = 0
+    let (last, layings): (i32, u64) = if how == "played" { (hour + PLAYED_ON, 3) } else { (hour, 1) }
+    let seen: Vec<i32> = []
     while idle < WAITS {
         waited.turns += 1
-        if is_late && waited.turns == LATE_TURN { if read_into(of.bench, [.LandCombat], mut parts, mut card) is .Some(why) { fail Broken { why } } }
-        let asked = map.input.BattleAsked { combat: .Land(id), hour, jumps: 1, sequence: 1, played_from: hour, side, live: [], size: [1000, 700], scale: 1.0f32, seconds: waited.turns.to_f64() / 60.0 }
+        if how == "late" && waited.turns == LATE_TURN { if read_into(of.bench, [.LandCombat], mut parts, mut card) is .Some(why) { fail Broken { why } } }
+        // It opens at its hour, and somebody plays it once he sees it.
+        let asked = map.input.BattleAsked { combat: .Land(id), hour: if seen.is_empty() { hour } else { last }, jumps: 1, sequence: 1, played_from: hour, side, live: [], size: [1000, 700], scale: 1.0f32, seconds: waited.turns.to_f64() / 60.0, turn: waited.turns }
         let files = of.files(held)
         let turned = window.turn(files.map(parts), files.source, asked)
+        for _ in 1..layings { turned = window.turn(files.map(parts), files.source, asked) }
         if turned.why is .Some(.Said(why)) { return .Some("$why ${turned.missing ?? ""}") }
-        if turned.shown == .Some((hour, 1u64)) && turned.why is .None { return .None }
+        if turned.why is .None && turned.shown is .Some(shown) && !seen.contains(shown.0) { seen.push(shown.0) }
+        if turned.why is .None && turned.shown == .Some((last, 1u64)) {
+            let played = Vec.from_fn((last - hour + 1).to_u64()) { at => hour + at.to_i32() }
+            return if seen == played { .None } else { .Some("the hours that were seen are $seen and not $played") }
+        }
         idle += 1
         if waited.count > MOST_JOBS { return .Some("it asks again and again: ${std.text.join(waited.jobs.view_of()[0..12].to_vec(), ", ")}; ${std.text.join(window.waits(files.map(parts)), "; ")}") }
         let left: Vec<map.input.MapJob> = []
@@ -236,19 +279,26 @@ priv fn map_window(of: Scene, held: map.view.Held, selection: map.reads.combat.S
             // One turn that has job after job never comes to its end.
             if waited.count > 2 * MOST_JOBS { return .Some("job after job in one turn: ${std.text.join(waited.jobs.view_of()[0..12].to_vec(), ", ")}") }
             let (lane, began) = (job.lane, std.perf.now_ns())
-            let done = job.run(mut jobs, files.map(parts), files)
+            let done = job.run(mut jobs, files.map(parts), map.input.MapFiles { takes_both: true, ..files })
             waited.job(lane, done.is_for_still, began)
             if lane == .Telling { waited.jobs.push("(${jobs.took()})") }
             if !done.is_for_still {
                 live.take(files.map(parts), move done, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
                 continue
             }
-            let (ticket, notes): (u64, Vec<str>) = (done.ticket, [])
-            done.arrive(mut parts, mut card, mut notes) catch {
-                content.Failure { why, .. } => fail Broken { why }
-                wgpu.CardFault { why, .. } => fail Broken { why }
+            // As the app takes it between two rounds: the pictures, then what is told with them.
+            let (own, told) = (move done).split()
+            let (ticket, notes, broken): (u64, Vec<str>, Option<str>) = (own.ticket, [], .None)
+            own.arrive(mut parts, mut card, mut notes) catch {
+                content.Failure { why, .. } => { broken = .Some(why) }
+                wgpu.CardFault { why, .. } => { broken = .Some(why) }
+            }
+            if broken is .Some(why) {
+                told.discard()
+                fail Broken { why }
             }
             live.has_arrived(ticket)
+            if told.has_told() { live.take(files.map(parts), move told, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } } } else { told.discard() }
         }
     }
     waited.tell(name, "NEVER WHOLE")

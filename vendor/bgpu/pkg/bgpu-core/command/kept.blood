@@ -252,7 +252,7 @@ fn end_copy(mut s: State, mut g: Gear, i: u32, move a: AwayKeeper, failed: Optio
         let extras = encoder.take_extras()
         s.kept.items[k].copies.push(KeptCopy { keeper, raw, extras: move extras, name })
         copy = .Some(number)
-        if g.hal.keeps_many() { s.idle_keepers.push(keeper) }
+        s.idle_keepers.push(keeper)
     }
     g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[keeper.to_u64()], move encoder))
     s.stop_playing(mut g)
@@ -385,9 +385,9 @@ priv fn strip(mut s: State, mut g: Gear, move k: KeptList) needs { bgpu_hal.Gpu 
 }
 
 /// Gives a copy back to the encoder that made it.
-fn give_back_copy(mut s: State, mut g: Gear, keeper: u32, raw: Option<bgpu_hal.CommandBuffer>, extras: [u64]) needs { bgpu_hal.Gpu } {
+fn give_back_copy(mut g: Gear, keeper: u32, raw: Option<bgpu_hal.CommandBuffer>, extras: [u64]) needs { bgpu_hal.Gpu } {
     if raw is .Some(commands) { g.encoders[keeper.to_u64()].give_back(commands, extras) }
-    if !g.hal.keeps_many() { s.idle_keepers.push(keeper) }
+
 }
 
 /// Whoever owns a resource releases, maps or destroys it: lists that use it are not lent any more. The owner has something else in its

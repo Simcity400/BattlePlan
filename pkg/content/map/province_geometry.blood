@@ -1,7 +1,7 @@
 /// Where provinces lie, as the game works it out from their picture.
 namespace content.map.province_geometry
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ProvinceGeometry {
     pub width: i32
     pub height: i32
@@ -124,11 +124,13 @@ pub fn native_fixed_sqrt(squared: u32) -> i64 {
 /// A map's provinces as the game holds them while it runs.
 pub struct EngineMap { pub raster: content.map.raster.ProvinceRaster, priv land: std.BTreeSet<u32>, priv lake: std.BTreeSet<u32>, priv nonsea_indices: std.BTreeMap<u32, i32> }
 
-pub fn engine_map(definitions: [u8], picture: [u8]) -> EngineMap needs { std.tasks.Tasks } fails { content.Failure } {
+pub fn engine_map(definitions: [u8], picture: [u8]) -> EngineMap needs { std.tasks.Tasks } fails { content.Failure } { engine_map_of(definitions, picture, .None)? }
+/// `known`: the raster, if somebody has it (`WalkedOnce.raster`).
+pub fn engine_map_of(definitions: [u8], picture: [u8], move known: Option<content.map.raster.ProvinceRaster>) -> EngineMap needs { std.tasks.Tasks } fails { content.Failure } {
     let rows = content.map.definition_rows(definitions)?
     if picture.len() < RasterLayout.read(picture)?.file_end()? { fail content.Failure.content("provinces.bmp is short of its native decoded rows") }
     let bitmap = content.map.bitmap.NativeBitmap.decode(picture) catch { content.Failure { why, .. } => fail content.Failure.content("provinces.bmp: $why") }
-    let raster = content.map.raster.ProvinceRaster.for_geometry(rows, bitmap)?
+    let raster = match move known { .Some(own) => own, .None => content.map.raster.ProvinceRaster.for_geometry(rows, bitmap)? }
     let highest = raster.runs.largest()
     if highest.to_u64() >= raster.count { fail content.Failure.content("provinces.bmp carries province $highest outside the ${raster.count} native records") }
     if bitmap.width > 65_535 { refuse_zero_length_runs(raster.runs)? }

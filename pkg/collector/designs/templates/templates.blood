@@ -91,7 +91,7 @@ pub fn Templates.forget(mut templates: Templates) {
 }
 pub fn Templates.each_picture(mut templates: Templates, visit: (mut collector.raw.Picture) -> ()) { visit(mut templates.picture) }
 
-/// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
+/// Behind the closed gate. False when there was no memory for the jobs, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
 pub fn Templates.walk(mut templates: Templates, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     templates.look = at.look
     templates.is_read = false

@@ -228,8 +228,8 @@ priv fn is_seen_in(c: TimeChart, line: u64, form: Form, window: (f32, f32)) -> b
 }
 priv fn spoken_line(c: TimeChart, line: u64) -> SpokenLine needs { value.missing.Met } {
     let name = line_name(c, line).spoken
-    let .Some(said) = c.said_last(line) else { return SpokenLine { name, printed: "", spoken: value.missing.NOT_RECORDED.clone(), hour: .None, shown: .None } }
-    let words = spoken_value(said.text)
+    let .Some(said) = c.said_last(line) else { return SpokenLine { name, printed: "", spoken: value.missing.BLANK.clone(), hour: .None, shown: .None } }
+    let words = said.text.spoken.clone()
     if said.span is .Some(span) { words = "$words, ${value.date.format_date_range(span.0, span.1)}" }
     SpokenLine { name, printed: said.text.drawn.clone(), spoken: words, hour: .Some(said.at), shown: .Some(said.shown()) }
 }
@@ -291,12 +291,12 @@ priv fn readout_of(c: TimeChart, body: draw.marks.Rect, cx: widget.core.Cx) -> O
         }
     }
     let .Some(line) = chosen else { return .None }
-    let (printed, heard): (str, str) = (value.missing.BLANK.clone(), value.missing.NOT_RECORDED.clone())
-    if c.said_last(line) is .Some(said) { printed = said.text.drawn.clone(); heard = spoken_value(said.text) }
+    let (printed, heard): (str, str) = (value.missing.BLANK.clone(), value.missing.BLANK.clone())
+    if c.said_last(line) is .Some(said) { printed = said.text.drawn.clone(); heard = said.text.spoken.clone() }
     let words = "${line_name(c, line).drawn} · ${c.spec.measure}"
     let figure = cx.shape(printed, st.readout_figure_font, .None)
     let said = widget.family.clip_label(words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0), cx)
-    .Some(Readout { rect: body, figure, said, spoken: "$words, $heard" })
+    .Some(Readout { rect: body, figure, said, spoken: if heard.is_empty() { words } else { "$words, $heard" } })
 }
 
 /// The colour of a stack's layer at a height, at one hour; from the top.
@@ -377,10 +377,10 @@ priv fn gap_places(spans: [DarkSpan], c: TimeChart, window: (f32, f32), px_per_h
     let st = cx.styles.time_chart
     let head = c.covered().saturating_sub(1).to_f32()
     let origin = c.origin().to_i64()
-    let least = st.min_gap_width / px_per_hour.max(SMALLEST)
+    let least = st.min_gap_width.max(cx.styles.frame.hatch_pitch) / px_per_hour.max(SMALLEST)
     let out: Vec<GapPlace> = []
     if spans.is_empty() { return out }
-    let words = cx.shape(value.missing.NOT_RECORDED, .Micro, .None)
+    let words = cx.shape(value.missing.RECORDING_GAP, .Micro, .None)
     for i in 0..spans.len() {
         let span = spans[i]
         if is_named && !span.kind.is_gap() { continue }
@@ -627,7 +627,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
         thresholds.push(ThresholdPlace { at: own.at.plotted(), colour: if own.paint is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(st.threshold_rule) }, label, words: own.label.clone() ?? "" })
     }
 
-    let gaps: Vec<GapPlace> = if months is .None { gap_places(c.gaps, c, window, px_per_hour, true, cx) } else { [] }
+    let gaps: Vec<GapPlace> = if months is .Some(m) { month_gap_places(m, c, cx.styles.frame.hatch_pitch) } else { gap_places(c.gaps, c, window, px_per_hour, true, cx) }
     let is_unread = false
     if !keys.is_empty() {
         if months is .Some(own) { is_unread = !own.bars.any({ bar => !bar.parts.is_empty() || bar.dark is .Some(_) }) } else if gaps.is_empty() {

@@ -1,0 +1,45 @@
+/// What a tracker knows, for the one that goes on behind it before the hours of the first are in a recording.
+namespace record.records
+
+/// A branch and the hours that were written of it: the first and the last of each stretch, rising.
+@derive(Eq)
+pub struct HeldBranch { pub start: BranchStart, pub hours: Vec<(i32, i32)> }
+
+/// Where the session was seen last.
+@derive(Copy, Eq)
+pub struct LastSeen { pub branch: u64, pub hour: i32, pub load_signal: Option<i64>, pub how: Resumed }
+
+pub fn BranchTracker.held(tracker: BranchTracker) -> Vec<HeldBranch> { [HeldBranch { start: history.start, hours: stretches_of(history.recorded) } for history in tracker.branches] }
+
+priv fn stretches_of(hours: [i32]) -> Vec<(i32, i32)> {
+    let stretches: Vec<(i32, i32)> = []
+    for hour in hours {
+        let count = stretches.len()
+        if count > 0 && stretches[count - 1].1.to_i64() + 1 == hour.to_i64() { stretches[count - 1].1 = hour } else { stretches.push((hour, hour)) }
+    }
+    stretches
+}
+
+pub fn BranchTracker.last_held(tracker: BranchTracker) -> Option<LastSeen> {
+    let .Some(last) = tracker.last else { return .None }
+    let recorded = tracker.recorded_hours(last.branch) ?? []
+    let how: Resumed = if last.frame_hour != .Some(last.hour) { .Commands } else if !recorded.is_empty() && recorded[recorded.len() - 1] == last.hour { .Recorded } else { .Observed }
+    .Some(LastSeen { branch: last.branch, hour: last.hour, load_signal: last.load_signal, how })
+}
+
+/// The tracker with which `session` goes on behind these branches. It may be the session that was seen `last`.
+pub fn BranchTracker.behind(branches: [HeldBranch], last: Option<LastSeen>, session: u64) -> BranchTracker fails { record.Invalid } {
+    let tracker = BranchTracker.new()
+    for branch in branches {
+        let hours: Vec<i32> = []
+        for (first, through) in branch.hours {
+            if through < first { fail record.Invalid { why: "a stretch of hours ends before it begins" } }
+            for hour in first..=through { hours.push(hour) }
+        }
+        tracker.seed(branch.start, hours)?
+    }
+    if last is .Some(seen) && branches.any({ branch => branch.start.id == seen.branch && branch.start.session == session }) {
+        tracker.resume(session, seen.branch, seen.hour, seen.load_signal, seen.how)?
+    } else { tracker.begin_session(session)? }
+    tracker
+}

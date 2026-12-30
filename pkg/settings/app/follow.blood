@@ -3,10 +3,10 @@ namespace settings.app
 
 /// What stood there before an event, as far as anything hangs on it.
 @derive(Eq)
-struct Earlier { role: Option<settings.campaigns.Role>, shown: Option<settings.details.Shown>, at: Option<settings.campaigns.Moment>, folders: settings.choices.Folders, channel: settings.choices.Channel }
+struct Earlier { role: Option<settings.campaigns.Role>, shown: Option<settings.details.Shown>, at: Option<settings.campaigns.Moment>, folders: settings.choices.Folders, channel: settings.choices.Channel, saved_channel: settings.choices.Channel }
 fn App.earlier(app: App) -> Earlier {
     let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
-    Earlier { role: app.campaigns.shown_role(), shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel }
+    Earlier { role: app.campaigns.shown_role(), shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel, saved_channel: app.settings.disk().channel }
 }
 fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     app.follow_settings(before, mut effects)
@@ -38,7 +38,12 @@ priv fn App.follow_simulator(mut app: App, before: Earlier, mut effects: Vec<App
 
 priv fn App.follow_settings(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     if app.settings.value().folders != before.folders { app.follow_folders(app.session.over(before.folders.without(app.set_aside)), mut effects) }
-    if app.settings.value().channel != before.channel && (try app.update.follow_channel()) is .Ok(check) { effects.push(.Update(check)) }
+    let chosen = app.settings.value().channel
+    let saved = app.settings.disk().channel
+    // Retire the old offer and its token at once, but only issue a check once the writer has switched the feed.
+    if (chosen != before.channel || saved != before.saved_channel) && (try app.update.follow_channel()) is .Ok(check) && chosen == saved {
+        effects.push(.Update(check))
+    }
 }
 /// `previous` are the folders that were used before.
 fn App.follow_folders(mut app: App, previous: settings.choices.Folders, mut effects: Vec<AppEffect>) {

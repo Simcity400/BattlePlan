@@ -19,7 +19,7 @@ priv fn beside_page(of: Scene, held: map.view.Held, mut page: map.input.LiveMap,
     let lacks = page.settle(mut parts, of.files(held), of.now, of.wants, mut jobs, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     eye.show(mut page, of.files(held).map(parts), mut card, mut ring)?
     if !lacks.is_empty() || !page.stands().is_whole { fail Broken { why: "the page's own map is not whole: ${std.text.join(lacks, "; ")}" } }
-    let first = (number_of(of.bench.args[12]) ?? 0).to_i32()
+    let first = (number_of(of.bench.args[11]) ?? 0).to_i32()
     let preview = opened(of, of.files(held), of.files(held).map(parts), film_at(of, first, first), [], card)?
     let done = try through_previews(of, of.files(held), mut preview, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)
     preview.close(mut ring)
@@ -27,7 +27,7 @@ priv fn beside_page(of: Scene, held: map.view.Held, mut page: map.input.LiveMap,
 }
 priv fn through_previews(of: Scene, files: map.input.MapFiles, mut preview: map.input.LiveMap, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
     let (wrong, waited): (u64, u64) = (0, 0)
-    for at in 12..of.bench.args.len() {
+    for at in 11..of.bench.args.len() {
         let hour = (number_of(of.bench.args[at]) ?? 0).to_i32()
         let now = film_at(of, hour, hour)
         // Each hour that the dialog goes to is a jump.

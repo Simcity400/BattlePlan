@@ -26,8 +26,10 @@ pub struct SpriteSet {
 /// `files`: which were read, by their places, in order. `known`: the names that they were read for, so that `was_read_for` answers at once: a table asks for thousands, again and again.
 priv struct Some { names: content.gui.native.sprites.NamesInFiles, files: Vec<u32>, known: Set<str> }
 
+/// What the pieces that are made of a whole set name behind it (`content.layers.Layers.kept_after`).
+pub const PIECE: str = "interface-sprites"
 /// All sprites. What an unproven layer may have changed is refused.
-pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { proven(layers, SpriteSet.of(layers.kept_joined("interface-sprites", "1", { stack => try content.gui.native.resources.Registry.load(stack) })?)) }
+pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { proven(layers, SpriteSet.of(layers.kept_joined(PIECE, "1", { stack => try content.gui.native.resources.Registry.load(stack) })?)) }
 /// The same for whoever has the registry of these layers with the objects beside the models, as the map's interface has it: some hundred files are not taken apart once more.
 pub fn of_registry(layers: content.layers.Layers, registry: content.gui.native.resources.Registry) -> SpriteSet needs { content.Reading } { proven(layers, SpriteSet.of(registry.without_objects())) }
 priv fn proven(layers: content.layers.Layers, move set: SpriteSet) -> SpriteSet needs { content.Reading } {
@@ -35,6 +37,8 @@ priv fn proven(layers: content.layers.Layers, move set: SpriteSet) -> SpriteSet 
     if !reach.is_empty() { set.withhold(reach.catalogue(FOLDERS)) }
     set
 }
+/// Whether every file was read.
+pub fn SpriteSet.is_whole(set: SpriteSet) -> bool { set.some is .None }
 /// Whether `read_some` may stand for `read`: every file lies in the recording and nothing is laid over it.
 pub fn may_read_some(layers: content.layers.Layers) -> bool needs { content.Reading } { layers.all_carried() && !layers.shows_visual_mods() && content.layers.reach.of(layers).is_empty() }
 /// The sprites of these names, beside those that were there before. Of all others `knows` says that nobody has looked, and `find` and `declared` are not to be asked.
@@ -94,7 +98,7 @@ pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Ca
 /// The names of all sprites, sorted. One that is no text can't be asked for.
 priv fn SpriteSet.spelled(set: SpriteSet) -> Vec<str> {
     let names: Vec<str> = []
-    set.registry.names().for_each { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) { names.push(text) } }
+    set.registry.for_each_name { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) { names.push(text) } }
     names
 }
 priv fn SpriteSet.reason(set: SpriteSet, name: str) -> Option<str> {
@@ -135,6 +139,12 @@ pub fn SpriteSet.refused_names(set: SpriteSet) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
     set.refusals.for_each { name, why => all.push((name.clone(), why.clone())) }
     all
+}
+/// Of the names that somebody wants all that nothing refuses, sorted.
+pub fn SpriteSet.names_where(set: SpriteSet, is_wanted: (str) -> bool) -> Vec<str> {
+    let names: Vec<str> = []
+    set.registry.for_each_name { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) && is_wanted(text) && !set.is_refused(text) { names.push(text) } }
+    names
 }
 /// All that nothing refuses, sorted.
 pub fn SpriteSet.names(set: SpriteSet) -> Vec<str> {

@@ -16,6 +16,8 @@
 /// those. So each order says how many such changes were asked before it (`Since`), and a lane knows how many its files have seen: an order from behind a change lies until the lanes begin with that one.
 /// One from before other files is not done with them: the app asks all of it anew.
 ///
+/// **The comparison of the installed files goes beside all of them** (`compare_beside`), and the keeper alone tells it, between two things that he reads.
+///
 /// **No lane reads what the keeper reads.** Pictures begin at once, for they need next to nothing of the parts; all others when the page's first parts and the names are there. Whoever needs a part that he is
 /// reading at that moment waits for it (`LaneLists.is_reading`). Any other he reads himself, for the keeper may be at another one for seconds, and it goes to the keeper as another share of the same parts, and from him
 /// to everybody.
@@ -38,7 +40,7 @@ fn KeeperWork.lane(work: KeeperWork) -> Option<Lane> {
         .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) => .Some(.Pictures)
         .Search { .. } => .Some(.Feeds)
         .Window { .. } | .BattleWindow(_) => .Some(.Windows)
-        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .Release(_) | .News | .Stop => .None
+        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => .None
     }
 }
 /// For whoever measures.
@@ -48,7 +50,7 @@ fn KeeperWork.told(work: KeeperWork) -> str {
         .Pictures { wants, .. } => "pictures: ${wants.len()}"
         .FilmPictures { .. } => "pictures of a film"
         .Simulator(_) => "pictures of the simulator"
-        .Search { job, .. } => if job.is_counts() { "feed counts" } else if job.is_ahead() { "names ahead" } else { "a feed" }
+        .Search { job, .. } => if job.is_counts() { "feed counts" } else { "a feed" }
         .Window { .. } => "a window"
         .BattleWindow(_) => "the simulator's battle window"
         .Lacked(lacked) => "what was lacking: ${lacked.told()}"
@@ -64,19 +66,20 @@ linear enum LaneWork { Order(Ordered), Parts(campaign.content.Content), Names { 
 fn LaneWork.discard(move work: LaneWork) { match move work { .Parts(own) => own.close(), .Order(_) | .Names { .. } | .Begin | .Release(_) | .End => {} } }
 fn tell(lane: std.sync.Channel<LaneWork>, move work: LaneWork) { match move lane.send(move work) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
 
-/// What a lane has for the keeper. `Parts`: it has read more of the files; `is_answer`: with what somebody had asked for in vain. `Failed`: the files changed, or somebody wants the end.
-linear enum LaneNews { Parts { own: campaign.content.Content, is_answer: bool }, Failed(content.Failure) }
-fn LaneNews.discard(move news: LaneNews) { match move news { .Parts { own, .. } => own.close(), .Failed(_) => {} } }
+/// What a lane has for the keeper. `Parts`: it has read more of the files; `answer`: what it read for a question. `Weighed`: the installed files are compared, or are for him to compare (`compare_beside`). `Failed`: the
+/// files changed, or somebody wants the end.
+linear enum LaneNews { Parts { own: campaign.content.Content, answer: Option<campaign.content.Lacked> }, Weighed(bool), Failed(content.Failure) }
+fn LaneNews.discard(move news: LaneNews) { match move news { .Parts { own, .. } => own.close(), .Weighed(_) | .Failed(_) => {} } }
 
-/// The lists of the lanes, one for each, and the pictures, which wait here between two rounds. `reading`: the parts that the keeper reads now. Lent to all tasks of an open campaign, closed by the one that made it.
-struct LaneLists { texts: std.sync.Channel<LaneWork>, pictures: std.sync.Channel<LaneWork>, feeds: std.sync.Channel<LaneWork>, windows: std.sync.Channel<LaneWork>, news: std.sync.Channel<LaneNews>, kept: std.sync.Channel<campaign.art.Pictures>, reading: std.sync.Mutex<Vec<facts.kit.ContentPart>> }
+/// The lists of the lanes, one for each, and the pictures, which wait here between two rounds. `reading`: the parts that the keeper reads now. `is_over`: these files are read no more. Lent to all tasks of an open campaign, closed by the one that made it.
+struct LaneLists { texts: std.sync.Channel<LaneWork>, pictures: std.sync.Channel<LaneWork>, feeds: std.sync.Channel<LaneWork>, windows: std.sync.Channel<LaneWork>, news: std.sync.Channel<LaneNews>, kept: std.sync.Channel<campaign.art.Pictures>, reading: std.sync.Mutex<Vec<facts.kit.ContentPart>>, is_over: std.sync.Atomic<bool> }
 fn LaneLists.new() -> LaneLists {
     let kept = std.sync.Channel.unbounded<campaign.art.Pictures>()
     let _ = kept.send(campaign.art.Pictures.new())
-    LaneLists { texts: std.sync.Channel.unbounded<LaneWork>(), pictures: std.sync.Channel.unbounded<LaneWork>(), feeds: std.sync.Channel.unbounded<LaneWork>(), windows: std.sync.Channel.unbounded<LaneWork>(), news: std.sync.Channel.unbounded<LaneNews>(), kept, reading: std.sync.Mutex.new([]) }
+    LaneLists { texts: std.sync.Channel.unbounded<LaneWork>(), pictures: std.sync.Channel.unbounded<LaneWork>(), feeds: std.sync.Channel.unbounded<LaneWork>(), windows: std.sync.Channel.unbounded<LaneWork>(), news: std.sync.Channel.unbounded<LaneNews>(), kept, reading: std.sync.Mutex.new([]), is_over: std.sync.Atomic.new(false) }
 }
 fn LaneLists.close(move lists: LaneLists) {
-    let LaneLists { texts, pictures, feeds, windows, news, kept, reading } = move lists
+    let LaneLists { texts, pictures, feeds, windows, news, kept, reading, .. } = move lists
     let _ = reading.into_inner()
     texts.close_drain { move left => left.discard() }
     pictures.close_drain { move left => left.discard() }
@@ -90,10 +93,14 @@ fn LaneLists.of(lists: LaneLists, lane: Lane) -> view std.sync.Channel<LaneWork>
 }
 priv const LANES: [Lane; 4] = [.Texts, .Pictures, .Feeds, .Windows]
 fn LaneLists.tell_parts(lists: LaneLists, own: campaign.content.Content) { for lane in LANES { tell(lists.of(lane), .Parts(own.share())) } }
-fn LaneLists.tell_names(lists: LaneLists, line: record.hour.Line, countries: campaign.content.Countries) { for lane in [Lane.Feeds, .Windows] { tell(lists.of(lane), .Names { line: line.clone(), countries: countries.clone() }) } }
+fn LaneLists.tell_names(lists: LaneLists, line: record.hour.Line, countries: campaign.content.Countries) { for lane in [Lane.Texts, .Feeds, .Windows] { tell(lists.of(lane), .Names { line: line.clone(), countries: countries.clone() }) } }
 fn LaneLists.release(lists: LaneLists, needed: [facts.kit.ContentPart]) { for lane in LANES { tell(lists.of(lane), .Release(needed.to_vec())) } }
 fn LaneLists.begin(lists: LaneLists) { for lane in LANES { tell(lists.of(lane), .Begin) } }
-fn LaneLists.end(lists: LaneLists) { for lane in LANES { tell(lists.of(lane), .End) } }
+fn LaneLists.has_ended(lists: LaneLists) -> bool { lists.is_over.load(.Acquire) }
+fn LaneLists.end(lists: LaneLists) {
+    lists.is_over.store(true, .Release)
+    for lane in LANES { tell(lists.of(lane), .End) }
+}
 /// Before the keeper reads some parts, and once everybody has them (`tell_parts`), with none.
 fn LaneLists.reads(lists: LaneLists, parts: [facts.kit.ContentPart]) { lists.reading.with { mut held => held = parts.to_vec() } }
 /// Whether he is reading one of these. Then `Parts` follows with it.
@@ -101,6 +108,7 @@ fn LaneLists.is_reading(lists: LaneLists, parts: [facts.kit.ContentPart]) -> boo
 /// The lanes are gone, and what they told last is of files that are closed.
 fn LaneLists.settle(lists: LaneLists, shades: Shades) needs { wgpu.Gpu } {
     lists.reads([])
+    lists.is_over.store(false, .Release)
     while move lists.news.try_recv() is .Ok(left) { left.discard() }
     if lists.kept.try_recv() is .Ok(pictures) {
         let own = pictures
@@ -111,7 +119,7 @@ fn LaneLists.settle(lists: LaneLists, shades: Shades) needs { wgpu.Gpu } {
 
 /// What the lanes are lent for as long as these files are open. `since`: the changes that these files have seen.
 @derive(Copy)
-struct LaneGiven { since: Since, ask: view OpeningAsk, on: view record.file.Recording, files: view campaign.content.Files, lists: view LaneLists, orders: view std.sync.Channel<KeeperWork>, stops: view Stops, shades: Shades, host: view app.simulator.host.Host, inbox: view Inbox }
+struct LaneGiven { since: Since, ask: view OpeningAsk, on: view record.file.Recording, files: view campaign.content.Files, telling: view campaign.content.Telling, lists: view LaneLists, orders: view std.sync.Channel<KeeperWork>, stops: view Stops, shades: Shades, host: view app.simulator.host.Host, inbox: view Inbox }
 fn LaneGiven.tell(given: LaneGiven, move news: LaneNews) {
     match move given.lists.news.send(move news) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() }
     let _ = given.orders.send(.News)
@@ -153,7 +161,12 @@ fn LaneGiven.take_order(given: LaneGiven, move order: Ordered, mut lane: LaneOwn
     if (is_of_other_files || is_of_older_state) && order.work is .Search { ticket, .. } { return given.ask.say(.Searched { ticket, result: .Err(.Stopped) }, given.inbox) }
     // A film asks once: its pictures come out of the files that there are now.
     if is_of_other_files && !(order.work is .FilmPictures { .. }) { return }
+    if order.work is .Window { job, .. } { lane.forget_windows(job) }
     lane.waiting.push(move order)
+}
+/// The game's windows over one history begin anew when the campaign's names or files have come once more: nobody waits any longer for what was asked for them before.
+fn LaneOwn.forget_windows(mut lane: LaneOwn, news: app.details.Job) {
+    lane.waiting.retain({ order => !(order.work is .Window { job, .. } && news.supersedes(job)) })
 }
 /// Which of the orders comes next, if one can be done now. `files`: the changes that these files have seen.
 fn LaneOwn.next(lane: LaneOwn, files: Since) -> Option<u64> {
@@ -165,6 +178,15 @@ fn LaneOwn.next(lane: LaneOwn, files: Since) -> Option<u64> {
     for at in 0..lane.waiting.len() { if !lane.waiting[at].is_early(files) && lane.waiting[at].work is .Texts(_) { newest = .Some(at) } }
     if newest is .Some(_) { return newest }
     lane.waiting.find_index({ order => !order.is_early(files) && (!(order.work is .Window { job, .. }) || (!lane.line.is_empty() && job.question.is_of(lane.line[0]))) })
+}
+/// Pictures that were asked for while the last ones were read go with those that are read now: the card is waited for once. An order about files that aren't open yet stays.
+fn LaneOwn.join_pictures(mut lane: LaneOwn, files: Since, mut wants: Vec<campaign.art.Want>) {
+    let at: u64 = 0
+    while at < lane.waiting.len() {
+        if !(lane.waiting[at].work is .Pictures { .. }) || lane.waiting[at].is_early(files) { at += 1; continue }
+        let .Ok(Ordered { work: .Pictures { wants: more, .. }, .. }) = move (try lane.waiting.remove(at)) else { continue }
+        for want in more { wants.push(want.clone()) }
+    }
 }
 /// The countries of a history. Those of the one that is shown are there; any other is read.
 priv fn LaneOwn.know(mut lane: LaneOwn, given: LaneGiven, mut own: campaign.content.Content, line: record.hour.Line) needs { Outside } fails { content.Failure } {
@@ -186,41 +208,52 @@ priv fn read_surprises(given: LaneGiven, mut lane: LaneOwn, mut own: campaign.co
         let _ = given.orders.send(.Lacked(lacked))
         fail why.clone()
     }
-    given.tell(.Parts { own: own.share(), is_answer: true })
+    given.tell(.Parts { own: own.share(), answer: .Some(lacked) })
     true
 }
+
+/// Compares the installed files with the recording's from the moment that they are open, beside everything that is read of them. A map that somebody waits for goes first, on however many processors. What is
+/// read when this round of the keeper is over stays read.
+fn compare_beside(given: LaneGiven, go: Option<view std.sync.Channel<bool>> = .None) needs { campaign.content.Reading, content.layers.Beside, sys.process.Native, std.sys.Clock } {
+    if go is .Some(wait) && (try wait.recv()) is .Err(_) { return }
+    if given.lists.has_ended() { return }
+    let (marks, order, lists): (view sys.marks.Marks, view sys.order.Order, view LaneLists) = (given.inbox.marks, given.inbox.order, given.lists)
+    let from = marks.begin()
+    let is_read = given.files.read_beside(given.stops.files, { => order.is_map_first() }, { => !lists.has_ended() })
+    marks.end(from, { => "keep the digests of the installed files" })
+    // It takes one place, and that is one of few.
+    while is_read && order.is_map_first() && std.tasks.Tasks.width() < FEW_PLACES && !lists.has_ended() { std.sys.Clock.sleep(std.time.millis(PAUSE_PART)) }
+    if lists.has_ended() { return }
+    from = marks.begin()
+    if is_read && (try given.files.weigh(given.stops.files)) is .Err(why) { return given.tell(.Failed(why.clone())) }
+    marks.end(from, { => "keep what the digests say" })
+    given.tell(.Weighed(is_read || given.files.is_weighed()))
+}
+priv const FEW_PLACES: u64 = 8
 
 /// A lane, from when these files are open until they are closed. What is left goes back into its list.
 fn do_lane(which: Lane, given: LaneGiven) needs { Outside } {
     let list = given.lists.of(which)
     let own = campaign.content.Content.nothing(given.files)
     let lane = LaneOwn { book: campaign.content.NameBook.new() }
-    let (telling, bench) = (campaign.content.Telling.new(), app.details.work.Bench.new())
+    let (telling, bench) = (given.telling.share(false), app.details.work.Bench.new())
     let kept = record.hour.Kept.nothing()
     let pictures = if which == .Pictures { given.lists.kept.try_recv().ok() ?? campaign.art.Pictures.new() } else { campaign.art.Pictures.new() }
-    // What every picture needs is worked out while nobody waits, so that the first page has it when it is chosen.
-    let is_more = which == .Pictures
     loop {
-        let goes_ahead = is_more && lane.has_begun && lane.next(given.since) is .None && !given.inbox.order.gives_way()
-        let is_idle = lane.next(given.since) is .None && !goes_ahead
+        let is_idle = lane.next(given.since) is .None
         hear_all(given, list, mut lane, mut own, is_idle)
         if lane.is_over || given.stops.files.requested() { break }
-        if goes_ahead && lane.next(given.since) is .None {
-            let from = given.inbox.marks.begin()
-            is_more = pictures.make_ready(given.files, mut own, given.shades.store, given.shades.artwork, given.stops.files)
-            given.inbox.marks.end(from, { => "keep pictures ahead" })
-            if (try given.files.check_reads()) is .Err(why) {
-                given.tell(.Failed(why.clone()))
-                break
-            }
-            continue
-        }
         let .Some(at) = lane.next(given.since) else { continue }
         let .Ok(Ordered { since, work: order }) = move (try lane.waiting.remove(at)) else { continue }
         let left = lane.waiting.len()
         let (from, told) = (given.inbox.marks.begin(), if given.inbox.marks.is_on() { order.told() } else { "" })
-        let done = try do_order(given, since, move order, mut lane, mut own, mut pictures, mut bench, mut telling, mut kept)
-        given.inbox.marks.end(from, { => "keep $told" })
+        // A window that somebody has opened gets a processor as soon as the picture itself does, also on a computer that is full.
+        let level: Option<sys.process.Standing> = if order is .Window { .. } { given.ask.level } else { .None }
+        let done: Result<(), content.Failure> = if level is .Some(raised) {
+            let orders: Vec<KeeperWork> = [move order]
+            raised.lend({ => if (try orders.pop()) is .Ok(one) { try do_order(given, since, move one, mut lane, mut own, mut pictures, mut bench, mut telling, mut kept) } else { .Ok(()) } })
+        } else { try do_order(given, since, move order, mut lane, mut own, mut pictures, mut bench, mut telling, mut kept) }
+        given.inbox.marks.end(from, { => if told.starts_with("pictures:") { "keep $told, ${pictures.took.told()}" } else { "keep $told" } })
         if done is .Err(failure) {
             // It lies in the list once more: the drive of the recording was silent.
             if is_unread(failure) && lane.waiting.len() > left { pause(given.stops, { => list.len() == 0 }) } else {
@@ -254,7 +287,8 @@ priv fn do_order(
             let list = given.lists.texts
             let (asked, is_unread) = (on.container.asked(), false)
             let tables = script.triggers.TableSet {}
-            let left = own.tell_due(telling, on, kept, due, { => list.len() == 0 }) { move told =>
+            let countries: Option<view campaign.content.Countries> = if lane.names.is_empty() { .None } else { .Some(lane.names[0]) }
+            let left = own.tell_due_with(telling, countries, on, kept, due, { => list.len() == 0 }) { move told =>
                 // A text that says that the file can't be read would stand for all hours of this state.
                 if (try on.container.answered(asked)) is .Err(_) { is_unread = true }
                 if !is_unread {
@@ -263,7 +297,8 @@ priv fn do_order(
                 }
             }
             if is_unread {
-                std.mem.replace(mut telling, campaign.content.Telling.new()).close()
+                telling.forget_told()
+                std.mem.replace(mut telling, given.telling.share(false)).close()
                 lane.waiting.push(Ordered { since, work: .Texts(due) })
                 fail unread()
             }
@@ -286,7 +321,8 @@ priv fn do_order(
             }
             // The drive of the recording was silent: a name that says so would stand for good.
             if (try on.container.answered(asked)) is .Err(_) {
-                std.mem.replace(mut telling, campaign.content.Telling.new()).close()
+                telling.forget_told()
+                std.mem.replace(mut telling, given.telling.share(false)).close()
                 // Not even what the log is made of is there, and the order to do again no longer says what that was: the page asks anew, with all of it.
                 if move found is .Err(why) { ask.say(.Searched { ticket, result: .Err(why) }, inbox); return }
                 searcher.forget_names()
@@ -298,7 +334,7 @@ priv fn do_order(
             if !(surprises is .Ok(false)) || found is .Ok(.Short(_)) {
                 // The keeper is at a part that takes long: until then the rows are shown with the names that there are.
                 if lane.awaits_parts { if move found is .Ok(.Short(.Some(part))) { ask.say(.SearchedInPart { ticket, found: move part }, inbox) } }
-                searcher.forget_names()
+                searcher.keep_whole_names()
                 lane.waiting.insert(0, Ordered { since, work: .Search { ticket, job: move again, searcher: move searcher, shows_hidden } }) catch { _ => {} }
                 let _ = surprises?
                 return
@@ -313,7 +349,9 @@ priv fn do_order(
                 .Err(why) => ask.say(.Searched { ticket, result: .Err(why) }, inbox)
             }
         }
-        .Pictures { wants, data } => {
+        .Pictures { wants: first, data } => {
+            let wants = first
+            lane.join_pictures(given.since, mut wants)
             // Those of the user first: they wait for none of the game's files.
             let (loaded, others) = app.film.stored_pictures(data, wants)
             if !loaded.is_empty() { ask.say_of_files(.Pictures(loaded), inbox) }
@@ -343,30 +381,36 @@ priv fn do_order(
             fail why.clone()
         }
         .Window { job, shows_hidden } => {
-            let parts = campaign.content.parts_of(job.datasets())
-            for part in app.details.work.GAME_PARTS { if job.prepares_game() && !parts.contains(part) { parts.push(part) } }
+            let parts = app.details.work.parts_for(job)
             let lacking = own.lacking(parts)
-            if given.lists.is_reading(lacking) {
+            if given.lists.is_reading(lacking) || files.awaits_comparison() {
                 lane.awaits_parts = true
                 lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
                 return
             }
             let prepares = job.prepares_game() || !lacking.is_empty()
-            if (try own.read(files, parts, stops.files)) is .Err(why) {
-                lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
-                fail why.clone()
+            // The first window of the game reads its parts beside its hour.
+            if !job.prepares_game() {
+                let from = inbox.marks.begin()
+                let read = try own.read(files, parts, stops.files)
+                if !lacking.is_empty() { inbox.marks.end(from, { => "keep parts of the content: ${campaign.content.told_parts(lacking)}" }) }
+                if read is .Err(why) {
+                    lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
+                    fail why.clone()
+                }
             }
-            if move window_work(ask, move job, shows_hidden, mut bench, on, files, mut own, lane.names[0], lane.line[0], stops, shades, inbox) is .Some(left) {
+            if move window_work_with(ask, move job, shows_hidden, mut bench, on, files, mut own, lane.names[0], telling, lane.line[0], stops, shades, inbox) is .Some(left) {
+                std.mem.replace(mut telling, given.telling.share(false)).close()
                 lane.waiting.push(Ordered { since, work: .Window { job: left, shows_hidden } })
                 files.check_reads()?
                 fail unread()
             }
-            if prepares { given.tell(.Parts { own: own.share(), is_answer: false }) }
+            if prepares { given.tell(.Parts { own: own.share(), answer: .None }) }
         }
         .BattleWindow(ticket) => if (try host.do_window(ticket, files, shades, stops.files, inbox)) is .Err(why) {
             lane.waiting.push(Ordered { since, work: .BattleWindow(ticket) })
             fail why.clone()
         }
-        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .Release(_) | .News | .Stop => {}
+        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => {}
     }
 }

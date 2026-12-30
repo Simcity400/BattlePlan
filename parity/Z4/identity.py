@@ -13,7 +13,7 @@ RECORDER = "battleplan-recorder.exe"
 APP = "battleplan.exe"
 DLL = "collector.dll"
 MANIFEST = "programs.json"
-RUNTIME = ("SDL3.dll", "wgpu_native.dll", "dxcompiler.dll", "dxil.dll")
+RUNTIME = ("SDL3.dll", "wgpu_native.dll")
 
 
 def digest(path):

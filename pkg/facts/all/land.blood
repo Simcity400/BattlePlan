@@ -4,15 +4,14 @@ namespace facts.all
 
 const COUNTRY_NAME: str = "The country's name at the hour, from the recording's own content and identities"
 const COUNTRY_ART: str = "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn"
-const GROUND_MEANING: str = "Army manpower lost to enemy ground forces in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
-const AIR_MEANING: str = "Army manpower lost to enemy aircraft in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
-const NAVY_MEANING: str = "Army manpower lost to the enemy navy in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
+const GROUND_MEANING: str = "Army manpower lost to enemy ground forces in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
+const AIR_MEANING: str = "Army manpower lost to enemy aircraft in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
+const NAVY_MEANING: str = "Army manpower lost to the enemy navy in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
 
 fn leaders_descriptor(force: facts.land.Force) -> Descriptor {
     Descriptor {
         name: "land.leaders", version: 2, choices: "force=${if force == .Army { "army" } else { "navy" }}", title: "Commanders by country", needs_content: true
         key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition, or that commands a formation (the game shows no hidden commander at the head of an army)"
-        missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition and that commands no formation, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known"
         params: [Param { name: "force", choices: ["army", "navy"], default: "army", meaning: "Whether the table holds the army's generals and field marshals or the navy's admirals" }]
         columns: [
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a commander's row; on a trait row, the key of the commander holding the trait; __skill on a skill-sprite row" }
@@ -46,7 +45,6 @@ fn decorated_descriptor() -> Descriptor {
     Descriptor {
         name: "land.decorated-divisions", version: 1, choices: "", title: "Decorated divisions", needs_content: true
         key: "The division's recorded id (and <id>/m/<ordinal> for each distinct medal held); one division row for every division shown on the map whose recorded history holds at least one medal and whose country a slot holds"
-        missing: "Enemy killed is not in this table: kills run across loads, and land.division-choices carries them. A figure the recording does not hold is not recorded with its reason, never zero; a division whose history the game refused to give, or whose country no slot holds, is counted as not placed; the hour is refused, naming why, while Divisions or DivisionHistory is not complete or who holds each tag is not known"
         columns: [
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a division's row; on a medal award row, the division's key" }
             Column { key: "name", label: "Division", kind: .Text, meaning: "On a division's row, the division's own recorded or generated name from its name group (template name marked partial with the reason when unavailable); on an award row, the medal's localised name" }
@@ -91,7 +89,6 @@ fn templates_descriptor(count: facts.shared.ArmyCount) -> Descriptor {
         name: "land.templates", version: 5, choices: "count=${if count == .Owner { "owner" } else { "host" }}", title: "Division templates", needs_content: true, columns
         params: [Param { name: "count", choices: ["owner", "host"], default: "owner", meaning: "Whether expeditionary divisions count for the country that owns them or the one hosting them" }]
         key: "The template's recorded id; one row for every division template whose owner a slot holds"
-        missing: "A reading the recording does not hold is not recorded with its reason, never zero: fielded divisions while the division counts are not complete or some division's country has no recorded link, composition, width, priority, roster order and obsolete mark while the template's composition or settings were not read, and designer stats while SubunitDesigns or the designs, rosters and DLC mask they combine with are not complete or a sub-unit's stat block cannot be resolved. A template whose owner has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DivisionTemplates or CountryLinks is not complete or who holds each tag is not known"
     }
 }
 
@@ -99,7 +96,6 @@ fn division_equipment_descriptor() -> Descriptor {
     Descriptor {
         name: "land.division-equipment", version: 4, choices: "", title: "Division equipment by type", needs_content: true
         key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them"
-        missing: "A figure the recording does not hold is not recorded with its reason, never zero; needs, shortfalls, fill and divisions short are partial while some divisions' equipment was not recorded or some division's country has no recorded link. Designs not recorded are named on the type's row. A country no slot holds is counted as not placed; the hour is refused, naming why, while DivisionEquipmentCounts or DivisionEquipmentByType is not complete or who holds each tag is not known"
         columns: [
             Column { key: "country", label: "Country", kind: .Text, meaning: "The tag of the country whose divisions hold the equipment, as world.countries shows it; expeditionary divisions count for the country that sent them" }
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on an equipment type's row; on a design's row, the key of its equipment type's row" }
@@ -122,7 +118,6 @@ fn template_equipment_descriptor() -> Descriptor {
     Descriptor {
         name: "land.template-equipment", version: 2, choices: "", title: "Division equipment by template", needs_content: true
         key: "s<slot>/<template id>: one row for every template of which the recorder counted divisions for a country a slot holds; counted for the owner, expeditionary divisions for the country that sent them"
-        missing: "A figure the recording does not hold is not recorded with its reason, never zero; equipment fill and types short are partial while some divisions' equipment was not recorded or some division's country has no recorded link. A country no slot holds is counted as not placed; the hour is refused, naming why, while DivisionEquipmentCounts or DivisionEquipmentByTemplate is not complete or who holds each tag is not known"
         columns: [
             Column { key: "country", label: "Country", kind: .Text, meaning: "The tag of the country whose divisions these are, as world.countries shows it; expeditionary divisions count for the country that sent them" }
             Column { key: "name", label: "Template", kind: .Text, meaning: "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first" }
@@ -141,7 +136,6 @@ fn training_descriptor() -> Descriptor {
     Descriptor {
         name: "land.training", version: 1, choices: "", title: "Training queue", needs_content: true
         key: "o<order handle> for each training order of a country a slot holds, o<order>/l<line handle> for each division training under it, and o<order>/l<line>/e<equipment type> for each equipment type the division's template needs, in the type's order"
-        missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded (a maximum the game holds at zero is not applicable, not missing), priority while the recording's interface definitions do not name it. A division whose generated name cannot be resolved from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known"
         columns: [
             Column { key: "country", label: "Country", kind: .Text, meaning: "The tag of the country training the divisions, as world.countries shows it" }
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a training order's row; on a division's row, the key of the order it trains under" }
@@ -168,7 +162,6 @@ fn experience_descriptor() -> Descriptor {
     Descriptor {
         name: "land.experience", version: 1, choices: "", shape: .Series, title: "Army, navy and air experience by country"
         key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the branch part (0 army, 1 navy, 2 air)"
-        missing: "A branch experience figure the recording does not hold or that overflows is not recorded with its reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryExperience is not complete or who holds each tag is not known"
         columns: [
             Column { key: "army", label: "Army", kind: .Figure, decimals: 5, meaning: "The country's banked army experience in points, converted from recorded Q15 (1/32,768) to hundred-thousandths of a point" }
             Column { key: "navy", label: "Navy", kind: .Figure, decimals: 5, meaning: "The country's banked navy experience in points, converted from recorded Q15 (1/32,768) to hundred-thousandths of a point" }
@@ -181,7 +174,6 @@ fn supply_descriptor() -> Descriptor {
     Descriptor {
         name: "land.supply", version: 1, choices: "", shape: .Series, title: "Division supply health by country"
         key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the supply band (0 no supply, 1 strained, 2 in supply)"
-        missing: "A supply-band count the recording does not hold or that is negative is not recorded with its reason; a country without a SupplyHealth row is absent from the hour, never zero; the hour is dark while SupplyHealth is not complete"
         columns: [
             Column { key: "no-supply", label: "No Supply", kind: .Figure, unit: "Divisions", meaning: "Divisions without supply counted for the country at this hour" }
             Column { key: "strained", label: "Strained", kind: .Figure, unit: "Divisions", meaning: "Divisions with strained supply counted for the country at this hour" }
@@ -194,7 +186,6 @@ fn men_lost_descriptor() -> Descriptor {
     Descriptor {
         name: "land.losses-months", version: 7, choices: "", shape: .Series, title: "Army manpower losses by month and source", needs_content: true
         key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)"
-        missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's, or Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason"
         columns: [
             Column { key: "ground", label: "Enemy Ground Forces", kind: .Figure, unit: "Casualties", meaning: GROUND_MEANING.clone() }
             Column { key: "air", label: "Enemy Aircraft", kind: .Figure, unit: "Casualties", meaning: AIR_MEANING.clone() }
@@ -207,9 +198,8 @@ fn men_lost_totals_descriptor(split: facts.land.LossSplit) -> Descriptor {
     Descriptor {
         name: "land.losses-month-totals", version: 10, choices: "stack=${if split == .Source { "source" } else { "army-group" }}", title: "Army manpower losses of each month the recording has seen", needs_content: true
         key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it"
-        missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused), and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason"
         params: [Param { name: "stack", choices: ["source", "army-group"], default: "source", meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belonged to at the hour the month's figure was read" }]
-        columns: loss_month_columns(Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" })
+        columns: loss_month_columns(Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's logged armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" })
     }
 }
 /// The columns of both datasets with the losses of whole months.
@@ -227,12 +217,11 @@ fn equipment_losses_descriptor(ledger: facts.land.Ledger, stack: facts.land.Stac
     Descriptor {
         name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", title: "Army equipment ledgers of each month the recording has seen", needs_content: true
         key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger, a month the log holds nothing for, for each slot held in it, or a month that could not be read"
-        missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month the log holds no ledger entry of for a slot held then is zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason"
         params: [
             Param { name: "ledger", choices: ["combat", "attrition", "recovered", "enemy"], default: "combat", meaning: "The combat log ledger: equipment lost in combat, lost to attrition (its three channels added), recovered, or the enemy's equipment losses the armies dealt" }
             Param { name: "stack", choices: ["type", "army-group"], default: "type", meaning: "Whether a month's equipment is split by equipment type or by the army group each army belonged to at the hour the month's figure was read" }
         ]
-        columns: loss_month_columns(Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5, meaning: "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read" })
+        columns: loss_month_columns(Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5, meaning: "Equipment the part counts in the month in the chosen ledger across the country's logged armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read" })
     }
 }
 
@@ -240,7 +229,6 @@ fn division_log_descriptor() -> Descriptor {
     Descriptor {
         name: "land.division-log", version: 5, choices: "", shape: .Log, title: "Division log", needs_content: true
         key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key"
-        missing: "An hour where DivisionEvents or TagHolders is not complete, or that no session recorded, is dark and placed as a gap; unresolved division names, unknown removal causes, missing owners, and unlocalised provinces show as not recorded or partial naming why"
         columns: [
             Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour the division event occurred (native_hour when recorded, else observation hour)" }
             Column { key: "division", label: "Division", kind: .Text, meaning: "The division's own recorded or generated name from its name group; template name or id marked partial with its reason when unavailable" }
@@ -261,22 +249,21 @@ fn division_log_descriptor() -> Descriptor {
 fn land_battles_log_descriptor() -> Descriptor {
     Descriptor {
         name: "land.battles-log", version: 8, choices: "", shape: .Log, title: "Land battles", needs_content: true
-        key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions"
-        missing: "An hour where TagHolders, LandBattles or LandBattleEnds is not complete, or that no session recorded, is dark and placed as a gap; a battle seen only by its result names no side and no division count when the opening and exits of its combat were not read whole since the line was last dark, and no division count when its opening was not read; live casualties and IC lost are lower bounds until LandBattleEnds records terminal losses; a battle open when a session ends keeps its last reading beside the placed gap and is taken up again when the next session on the line records it; a battle is numbered at the first hour its place has a name, and its place, province and number do not change after"
+        key: "One occurrence per observed combat and start hour, amended as losses, sides, divisions and results arrive. Each additional saved army log result supplies one occurrence, shared by all armies referring to it."
         columns: [
-            Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour the battle started" }
+            Column { key: "date", label: "Date", kind: .Figure, meaning: "The hour the battle started, or the result hour for a battle known only from the saved army log" }
             Column { key: "place", label: "Place", kind: .Text, meaning: "The province or state where the battle was fought, from recorded place tables and definitions" }
             Column { key: "attackers", label: "Attackers", kind: .Text, meaning: "Comma-separated holder slots of attacking countries; partial when some participants were not recorded" }
             Column { key: "defenders", label: "Defenders", kind: .Text, meaning: "Comma-separated holder slots of defending countries; partial when some participants were not recorded" }
-            Column { key: "attacker-casualties", label: "Attacker Casualties", kind: .Figure, meaning: "Attacker manpower casualties; a lower bound while the battle is ongoing" }
-            Column { key: "defender-casualties", label: "Defender Casualties", kind: .Figure, meaning: "Defender manpower casualties; a lower bound while the battle is ongoing" }
-            Column { key: "attacker-ic", label: "Attacker IC", kind: .Figure, decimals: 5, meaning: "Attacker industrial capacity lost in equipment, five decimals; a lower bound while ongoing" }
-            Column { key: "defender-ic", label: "Defender IC", kind: .Figure, decimals: 5, meaning: "Defender industrial capacity lost in equipment, five decimals; a lower bound while ongoing" }
+            Column { key: "attacker-casualties", label: "Attacker Casualties", kind: .Figure, meaning: "Attacker manpower casualties" }
+            Column { key: "defender-casualties", label: "Defender Casualties", kind: .Figure, meaning: "Defender manpower casualties" }
+            Column { key: "attacker-ic", label: "Attacker IC", kind: .Figure, decimals: 5, meaning: "Attacker industrial capacity lost in equipment, five decimals" }
+            Column { key: "defender-ic", label: "Defender IC", kind: .Figure, decimals: 5, meaning: "Defender industrial capacity lost in equipment, five decimals" }
             Column { key: "attacker-divisions", label: "Attacker Divisions", kind: .Figure, meaning: "The most attacker divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it" }
             Column { key: "defender-divisions", label: "Defender Divisions", kind: .Figure, meaning: "The most defender divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it" }
             Column { key: "result", label: "Result", kind: .Text, meaning: "Ongoing, Attacker Won, Defender Won, or not recorded with its reason" }
             Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "Every participating country's holder slot from its first hour in the battle. Countries joining later are indexed by the slot plus 4294967296." }
-            Column { key: "battle-key", label: "battle-key", kind: .Text, meaning: "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)" }
+            Column { key: "battle-key", label: "battle-key", kind: .Text, meaning: "Recorded combat key (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends). Empty for saved army log results without a combat identifier." }
             Column { key: "number", label: "Number", kind: .Figure, meaning: "How many battles on this line of history had been named at this battle's place when it was named, this one included (1 for the first); a place is the same when its name reads the same; fixed once named" }
             Column { key: "province", label: "Province", kind: .Text, meaning: "The name of the state holding the battle's province, from recorded place tables and definitions; fixed once the battle is numbered" }
             Column { key: "divisions-at", label: "Divisions Counted", kind: .Text, meaning: "\"At The Battle's Start\" when the division counts are those at the battle's start and divisions may have joined after it, which only a battle seen only by its result can be; empty otherwise" }
@@ -288,7 +275,6 @@ fn land_battle_links_descriptor() -> Descriptor {
     Descriptor {
         name: "land.battle-links", version: 4, choices: "", shape: .Log, title: "Land battle links"
         key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) in each stretch, indexed by combat handle for O(log T) lookup at any as-of hour"
-        missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and bound open live spans; missing LandCombats, LandCombatSides, CountryLinks or TagHolders withhold only the affected live hours, province or observer fields by name"
         columns: [
             Column { key: "key", label: "key", kind: .Text, meaning: "Canonical land battle key matching land.battles-log's battle-key column" }
             Column { key: "combat", label: "combat", kind: .Figure, is_indexed: true, meaning: "Recorded land combat handle, indexed for direct lookup" }
@@ -308,7 +294,6 @@ fn land_battle_details_descriptor() -> Descriptor {
     Descriptor {
         name: "land.battle-details", version: 6, choices: "", shape: .Log, title: "Land battle details", needs_content: true
         key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation; a battle seen only by its result takes its sides from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions, and its peak divisions from them when no division joined after the opening"
-        missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and break course runs; missing DivisionLandInputs, VariantStats, LandCombats, LandCombatSides, LandCombatProgress, Divisions or terrain definitions withhold only the affected operands by name, and a participant without a Divisions organisation withholds that hour's progress naming it; a battle seen only by its result has no sides or peak divisions from LandCombatEdges when its combat's opening and exits were not read whole since the line was last dark"
         columns: [
             Column { key: "key", label: "key", kind: .Text, meaning: "Canonical land battle key matching land.battles-log and land.battle-links" }
             Column { key: "combat", label: "combat", kind: .Figure, is_indexed: true, meaning: "Recorded land combat handle, indexed for direct lookup" }
@@ -328,13 +313,12 @@ fn land_battle_details_descriptor() -> Descriptor {
     }
 }
 
-const WON_MEANING: str = "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour"
-const FOUGHT_MEANING: str = "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour"
+const WON_MEANING: str = "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join"
+const FOUGHT_MEANING: str = "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began"
 fn leader_choices_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-choices", version: 7, choices: "", title: "Commander choices", needs_content: true
         key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures"
-        missing: "The hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known; missing Characters, CharacterPortraits or LeaderBattleTotals withholds only the name, portrait or battle counts"
         columns: [
             Column { key: "name", label: "name", kind: .Text, meaning: COUNTRY_NAME.clone() }
             Column { key: "art", label: "art", kind: .Art, meaning: COUNTRY_ART.clone() }
@@ -354,7 +338,6 @@ fn leader_career_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-career", version: 7, choices: "", title: "Commander career snapshot", needs_content: true
         key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)"
-        missing: "The hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known; missing Characters, CharacterPortraits, UnitLeaderTraits, LeaderTraitDates, UnitLeaderTraitExperience, LeaderBattleTotals, LexicalTokens or content definitions withhold only the fields they supply"
         columns: [
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a commander row; the commander's 64-bit reference on trait and training rows" }
             Column { key: "row-kind", label: "row-kind", kind: .Text, meaning: "leader, trait, or training" }
@@ -374,7 +357,7 @@ fn leader_career_descriptor() -> Descriptor {
             Column { key: "required", label: "Required", kind: .Figure, meaning: "Required raw fixed5 experience for the next skill level or trait" }
             Column { key: "fought", label: "Fought", kind: .Figure, meaning: FOUGHT_MEANING.clone() }
             Column { key: "won", label: "Won", kind: .Figure, meaning: WON_MEANING.clone() }
-            Column { key: "lost", label: "Lost", kind: .Figure, meaning: "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour" }
+            Column { key: "lost", label: "Lost", kind: .Figure, meaning: "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join" }
             Column { key: "date-kind", label: "date-kind", kind: .Text, meaning: "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed" }
             Column { key: "date-hour", label: "Date", kind: .Figure, meaning: "Service-start hour on a leader row, or trait date hour on a trait row" }
             Column { key: "traits-status", label: "traits-status", kind: .Text, meaning: "Empty when UnitLeaderTraits is complete; otherwise the refusal reason" }
@@ -393,7 +376,6 @@ fn trait_values_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-trait-values", version: 1, choices: "", title: "Commander trait values", needs_content: true
         key: "One trait row per unit leader trait the recording's content defines, keyed by its token, and its value rows keyed <token>/<order> in the order the game's trait tooltip lists them"
-        missing: "The hour is refused, naming why, while the recording's leader trait definitions cannot be read; a trait whose definition the reader cannot follow is a trait row naming why with no value rows; a modifier without a recorded definition, or one whose listing depends on game features that were not recorded, is not recorded, naming why"
         columns: [
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a trait row; the trait's token on its value rows" }
             Column { key: "row-kind", label: "row-kind", kind: .Text, meaning: "trait, or value" }
@@ -416,7 +398,6 @@ fn skill_values_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-skill-values", version: 1, choices: "", title: "Commander skill values", needs_content: true
         key: "One row per modifier a skill level gives, keyed <category>/<skill>/<level>/<order>, from the recording's leader skill tables"
-        missing: "The hour is refused, naming why, while the recording's leader skill tables cannot be read or the game's modifier definitions are not known; a modifier without a recorded definition is not recorded, naming why"
         columns: [
             Column { key: "category", label: "category", kind: .Figure, meaning: "The leader category the level belongs to, as UnitLeaders.category and land.leader-career's category: 0 field marshal, 1 corps commander, 2 navy, 3 operative" }
             Column { key: "skill", label: "Skill", kind: .Text, meaning: "attack, defense, planning, logistics, maneuvering or coordination" }
@@ -434,7 +415,6 @@ fn leader_commands_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-commands", version: 2, choices: "", shape: .History, title: "Commander command and trait history"
         key: "Each run's lane is the commander's 64-bit leader reference; bit 63 of key is 0 for a command span (bits 62..61 = kind, bit 60 = source, id = formation) and 1 for a trait milestone (id = class << 32 | token_id)"
-        missing: "An hour the recording does not cover, or covers while LeaderCommandSpans or LeaderTraitGains is not complete, ends every open run unseen and is a gap in the history"
         columns: []
     }
 }
@@ -443,7 +423,6 @@ fn command_names_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-command-names", version: 2, choices: "", title: "Commander formation and trait names", needs_content: true
         key: "One row per formation ever commanded on the branch (c:<source>:<formation>) and per trait token ever gained (t:<token_id>)"
-        missing: "A formation whose stored name was not recorded carries a NotRecorded reason; the hour is refused while both LeaderCommandSpans and LeaderTraitGains are not complete"
         columns: [
             Column { key: "name", label: "name", kind: .Text, meaning: COUNTRY_NAME.clone() }
             Column { key: "kind", label: "Kind", kind: .Text, meaning: "army, army-group, fleet, or trait" }
@@ -456,7 +435,6 @@ fn division_choices_descriptor() -> Descriptor {
     Descriptor {
         name: "land.division-choices", version: 3, choices: "", title: "Division choices", needs_content: true
         key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures"
-        missing: "The hour is refused, naming why, while Divisions is not complete or who holds each tag is not known; missing DivisionStatus, DivisionHistory, DivisionLandInputs, DivisionKills, templates or lexical tokens withhold only the affected cells"
         columns: [
             Column { key: "name", label: "name", kind: .Text, meaning: COUNTRY_NAME.clone() }
             Column { key: "art", label: "art", kind: .Art, meaning: COUNTRY_ART.clone() }
@@ -471,7 +449,7 @@ fn division_choices_descriptor() -> Descriptor {
             Column { key: "level", label: "Level", kind: .Figure, meaning: "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS" }
             Column { key: "level-name", label: "Experience Level", kind: .Text, meaning: "The division's in-game experience level name" }
             Column { key: "casualties", label: "Casualties", kind: .Figure, unit: "Casualties", meaning: "Casualties taken by the division as shown on its panel" }
-            Column { key: "enemy-killed", label: "Kills", kind: .Figure, unit: "Casualties", meaning: "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours" }
+            Column { key: "enemy-killed", label: "Kills", kind: .Figure, unit: "Casualties", meaning: "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join" }
             Column { key: "awards", label: "Honours", kind: .Text, meaning: "Summary of the division's identified medals and counts" }
             Column { key: "record", label: "Record Entries", kind: .Figure, meaning: "How many entries the game keeps in the division's career and award history" }
         ]
@@ -482,7 +460,6 @@ fn service_record_descriptor() -> Descriptor {
     Descriptor {
         name: "land.service-record", version: 5, choices: "", shape: .Log, title: "Division service record", needs_content: true
         key: "One occurrence for every recorded battle participation, history career entry, medal award, creation or removal of a division, indexed by division id for all, career and awards filtering"
-        missing: "An hour where TagHolders, Divisions, DivisionHistory, LandCombats, LandBattles or DivisionEvents is not complete, or that no session recorded, is dark and placed as a gap; missing medal icons, localisation, opponents or places are shown as not recorded or partial naming why"
         columns: [
             Column { key: "division", label: "Division", kind: .Text, is_indexed: true, meaning: "The division's recorded 64-bit id; indexed for filtering all entries of a division" }
             Column { key: "kind", label: "Kind", kind: .Text, is_indexed: true, meaning: "Entry kind (battle, career, award, created, removed); indexed by division id on non-award entries for career filtering" }

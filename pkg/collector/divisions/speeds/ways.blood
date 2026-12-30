@@ -43,12 +43,14 @@ struct Ways {
     steps: Vec<u32>
     /// For each division its place among the movers, `UNREAD` for one that stands still.
     places: Vec<u32>
+    /// The same by division pointer, so unchanged divisions keep their way across roster shifts.
+    by_pointer: Map<u64, u32>
     /// The country that crosses a river, and the province behind it.
     crossed: Vec<(u32, u32)>
     /// The country that sails, and the region.
     sailed: Vec<(u32, u64)>
 }
-fn Ways.nothing() -> Ways { Ways { movers: [], steps: [], places: [], crossed: [], sailed: [] } }
+fn Ways.nothing() -> Ways { Ways { movers: [], steps: [], places: [], by_pointer: Map.new(), crossed: [], sailed: [] } }
 fn Ways.steps_of(ways: Ways, mover: Mover) -> [u32] from { ways } { ways.steps[mover.first..mover.first + mover.count] }
 
 const UNREAD: u32 = std.u32.MAX
@@ -119,25 +121,30 @@ priv fn Ground.place(mut ground: Ground, id: u32, look: u32) -> u32 {
     at
 }
 
-/// Finds the divisions that move, with their steps, and reads the provinces that aren't known yet. `before` are the ways of the hour before, and `stand` says of each division whether it is what it was then, or is empty.
-fn Ground.ways(mut ground: Ground, seeds: [engine.army.DivisionSeed], look: u32, before: Ways, stand: [bool]) -> Ways needs { engine.memory.Game } {
+/// Finds the divisions that move, with their steps, and reads the provinces that aren't known yet. `before` are the ways of the hour before, `stand` says of each division whether it is what it was then at the same index, and `changes` says what changed per division across roster shifts.
+fn Ground.ways(mut ground: Ground, seeds: [engine.army.DivisionSeed], look: u32, before: Ways, stand: [bool], changes: [u32]) -> Ways needs { engine.memory.Game } {
     let ways = Ways.nothing()
     let is_known = stand.len() == seeds.len() && before.places.len() == seeds.len()
+    let has_changes = !is_known && changes.len() == seeds.len() && !before.by_pointer.is_empty()
     let numbers: Vec<u32> = []
     ways.places.reserve(seeds.len())
+    ways.by_pointer = Map.with_capacity(seeds.len())
     ways.movers.reserve(before.movers.len())
     ways.steps.reserve(before.steps.len())
     for i in 0..seeds.len() {
         let seed: view engine.army.DivisionSeed = seeds[i]
-        if is_known && stand[i] {
-            let old = before.places[i]
+        let old_opt: Option<u32> = if is_known && stand[i] { .Some(before.places[i]) } else if has_changes && changes[i] == 0 { before.by_pointer.lookup(seed.pointer) } else { .None }
+        if old_opt is .Some(old) {
             if old == UNREAD {
                 ways.places.push(UNREAD)
+                ways.by_pointer.insert(seed.pointer, UNREAD)
                 continue
             }
             let mover = before.movers[old.to_u64()]
             if mover.is_held {
-                ways.places.push(ways.movers.len().to_u32())
+                let at = ways.movers.len().to_u32()
+                ways.places.push(at)
+                ways.by_pointer.insert(seed.pointer, at)
                 let first = ways.steps.len()
                 for step in before.steps[mover.first..mover.first + mover.count] { ways.steps.push(step) }
                 ways.movers.push(Mover { marches: if mover.is_settled { mover.marches } else { .None }, may_attack: true, first, old, rivers: NOTHING_ASKED, seas: NOTHING_ASKED, ..mover })
@@ -147,9 +154,12 @@ fn Ground.ways(mut ground: Ground, seeds: [engine.army.DivisionSeed], look: u32,
         let route = way_of(seed)
         if route is .Some(way) && way.count == 0 {
             ways.places.push(UNREAD)
+            ways.by_pointer.insert(seed.pointer, UNREAD)
             continue
         }
-        ways.places.push(ways.movers.len().to_u32())
+        let at = ways.movers.len().to_u32()
+        ways.places.push(at)
+        ways.by_pointer.insert(seed.pointer, at)
         let first = ways.steps.len()
         let has_way = if route is .Some(way) { ground.push_steps(way, look, mut numbers, mut ways.steps) } else { false }
         let lent = seed.expeditionary_owner
@@ -254,9 +264,8 @@ fn Ground.there(ground: Ground, at: u32) -> Option<Place> {
 }
 
 /// Which divisions march over land, and which of them against an enemy.
-fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32) needs { engine.memory.Game } {
+fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32, mut redeployments: engine.army.RedeploymentMemo) needs { engine.memory.Game } {
     let wanted: Vec<u32> = []
-    let redeployments = engine.army.RedeploymentMemo.new()
     for i in 0..ways.movers.len() {
         let mover = ways.movers[i].clone()
         let marches = if mover.is_settled { mover.marches } else { ground.marches(mover, ways.steps_of(mover), countries, state, mut redeployments) }

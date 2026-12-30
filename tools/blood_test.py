@@ -242,10 +242,10 @@ class Tool(Shared):
     def pin(self):
         """A made-up toolchain, pinned."""
         source = self.folder / "made"
-        for name in (f"blood{blood.EXE}", f"bdev{blood.EXE}", "std-store/std.pack", "stages/old"):
+        for name in ("blood-new", "build.py", "first.py", "new_side.py", "packages.py", "std/std.pack", "plain/tests.c", "win/tests.c", "stages/old"):
             self.write(source / name, name)
-        self.write(self.tree / "toolchain" / "pin.toml", f'[{sys.platform}]\ntoolchain = "{blood.fingerprint(source)}"\n'
-                                                         f'compiler = "{blood.sha256(source / f"blood{blood.EXE}")}"\n')
+        self.write(self.tree / "toolchain" / "pin.toml", f'[release]\ntoolchain = "{blood.fingerprint(source)}"\n'
+                                                         f'compiler = "{blood.sha256(source / "blood-new")}"\n')
         return source
 
     def refusal(self, *command):
@@ -257,23 +257,23 @@ class Tool(Shared):
     def test_only_the_pinned_toolchain_is_installed_and_run(self):
         source = self.pin()
         self.assertIn("is not installed: python tools/blood.py setup", self.refusal("check"))
-        self.write(source / "std-store" / "std.pack", "another library")
+        self.write(source / "std" / "std.pack", "another library")
         with self.assertRaisesRegex(blood.Refused, f"holds toolchain {blood.fingerprint(source)} with compiler .*, but .* names {blood.pinned()[0]['toolchain']}"):
             blood.install(source)
-        self.write(source / "std-store" / "std.pack", "std-store/std.pack")
+        self.write(source / "std" / "std.pack", "std/std.pack")
         installed = blood.install(source)
         self.assertEqual(blood.toolchain(), installed)
-        self.assertEqual(sorted(path.name for path in installed.iterdir()), sorted([f"bdev{blood.EXE}", f"blood{blood.EXE}", "std-store"]))
+        self.assertEqual(sorted(path.name for path in installed.iterdir()), sorted(blood.PARTS))
         self.assertEqual(blood.install(None), installed, "a second checkout needs no source")
-        self.write(installed / f"blood{blood.EXE}", "another compiler")
+        self.write(installed / "blood-new", "another compiler")
         self.assertIn("is not the pinned compiler", self.refusal("check"))
 
     def test_a_toolchain_from_an_address_is_held_against_the_same_pin(self):
         source, pin = self.pin(), self.tree / "toolchain" / "pin.toml"
         with self.assertRaisesRegex(blood.Refused, "Name the folder"):
             blood.install("")
-        for name, held in (("other.tar.gz", "another library"), ("empty.tar.gz", None), ("right.tar.xz", "std-store/std.pack")):
-            self.write(source / "std-store" / "std.pack", held or "std-store/std.pack")
+        for name, held in (("other.tar.gz", "another library"), ("empty.tar.gz", None), ("right.tar.xz", "std/std.pack")):
+            self.write(source / "std" / "std.pack", held or "std/std.pack")
             with tarfile.open(self.folder / name, "w:" + name.rpartition(".")[2]) as files:
                 files.add(source if held else source / "stages", "toolchain-1")
         pinned = pin.read_text(encoding="utf-8")
@@ -286,10 +286,15 @@ class Tool(Shared):
 
     def test_offline_setup_checks_the_archive_and_every_installed_component(self):
         source = self.pin()
+        before = blood.fingerprint(source)
+        executables = {"front/blood-new": "checker", "lint": "launcher", "lint-front": "reader", "blood-lint": "rules"}
+        for name, content in executables.items():
+            self.write(source / name, content).chmod(0o755)
+        pin = self.tree / "toolchain" / "pin.toml"
+        self.write(pin, pin.read_text(encoding="utf-8").replace(before, blood.fingerprint(source)))
         archive = self.folder / "kit.tar.gz"
         with tarfile.open(archive, "w:gz") as files:
             files.add(source, "kit")
-        pin = self.tree / "toolchain" / "pin.toml"
         with pin.open("a") as file:
             file.write(f'archive = "kit.tar.gz"\nsha256 = "{blood.sha256(archive)}"\n')
         data = archive.read_bytes()
@@ -300,22 +305,52 @@ class Tool(Shared):
             archive.write_bytes(data)
             installed = blood.install(self.folder, offline=True)
             self.assertEqual(installed, blood.toolchain())
+            for name, content in executables.items():
+                with self.subTest(name):
+                    program = installed / name
+                    self.assertTrue(os.access(program, os.X_OK))
+                    program.write_bytes(b"changed")
+                    with self.assertRaisesRegex(blood.Refused, "toolchain"):
+                        blood.install("", offline=True)
+                    program.write_bytes(content.encode())
             self.write(installed / "pkgs/ffi-symbols/generated", "summary")
             self.assertEqual(blood.install("", offline=True), installed)
             extra = self.write(installed / "pkgs/changed/source.blood")
             with self.assertRaisesRegex(blood.Refused, "toolchain"):
                 blood.install("", offline=True)
             extra.unlink()
-            (installed / "std-store" / "std.pack").write_bytes(b"changed")
+            (installed / "std" / "std.pack").write_bytes(b"changed")
             with self.assertRaisesRegex(blood.Refused, "toolchain"):
                 blood.install(self.folder, offline=True)
+
+    def test_the_archive_standard_library_is_also_verified_for_the_checker(self):
+        source = self.pin()
+        before = blood.fingerprint(source)
+        self.write(source / "front/std/std.pack", "std/std.pack")
+        pin = self.tree / "toolchain" / "pin.toml"
+        self.write(pin, pin.read_text(encoding="utf-8").replace(before, blood.fingerprint(source)))
+        archive = self.folder / "kit.tar.gz"
+        with tarfile.open(archive, "w:gz") as files:
+            files.add(source, "kit", filter=lambda item: None if item.name == "kit/front/std" else item)
+            alias = tarfile.TarInfo("kit/front/std")
+            alias.type = tarfile.SYMTYPE
+            alias.linkname = "../std"
+            files.addfile(alias)
+        with pin.open("a") as file:
+            file.write(f'archive = "kit.tar.gz"\nsha256 = "{blood.sha256(archive)}"\n')
+        installed = blood.install(self.folder, offline=True)
+        copy = installed / "front/std/std.pack"
+        self.assertEqual(copy.read_bytes(), (installed / "std/std.pack").read_bytes())
+        copy.write_bytes(b"changed")
+        with self.assertRaisesRegex(blood.Refused, "toolchain"):
+            blood.install("", offline=True)
 
     def test_a_runner_can_supply_the_archive_address_but_never_replace_the_pin(self):
         source = self.pin()
         archive = self.folder / "runner.tar.gz"
         os.environ["BATTLEPLAN_BLOOD_ARCHIVE"] = archive.as_uri()
-        for content in ("wrong", "std-store/std.pack"):
-            self.write(source / "std-store" / "std.pack", content)
+        for content in ("wrong", "std/std.pack"):
+            self.write(source / "std" / "std.pack", content)
             with tarfile.open(archive, "w:gz") as files:
                 files.add(source, "toolchain")
             if content == "wrong":
@@ -330,15 +365,13 @@ class Tool(Shared):
         with mock.patch.object(tickets, "run", return_value=0xC0000005) as run, contextlib.chdir(self.tree.parent):
             self.assertEqual(blood.main(["test", "pkg/game", "-k", "sums"]), 0xC0000005 - 2 ** 32)
         (command, env), options = run.call_args
-        self.assertEqual(command, [str(installed / f"blood{blood.EXE}"), "test", "pkg/game", "-k", "sums"])
+        self.assertEqual(command, [*blood.driver(installed), "test", "pkg/game", "-k", "sums"])
         self.assertEqual(options, {"cwd": self.tree})
-        self.assertEqual({name: env[name] for name in ("BLOOD_JOBS", "BLOOD_THREADS", "BLOOD_JOBSERVER_SLOTS", "BLOOD_CACHE_MAX_GB")},
-                         {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0"})
-        self.assertEqual(env["BLOOD_STD_STORE"], str(installed / "std-store"))
-        self.assertTrue(env["PATH"].startswith(str(installed) + os.pathsep))
-        with mock.patch.dict(os.environ, {"BLOOD_JOBS": "2", tickets.HELD: "timing"}):
-            env = blood.environment(installed)
-            self.assertEqual((env["BLOOD_JOBS"], "BLOOD_THREADS" in env), ("2", False), "a timed run has no limits but the caller's")
+        self.assertEqual(env["NEW_THREADS"], "4")
+        self.assertEqual(env["BATTLEPLAN_BLOOD_KIT"], str(installed))
+        with mock.patch.dict(os.environ, {"NEW_THREADS": "2", tickets.HELD: "timing"}):
+            self.assertEqual(blood.environment(installed)["NEW_THREADS"], "2")
+
 
     def test_the_compiler_reads_every_piece_as_it_stands_when_its_turn_comes(self):
         blood.install(self.pin())
@@ -358,7 +391,7 @@ class Tool(Shared):
             self.write(piece, "HOOK(sorties, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
             quiet.unlink()
 
-        with mock.patch.object(tickets, "run", run):
+        with mock.patch.object(tickets, "run", run), mock.patch.dict(os.environ, {"BATTLEPLAN_TARGET": ""}):
             with mock.patch.object(tickets.time, "sleep", side_effect=changed), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(blood.main(["build", "--emit", "cdylib", "collector"]), 0)
             for at, command in enumerate((["check"], ["test", "pkg/collector"], ["refused"])):
@@ -463,30 +496,29 @@ class Tool(Shared):
         self.write(self.tree / "pkg" / "collector" / "air" / "hooks.def", "no hook, which only the app's own commands refuse\n")
         with mock.patch.object(tickets, "run", return_value=0) as run, contextlib.chdir(self.tree.parent):
             self.assertEqual(blood.compiler("test", [f"{self.tree.name}/vendor/bgpu/pkg/core"], tree=library), 0)
-        self.assertEqual(run.call_args.args[0], [str(installed / f"blood{blood.EXE}"), "test", "pkg/core"])
+        self.assertEqual(run.call_args.args[0], [*blood.driver(installed), "test", "pkg/core"])
         self.assertEqual(run.call_args.kwargs, {"cwd": library})
         with mock.patch.dict(os.environ, {"BATTLEPLAN_BLOOD_BOAT": "elsewhere.py"}), mock.patch.object(blood.subprocess, "call", return_value=0) as call:
             self.assertEqual(blood.compiler("check", [], tree=library), 0)
         self.assertEqual((call.call_args.args[0][1:], call.call_args.kwargs["cwd"]), (["elsewhere.py", "check"], library))
         self.assertIn("hooks.def:1: ", self.refusal("check"))
 
-    def test_a_final_build_starts_from_an_empty_store_of_its_own(self):
+    def test_a_final_build_uses_the_release_profile_and_its_own_workspace(self):
         installed = blood.install(self.pin())
-        self.write(self.tree / ".blood-fresh" / "journal")
         self.write(self.tree / "k7", "MZ")
         with mock.patch.dict(os.environ, {"BLOOD_NO_RELR": "0"}), mock.patch.object(tickets, "run", return_value=0) as run:
             self.assertEqual(blood.main(["build", "k7.main", "--final", "-o", "k7"]), 0)
         self.assertEqual(run.call_args.args[1]["BLOOD_NO_RELR"], "1")
-        self.assertEqual(run.call_args.args[0], [str(installed / f"blood{blood.EXE}"), "--db", ".blood-fresh", "build", "k7.main", "-o", "k7", "--lto", "thin"])
-        self.assertFalse((self.tree / ".blood-fresh").exists())
-        (self.tree / ".blood").mkdir()
+        self.assertEqual(run.call_args.args[0], [*blood.driver(installed), "build", "k7.main", "-o", "k7", "--opt", "2"])
+        self.assertEqual(run.call_args.kwargs["cwd"], self.tree)
+        (self.tree / "build").mkdir()
         with mock.patch.object(blood, "ticket", return_value=contextlib.nullcontext()) as ticket, mock.patch.object(tickets, "run", return_value=0):
             self.assertEqual(blood.compiler("build", ["battleplan.main", "--dev", "--opt", "2"], FRESH="1"), 0)
             self.assertEqual(ticket.call_args.args[0], ["heavy"])
 
     def test_what_fills_the_computer_needs_a_heavy_ticket(self):
         self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")
-        (self.tree / ".blood").mkdir()
+        (self.tree / "build").mkdir()
         for command, *arguments in (["check"], ["test", "--guard"], ["lint"], ["build", "k7.main"], ["test", "pkg/game", "--release"]):
             self.assertEqual(blood.kind(command, arguments), "heavy", command)
         for command, *arguments in (["check", "pkg/game"], ["test", "pkg/game"], ["build", "--dev", "k7.main"], ["map"], ["run", "k7.main"]):
@@ -497,7 +529,9 @@ class Tool(Shared):
         program.chmod(0o755)
         with mock.patch.object(tickets, "run", return_value=0) as run:
             self.assertEqual(blood.main(["ticket", "light", "--", str(self.folder / "program"), "-v"]), 0)
-            self.assertEqual(run.call_args.args[0], [str(program), "-v"])
+            path, *arguments = run.call_args.args[0]
+            self.assertTrue(program.samefile(path))
+            self.assertEqual(arguments, ["-v"])
             self.assertIn("There is no program no-such-program", self.refusal("ticket", "light", "--", "no-such-program"))
             run.assert_called_once()
 
@@ -556,26 +590,18 @@ class Tool(Shared):
         os.environ["PYTHONIOENCODING"] = "cp1252"
         self.assertEqual(blood.main(["encoding"]), 0)
 
-    def test_a_new_checkout_starts_from_a_copied_store_only_if_the_compiler_opens_it(self):
-        self.assertIn("names no worktree with a store", blood.warm())
-        donor = self.folder / "donor"
-        self.write(donor / "blood" / ".blood" / "store-main" / "k2" / "journal")
-        blood.write_json(blood.shared() / "settings.json", {"warm": str(donor)})
-        with mock.patch.object(blood, "compiler", return_value=2):
-            self.assertIn("did not open the copied store", blood.warm())
-        self.assertFalse((self.tree / ".blood").exists())
-        with mock.patch.object(blood, "compiler", return_value=1):
-            self.assertIn("starts warm", blood.warm())
-        self.assertTrue((self.tree / ".blood" / "store-main" / "k2" / "journal").is_file())
+    def test_setup_rejects_a_changed_driver_even_if_the_compiler_is_intact(self):
+        installed = blood.install(self.pin())
+        self.write(installed / "first.py", "different package discovery")
+        self.assertIn("no longer holds the pinned toolchain", self.refusal("check"))
 
-    def test_setup_passes_the_offline_folder_to_libraries_before_warming_the_store(self):
+    def test_setup_passes_the_offline_folder_to_libraries(self):
         source = self.pin()
-        with mock.patch.object(blood, "lacking", return_value=[]), mock.patch.object(blood, "warm") as warm, \
+        with mock.patch.object(blood, "lacking", return_value=[]), \
                 mock.patch.object(blood.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)) as run, \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(blood.main(["setup", "--from", str(source), "--offline"]), 1)
         self.assertEqual(run.call_args.args[0][-3:], ["--from", str(source), "--offline"])
-        warm.assert_not_called()
 
     def test_a_program_is_built_for_an_old_processor_and_searched_for_avx(self):
         self.assertIn("apps/cli is not written yet", self.refusal("build", "cli"))
@@ -610,8 +636,8 @@ class Tool(Shared):
         with mock.patch.object(blood, "compiler", compiler), mock.patch.object(blood, "wide_instructions", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=0) as checked:
             self.assertEqual([blood.main(command) for command in (["build", "collector"], ["build", "k7.main", "--final", "-o", "k7"], ["build", "k7.main", "-o", "k7"])], [0, 0, 0])
         out = str(self.tree / "build" / "release" / f"collector{blood.LIBRARY}")
-        self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
-                                                   mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
+        self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--opt", "2", "-o", out], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
+                                                   mock.call("build", ["k7.main", "-o", "k7", "--opt", "2"], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
                                                    mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic", BLOOD_NO_RELR="1")])
         self.assertEqual(checked.call_args_list, [mock.call(Path(out)), mock.call(self.tree / "k7"), mock.call(self.tree / "k7")])
         with mock.patch.object(blood, "compiler", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=1):
@@ -631,10 +657,11 @@ class Tool(Shared):
         self.mock_stamp()
         self.write(self.tree / "apps" / "battleplan" / "package.blood", 'Package { name: "battleplan" }')
         with mock.patch.object(blood, "EXE", ".exe"), mock.patch.object(blood, "compiler", return_value=0) as compiler, \
-                mock.patch.object(blood, "lay_libraries"), mock.patch.object(blood, "wide_instructions", return_value=0), \
+                mock.patch.object(blood, "lay_libraries", return_value={"SDL3.dll": None}), mock.patch.object(blood.native_names, "check_beside") as verified, \
+                mock.patch.object(blood, "wide_instructions", return_value=0), \
                 mock.patch.object(blood.glibc, "check_file", return_value=0), mock.patch.object(sys.modules["stamp"], "finish") as finish:
-            for args, flags, folder in (([], ["--dev", "--opt", "2"], "release"),
-                                        (["--final"], ["--lto", "thin"], "release"),
+            for args, flags, folder in (([], ["--opt", "2"], "release"),
+                                        (["--final"], ["--opt", "2"], "release"),
                                         (["--dev"], ["--dev"], "dev")):
                 self.assertEqual(blood.main(["build", "battleplan", *args]), 0)
                 program = self.tree / "build" / folder / "battleplan.exe"
@@ -642,6 +669,7 @@ class Tool(Shared):
                 compiler.assert_called_with("build", ["battleplan.main", *flags, "-o", str(program)],
                                             BLOOD_CPU="generic", BLOOD_NO_RELR="1", **fresh)
                 finish.assert_called_with(program, "battleplan", "0.2.0", dev=folder == "dev")
+                verified.assert_called_with(program, {"SDL3.dll": None})
 
     def test_linux_programs_select_their_target_and_the_native_recorder_workspace(self):
         self.mock_stamp()
@@ -694,8 +722,9 @@ class Tool(Shared):
                 self.assertEqual(blood.main(["build", "linux-app", "--dev"]), expected)
 
     def test_a_default_linux_output_is_checked_after_the_build(self):
-        with mock.patch.object(blood, "compiler", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=1) as checked:
+        with mock.patch.object(blood, "compiler", return_value=0) as compiler, mock.patch.object(blood.glibc, "check_file", return_value=1) as checked:
             self.assertEqual(blood.main(["build", "main_app.main", "--target", blood.LINUX_TARGET]), 1)
+            self.assertEqual(compiler.call_args.args[1][-2:], ["-o", str(self.tree / "main_app")])
             checked.assert_called_once_with(self.tree / "main_app", require_elf=True)
             self.assertEqual(blood.main(["build", "other", "--emit", "cdylib", "--target", blood.LINUX_TARGET]), 1)
             checked.assert_called_with(self.tree / "libother.so", require_elf=True)
@@ -740,6 +769,7 @@ class Tool(Shared):
         stamp = types.SimpleNamespace(facts=lambda environ: "0.2.0", written=contextlib.nullcontext, finish=lambda *_, **__: None)
         self.enterContext(mock.patch.dict(sys.modules, stamp=stamp, packages=types.SimpleNamespace(libraries=lambda root: found)))
         beside = self.tree / "build" / "release"
+        self.enterContext(mock.patch.object(blood.native_names, "pe_headers", return_value=""))
         with mock.patch.object(blood, "compiler", return_value=0), mock.patch.object(blood, "wide_instructions", return_value=0):
             self.assertEqual(blood.main(["build", "battleplan"]), 0)
             self.assertEqual({path.name: path.read_text(encoding="utf-8") for path in beside.iterdir()}, {ours.name: "new"})
@@ -806,7 +836,11 @@ fastest:
     retq
 """
         asm, obj, dll = (self.folder / f"words.{ext}" for ext in ("s", "obj", "dll"))
+        limited = source.replace("callq probe", "callq probe\n    movl $2, %edx\n    cmpl %edx, %eax\n    cmoval %edx, %eax")
         for code, entry, expected in ((source, "over", 0), (source, "alias=faster", 1), (source, "faster,@8,NONAME", 1),
+                                      (limited, "over", 0), (limited.replace("cmoval", "cmovbl"), "over", 1),
+                                      (limited.replace("cmpl %edx, %eax", "cmpl %eax, %edx"), "over", 1),
+                                      (limited.replace("callq probe", "callq words"), "over", 1),
                                       (source.replace("$1, choice", "$1, other"), "over", 1),
                                       (source.replace("vzeroupper", "vprold $1, %ymm0, %ymm0"), "over", 1),
                                       (source.replace("words:", "words:\n    shlxq %rcx, %rdx, %rax"), "over", 1)):
@@ -896,7 +930,8 @@ fastest:
         quiet, ran = blood.quiet_file(), []
 
         def run(command, env, **options):
-            ran.append((Path(command[1]).name, tickets.held(), quiet.exists()))
+            script = 2 if command[1] == "-B" else 1
+            ran.append((command[1:script], Path(command[script]).name, tickets.held(), quiet.exists()))
             if len(ran) == 1:
                 quiet.write_text("the lead times the drag")
             return 0
@@ -904,7 +939,11 @@ fastest:
         with mock.patch.object(tickets, "run", run), mock.patch.object(tickets.time, "sleep", side_effect=lambda _: quiet.unlink()), \
                 mock.patch.object(blood, "uncommitted", return_value=0), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(blood.main(["ci"]), 0)
-        self.assertEqual(ran, [(name, {"heavy"}, False) for name in ("ci.py", "test-python.py", "check")])
+        self.assertEqual(ran, [
+            ([], "ci.py", {"heavy"}, False),
+            ([], "test-python.py", {"heavy"}, False),
+            (["-B"], "kit.py", {"heavy"}, False),
+        ])
         self.assertRegex(said.getvalue(), r"^Waiting for a heavy ticket: .*QUIET exists \(the lead times the drag\)\n$")
 
     def test_ci_stops_at_a_file_that_only_this_checkout_has(self):
@@ -939,10 +978,21 @@ fastest:
 
 
 class Accept(unittest.TestCase):
+    def test_incomplete_checks_do_not_remove_a_case(self):
+        report = "syntax\tpkg/example/src/example.blood:1:1\tinvalid expression\n"
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src/example.blood"
+            source.parent.mkdir()
+            source.write_text("pub fn example() {}", encoding="utf-8")
+            with mock.patch.object(accept, "compiler", side_effect=[(76, report), (0, "")]):
+                with self.assertRaisesRegex(SystemExit, "exit 76"):
+                    accept.without_refused(Path(folder))
+            self.assertEqual(source.read_text(encoding="utf-8"), "pub fn example() {}")
+
     def test_a_refused_case_is_taken_out_whole(self):
         lines = ["namespace lines", "pub fn one() -> u64 { 1 }", "pub fn two() -> u64 {", "    2", "}", "priv fn three() {}"]
         self.assertEqual(accept.functions(lines), [(5, 6, "three"), (2, 5, "two"), (1, 2, "one")])
-        said = "[access] rejected call_aliases: call borrows `h` (borrowed at expr 6) (order:order.g) at src/order.blood:122:54 (expr 2)\n   --> src/order.blood:122:54\n"
+        said = "call_aliases\tpkg/order/src/order.blood:122:54\tcall_aliases\n"
         self.assertEqual(accept.REFUSAL.findall(said), [("call_aliases", "order.blood", "122")])
 
 

@@ -1,7 +1,7 @@
 /// Places on the map: armies, buildings and weather.
 namespace content.map.positions
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct BuildingPosition {
     pub state: u32
     pub kind: str
@@ -229,11 +229,43 @@ pub fn parse_weather_positions(input: [u8]) -> (Vec<WeatherPosition>, Vec<(u64, 
 
 pub fn read_unit_stacks(layers: content.layers.Layers) -> Vec<UnitStack> needs { content.Reading } fails { content.Failure } { parse_unit_stacks_beside(layers.read(UNIT_STACKS)?)? }
 pub const UNIT_STACKS: str = "map/unitstacks.txt"
+/// True when the line ending at `end` has only whitespace after its last semicolon, so C's `strtol` would read into the next line.
+priv fn ends_with_blank_field(input: [u8], start: u64, end: u64) -> bool {
+    let at = end
+    while at > start && is_space(input[at - 1]) { at -= 1 }
+    at > start && input[at - 1] == ';'
+}
+/// The same by all threads: the plain game's file has over a hundred thousand lines.
+fn parse_buildings_beside(input: [u8]) -> Vec<BuildingPosition> needs { std.tasks.Tasks } fails { content.Failure } {
+    if input.len() < SHARE { return parse_buildings(input)? }
+    let shares: Vec<(u64, u64)> = []
+    let from_: u64 = 0
+    while from_ < input.len() {
+        let to = std.num.min(std.bytes.find_byte(input, std.num.min(from_ + SHARE, input.len()), input.len(), '\n') + 1, input.len())
+        while to < input.len() && ends_with_blank_field(input, from_, to) {
+            to = std.num.min(std.bytes.find_byte(input, to, input.len(), '\n') + 1, input.len())
+        }
+        shares.push((from_, to))
+        from_ = to
+    }
+    let read = std.tasks.par_map_dynamic(shares, 1) { share => try parse_buildings(input[share.0..share.1]) }
+    let out: Vec<BuildingPosition> = Vec.with_capacity(input.len() / 48)
+    for one in move read { match move one {
+        .Ok(own) => for item in move own { out.push(item) }
+        // Which line it is, whoever counts from the first one says.
+        .Err(_) => return parse_buildings(input)?
+    } }
+    out
+}
+
 /// No positions if the map has no such file.
 pub fn read_buildings(layers: content.layers.Layers) -> Vec<BuildingPosition> needs { content.Reading } fails { content.Failure } {
+    layers.kept("buildings-pos", "1", { stack => try read_buildings_uncached(stack) })?
+}
+priv fn read_buildings_uncached(layers: content.layers.Layers) -> Vec<BuildingPosition> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read("map/buildings.txt") catch { failure => {
         if failure.cause == .NotFound { return [] }
         fail failure
     } }
-    parse_buildings(bytes)?
+    parse_buildings_beside(bytes)?
 }

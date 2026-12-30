@@ -7,9 +7,9 @@
  "drawn": true,
  "steps": [
   {"fresh": "profile"},
-  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True))"},
+  {"settings": "$(changed(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True), 'sidebar.width', 252))"},
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
-  [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "1", "--from-profile", "--data", "$(run)/profile"]],
+  [["session", "start", "map", "--size", "1482x950", "--scale", "1", "--idle", "1", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
   {"check": [

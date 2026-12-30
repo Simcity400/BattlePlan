@@ -859,7 +859,7 @@ static std::atomic<int> priorities_set;
 static std::function<void()> when_the_reader_lowers;
 static BOOL WINAPI priority_seen(HANDLE thread, int priority) {
     if (GetThreadId(thread) == plays) priorities_set++;
-    else if (thread == GetCurrentThread() && priority == THREAD_PRIORITY_NORMAL && when_the_reader_lowers) std::exchange(when_the_reader_lowers, nullptr)();
+    else if (thread == GetCurrentThread() && priority <= THREAD_PRIORITY_NORMAL && when_the_reader_lowers) std::exchange(when_the_reader_lowers, nullptr)();
     return real_set_priority(thread, priority);
 }
 static void own_pace() {
@@ -944,8 +944,13 @@ static const void *gate_at;
 static std::atomic<int> looks_at_the_gate, looks_too_early;
 static std::atomic<bool> follows;
 static bool names(const uint8_t *code, const void *what) {
-    for (int at = 1; at < 8; at++) for (int behind : {0, 1, 4}) { int32_t distance; memcpy(&distance, code + at, sizeof distance); if (code + at + 4 + behind + distance == what) return true; }
-    return false;
+    if (*code == 0xf0 || *code == 0x66) code++;
+    if ((*code & 0xf0) == 0x40) code++;
+    int behind = *code == 0x80 || *code == 0x83 || *code == 0xc6 ? 1 : *code == 0x81 || *code == 0xc7 ? 4 : 0;
+    code += *code == 0x0f ? 2 : 1;
+    int32_t distance;
+    memcpy(&distance, code + 1, sizeof distance);
+    return (*code & 0xc7) == 5 && code + 5 + behind + distance == what;
 }
 static bool finishes_stores(const uint8_t *code) {
     if (*code == 0xf0 || (code[0] == 0x0f && code[1] == 0xae && code[2] == 0xf0)) return true;

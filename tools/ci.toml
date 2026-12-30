@@ -10,7 +10,7 @@ files = ["tools/comment-lint-requirements.txt"]
 files = ["tools/python-requirements.txt", "tools/comment-lint-requirements.txt"]
 
 [toolchain.blood]
-files = ["workspace.blood", "package.lock", "blood-lint.json", "toolchain/**", "libs/**", "tools/blood.py", "tools/blood/**", "tools/linux-setup.sh", ".github/actions/blood/**"]
+files = ["vendor/bgpu/**", "workspace.blood", "package.lock", "blood-lint.json", "toolchain/**", "libs/**", "tools/blood.py", "tools/blood/**", "tools/linux-setup.sh", ".github/actions/blood/**"]
 
 [pipeline]
 implementation = ["tools/ci.py", "tools/ci.toml", "tools/blood/graph.py", "tools/check_support.py", ".github/workflows/ci.yml"]
@@ -30,7 +30,7 @@ target = "linux"
 packages = "test"
 
 [group.blood-windows]
-runs-on = "windows-latest"
+runs-on = "ubuntu-24.04"
 setup = ["python", "blood"]
 target = "windows"
 
@@ -49,7 +49,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["pkg/agent/schema-v3.json", "tools/check-agent-schema.py"]
+inputs = ["pkg/agent/schema-v4.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]
@@ -146,7 +146,7 @@ name = "e2e-list"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["e2e/**", "pkg/agent/schema-v3.json", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py", "tools/blood/started.py"]
+inputs = ["e2e/**", "pkg/agent/schema-v4.json", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py", "tools/blood/started.py"]
 command = ["{python}", "tools/check-e2e-list.py"]
 
 [[job]]
@@ -178,22 +178,20 @@ command = ["{python}", "tools/check-label-case.py"]
 name = "lint"
 group = "blood-linux"
 tier = "check"
-kind = "packages"
-reach = "changed"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "lint", "{packages}"]
-shards = 2
+base = true
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "lint", "--against", "{base}"]
 ci-only = true
 
 [[job]]
 name = "lint-windows"
 group = "blood-windows"
 tier = "check"
-kind = "packages"
-reach = "changed"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "lint", "{packages}"]
-shards = 2
+base = true
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "lint", "--against", "{base}"]
 ci-only = true
 
 [[job]]
@@ -218,7 +216,7 @@ name = "packages"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["packaging/**", "LICENSES/**", "libs/*.toml", "libs/wgpu-native/**", "pkg/**/LICENSE*", "vendor/bgpu/LICENSE", "vendor/bgpu/THIRD-PARTY-NOTICES.md", "pkg/collector/**", "pkg/engine/**", "pkg/exe/build/**", "pkg/publish/games/**", "pkg/recorder/native/**", "pkg/recorder/proton/**", "pkg/tray/program/**", "pkg/update/**", "tools/shipped.json", "tools/ci.py", "tools/package_release.py", "tools/release_linux.py", "tools/release_pack_windows.py", "tools/blood/linux.py", "tools/blood/packages.py"]
+inputs = ["packaging/**", "LICENSES/**", "libs/*.toml", "pkg/**/LICENSE*", "vendor/bgpu/LICENSE", "vendor/bgpu/THIRD-PARTY-NOTICES.md", "pkg/collector/**", "pkg/engine/**", "pkg/exe/build/**", "pkg/publish/games/**", "pkg/recorder/native/**", "pkg/recorder/proton/**", "pkg/tray/program/**", "pkg/update/**", "tools/shipped.json", "tools/ci.py", "tools/package_release.py", "tools/release_linux.py", "tools/release_pack_windows.py", "tools/blood/linux.py", "tools/blood/packages.py"]
 command = ["{python}", "tools/blood/packages.py", "check"]
 
 [[job]]
@@ -254,6 +252,7 @@ group = "blood-linux"
 tier = "main"
 toolchain = "blood"
 package = "battleplan"
+inputs = ["apps/cli/**"]
 programs = ["linux-app", "linux-cli"]
 command = ["{programs}/battleplan-cli", "schema"]
 ci-only = true
@@ -266,7 +265,7 @@ toolchain = "blood"
 package = "battleplan"
 programs = ["battleplan", "cli", "recorder", "collector"]
 inputs = ["apps/cli/**", "apps/recorder/**", "apps/collector/**", "e2e/commands/asks/help.json", "e2e/shell/asks/undrawn-end.json"]
-command = ["{python}", "tools/blood.py", "asks", "commands/help", "shell/undrawn-end", "--program", "{programs}/battleplan.exe"]
+command = ["{python}", "tools/blood/asks.py", "commands/help", "shell/undrawn-end", "--program", "{programs}/battleplan.exe"]
 ci-only = true
 
 [[job]]
@@ -294,7 +293,6 @@ kind = "packages"
 reach = "above"
 toolchain = "blood"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "{python}", "tools/blood.py", "test", "{packages}"]
-shards = 2
 ci-only = true
 after-draft = true
 
@@ -306,7 +304,6 @@ kind = "packages"
 reach = "above"
 toolchain = "blood"
 command = ["{python}", "tools/blood.py", "test", "{packages}"]
-shards = 2
 ci-only = true
 after-draft = true
 

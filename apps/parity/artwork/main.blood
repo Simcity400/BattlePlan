@@ -1,8 +1,8 @@
-/// `parity_artwork draw  RECORDING GAME USER WORK DXC ASKS  OUT [MOD ..]`  a line for each picture of ASKS, and their pixels in OUT.px
-/// `parity_artwork find  RECORDING GAME USER WORK DXC NAMES OUT [MOD ..]`  where the picture of an equipment comes from
-/// `parity_artwork flags RECORDING GAME USER WORK DXC FILES OUT [MOD ..]`  whether each shader maps the flag by its rectangle
-/// `parity_artwork cost  RECORDING GAME USER WORK DXC PAGES OUT [MOD ..]`  what pages of pictures take, one after the other
-/// `parity_artwork held  RECORDING GAME USER WORK DXC ASKS  OUT [MOD ..]`  ours alone: a stop, a card that comes late, goes or is lost
+/// `parity_artwork draw  RECORDING GAME USER WORK ASKS  OUT [MOD ..]`  a line for each picture of ASKS, and their pixels in OUT.px
+/// `parity_artwork find  RECORDING GAME USER WORK NAMES OUT [MOD ..]`  where the picture of an equipment comes from
+/// `parity_artwork flags RECORDING GAME USER WORK FILES OUT [MOD ..]`  whether each shader maps the flag by its rectangle
+/// `parity_artwork cost  RECORDING GAME USER WORK PAGES OUT [MOD ..]`  what pages of pictures take, one after the other
+/// `parity_artwork held  RECORDING GAME USER WORK ASKS  OUT [MOD ..]`  ours alone: a stop, a card that comes late, goes or is lost
 ///
 /// The words of the lines are those of the Rust side, `crates/reference/examples/artwork.rs`. MOD is the file of an installed mod, as
 /// `mod/look.mod`, that is shown over the recording's files. WGPU_ADAPTER_NAME and WGPU_BACKEND name the card.
@@ -10,7 +10,7 @@ namespace parity_artwork
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         let done = try run(args)
         match done {
             .Ok(good) => if good { 0 } else { 1 }
@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 2
             }
         }
-    } }
+    }
 }
 
 pub struct Broken { why: str }
@@ -28,12 +28,12 @@ fn broken(why: str) -> Broken { Broken { why: why.clone() } }
 pub bundle All = { campaign.art.Loading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Clock }
 
 /// What the words behind the kind of a comparison say.
-struct Asked { recording: str, places: content.layers.ResolveOptions, work: str, library: str, input: str, out: str, mods: Vec<str> }
+struct Asked { recording: str, places: content.layers.ResolveOptions, work: str, input: str, out: str, mods: Vec<str> }
 
 priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
-    if args.len() < 8 { fail broken("usage: draw|find|flags|cost|held RECORDING GAME USER WORK DXC INPUT OUT [MOD ..]") }
+    if args.len() < 7 { fail broken("usage: draw|find|flags|cost|held RECORDING GAME USER WORK INPUT OUT [MOD ..]") }
     let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: "${args[4]}/cache-blood", program: "artwork" }
-    let asked = Asked { recording: args[1].clone(), places, work: args[4].clone(), library: args[5].clone(), input: args[6].clone(), out: args[7].clone(), mods: [args[at].clone() for at in 8..args.len()] }
+    let asked = Asked { recording: args[1].clone(), places, work: args[4].clone(), input: args[5].clone(), out: args[6].clone(), mods: [args[at].clone() for at in 7..args.len()] }
     let own = campaign.open.Campaign.start(campaign.open.Opening { path: asked.recording.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail broken(why.text()) }
     defer own.close()
     let unpacker = record.file.Unpacker.open()
@@ -117,7 +117,7 @@ priv fn page_size() -> u64 needs { std.sys.Env } { if std.sys.Env.var("ARTWORK_P
 priv fn draw(files: campaign.content.Files, mut known: campaign.content.Content, asked: Asked, stop: content.layers.Stop) needs { All } fails { Broken } {
     let wants = wants_of(read_text(asked.input)?)?
     let card = opened_card()?
-    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let store = shade.Store.open(.Some("${asked.work}/shaders-blood"))
     let artwork = shade.Artwork.open(.Some(card.again()))
     let pictures = campaign.art.Pictures.new()
     let (out, pixels) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
@@ -182,7 +182,7 @@ priv fn map_side(at: u64) -> u32 needs { std.sys.Env } {
 priv fn flags(files: campaign.content.Files, asked: Asked) needs { All } fails { Broken } {
     let layers = files.layers() catch { content.Refused { why } => fail broken(why) }
     let names = lines_of(read_text(asked.input)?)
-    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let store = shade.Store.open(.Some("${asked.work}/shaders-blood"))
     let artwork = shade.Artwork.open(.None)
     let globals = shade.map_defines([map_side(0), map_side(1)], false)
     let out = std.bytes.Bytes.new()

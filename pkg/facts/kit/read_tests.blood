@@ -290,3 +290,31 @@ test "a table that the first format cannot name was not recorded, as the convert
         }
     }
 }
+
+test "bringing a missing column at the same hour after a jump does not step 64 hours, and keep_only drops unasked tables" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let tables = Tables.none()
+        tables.bring(on, kept, wanted([STOCK, LATER]), record.file.RunHour { run: 1, hour: 6_500 })?
+        // Jump far (> NEAR), reading only figures (`STOCK`), then ask for a name column (`STOCK_NAME`) at the same hour.
+        let jumped = record.file.RunHour { run: 1, hour: 6_600 }
+        tables.bring(on, kept, wanted([STOCK]), jumped)?
+        assert tables.ahead.is_empty()
+        tables.bring(on, kept, wanted([STOCK_NAME]), jumped)?
+        assert tables.ahead.is_empty()
+        let (alone, _) = read_tables(on, kept, wanted([STOCK, STOCK_NAME]), jumped)?
+        tables.turn_to(wanted([STOCK, STOCK_NAME]))
+        assert cells_of(tables, [STOCK, STOCK_NAME]) == cells_of(alone, [STOCK, STOCK_NAME])
+        // Dropping unasked tables releases `LATER` while preserving `STOCK`.
+        assert tables.held.len() == 2
+        tables.keep_only(wanted([STOCK]))
+        assert tables.held.len() == 1 && tables.held[0].table == STOCK.table
+    }
+}

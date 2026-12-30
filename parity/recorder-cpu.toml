@@ -90,7 +90,7 @@ what = "Q5's rooms.py killed:o,ro daily:o plain:o never-saved:o behind:o with th
 [[case]]
 name = "kept"
 kind = "test"
-what = "derived.kit `what the game's files say is kept ..` and recorder.session `the texts that recordings are named with ..`: read once, taken from the kept file the next time, read anew when a file, the collector or the recorder is another; a list that is asked for between two questions for another one leaves that where it is; texts of a stack that the game didn't prove are kept too"
+what = "derived.kit `what the game's files say is kept ..` and recorder.session `the texts that recordings are named with ..`: read once, taken from the kept file the next time, read anew when a file or the recorder is another, and not for another collector: that one had cost every play that changes libraries 1.1 s a session; a list that is asked for between two questions for another one leaves that where it is; texts of a stack that the game didn't prove are kept too"
 
 [[case]]
 name = "the end does not grow"

@@ -129,6 +129,7 @@ pub fn Cx.shape(cx: Cx, text: str, role: draw.style.TypeRole, max_width: Option<
     line
 }
 pub fn Cx.width(cx: Cx, text: str, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { draw.text.Measure.width(text, cx.letters(role)) }
+pub fn Cx.widths(cx: Cx, words: [str], role: draw.style.TypeRole) -> Vec<f32> needs { draw.text.Measure } { draw.text.Measure.widths_of(words, cx.letters(role)) }
 /// The whole text, if it fits.
 pub fn Cx.fit_entire(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> Option<draw.text.Line> needs { draw.text.Measure } {
     if text.is_empty() { return .None }
@@ -198,9 +199,8 @@ pub fn Cx.least_width(cx: Cx, name: str, end: u64, role: draw.style.TypeRole) ->
 /// The room each name needs at least.
 pub fn Cx.least_widths(cx: Cx, names: [str], role: draw.style.TypeRole) -> Vec<f32> needs { draw.text.Measure } {
     let least = unique_ends(names)
-    let widths: Vec<f32> = []
-    for at in 0..names.len() { widths.push(cx.least_width(names[at], least[at], role)) }
-    widths
+    let texts: Vec<str> = [least_text(names[at], least[at]) for at in 0..names.len()]
+    cx.widths(texts, role)
 }
 /// The largest of them. All texts are measured in one call.
 pub fn Cx.least_widest(cx: Cx, names: [str], role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } {

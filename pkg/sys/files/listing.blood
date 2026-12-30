@@ -37,15 +37,18 @@ priv const DATED: u32 = 256
 /// Goes through a folder as the system tells it, piece by piece: the rows, how many they are, and how many of them are files without dates.
 /// `known` is the drive that it lies on, or 0. The answer is that drive.
 priv fn told_pieces(path: str, known: u64, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
+    // Half as much again as `sys_list_on` asks the system for: names grow by that much at most.
+    // Kept on the heap so listing workers can run with a small stack.
+    let rows: Vec<u8> = Vec.filled(49152, 0u8)
+    told_pieces_into(path, known, mut rows, each)?
+}
+priv fn told_pieces_into(path: str, known: u64, mut rows: Vec<u8>, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
     let told: [u64; 4] = [0, known, 0, 0]
     let folder = Native.open_folder(path, mut told)
     if folder == 0 { fail told_refusal(path, told[0].to_u32()) }
     let volume = told[0]
     // Here the calls keep how they go on; 1 is the end.
     told[3] = 0
-    // Half as much again as `sys_list_on` asks the system for: names grow by that much at most.
-    // Kept on the heap so listing workers can run with a small stack.
-    let rows: Vec<u8> = Vec.filled(49152, 0u8)
     let error: u32 = 0
     while true {
         error = Native.list_on(folder, volume, mut rows, mut told)
@@ -74,13 +77,32 @@ pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } 
     places.sort_by { a, b => std.slice.cmp(name_in(rows, a), name_in(rows, b)) }
     Listing { rows, places, is_dated: undated == 0, volume }
 }
+/// The names in a folder, unsorted: in the order in which the system tells them. One that is no text is left out.
+pub fn names_as_told(path: str) -> Vec<(Kind, str)> needs { Native } fails { std.sys.IoError } {
+    let names: Vec<(Kind, str)> = []
+    let _ = told_pieces(path, 0, { piece, _, _ =>
+        let at: u64 = 0
+        while at < piece.len() {
+            let name = name_in(piece, at.to_u32())
+            if (try std.text.from_utf8(name.to_vec())).ok() is .Some(text) { names.push((kind_in(piece, at), text)) }
+            at += (NAME_AT + name.len() + 7) & ~7u64
+        }
+    })?
+    names
+}
 /// A digest of all that a folder tells: its names, and the states of its files. For folders that were listed before: nothing is sorted and
 /// nothing kept. None where it cannot be listed or does not tell the dates of each file. `volume` is the drive that it surely lies on, as the
 /// folder above it says, or 0.
 pub fn glance(path: str, volume: u64) -> Option<[u8; 32]> needs { Native } {
+    let rows: Vec<u8> = Vec.filled(49152, 0u8)
+    glance_into(path, volume, mut rows)
+}
+/// As `glance`, reusing a 49,152-byte scratch buffer across folders.
+pub fn glance_into(path: str, volume: u64, mut rows: Vec<u8>) -> Option<[u8; 32]> needs { Native } {
+    if rows.len() < 49152 { rows = Vec.filled(49152, 0u8) }
     let hash = std.hash.Blake3.new()
     let without: u64 = 0
-    let went = try told_pieces(path, volume, { piece, _, own =>
+    let went = try told_pieces_into(path, volume, mut rows, { piece, _, own =>
         hash.update(piece)
         without += own
     })
@@ -110,7 +132,8 @@ pub fn Listing.made(names: [(Kind, Vec<u8>)]) -> Listing {
 
 pub fn Listing.len(listing: Listing) -> u64 { listing.places.len() }
 pub fn Listing.name(listing: Listing, at: u64) -> [u8] from { listing } { name_in(listing.rows, listing.places[at]) }
-pub fn Listing.kind(listing: Listing, at: u64) -> Kind { match std.bytes.load_u32_le(listing.rows, listing.places[at].to_u64()) & 255 { 0 => .File, 1 => .Folder, 2 => .Link, 4 => .Nameless, _ => .Other } }
+pub fn Listing.kind(listing: Listing, at: u64) -> Kind { kind_in(listing.rows, listing.places[at].to_u64()) }
+priv fn kind_in(rows: [u8], place: u64) -> Kind { match std.bytes.load_u32_le(rows, place) & 255 { 0 => .File, 1 => .Folder, 2 => .Link, 4 => .Nameless, _ => .Other } }
 /// The state of a file as the folder has it. Nothing for what is no file, and where the drive tells no dates. For a file with several names
 /// Windows brings only the name up to date through which it was written, so one of those has to be opened to be sure.
 pub fn Listing.state(listing: Listing, at: u64) -> Option<State> {
@@ -140,6 +163,8 @@ pub fn Opened.shut(move opened: Opened) needs { Native } {
     let Opened { file, .. } = move opened
     Native.shut_file(file)
 }
+/// Its reads go to the drive behind those of everybody else. Windows only.
+pub fn Opened.stands_back(opened: Opened) needs { Native } { Native.file_stands_back(opened.file) }
 /// Whether the file still is as it was when it was opened.
 pub fn Opened.is_same(opened: Opened) -> bool needs { Native } {
     let told: [u64; 7] = [0; 7]
@@ -155,19 +180,28 @@ pub fn Opened.rest(opened: Opened) -> Vec<u8> needs { Native } fails { std.sys.I
     bytes.truncate(got)
     bytes
 }
-/// The SHA-256 of all its bytes and how many they are, without holding them at once.
-pub fn Opened.digest(opened: Opened) -> ([u8; 32], u64) needs { Native } fails { std.sys.IoError } {
-    let piece: Vec<u8> = Vec.filled(std.num.max(std.num.min(opened.state.length, PIECE), 1), 0u8)
+/// A reusable buffer sized for `Opened.digest_into`.
+pub fn digest_buffer() -> Vec<u8> { Vec.filled(PIECE, 0u8) }
+/// The SHA-256 of all its bytes and how many they are, reusing `piece` without allocating per file.
+pub fn Opened.digest_into(opened: Opened, mut piece: Vec<u8>) -> ([u8; 32], u64) needs { Native } fails { std.sys.IoError } {
+    if piece.is_empty() { piece = Vec.filled(PIECE, 0u8) }
     let hash = std.crypto.Sha256.new()
     let total: u64 = 0
     loop {
-        let got = Native.read_on(opened.file, mut piece)
-        if got > piece.len() { fail std.sys.io_of(std.os.EIO, "") }
+        let left = opened.state.length.saturating_sub(total)
+        let want = std.num.max(std.num.min(left, piece.len()), 1)
+        let got = Native.read_on(opened.file, mut piece.slice_mut(0, want))
+        if got > want { fail std.sys.io_of(std.os.EIO, "") }
         hash.update(piece[..got])
         total += got
-        if got < piece.len() || total == opened.state.length { break }
+        if got < want || total == opened.state.length { break }
     }
     (hash.finish(), total)
+}
+/// The SHA-256 of all its bytes and how many they are, without holding them at once.
+pub fn Opened.digest(opened: Opened) -> ([u8; 32], u64) needs { Native } fails { std.sys.IoError } {
+    let piece: Vec<u8> = Vec.filled(std.num.max(std.num.min(opened.state.length, PIECE), 1), 0u8)
+    opened.digest_into(mut piece)?
 }
 priv const PIECE: u64 = 1 << 18
 

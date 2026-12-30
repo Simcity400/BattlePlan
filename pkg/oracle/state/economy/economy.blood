@@ -4,7 +4,7 @@ namespace oracle.state.economy
 /// Group "economy" with one group inside for each table. `fuel_demand` is Q3's check of the demand for fuel; it runs in the group
 /// "economy CountryFuel" behind the fuel itself, and its refusal is that group's.
 ///
-///     oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+///     oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, recorded, mut report) }
 pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report, fuel_demand: (mut oracle.Report) -> Result<(), record.Invalid>) {
     let _ = report.attempt("economy", { mut report => try compare_all(captured, save, equipment, mut report, { mut report => fuel_demand(mut report) }) })
 }

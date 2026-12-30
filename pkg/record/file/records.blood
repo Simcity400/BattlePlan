@@ -38,6 +38,7 @@ pub struct BranchStart {
 /// One start of the game that was recorded.
 struct Session {
     id: u64
+    process_start_time: u64
     capture: CaptureMode
     /// The game, its content and its mods, as they are written.
     content: Vec<u8>
@@ -128,11 +129,11 @@ pub fn each_record(mut c: Cursor, read: (mut Cursor) -> () fails E) fails { Refu
 priv fn read_session(mut c: Cursor) -> Session fails { Refused } {
     let id = c.u64()?
     let _process = c.u32()?
-    let _process_start = c.u64()?
+    let process_start_time = c.u64()?
     let _clock_frequency = c.u64()?
     let _sample_boundary = c.u8()?
     let .Some(capture) = CaptureMode.from_tag(c.u8()?) else { fail inconsistent("unknown capture mode") }
-    Session { id, capture, content: c.ahead(content_length(c)?)?.to_vec() }
+    Session { id, process_start_time, capture, content: c.ahead(content_length(c)?)?.to_vec() }
 }
 
 /// The bytes of what two sessions must share: the game's version and files, its DLC, the mods, the
@@ -210,6 +211,14 @@ priv fn read_text(mut c: Cursor) -> str fails { Refused } {
 pub fn Records.branch_of(records: Records, run: u32) -> Option<u64> {
     let .Some(at) = records.runs.find_index({ entry => entry.run == run }) else { return .None }
     .Some(records.runs[at].branch)
+}
+
+/// When the game that played this branch started. Several recording sessions can belong to the same process.
+pub fn Records.process_start_of(records: Records, branch: u64) -> Option<u64> {
+    let .Some(at) = records.branches.find_index({ start => start.branch == branch }) else { return .None }
+    let id = records.branches[at].session
+    let .Some(place) = records.sessions.find_index({ session => session.id == id }) else { return .None }
+    .Some(records.sessions[place].process_start_time)
 }
 
 /// Why `hour` of `branch` holds no frame.

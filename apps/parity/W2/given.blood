@@ -38,7 +38,8 @@ priv fn amount(mut g: Given) -> value.Value<value.number.Fixed> {
     if kind == 0 { return .Known(fixed(mut g)) }
     if kind <= 2 {
         let x = fixed(mut g)
-        return .Part { value: x, reason: reason(mut g), bound: if kind == 1 { .Partial } else { .AtLeast } }
+        let _ = reason(mut g)
+        return .Known(x)
     }
     let why = reason(mut g)
     if kind == 3 { value.not_recorded(why) } else if kind == 4 { value.not_applicable(why) } else { value.pending(why) }
@@ -48,7 +49,8 @@ priv fn words(mut g: Given) -> value.Value<value.Text> {
     if kind == 0 { return .Known(said(mut g)) }
     if kind <= 2 {
         let x = said(mut g)
-        return .Part { value: x, reason: reason(mut g), bound: if kind == 1 { .Partial } else { .AtLeast } }
+        let _ = reason(mut g)
+        return .Known(x)
     }
     let why = reason(mut g)
     if kind == 3 { value.not_recorded(why) } else if kind == 4 { value.not_applicable(why) } else { value.pending(why) }
@@ -179,11 +181,13 @@ priv fn put_cell(mut g: Given, mut line: widget.table.Line, at: u64, is_subject:
         3 => line.put(widget.table.Col<widget.table.Who> { at }, who(mut g))
         4 => {
             let items = g.many(who)
-            line.put(widget.table.Col<widget.table.Listed<widget.table.Who>> { at }, widget.table.Listed<widget.table.Who> { items, partial: g.maybe(reason) })
+            let _ = g.maybe(reason)
+            line.put(widget.table.Col<widget.table.Listed<widget.table.Who>> { at }, widget.table.Listed<widget.table.Who> { items })
         }
         5 => {
             let items = g.many(icon)
-            line.put(widget.table.Col<widget.table.Listed<widget.table.Icon>> { at }, widget.table.Listed<widget.table.Icon> { items, partial: g.maybe(reason) })
+            let _ = g.maybe(reason)
+            line.put(widget.table.Col<widget.table.Listed<widget.table.Icon>> { at }, widget.table.Listed<widget.table.Icon> { items })
         }
         6 => {
             let why = amount(mut g)
@@ -299,7 +303,7 @@ priv fn put_column(mut g: Given, mut table: widget.table.Builder) {
     own.width = WIDTHS[g.n()]
     own.icon = g.maybe(art)
     let missing = g.maybe(reason)
-    own.partial = g.maybe(reason)
+    let _ = g.maybe(reason)
     own.sort_by = g.maybe(number)
     own.subject = g.maybe(subject)
     own.inapplicable = g.maybe(text)

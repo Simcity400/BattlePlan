@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/statvfs.h>
 #include <time.h>
 
 uint64_t recorder_counter(void) {
@@ -22,6 +24,15 @@ uint32_t recorder_processors(uint64_t *times) {
     times[0] = idle + waiting;
     times[1] = user + nice + kernel + idle + waiting + hard + soft + stolen;
     return 1;
+}
+
+uint64_t recorder_free_space(const uint8_t *folder, size_t length) {
+    char path[4096];
+    struct statvfs found;
+    if (length >= sizeof path) return UINT64_MAX;
+    memcpy(path, folder, length);
+    path[length] = 0;
+    return statvfs(path, &found) ? UINT64_MAX : (uint64_t)found.f_bavail * found.f_frsize;
 }
 
 static const int ends[] = {SIGINT, SIGTERM, SIGHUP};

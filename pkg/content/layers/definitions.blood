@@ -112,7 +112,7 @@ fn script_definitions(path: [u8], bytes: [u8]) -> Definitions {
     if below(lower, "common/script_constants") { return content.script.script_constants.marks(bytes) }
     let kind = naming_in(lower)
     let modifiers = below(lower, "common/modifiers")
-    let tokens = content.script.native.lex(bytes, .SkipMark).tokens
+    let tokens = content.script.native.lex(bytes, .SkipMark).tokens()
     let variables: Map<u32, u64> = Map.new()
     let body = std.bytes.Bytes.with_capacity(bytes.len())
     let blocks: Vec<BlockName> = []

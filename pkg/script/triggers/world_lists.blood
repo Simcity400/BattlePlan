@@ -137,26 +137,27 @@ priv fn World.words(world: World, list: Wordlist) -> view Words from { world } {
     // The tables that `Lists.after` makes the list again for.
     match list { .Tokens => world.look_at(.LexicalTokens), .Variables => world.look_at(.ScriptVariableNames), .Technologies => world.look_at(.TechnologyDefinitions), .Characters => { world.look_at(.Characters); world.look_at(.LexicalTokens) }, .Tags => world.look_at(.Countries), .Advisors => world.look_at(.AdvisorTokens) }
     let words: view Words = match list { .Tokens => world.lists.tokens, .Variables => world.lists.variables, .Technologies => world.lists.technologies, .Characters => world.lists.characters, .Tags => world.lists.tags, .Advisors => world.lists.advisors }
-    if words.table.is_made() { return words }
-    let table: Vec<u64> = Vec.filled(words.table.len(), 0u64)
-    let next: Vec<u64> = Vec.filled(world.count_of(list), 0u64)
-    let rows = world.looked()
-    // For each word of the table the last row so far.
-    let last: Vec<u32> = Vec.filled(table.len(), 0u32)
-    let short = false
-    for at in 0..next.len() {
-        let .Some(word) = world.word_at(list, at) else {
-            if rows.characters[at].name_token_id > 0 { short = true }
-            continue
+    words.table.once { =>
+        let table: Vec<u64> = Vec.filled(words.table.len(), 0u64)
+        let next: Vec<u64> = Vec.filled(world.count_of(list), 0u64)
+        let rows = world.looked()
+        // For each word of the table the last row so far.
+        let last: Vec<u32> = Vec.filled(table.len(), 0u32)
+        let short = false
+        for at in 0..next.len() {
+            let .Some(word) = world.word_at(list, at) else {
+                if rows.characters[at].name_token_id > 0 { short = true }
+                continue
+            }
+            let hash = word_hash(word)
+            let slot = (hash >> 32) & (table.len() - 1)
+            while table[slot] != 0 && !(table[slot] >> 32 == hash & 0xffff_ffff && world.is_called(list, (table[slot] & 0xffff_ffff) - 1, word)) { slot = (slot + 1) & (table.len() - 1) }
+            if table[slot] == 0 { table[slot] = (hash << 32) | (at + 1) } else { next[last[slot].to_u64()] = at + 1 }
+            last[slot] = at.to_u32()
         }
-        let hash = word_hash(word)
-        let slot = (hash >> 32) & (table.len() - 1)
-        while table[slot] != 0 && !(table[slot] >> 32 == hash & 0xffff_ffff && world.is_called(list, (table[slot] & 0xffff_ffff) - 1, word)) { slot = (slot + 1) & (table.len() - 1) }
-        if table[slot] == 0 { table[slot] = (hash << 32) | (at + 1) } else { next[last[slot].to_u64()] = at + 1 }
-        last[slot] = at.to_u32()
+        words.next.fill(next, false)
+        words.table.fill(table, short)
     }
-    words.next.fill(next, false)
-    words.table.fill(table, short)
     words
 }
 /// Adds the tokens from this place on to the list of all, if there is one: a recording has hundreds of thousands, and an hour brings a few.
@@ -251,7 +252,7 @@ fn World.has_members(world: World, state: u32) -> bool {
 priv fn World.members(world: World) -> view Late from { world } {
     world.look_at(.Provinces)
     let list = world.lists.members
-    if !list.is_made() {
+    list.once { =>
         let pairs = [owned(world.rows.provinces[at].state, at) for at in 0..world.rows.provinces.len()]
         pairs.sort()
         list.fill(pairs, false)
@@ -301,7 +302,7 @@ fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { wo
 fn World.commanders(world: World) -> view Late from { world } {
     world.look_at(.UnitLeaders)
     let list = world.lists.commanders
-    if !list.is_made() {
+    list.once { =>
         let pairs = [owned(world.rows.unit_leaders[at].character_id, at) for at in 0..world.rows.unit_leaders.len()]
         pairs.sort()
         list.fill(pairs, false)
@@ -459,7 +460,7 @@ fn World.spells_all(world: World) -> bool {
     world.look_at(.LexicalTokens)
     if !world.is_complete(.Characters) || !world.is_complete(.LexicalTokens) || world.has_nameless() { return false }
     let list: view Late = world.lists.unspelled
-    if !list.is_made() {
+    list.once { =>
         // The list of words says nothing of number 0.
         let lost = world.rows.lexical_tokens.place(0) is .None && world.rows.characters.any({ row => row.name_token_id == 0 })
         list.fill([if lost { 1 } else { 0 }], false)
@@ -473,7 +474,7 @@ fn World.follows_rosters(world: World) -> bool {
     world.look_at(.Characters)
     for table in [record.tables.Table.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks] { if !world.is_complete(table) { return false } }
     let list: view Late = world.lists.rosters
-    if !list.is_made() {
+    list.once { =>
         let whole = true
         for rows in [world.rows.country_characters.view_of(), world.rows.country_retired_characters.view_of()] {
             for row in rows { if row.character is .Some(id) && (world.link(row.country) is .None || at_number(world.rows.characters, id) is .None) { whole = false } }

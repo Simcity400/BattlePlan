@@ -259,7 +259,7 @@ priv fn grounds_of(layers: content.layers.Layers, move rules: Result<Vec<exe.aux
     let doubts = layers.name_doubts()
     let names: Vec<Doubts> = if doubts.is_empty() { [] } else { [Doubts { names: doubts.catalogue(folders), moved: doubts.moved(folders), differs: doubts.differs(folders) } for folders in [std.arena.Ordinal.of<Folders>(at).paths() for at in 0..FOLDER_GROUPS]] }
     let dlcs: Result<std.BTreeSet<str>, str> = match (try layers.dlc_names()) { .Ok(names) => .Ok(names.clone()), .Err(failure) => .Err(failure.why.clone()) }
-    Grounds { refused: .None, nameless: .None, words: layers.words().to_owned(), rules, numeric, dlcs, catalogues, names, withheld_names: doubts.withheld_count() }
+    Grounds { refused: .None, nameless: .None, words: layers.words().to_owned(), rules, numeric, dlcs, catalogues, names, withheld_names: doubts.withheld_count(), defaults: .Some(layers.mount.notes.define_notes()) }
 }
 /// Why the mount took no pack: its last line about it says so.
 priv fn foreign_pack(mount: content.layers.Mount) -> str {
@@ -279,7 +279,8 @@ pub fn Files.lacking(files: Files) -> Option<str> {
 }
 /// Whether installed files are still to be compared with the recording's (`Files.settle`). Until then `lacking` says so, and `told` nothing of what changed.
 pub fn Files.is_compared(files: Files) -> bool { !files.awaits_comparison() }
-fn Files.awaits_comparison(files: Files) -> bool { files.refused is .None && !files.mounts[0].is_compared() }
+/// Whether all definitions are refused only because nobody has compared the installed files yet: whoever answers then would say no to what is there in a moment.
+pub fn Files.awaits_comparison(files: Files) -> bool { files.refused is .None && !files.mounts[0].is_compared() }
 /// What a person should hear about the files, once each, in the Rust app's order.
 pub fn Files.told(files: Files) -> Vec<str> {
     if files.refused is .Some(_) { return [] }
@@ -321,11 +322,24 @@ pub fn Files.mount(files: Files) -> view content.layers.Mount from { files } fai
     if files.refused is .Some(why) { fail content.Refused { why: why.clone() } }
     files.mounts[0]
 }
-pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { files.mount()?.layers() }
+/// As the mount found them (`Layers.for_load`): each read would otherwise ask the disk in every layer above the one that has the file, whether one has come there since. Whoever hears of a change in one of `folders` looks at the mount
+/// (`check_folders`), and these files are opened anew.
+pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { files.mount()?.layers_as_found() }
+/// The folders of this installation, including a mount kept only for pictures.
+pub fn Files.folders(files: Files) -> Vec<(str, bool)> {
+    if files.mounts.is_empty() || files.is_alone { return [] }
+    files.mounts[0].folders()
+}
+/// A notification may be about a neighbour of a layer. Only renew the files if the mount itself no longer stands.
+pub fn Files.check_folders(files: Files) needs { Reading } fails { content.Failure } {
+    if !files.mounts.is_empty() { files.mounts[0].still_stands()? }
+}
+/// Unlike an interrupted read, a change also invalidates the map made from this installation.
+pub fn Files.have_changed(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].has_changed() }
 /// The files that pictures come from. They are there also where names and definitions are withheld.
 fn Files.art_layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } {
     if files.mounts.is_empty() { fail content.Refused { why: files.refused.clone() ?? NO_FACTS.clone() } }
-    files.mounts[0].layers()
+    files.mounts[0].layers_as_found()
 }
 
 // The parts
@@ -336,43 +350,61 @@ pub linear struct Content {
     pub language: str
     grounds: std.sync.Shared<Grounds>
     parts: Parts
+    /// The installed files are not compared with the recording's yet. What was read of their definitions lies in `behind` meanwhile, as they say it, and in its place in `parts` stands why it can't be told; the map draws by it
+    /// (`lend_to_map`). `vouch` puts it into its place, so that nothing is read twice where the files are the recording's. Where they are others all of it goes.
+    is_guarded: bool = false
+    behind: Parts
     /// What was read of the scripts in which characters were made while the game ran: one, or none when nothing may be read.
     roles: std.sync.Shared<Vec<script.triggers.RoleFiles>>
     asked: std.sync.Mutex<Lacked>
+    /// Whether anybody has asked for a definition that is held back, here or of a share: what he was told is not final before the comparison is.
+    early: std.sync.Shared<std.sync.Atomic<bool>>
     /// Of what scripts need only what somebody looks at is read, for a command that answers once. What `lend` gives has to be whole, so the app
     /// never asks for this.
     pub is_sparing: bool = false
 }
 /// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
-pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) } }
+pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), is_guarded: files.awaits_comparison(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() } }
+priv fn nothing_early() -> std.sync.Shared<std.sync.Atomic<bool>> { std.sync.Shared.new(std.sync.Atomic.new(false)) }
 /// The same for the list of aircraft, which the Rust app offers also where names and definitions are withheld. Never for names of a page.
 fn Content.despite(files: Files) -> Content needs { Reading } fails { content.Refused } {
     let layers = files.art_layers()?
     let withheld = refusal(files.refused.clone() ?? NO_FACTS.clone())
-    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) }
+    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() }
 }
 pub fn Content.close(move own: Content) {
-    let Content { grounds, parts, roles, asked, .. } = move own
+    let Content { grounds, parts, behind, roles, asked, early, .. } = move own
     grounds.release()
+    early.release()
     parts.close()
+    behind.close()
     roles.release()
     let _ = asked.into_inner()
 }
 /// Another holder of the same parts, for another task.
-pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), roles: own.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), is_sparing: own.is_sparing } }
+pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), is_guarded: own.is_guarded, behind: own.behind.share(), roles: own.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: own.early.share(), is_sparing: own.is_sparing } }
 /// Another holder of some of the parts, those among them that are there.
 pub fn Content.share_only(own: Content, parts: [facts.kit.ContentPart]) -> Content {
     let few = own.share()
-    let Parts { held } = std.mem.replace(mut few.parts, Parts.none())
-    for one in move held { if std.slice.any(parts, { part => part == one.part }) { few.parts.put(move one) } else { one.close() } }
+    few.parts.keep(parts)
+    few.behind.keep(parts)
     few
 }
 /// Takes in the parts that another holder read meanwhile, and closes it. Nothing that was read here is lost by it.
+///
+/// What was read before the files were compared and what is told since then don't mix (`is_guarded`): the newer takes the place of all of it.
 pub fn Content.take(mut own: Content, move news: Content) {
-    let Content { grounds, parts, roles, asked, .. } = move news
+    if own.is_guarded != news.is_guarded {
+        news.is_sparing = own.is_sparing
+        std.mem.replace(mut own, move news).close()
+        return
+    }
+    let Content { grounds, parts, behind, roles, asked, early, .. } = move news
     grounds.release()
+    early.release()
     let _ = asked.into_inner()
     own.parts.take(move parts)
+    own.behind.take(move behind)
     let both: Vec<script.triggers.RoleFiles> = own.roles.with { mine => roles.with { theirs => joined_roles(mine, theirs) } }
     let before = if both.is_empty() { std.mem.replace(mut own.roles, move roles) } else {
         roles.release()
@@ -399,6 +431,53 @@ pub fn Content.read(mut own: Content, files: Files, parts: [facts.kit.ContentPar
     if wanted.is_empty() { return }
     own.read_wanted(files, wanted, Before { is_sparing: own.is_sparing, ..Before.nothing() }, stop)?
 }
+/// Whether what somebody has read of these parts may be told before the installed files are compared with the recording's: texts, for which today's may stand, pictures and windows, and where the provinces lie.
+fn stands_uncompared(part: facts.kit.ContentPart) -> bool { part is .Texts | .Countries | .Holders | .CountryNames | .Sprites | .Windows | .Provinces }
+priv const UNCOMPARED: str = "$NOT_YET: ${content.layers.NOT_COMPARED}"
+/// Takes in what was read before the comparison.
+priv fn Content.hold_back(mut own: Content, move found: Parts) {
+    let Parts { held } = move found
+    let (open, closed) = (Parts.none(), Parts.none())
+    for one in move held {
+        if stands_uncompared(one.part) { open.put(move one) } else {
+            own.parts.put(HeldPart { part: one.part, piece: std.sync.Shared.new(Piece.Refused(UNCOMPARED.clone())) })
+            closed.put(move one)
+        }
+    }
+    own.parts.take(move open)
+    own.behind.take(move closed)
+}
+/// All that was read, for other readers, who tell nothing of it.
+priv fn Content.as_read(own: Content) -> Parts {
+    let all = own.parts.share()
+    all.take(own.behind.share())
+    all
+}
+priv fn Content.look_as_read<R: ?Discard>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> R) -> R { if own.behind.holds(part) { own.behind.look(part, f) } else { own.parts.look(part, f) } }
+/// Whether what was read of the definitions is still held back.
+pub fn Content.is_held_back(own: Content) -> bool { own.is_guarded }
+/// Whether some of it was asked for meanwhile, so that whoever shows the answers waits for the comparison.
+pub fn Content.was_asked_early(own: Content) -> bool { own.is_guarded && own.early.with({ early => early.load(.Acquire) }) }
+priv fn Content.note_early(own: Content) { own.early.with { early => early.store(true, .Release) } }
+/// The comparison has found the campaign's own files (`Files.vouch` comes first): what was read meanwhile is told from now on.
+pub fn Content.vouch(mut own: Content, files: Files) {
+    if !own.is_guarded { return }
+    own.is_guarded = false
+    own.parts.take(std.mem.replace(mut own.behind, Parts.none()))
+    std.mem.replace(mut own.grounds, files.grounds.share()).release()
+}
+/// The same for whoever begins with these files from now on. Only where they are not others (`are_not_as_drawn`, `have_turned_out_other`).
+pub fn Files.vouch(mut files: Files) {
+    let clear = files.grounds.with { grounds => Grounds { names: [], withheld_names: .Some(0), ..grounds.clone() } }
+    std.mem.replace(mut files.grounds, std.sync.Shared.new(clear)).release()
+}
+/// The numbers of the installed files, for whoever draws those files and says nothing of the campaign by them.
+pub fn Content.drawing_rules<T: ?Discard>(own: Content, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
+    own.look_as_read(.Defines) { piece => match piece {
+        .Defines(held) => if lent_ok(held.view()) is .Some(rules) { match rules.as_installed() { .Some(all) => read(all), .None => read(rules) } } else { .Err(content.Failure.invalid(if held.view() is .Err(why) { why.clone() } else { "" })) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
+    } }
+}
 /// What nobody waits for, a piece at a time: call it when every part is read and handed on (`Content.next` has none left) and nobody asks for anything, and
 /// again for as long as it says that there is more. What had to be made is kept for the next opening, and installed files are compared with the hashes of a
 /// recording that only names them (`ResolveOptions.compares_later`): `told` and `lacking` know of that as soon as `is_compared` does. Fails as `Content.read` does.
@@ -406,8 +485,12 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
     let now: Settling = files.settling.with { mut held => held }
     if now == .Nothing { return false }
     let mount: view content.layers.Mount = files.mounts[0]
+    // Definitions wait for the comparison, and what the next opening finds made waits for nobody.
+    if now == .Find && !mount.is_compared() { now = .Compare }
     let next: Settling = match now {
         .Find => {
+            // Before the search in the program, which takes longer: whoever closes the app now doesn't read all of the game once more the next time.
+            mount.flush_unsaved()
             mount.find_words()
             .Keep
         }
@@ -415,12 +498,17 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
             mount.still_stands()?
             // What cannot be written is made anew at the next opening.
             let _ = mount.keep_made()
-            if !mount.is_compared() { .Compare } else { files.behind_comparison() }
+            files.behind_comparison()
         }
         .Compare => {
-            let is_more = mount.compare_some(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
+            let is_more = if mount.is_weighed() {
+                let _ = mount.accept_weighed()
+                false
+            } else {
+                mount.compare_some(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
+            }
             if !is_more { mount.still_stands()? }
-            if is_more { .Compare } else { files.behind_comparison() }
+            if is_more { .Compare } else { .Find }
         }
         .Remember => if mount.remember_some(files.language, stop)? { .Remember } else { .Nothing }
         .Nothing => .Nothing
@@ -428,14 +516,27 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
     files.settling.with { mut held => held = next }
     next != .Nothing
 }
+/// The comparison for a task of its own, beside whatever is read of these files: first the reading, which takes no place in the pool (`content.layers.Mount.read_beside`), then what the digests say. Nobody hears of either: `settle` tells it,
+/// in no time, where nothing is being read. Not beside `settle`.
+pub fn Files.read_beside(files: Files, stop: content.layers.Stop, stands_back: () -> bool, goes_on: () -> bool) -> bool needs { Reading, content.layers.Beside } { !files.is_compared() && files.mounts[0].read_beside(stop, stands_back, goes_on) }
+/// Whether the digests have been weighed and only wait for `settle` to tell the result.
+pub fn Files.is_weighed(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].is_weighed() }
+pub fn Files.weigh(files: Files, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
+    if files.is_compared() { return }
+    files.mounts[0].weigh(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
+}
 /// Names are remembered only where some may be told. The files are compared all the same: pictures and the map are of them.
 priv fn Files.behind_comparison(files: Files) -> Settling { if files.refused is .Some(_) { .Nothing } else { .Remember } }
 /// What the comparison with the recording has found, as soon as it is done: for the map, whose own mount of the same files leaves that to these (`content.layers.Mount.hear`).
 pub fn Files.finding(files: Files) -> Option<content.layers.Finding> { if files.mounts.is_empty() { .None } else { files.mounts[0].finding() } }
 /// Whether `settle` has failed because the installed files are others than the recording's: whoever has read them without comparing reads them anew.
 pub fn Files.have_turned_out_other(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].has_turned_out_other() }
+/// Whether whoever has drawn from these files before they were compared (`content.layers.ResolveOptions.is_for_map`) has to do it once more: the comparison is done, and not every definition is known to be the campaign's.
+pub fn Files.are_not_as_drawn(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].is_compared() && files.mounts[0].definition_gap() is .Some(_) }
 /// What the next opening of the same files has to know of these: call it before they are closed. Files whose names are withheld teach it as well, for they are compared like all others: forgotten, the comparison would end every opening anew.
 pub fn Files.teach(files: Files, mut memory: content.layers.Memory) { if !files.mounts.is_empty() { memory.learn(files.mounts[0]) } }
+/// Writes what their comparison has read, wherever `settle` has stopped (`content.layers.Mount.leave_digests`): call it before they are closed, and before anybody is told to read others in their place.
+pub fn Files.leave_digests(files: Files, mut memory: content.layers.Memory) needs { Reading } { if !files.mounts.is_empty() { files.mounts[0].leave_digests(mut memory) } }
 /// Keeps what was made of them since `settle` was done, that of pictures too. A folder that cannot be written costs the next opening some time, and this one nothing.
 pub fn Files.keep_made(files: Files) needs { Reading } { if !files.mounts.is_empty() { let _ = files.mounts[0].keep_made() } }
 priv fn changed_meanwhile() -> content.Failure { content.Failure { cause: .System, why: CHANGED.clone() } }
@@ -472,7 +573,7 @@ priv fn Content.read_wanted(mut own: Content, files: Files, wanted: Vec<facts.ki
         found.close()
         fail failure
     }
-    own.parts.take(move found)
+    if own.is_guarded { own.hold_back(move found) } else { own.parts.take(move found) }
 }
 /// The lanes side by side, and before them the words of the installed game's program, by which what is kept is compared.
 priv fn read_lanes(files: Files, own: Content, lanes: Vec<Vec<facts.kit.ContentPart>>, before: Before, news: std.sync.Mutex<Parts>, stop: content.layers.Stop) -> Vec<bool> needs { Reading } {
@@ -484,7 +585,7 @@ priv fn read_lanes(files: Files, own: Content, lanes: Vec<Vec<facts.kit.ContentP
 }
 /// Reads the parts of a lane in steps: in each all those side by side for which everything is there.
 priv fn read_lane(files: Files, own: Content, lane: Vec<facts.kit.ContentPart>, before: Before, news: std.sync.Mutex<Parts>, stop: content.layers.Stop) -> bool needs { Reading } {
-    let mine = own.parts.share()
+    let mine = own.as_read()
     let left = lane.clone()
     while !left.is_empty() && !stop.requested() {
         let ready: Vec<facts.kit.ContentPart> = [part for part in left if stands_on(part).all({ below => mine.holds(below) })]
@@ -506,7 +607,8 @@ priv fn read_step(files: Files, own: Content, mine: Parts, ready: Vec<facts.kit.
         // Whether names are withheld is for `read_part` to say, by the grounds.
         match (try files.art_layers()) {
             .Ok(layers) => {
-                let given = Given { files, layers: layers.stopped_by(stop).for_load(), grounds, own: mine, before }
+                let seen = layers.stopped_by(stop)
+                let given = Given { files, layers: if own.is_guarded { seen.ahead() } else { seen }, grounds, own: mine, before }
                 std.tasks.par_map_dynamic(ready, 1) { part => read_part(given, part) }
             }
             .Err(refused) => [Piece.Refused(refused.why.clone()) for _ in ready]
@@ -516,19 +618,16 @@ priv fn read_step(files: Files, own: Content, mine: Parts, ready: Vec<facts.kit.
 
 /// The parts that are there.
 pub fn Content.held(own: Content) -> Vec<facts.kit.ContentPart> { [one.part for one in own.parts.held] }
+/// A guarded definition has a place to be read into, but cannot yet answer a question.
+pub fn Content.awaits_parts(own: Content, parts: [facts.kit.ContentPart]) -> bool {
+    parts.any({ part => !own.parts.holds(part) || own.is_guarded && !stands_uncompared(part) })
+}
 /// Those of the parts that are not there yet. A dataset is ready to be named when none of its own is lacking.
 pub fn Content.lacking(own: Content, parts: [facts.kit.ContentPart]) -> Vec<facts.kit.ContentPart> { [part for part in parts if !own.parts.holds(part)] }
 /// The next part that nobody has read, in the order in which they are most likely asked for. To be asked when nobody waits for anything.
 pub fn Content.next(own: Content) -> Option<facts.kit.ContentPart> {
     for part in ORDER { if !own.parts.holds(part) { return .Some(part) } }
     .None
-}
-/// The next ones, as many as there are threads to spare for what nobody waits for: a quarter of them, one at least. Side by side they take as long as the longest.
-pub fn Content.next_few(own: Content) -> Vec<facts.kit.ContentPart> needs { std.tasks.Tasks } { few_of(own, std.num.max(std.tasks.Tasks.width() / 4, 1)) }
-fn few_of(own: Content, most: u64) -> Vec<facts.kit.ContentPart> {
-    let out: Vec<facts.kit.ContentPart> = []
-    for part in ORDER { if out.len() < most && !own.parts.holds(part) { out.push(part) } }
-    out
 }
 /// For whoever measures: their places in `ORDER`.
 pub fn told_parts(parts: [facts.kit.ContentPart]) -> str {
@@ -564,27 +663,27 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
     let before = Before { is_sparing: own.is_sparing, asked: lacked.clone(), ..Before.nothing() }
     // These parts grow: what they had stays, and what was asked for comes in.
     if !lacked.events.is_empty() {
-        before.events = own.parts.look(.Events) { piece => if piece is .Events(held) { held.view().to_owned() } else { std.BTreeMap.new<str, HeldEvent>() } }
+        before.events = own.look_as_read(.Events) { piece => if piece is .Events(held) { .Some(held.view().to_owned()) } else { .None } }
         if !wanted.contains(.Events) { wanted.push(.Events) }
     }
     if !lacked.windows.is_empty() {
-        before.windows = own.parts.look(.Windows) { piece => if piece is .Windows(held) { held.view().to_owned() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
+        before.windows = own.look_as_read(.Windows) { piece => if piece is .Windows(held) { held.view().to_owned() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
         if !wanted.contains(.Windows) { wanted.push(.Windows) }
     }
     if !lacked.pictures.is_empty() || lacked.continents {
-        before.pictures = own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().to_owned()) } else { .None } }
+        before.pictures = own.look_as_read(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().to_owned()) } else { .None } }
         if !wanted.contains(.Pictures) { wanted.push(.Pictures) }
     }
     if lacked.dear != 0 || !lacked.texts.is_empty() {
-        before.scripts = own.parts.look(.Scripts) { piece => if piece is .Scripts(held) { .Some(held.view().to_owned()) } else { .None } }
+        before.scripts = own.look_as_read(.Scripts) { piece => if piece is .Scripts(held) { .Some(held.view().to_owned()) } else { .None } }
         if !wanted.contains(.Scripts) { wanted.push(.Scripts) }
     }
     if !lacked.sprites.is_empty() {
-        before.sprites = own.parts.look(.Sprites) { piece => if piece is .Sprites(held) { .Some(held.view().to_owned()) } else { .None } }
+        before.sprites = own.look_as_read(.Sprites) { piece => if piece is .Sprites(held) { .Some(held.view().to_owned()) } else { .None } }
         if !wanted.contains(.Sprites) { wanted.push(.Sprites) }
     }
     if !lacked.modifiers.is_empty() {
-        before.modifiers = own.parts.look(.StaticModifiers) { piece => if piece is .StaticModifiers(held) { held.view().to_owned() } else { std.BTreeMap.new<(str, str), Result<i64, str>>() } }
+        before.modifiers = own.look_as_read(.StaticModifiers) { piece => if piece is .StaticModifiers(held) { held.view().to_owned() } else { std.BTreeMap.new<(str, str), Result<i64, str>>() } }
         if !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
     }
     if !lacked.scripts.is_empty() { own.read_roles(files, lacked.scripts)? }
@@ -608,9 +707,8 @@ priv fn Content.read_roles(mut own: Content, files: Files, scripts: Vec<Vec<u8>>
 pub fn Content.release(mut own: Content, needed: [facts.kit.ContentPart]) {
     let staying = with_below(needed)
     for always in [facts.kit.ContentPart.Texts, facts.kit.ContentPart.Defines, facts.kit.ContentPart.Sprites] { if !staying.contains(always) { staying.push(always) } }
-    let before = std.mem.replace(mut own.parts, Parts.none())
-    let Parts { held } = move before
-    for one in move held { if staying.contains(one.part) { own.parts.put(move one) } else { one.close() } }
+    own.parts.keep(staying)
+    own.behind.keep(staying)
 }
 /// The parts that these datasets are told with (`page_parts.blood`).
 pub fn parts_of(datasets: [facts.all.Dataset]) -> Vec<facts.kit.ContentPart> {
@@ -645,9 +743,12 @@ pub struct Lent {
 /// Lends them for as long as `f` runs, so that nothing is read or held twice.
 ///
 ///     own.lend({ lent => try Basis.load(files, lent, ask, shaders, stop) })?
-pub fn Content.lend<R: ?Discard, E>(own: Content, f: (Lent) -> Result<R, E>) -> Result<R, E> {
+pub fn Content.lend<R: ?Discard, E>(own: Content, f: (Lent) -> Result<R, E>) -> Result<R, E> { own.lend_with(own.parts, f) }
+/// The same for the map, which draws by the scripts also before the files are compared, and tells nothing in words until then (`map.world.World.vouched`). It begins anew where they turn out to be others.
+pub fn Content.lend_to_map<R: ?Discard, E>(own: Content, f: (Lent) -> Result<R, E>) -> Result<R, E> { if own.behind.holds(.Scripts) { own.lend_with(own.behind, f) } else { own.lend_with(own.parts, f) } }
+priv fn Content.lend_with<R: ?Discard, E>(own: Content, scripts_in: Parts, f: (Lent) -> Result<R, E>) -> Result<R, E> {
     let parts: view Parts = own.parts
-    parts.texts { texts => parts.defines { defines => parts.key_names { key_names => parts.sprites { sprites => parts.states { states => parts.regions { regions => parts.leaders { leaders => parts.scripts { scripts => parts.projects { projects => parts.doctrines { doctrines => own.look_at_grounds { grounds =>
+    parts.texts { texts => parts.defines { defines => parts.key_names { key_names => parts.sprites { sprites => parts.states { states => parts.regions { regions => parts.leaders { leaders => scripts_in.scripts { scripts => parts.projects { projects => parts.doctrines { doctrines => own.look_at_grounds { grounds =>
         f(Lent {
             texts: if texts is .Ok(own) { .Ok(own) } else { .Err(why_not(texts)) }
             defines: if defines is .Ok(own) { .Ok(own) } else { .Err(why_not(defines)) }
@@ -709,6 +810,7 @@ fn Content.ask<R>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> Resul
         own.lack(part)
         fail content.Refused { why: NOT_YET.clone() }
     }
+    if own.is_guarded && !stands_uncompared(part) { own.note_early() }
     let answer = own.parts.look(part) { piece => f(piece) }
     content.layers.Defined.of((move answer)?)
 }
@@ -717,9 +819,16 @@ fn Content.check_key(own: Content, folders: Folders, key: str) fails { content.R
     let checked: Result<(), content.Refused> = own.grounds.with { grounds => if grounds.catalogue(folders) is .Some(catalogue) { try catalogue.key(key) } else { .Ok(()) } }
     (move checked)?
 }
+/// What is in doubt only because nobody has compared the files is still to come.
+priv fn Content.check_early(own: Content) fails { content.Refused } {
+    if !own.is_guarded { return }
+    own.note_early()
+    fail refusal(UNCOMPARED.clone())
+}
 /// Refuses a name out of today's definition of `key` unless the campaign's files say the same. A name that the recording holds is never asked about here.
 fn Content.check_name(own: Content, folders: Folders, key: str) fails { content.Refused } {
     let checked: Result<(), content.Refused> = own.grounds.with { grounds => if grounds.names.is_empty() { .Ok(()) } else { try grounds.names[folders.index()].names.key(key) } }
+    if checked is .Err(_) { own.check_early()? }
     (move checked)?
 }
 /// What a definition says in one of its fields, as far as it may be told.
@@ -729,12 +838,12 @@ fn Content.vouched<T>(own: Content, folders: Folders, key: str, move says: conte
 /// Refuses the name behind a recorded number unless the definitions still stand in the campaign's order.
 fn Content.check_order(own: Content, folders: Folders) fails { content.Refused } {
     let moved: Option<str> = own.grounds.with { grounds => if grounds.names.is_empty() { .None } else { grounds.names[folders.index()].moved.clone() } }
-    if moved is .Some(why) { fail refusal(why) }
+    if moved is .Some(why) { own.check_early()?; fail refusal(why) }
 }
 /// Refuses what definitions say together unless all of them are the campaign's.
 fn Content.check_all(own: Content, folders: Folders) fails { content.Refused } {
     let differs: Option<str> = own.grounds.with { grounds => if grounds.names.is_empty() { .None } else { grounds.names[folders.index()].differs.clone() } }
-    if differs is .Some(why) { fail refusal(why) }
+    if differs is .Some(why) { own.check_early()?; fail refusal(why) }
 }
 /// Refuses a list that an unproven layer may have changed anywhere.
 fn Content.check_whole(own: Content, folders: Folders) fails { content.Refused } {

@@ -28,6 +28,14 @@ priv const DETAIL_HAS_COOLDOWN: engine.memory.Field<IndustrialOrganisation, u8> 
 priv const DETAIL_SOURCE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0x1b0 }
 priv const DETAIL_HAS_SOURCE: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x1b8 }
 
+/// Where an organisation has its state, for whoever copies it first and reads it afterwards.
+pub const IndustrialOrganisationDetails.STATE: [engine.memory.Part; 4] = [
+    DETAIL_RESEARCH_BONUS.through(DETAIL_SIZE_FACTOR.part())
+    DETAIL_FUNDS.through(DETAIL_UPGRADES.part())
+    DETAIL_QUEUE_INDEX.part()
+    DETAIL_POLICY.through(DETAIL_HAS_SOURCE.part())
+]
+
 /// A node of the map of unlocked traits: the trait's own object, with its keyword in it.
 @derive(Copy)
 priv struct TraitNode {}
@@ -40,22 +48,22 @@ priv const QUEUED_TOKEN: u64 = 8
 
 /// What an organisation works on: a technology, a production line, or nothing yet.
 priv const TASK_VTABLE: exe.Rva = exe.Rva { at: 0x28648a8 }
-priv const TASK_STRIDE: u64 = 24
-priv const TASK_TECHNOLOGY: u64 = 8
-priv const TASK_LINE: u64 = 16
+pub const TASK_STRIDE: u64 = 24
+pub const TASK_TECHNOLOGY: u64 = 8
+pub const TASK_LINE: u64 = 16
 
 @derive(Copy)
-priv struct TaskTechnology {}
+pub struct TaskTechnology {}
 const TaskTechnology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
 const TaskTechnology.HANDLE: engine.memory.Field<TaskTechnology, u32> = engine.memory.Field { offset: 0x8 }
-const TaskTechnology.STATUS: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x158 }
-const TaskTechnology.TEMPLATE: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x160 }
+pub const TaskTechnology.STATUS: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x158 }
+pub const TaskTechnology.TEMPLATE: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x160 }
 @derive(Copy)
-priv struct TaskTechnologyStatus {}
-const TaskTechnologyStatus.COUNTRY: engine.memory.Field<TaskTechnologyStatus, u64> = engine.memory.Field { offset: 0x130 }
+pub struct TaskTechnologyStatus {}
+pub const TaskTechnologyStatus.COUNTRY: engine.memory.Field<TaskTechnologyStatus, u64> = engine.memory.Field { offset: 0x130 }
 @derive(Copy)
-priv struct TaskTechnologyTemplate {}
-const TaskTechnologyTemplate.INDEX: engine.memory.Field<TaskTechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }
+pub struct TaskTechnologyTemplate {}
+pub const TaskTechnologyTemplate.INDEX: engine.memory.Field<TaskTechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }
 const TaskTechnologyTemplate.TOKEN: engine.memory.Field<TaskTechnologyTemplate, u32> = engine.memory.Field { offset: 0x3c }
 
 /// A policy that a country may give its organisations.
@@ -68,6 +76,9 @@ const OrganisationPolicy.COUNTRY: engine.memory.Field<OrganisationPolicy, u32> =
 const OrganisationPolicy.COST: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x48 }
 const OrganisationPolicy.DAYS: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x4c }
 const OrganisationPolicy.CACHED_SCORE: engine.memory.Field<OrganisationPolicy, i64> = engine.memory.Field { offset: 0x50 }
+
+/// Copy the policy through its cached score. A long name lives outside this span.
+pub const IndustrialOrganisationDetails.POLICY_BYTES: u64 = OrganisationPolicy.TABLE.through(OrganisationPolicy.CACHED_SCORE.part()).length
 
 @derive(Eq)
 pub struct IndustrialOrganisationDetailsRow {
@@ -86,6 +97,8 @@ pub fn IndustrialOrganisationDetailsRow.new() -> IndustrialOrganisationDetailsRo
 /// Which parts are read anew. The others stay as they are in the row.
 @derive(Copy)
 pub struct IndustrialOrganisationDetailsFreshness { pub rosters: bool, pub variables: bool, pub flags: bool }
+/// The state and the tasks alone, which are read in any case.
+pub const IndustrialOrganisationDetailsFreshness.NONE: IndustrialOrganisationDetailsFreshness = IndustrialOrganisationDetailsFreshness { rosters: false, variables: false, flags: false }
 pub const IndustrialOrganisationDetailsFreshness.ALL: IndustrialOrganisationDetailsFreshness = IndustrialOrganisationDetailsFreshness { rosters: true, variables: true, flags: true }
 
 priv const DETAIL_OVERFLOW: str = "organisation detail address overflow"

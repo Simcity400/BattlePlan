@@ -108,6 +108,12 @@ pub enum Window { Fullscreen, Borderless, Plain }
 priv const GUI_REFERENCE: [f32; 2] = [1280.0f32, 720.0f32]
 priv const GUI_SCALE_MIN: f32 = 0.5f32
 priv const CONSTRUCTED_MIN_GUI: [u32; 2] = [1280, 720]
+
+/// Whether the map has at least the game's minimum screen size in pixels.
+pub fn fits_game_interface(extent: [i32; 2]) -> bool {
+    extent[0].to_f32() >= GUI_REFERENCE[0] && extent[1].to_f32() >= GUI_REFERENCE[1]
+}
+
 priv const NO_SUCH_SIZE: str = "the game's window size is not one these monitors can show"
 
 /// The point once a part of it is given. A part that is missing is as the game made it, if that is known.

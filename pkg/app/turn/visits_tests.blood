@@ -1,0 +1,39 @@
+namespace app.turn
+
+test "a picture names the place it shows and what brought the user there, and nothing that was done before counts for it" {
+    let visits = Visits {}
+    visits.stands_at("page Country")
+    assert visits.told().starts_with("shows visit 1 by itself 0 heard 0 page Country")
+    // A click that turns to another page, and the picture that is made behind it.
+    visits.hears(.Click)
+    visits.hears(.Click)
+    visits.stands_at("page Campaign Overview")
+    visits.stands_at("page Campaign Overview")
+    let first = visits.brought
+    assert first.by is .Click && first.number == 2 && first.at != 0 && visits.number == 2
+    assert visits.told() == "shows visit 2 by click 2 heard ${first.at} page Campaign Overview"
+    // A click that is refused, or on the tab that is open: no visit, and what comes later by itself isn't its doing.
+    visits.hears(.Click)
+    visits.stands_at("page Campaign Overview")
+    assert visits.number == 2 && visits.brought == first
+    visits.stands_at("page Army")
+    assert visits.number == 3 && visits.brought.by is .Itself && visits.brought.number == 0
+    // The map and back: the same page, and another visit.
+    visits.hears(.Key)
+    visits.stands_at("map")
+    visits.hears(.Command)
+    visits.stands_at("page Army")
+    assert visits.number == 5 && visits.brought.by is .Command && visits.brought.number == 5
+}
+
+test "a pointer that moves does nothing, and of a press and its release the later one counts" {
+    let visits = Visits {}
+    let (at, mods) = (window.input.Point { x: 4.0f32, y: 5.0f32 }, window.input.Mods {})
+    visits.hears_all([], [.Moved(at), .Left, .Focused(true)], [], [.Moved(at)], [])
+    assert visits.deeds == 0
+    visits.hears_all([], [.Moved(at), .Button { at, button: .Primary, pressed: true, mods }, .Button { at, button: .Primary, pressed: false, mods }, .Moved(at)], [], [], [])
+    assert visits.deeds == 2 && visits.last.by is .Click && visits.last.number == 2
+    let events: Vec<settings.app.AppEvent> = [settings.app.AppEvent.Go(.Map)]
+    visits.hears_all(events, [], [], [.Cut], [])
+    assert visits.deeds == 4 && visits.last.by is .Key
+}

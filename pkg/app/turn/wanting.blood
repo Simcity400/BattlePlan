@@ -1,0 +1,64 @@
+/// What the widgets of the user's pages rest on, kept from click to click.
+///
+/// A page that is turned to is told to the campaign with everything that it wants: every option of every widget, four times over, and for each dataset the parts of the game's files that its names come of. That follows from its widgets, so it is worked
+/// out once for these widgets, whichever they are, and never for a page that nobody has opened.
+namespace app.turn
+
+/// What these widgets of one page rest on for one campaign. `on_page`: the campaign that is shown there.
+struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset> }
+/// `widgets`, `presets`: what else decides which options a widget has. `made`: how many pages were worked out, for tests.
+/// `parts`: the parts of the game's files that the names of a dataset come of, which follow from the dataset alone.
+/// `exported`: those of the export that is being set up, one or none.
+struct WantsKept { widgets: Option<settings.widgets.WidgetDefaults>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageWants>, exported: Vec<PageWants> = [], parts: Map<facts.all.Dataset, Vec<facts.kit.ContentPart>>, made: u64 }
+fn WantsKept.nothing() -> WantsKept { WantsKept { widgets: .None, presets: [], pages: [], parts: Map.new(), made: 0 } }
+
+/// Those of some widgets, in the order in which these stand.
+fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    kept.go_by(catalogue)
+    if kept.pages.find_index({ own => own.role == role && own.on_page == on_page && own.placements.view_of() == placements }) is .Some(at) {
+        return kept.pages[at].datasets.clone()
+    }
+    kept.made += 1
+    let datasets = dash.page.datasets_of(kinds, catalogue, placements, on_page, role)
+    kept.pages.push(PageWants { placements: placements.to_vec(), on_page, role, datasets: datasets.clone() })
+    datasets
+}
+/// What was worked out with other settings of the widgets counts for nothing.
+priv fn WantsKept.go_by(mut kept: WantsKept, catalogue: settings.pages.Catalogue) {
+    if kept.widgets == .Some(catalogue.widgets) && kept.presets == catalogue.presets { return }
+    kept.pages = []
+    kept.exported = []
+    kept.widgets = .Some(catalogue.widgets)
+    kept.presets = catalogue.presets.clone()
+}
+/// What the widgets of an export rest on, which reads one campaign alone.
+fn WantsKept.of_export(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    kept.go_by(catalogue)
+    if !kept.exported.is_empty() && kept.exported[0].role == role && kept.exported[0].placements.view_of() == placements { return kept.exported[0].datasets.clone() }
+    let datasets = dash.page.datasets_of(kinds, catalogue, placements, role, role)
+    kept.exported = [PageWants { placements: placements.to_vec(), on_page: role, role, datasets: datasets.clone() }]
+    datasets
+}
+/// What the shown page rests on. A page that nobody has opened wants nothing.
+fn WantsKept.of_shown(mut kept: WantsKept, pages: settings.pages.Pages, kinds: dash.kinds.Kinds, on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    let shown = kept.of(kinds, pages.catalogue(), pages.placements(), on_page, role)
+    // A page that was changed or deleted.
+    kept.pages.retain({ own => pages.document().pages.any({ page => pages.placements_of(page.id) is .Some(placements) && own.placements.view_of() == placements }) })
+    shown
+}
+/// Those of the datasets whose names wait for a part of the game's files. `lacks`: whether one of these parts was not read yet.
+fn WantsKept.lacking(mut kept: WantsKept, datasets: [facts.all.Dataset], lacks: (facts.all.Dataset, [facts.kit.ContentPart]) -> bool) -> Vec<facts.all.Dataset> {
+    let out: Vec<facts.all.Dataset> = []
+    for dataset in datasets {
+        if !kept.parts.contains(dataset) { let _ = kept.parts.insert(dataset, campaign.content.parts_to_begin_with([dataset])) }
+        let .Some(known) = kept.parts.get_view(dataset) else { continue }
+        let parts: [facts.kit.ContentPart] = known.view_of()
+        if lacks(dataset, parts) { out.push(dataset) }
+    }
+    out
+}
+/// The same of a campaign whose files are open. A definition that is held back until the files are compared keeps back whatever goes by it, and every log, whose rows it may hide. Figures that need it for their names alone stand meanwhile.
+fn lacking_of(mut kept: WantsKept, held: Held, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { kept.lacking(datasets, { dataset, parts =>
+    let descriptor = dataset.descriptor()
+    if descriptor.needs_content || descriptor.shape is .Log { held.own[0].awaits_parts(parts) } else { !held.own[0].lacking(parts).is_empty() }
+}) }

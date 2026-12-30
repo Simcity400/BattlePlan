@@ -199,5 +199,10 @@ pub fn Asks.rows_of_country(mut asks: Asks, dataset: facts.all.Dataset, options:
     let slots: Vec<u32> = if options.country(COUNTRY) is .Some(tag) { if on.world.held().holds(on.hour) { on.world.slots(tag) } else { slots_ever(on.tenures, tag) } } else { [] }
     asks.rows_of(dataset, facts.kit.Which.countries(slots))
 }
+/// The rows that name what those of the chosen country speak of by a number: whatever slot it ever had, as for its history.
+pub fn Asks.names_for_country(mut asks: Asks, dataset: facts.all.Dataset, options: Options, on: Known) -> u64 {
+    let slots: Vec<u32> = if options.country(COUNTRY) is .Some(tag) { slots_ever(on.tenures, tag) } else { [] }
+    asks.rows_of(dataset, facts.kit.Which.named_by(slots))
+}
 /// The rows that an option chooses from.
 pub fn Asks.choices(mut asks: Asks, choices: Choices) -> u64 { asks.rows(choices.dataset) }

@@ -28,6 +28,19 @@ pub struct Reader {
     pass: collector.raw.Pass
 }
 priv const READER: collector.slots.Root<Reader> = collector.slots.Root.at(.CollectorSmall)
+priv fn Reader.new(world: u64, mode: record.file.CaptureMode) -> Reader { Reader { world, mode, stocks: [], forts: [], picture: collector.raw.Picture.new("rows"), bulk: collector.raw.Picture.new("bulk"), pass: collector.raw.Pass.new() } }
+/// Behind a trap, as in the real reader: another one that knows nothing, in place of the one that is spoilt.
+priv fn begin_anew() -> bool needs { collector.slots.Native, collector.raw.Comparing } {
+    collector.raw.Comparing.closes_all()
+    READER.close()
+    READER.open(Reader.new(collector.slots.Slot.TestgameWorld.load(), .Full))
+}
+/// Whether the text that an event of a renaming names is still the one that its hook has kept.
+priv fn holds_its_text(event: collector.core.Event) -> bool needs { collector.memory.Keeping } {
+    let kept: Vec<u8> = []
+    collector.memory.push_kept(event.fields[2], mut kept)
+    collector.testgame.sum_of(kept) == event.fields[3]
+}
 /// What the core answers whoever asks for a family, a table or the exceptions. The status shows it.
 @derive(std.Json)
 priv struct Answers { mode: str, stocks: Option<str>, politics: Option<str>, watched: Vec<bool>, cpp_exceptions: Option<u64> }
@@ -102,9 +115,21 @@ priv fn Reader.compare_bulk(mut r: Reader) needs { engine.memory.Memory } {
 /// This reader's jobs. Behind the shut gate the crew does some of them. Their doors stand in `collector.workers.Crews`, where `run.py` writes them.
 @c_fn("collector_testgame_part")
 fn part(job: u64) -> u32 {
-    provide { collector.core.Rehearsal } { collector.workers.work<u64, u64>(job, { move row =>
+    provide { collector.core.Rehearsal, collector.workers.Crews } { collector.workers.work<u64, u64>(job, { move row =>
         collector.core.rehearse(.Part)
-        row * 2 + 1
+        if row == 0 && !does_errands() { 0 } else { row * 2 + 1 }
+    }) }
+}
+/// A job that asks for a round of its own, as many units have one. Without its answers it says so and nothing else, and the hour is given up.
+priv fn does_errands() -> bool needs { collector.workers.Crews } {
+    let rows: Vec<u64> = [row for row in 0u64..3]
+    collector.workers.Crew.Readers.map<u64, u64>(collector.workers.Crews.testgame_errand(), move rows).is_some()
+}
+@c_fn("collector_testgame_errand")
+fn errand(job: u64) -> u32 {
+    provide { collector.core.Rehearsal } { collector.workers.work<u64, u64>(job, { move row =>
+        collector.core.rehearse(.Errand)
+        row
     }) }
 }
 /// While an hour is told the crew rests, and the thread that asks does them all.
@@ -115,11 +140,12 @@ fn telling_job(job: u64) -> u32 {
         row * 2 + 1
     }) }
 }
-/// One round, as a unit lays it out. Traps when a job has failed, as `capture/extended/jobs.blood` does.
-priv fn do_with_crew(door: std.ffi.CFn<fn(u64) -> u32>) needs { collector.workers.Crews } {
+/// One round, as a unit lays it out. False when a job had nothing to give.
+priv fn do_with_crew(door: std.ffi.CFn<fn(u64) -> u32>) -> bool needs { collector.workers.Crews } {
     let rows: Vec<u64> = [row for row in 0u64..6]
     let .Some(done) = collector.workers.Crew.Readers.map<u64, u64>(door, move rows) else { assert false }
-    for row in 0u64..6 { assert done[row] == row * 2 + 1 }
+    for row in 0u64..6 { if done[row] != row * 2 + 1 { return false } }
+    true
 }
 priv fn remember(mut known: Vec<Row>, changed: [Row]) {
     for r in changed { if r.row.to_u64() < known.len() { known[r.row.to_u64()] = r } else { known.push(r) } }
@@ -127,7 +153,7 @@ priv fn remember(mut known: Vec<Row>, changed: [Row]) {
 
 /// Reads the game first, then what waits in our own hands. The game goes on while the frame is made. Remembers the new values, and lets go of the names, last: once the
 /// frame that tells them is staged. C does the same with the events.
-priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
+priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.memory.Keeping, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
     let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
     if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
@@ -152,15 +178,24 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     collector.slots.Slot.TestgameAside.store(r.pass.watched())
     let is_other_picture = r.has_other_picture([(countries, count), (forts, fort_count)])
     r.compare_bulk()
-    do_with_crew(collector.workers.Crews.testgame_part())
+    if !do_with_crew(collector.workers.Crews.testgame_part()) { fail collector.core.Unreadable {} }
     let events = collector.core.take_events(capture)
+    let texts: Vec<u64> = []
+    let is_other_text = false
+    for event in mut events {
+        if collector.timing.Hook.of(event.hook) != .Rename { continue }
+        if !holds_its_text(event) { is_other_text = true }
+        texts.push(event.fields[2])
+        event.fields[2] = 0
+        event.fields[3] = 0
+    }
     let names = NAMES.with { mut names => names.clone() } ?? []
     if collector.runtime.take_refresh() { let _ = collector.slots.Slot.TestgameRefreshes.add(1) }
-    collector.core.reading_is_over()
+    if !collector.core.reading_is_over() { fail collector.core.Unreadable {} }
     collector.core.rehearse(.Tell)
-    do_with_crew(collector.workers.Crews.testgame_job())
+    assert do_with_crew(collector.workers.Crews.testgame_job())
     note_answers(r.mode)
-    let frame = Frame { hour, world: capture.played, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, late: capture.late, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: collector.core.why_missing(.Names).is_none(), is_other_picture, changed, built, events, names }
+    let frame = Frame { hour, world: capture.played, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, late: capture.late, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: collector.core.why_missing(.Names).is_none(), is_other_picture: is_other_picture || is_other_text, changed, built, events, names }
     // A frame that found no memory tells nobody its values, so they are not remembered as told.
     if !collector.core.stage(encode_frame(frame)) { return false }
     remember(mut r.stocks, frame.changed)
@@ -170,15 +205,21 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     r.pass.joins()
     r.picture.settled()
     r.bulk.settled()
-    let _ = NAMES.with { mut names => names.drop_front(frame.names.len()) }
+    let _ = NAMES.with { mut names =>
+        collector.core.rehearse(.LockedTell)
+        names.drop_front(frame.names.len())
+    }
+    collector.core.rehearse(.Kept)
+    for text in texts { collector.memory.let_go(text) }
     true
 }
 
-pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } {
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.memory.Keeping, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } {
     if capture.loaded != 0 {
         let world = READER.with { mut reader => reader.world } ?? 0
         if (engine.memory.read<u32>(world + WORLD_WANTS_LOADS) ?? 0) == 0 { return .Nothing }
     }
+    if READER.is_lost() && !begin_anew() { return .Failed }
     let ready = READER.with { mut reader => (try reader.read(capture)) is .Ok(true) } ?? false
     if ready { .Staged } else { .Unreadable }
 }
@@ -190,8 +231,6 @@ pub fn forget() needs { collector.slots.Native } {
     }
 }
 
-/// Whoever tells something here is played in every recording.
-pub fn is_unheard(_family: collector.timing.Family, _mode: record.file.CaptureMode) -> bool { false }
 pub const HOUR_AT: u64 = WORLD_HOUR
 
 pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { collector.core.Failure } {
@@ -201,7 +240,10 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
     let forts = engine.memory.read<u32>(world + WORLD_FORT_COUNT) ?? 0
     collector.core.open_marks(STOCK_MARKS, rows.to_u64())?
     collector.core.open_marks(FORT_MARKS, forts.to_u64())?
-    if !READER.open(Reader { world, mode: session.start.mode, stocks: [], forts: [], picture: collector.raw.Picture.new("rows"), bulk: collector.raw.Picture.new("bulk"), pass: collector.raw.Pass.new() }) || !NAMES.open([]) || !ANSWERS.open("null") { fail collector.core.Failure { why: "no memory for the reader" } }
+    collector.slots.Slot.TestgameWorld.store(world)
+    collector.core.idles(.Enroll, 0, 0, .WhileAsLong)
+    collector.core.idles_without(.Quote, .TestgameOpen)
+    if !READER.open(Reader.new(world, session.start.mode)) || !NAMES.open([]) || !ANSWERS.open("null") { fail collector.core.Failure { why: "no memory for the reader" } }
     open_recording(session)?
 }
 

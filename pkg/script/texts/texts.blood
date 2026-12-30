@@ -20,6 +20,12 @@ pub struct Texts {
     pub viewer: Option<u32>
     /// What the effects of a power balance's range are told with. Without it a text that names them is refused.
     pub effects: Option<script.effects.Lent> = .None
+    /// Recorded country tags, naming operands and state names across a line, used before reading hourly tables.
+    pub oracle: Option<view CountryOracle> = .None
+    /// The run id of the requested hour; the oracle is only consulted when it holds a stretch for this run at that hour.
+    pub oracle_run: Option<u32> = .None
+    /// State definitions lent from `.States` when probing without `.Scripts`.
+    pub states: Option<view content.map.states.States> = .None
 }
 
 /// The same for another country.

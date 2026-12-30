@@ -42,8 +42,6 @@ pub struct FinishView {
     /// How the scene gets smaller, for a scene of this size.
     darker: Reductions
     scene: [u32; 2]
-    /// The size of the window's picture that `is_fresh` was asked for last.
-    of: [u32; 2] = [0, 0]
     /// Which of the two pictures of what the eye is used to this picture writes, and whether the other one holds anything.
     writes: u64 = 0
     is_fresh: bool = true
@@ -313,9 +311,7 @@ fn FinishView.prepare(mut own: FinishView, part: Finish, given: FinishGiven, mut
     }
     let scene = given.shape.world_size()
     if own.scene != scene {
-        // The eye is used to a map that only moves: what it sees in a smaller picture is as bright. Another window begins anew.
-        if own.of != size { own.is_fresh = true }
-        own.of = size
+        own.is_fresh = true
         own.scene = scene
         own.darker = Reductions.of(scene)
     }
@@ -443,8 +439,11 @@ fn FinishView.blur_shadows(own: FinishView, part: Finish, targets: Targets, mut 
 }
 
 /// Everything of the finish but the colours themselves, behind the last pass of the scene.
-fn FinishView.draw(own: FinishView, part: Finish, targets: Targets, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
-    let .Some(grading) = own.now else { return }
+fn FinishView.draw(own: FinishView, part: Finish, targets: Targets, clock: Option<CardClock>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let .Some(grading) = own.now else {
+        note_finish(clock, mut encoder)
+        return
+    }
     if own.held != .Some(grading.blends) {
         let counts: [u64; 2] = [0, 0]
         for at in 0..grading.blends.count {
@@ -453,18 +452,22 @@ fn FinishView.draw(own: FinishView, part: Finish, targets: Targets, mut encoder:
             counts[which] = counts[which] + 1
         }
     }
+    note(clock, .Tables, mut encoder)
     own.onto(part, std.arena.Ordinal.index(FinishPass.Bright), 0, own.places.colors, targets.picture(.Bright).view_, .None, .Clear, mut encoder)
+    note(clock, .Bright, mut encoder)
     for at in 0..own.darker.steps.len() {
         let (which, set) = if at == 0 { (std.arena.Ordinal.index(FinishPass.FirstDarker), 0u64) } else { (std.arena.Ordinal.index(FinishPass.Darker), (at - 1) % 2) }
         // Beside the stretch stands what a larger one left there, and the next step reads a little of it.
         own.onto(part, which, set, own.places.darker[at], targets.picture(reduced(at)).view_, .Some(own.darker.steps[at].size), .Load, mut encoder)
     }
     own.onto(part, std.arena.Ordinal.index(FinishPass.Adapt), own.writes, own.places.adapt, targets.picture(adapted(own.writes)).view_, .None, .Clear, mut encoder)
+    note(clock, .Darker, mut encoder)
     if own.glows {
         let which = std.arena.Ordinal.index(FinishPass.Glow)
         own.onto(part, which, 0, own.places.glow[0], targets.picture(.GlowAcross).view_, .None, .Clear, mut encoder)
         own.onto(part, which, 1, own.places.glow[1], targets.picture(.Glow).view_, .None, .Clear, mut encoder)
     }
+    note(clock, .Glow, mut encoder)
 }
 
 /// `draw` was written down for the picture that goes to the card now: from here on the blended tables lie there, and the eye is used to it.

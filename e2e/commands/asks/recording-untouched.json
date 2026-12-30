@@ -22,11 +22,11 @@
       "not reply.warnings",
       "listing(run + '/' + place) == ['stale.battleplan'] and raw(run + '/' + place + '/stale.battleplan') == before"]]},
   [["data", "export", "$(run)/source-user/stale.battleplan", "wars.casualty-totals", "--hour", "0", "--out", "$(run)/results.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"],
-    "file_digest(run + '/results.csv') == '57096622ca72df683592db289bc4bc50bc65d4d9bb65cd4322b66b979a393d84'",
+    "file_digest(run + '/results.csv') == '5b7fd86c2ad36e98bae50e934ceb7ffdb686a12a570684eb111a07a23475d0bf'",
     "not reply.warnings",
     "raw(run + '/source-user/stale.battleplan') == before"],
   [["data", "export", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--out", "$(run)/results.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"],
-    "file_digest(run + '/results.csv') == '57096622ca72df683592db289bc4bc50bc65d4d9bb65cd4322b66b979a393d84'", "not reply.warnings", "raw(campaign) == before"],
+    "file_digest(run + '/results.csv') == '5b7fd86c2ad36e98bae50e934ceb7ffdb686a12a570684eb111a07a23475d0bf'", "not reply.warnings", "raw(campaign) == before"],
   {"each": [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--format", "csv", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--limit", "0", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--session", "guarded", "--data", "$(run)/caller"]],
    "so": [
     "fails column.unknown",

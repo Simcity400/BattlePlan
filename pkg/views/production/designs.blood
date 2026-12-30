@@ -93,7 +93,7 @@ fn design_list(options: views.shared.Options, on: views.shared.Ground, ships_onl
                 line.info.parent = .Some(if is_current { key.clone() } else { folded.clone() })
                 line.info.is_muted = !is_current
                 line.info.collect = .Some(widget.table.Collect { into: COMPARISON_KIND.clone(), option: COMPARED_DESIGNS.clone() })
-                if design.can_edit { if design_subject(keys[place]) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject }) } }
+                if design_subject(keys[place]) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject }) }
                 table.push(move line)
             }
         }
@@ -107,8 +107,14 @@ priv fn design_groups(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u
     for place in 0..rows.len() {
         let token: str = text_of_name(views.shared.text_at(names, facts.production.DESIGN_CATEGORY_KEY, place, NO_DESIGN_READING)) ?? ""
         let category = facts.shared.Category.of_token(token)
-        let is_ship = if category is .Some(own) { own.is_naval() } else { false }
-        if ships_only && !is_ship { continue }
+        if ships_only {
+            let ship = answer.figure(facts.production.DESIGN_SHIP, rows[place].to_u64())
+            if ship.is_zero() { continue }
+            if ship.reason() is .Some(why) {
+                if unknown is .None { unknown = .Some(why.text().to_owned()) }
+                continue
+            }
+        }
         let customisable = views.shared.figure_at(answer, facts.production.CUSTOMISABLE, rows[place].to_u64(), NO_DESIGN_READING)
         let can_edit = customisable is .Known(_) && !customisable.is_zero()
         if !can_edit && !every {
@@ -116,7 +122,7 @@ priv fn design_groups(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u
             if !customisable.is_zero() && unknown is .None { unknown = .Some(if customisable.reason() is .Some(why) { why.text().to_owned() } else { NOT_CUSTOMISABLE.clone() }) }
             continue
         }
-        let is_type = if category is .Some(own) { own.lumps_types() } else { false }
+        let is_type = if category is .Some(own) { own.lumps_types() } else { true }
         let order: u64 = if category is .Some(own) { place_in_order(own) } else { facts.production.MODEL_CATEGORIES.len() }
         let kind: str = text_of_name(views.shared.text_at(names, type_column(names, place), place, NO_DESIGN_READING)) ?? ""
         let heading: str = if is_type { "$token:$kind" } else { token }

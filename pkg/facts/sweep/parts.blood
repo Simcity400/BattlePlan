@@ -18,13 +18,16 @@ pub trait Parted {
     fn fit(_parts: [Self]) -> bool { true }
 }
 
-/// Leads such a sweep through a run on all threads, for some countries alone where somebody asks for these. Nothing when it is no longer than one stretch, or when something is damaged: which hours that hides only a sweep through all of them can say.
+/// Leads such a sweep through a run in parallel, for some countries alone where somebody asks for these. Nothing when it is no longer than one stretch, or when something is damaged: which hours that hides only a sweep through all of them can say.
 pub fn sweep_in_parts<S: Sweep + Parted + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, asked: Option<CountriesAsked>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<S> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let cuts = cuts_of(recording.container, run, Sweep.reads(Parted.begin<S>()), std.tasks.Tasks.width(), mut unpacker) catch { why => fail .Held(why) }
+    // Each stretch looking back keeps the previous hour as well. Two at a time keep the first Navy page within its memory budget.
+    let behind: i32 = if Parted.looks_behind<S>() { 1 } else { 0 }
+    let width = std.tasks.Tasks.width()
+    let most = if behind > 0 { std.num.min(width, 2) } else { width }
+    let cuts = cuts_of(recording.container, run, Sweep.reads(Parted.begin<S>()), most, mut unpacker) catch { why => fail .Held(why) }
     let .Some(firsts) = move cuts else { return .None }
     if firsts.len() < 2 { return .None }
     // The epoch that begins at a cut tells the hour before the stretch, and none in front of it is unpacked.
-    let behind: i32 = if Parted.looks_behind<S>() { 1 } else { 0 }
     for at in 1..firsts.len() { firsts[at] = std.num.min(firsts[at] + behind, run.directory.through) }
     let hours: Vec<(i32, i32)> = [(if at == 0 { firsts[0] } else { firsts[at] - behind }, if at + 1 < firsts.len() { firsts[at + 1] - 1 } else { run.directory.through }) for at in 0..firsts.len()]
     let told = std.tasks.par_map_dynamic(hours, 1) { own => try led_through<S>(recording, run, own, behind > 0 && own.0 != firsts[0], asked, stop) }

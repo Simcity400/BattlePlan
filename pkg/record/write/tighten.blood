@@ -107,7 +107,7 @@ fn Writer.copy_beside(mut writer: Writer, container: record.file.Container, leav
 }
 
 /// What the recorder left for itself at the last commit.
-fn caller_state(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
+pub fn caller_state(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
     let entry = container.named(RESUME_NAME, mut unpacker) catch { why => fail .Held(why) }
     let .Some(raw) = entry else { return .None }
     let held = record.write.hours.ResumeEntry.decode(raw) catch { why => fail .Held(why) }
@@ -216,24 +216,36 @@ fn Writer.pack_round(mut writer: Writer, container: record.file.Container, jobs:
     for made in tighten_beside(container, jobs, stop)? {
         stop.check()?
         let job = places.len()
-        let place = if tightener.weighs && jobs[job].source is .Taken(extent) { extent } else { writer.file.store(made.packed)? }
-        tightener.weight += made.packed.bytes.len()
+        let stored_len = made.packed.bytes.len().to_u32()
+        let (place, base_place) = if tightener.weighs && jobs[job].source is .Taken(extent) {
+            let sim = record.file.Extent { offset: record.file.HEADER_BYTES + tightener.weight, stored: stored_len, raw: made.packed.raw, codec: made.packed.codec, check: record.file.check_of(made.packed.bytes) }
+            (sim, extent)
+        } else {
+            let own = writer.file.store(made.packed)?
+            (own, own)
+        }
+        tightener.weight += stored_len.to_u64()
         // Sections of later runs may build on it, unless it builds on one itself.
-        if made.may_carry && made.packed.codec != .ZstdOn { for name in jobs[job].names { tightener.bases.insert(name, place) } }
+        if made.may_carry && made.packed.codec != .ZstdOn { for name in jobs[job].names { tightener.bases.insert(name, base_place) } }
         places.push(place)
     }
     places
 }
 
 /// What the sections, the pages and the directory of a run take when they are packed as the Rust app does it. Nothing is written.
-fn Writer.weigh_run(mut writer: Writer, container: record.file.Container, directory: record.file.RunDirectory, mut tightener: Tightener, stop: Stop) -> u64 needs { Writing } fails { NotWritten } {
+fn Writer.weigh_run(mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, mut tightener: Tightener, stop: Stop) -> u64 needs { Writing } fails { NotWritten } {
     tightener.weight = 0
     let pages = pages_of(container, directory, mut tightener.unpacker) catch { why => fail .Held(why) }
-    let _ = writer.pack_as_it_is(container, directory, pages, mut tightener, stop)?
+    let moved = writer.pack_as_it_is(container, directory, pages, mut tightener, stop)?
     for page in pages {
         stop.check()?
-        tightener.weight += tightener.presses.press(.Live, encode_year_page(page.epochs))?.bytes.len()
+        let epochs = moved_epochs(page.epochs, { extent => moved_to(moved, extent) })
+        let packed = tightener.presses.press(.Live, encode_year_page(epochs))?
+        let extent = record.file.Extent { offset: record.file.HEADER_BYTES + tightener.weight, stored: packed.bytes.len().to_u32(), raw: packed.raw, codec: packed.codec, check: record.file.check_of(packed.bytes) }
+        tightener.weight += packed.bytes.len()
+        moved.insert(page.offset, extent)
     }
+    move_directory(mut directory, { extent => moved_to(moved, extent) })
     tightener.weight + tightener.presses.press(.Live, encode_run_directory(directory))?.bytes.len()
 }
 
@@ -312,7 +324,7 @@ priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, 
 /// The shorter of how a section of the recording is packed, and how it is packed as small as it gets. One that builds on another
 /// gets to stand on its own.
 fn smaller(move held: Pressed, raw: [u8], mut presses: Presses, stop: Stop) -> Pressed fails { NotWritten } {
-    if !(held.codec is .Zstd | .ZstdOn) { return move held }
+    if !(held.codec is .Zstd | .ZstdOn | .Lz4) { return move held }
     let alone = presses.press_on([], raw, [], stop)?
     let is_based = held.codec == .ZstdOn
     if alone is .Some(packed) && (packed.len() < held.bytes.len() || is_based) { return Pressed { bytes: exactly(packed), raw: held.raw, codec: .Zstd } }
@@ -330,10 +342,9 @@ fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, 
     move alone
 }
 
-fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> {
-    for name in names {
-        if tightener.bases.get_cloned(name) is .Some(extent) { return .Some(extent) }
-    }
+fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> { base_among(tightener.bases, names) }
+fn base_among(bases: Map<u64, record.file.Extent>, names: [u64]) -> Option<record.file.Extent> {
+    for name in names { if bases.get_cloned(name) is .Some(extent) { return .Some(extent) } }
     .None
 }
 

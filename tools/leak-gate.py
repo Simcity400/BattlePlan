@@ -48,7 +48,8 @@ NOREPLY = re.compile(rb"@users\.noreply\.github\.com$|^noreply@github\.com$")
 CRYPTOGAMS = b"cryptogams by <appro@openssl.org>"
 READER_RECORDS = (
     (b"_name_rva000x]any100", b"@events.no_object0@0000jevents.natio"),
-    (b"nt.equipmentvariantx", b"@800dm1bship.no_fuel_range000xaold10"),
+    (b"nt.equipmentvariantx", b"@800jm1bship.no_fuel_range000xaold10"),
+    (b".provincerailwayinfo", b"@800ab1hproduction.info_cooldownnpro"),
 )
 USER_TAIL = rb"[\\/]+users[\\/]+[^\\/\x00\s\"']+"
 RULES = {
@@ -218,7 +219,8 @@ class Matcher:
 
 def addresses(view):
     """The email addresses in `view`, one per @ and each judged whole, less GitHub noreply ones
-    and upstream OpenSSL/AWS-LC CRYPTOGAMS assembly attributions."""
+    and upstream OpenSSL/AWS-LC CRYPTOGAMS assembly attributions. The packed records
+    in pkg/exe/linux/readers.blood must match on both sides of the @."""
     count = 0
     for match in EMAIL.finditer(view):
         before = view[max(0, match.start() - 8):match.start()]
@@ -232,6 +234,7 @@ def addresses(view):
             continue
         count += 1
     return count
+
 
 
 def seven_zip():

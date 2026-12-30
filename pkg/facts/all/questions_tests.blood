@@ -32,7 +32,7 @@ test "equal questions have equal words, and others have others" {
 }
 test "a part for some countries tells whoever asks for fewer, and nobody who asks for one more" {
     let (both, one, other): (Focus, Focus, Focus) = (.Slots([5, 6]), .Slots([6]), .Slots([5, 9]))
-    assert both.covers(one) && !one.covers(both) && !both.covers(other) && both.covers(both) && !both.covers(.Opponents) && !Focus.Opponents.covers(one)
+    assert both.covers(one) && !one.covers(both) && !both.covers(other) && both.covers(both) && both.covers(.Opponents([5])) && !one.covers(.Opponents([5, 6])) && Focus.Opponents([1]).covers(.Opponents([7])) && !Focus.Opponents([5]).covers(one)
     assert both.with(other) == .Some(.Slots([5, 6, 9])) && one.with(.Division(6)) is .None && Focus.Division(6).with(.Division(6)) == .Some(.Division(6))
 }
 priv fn first_forty(filter: facts.kit.Filter) -> PageQuestion { PageQuestion { dataset: .EventChoices, ask: facts.kit.PageAsk { limit: 40, filter: .Some(filter.clone()) } } }

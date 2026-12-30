@@ -239,14 +239,6 @@ fn Device.destroy_sampler(d: Device, sampler: bgpu_hal.Sampler) needs { bgpu_hal
     std.sync.Shared.with_mutex(d.samplers, |mut s: SamplerCache| { s.destroy(d.c, sampler) })
 }
 
-/// A texture over memory that Direct3D made and shares through `handle`. `desc` must say what it is. The handle is the
-/// caller's to close.
-fn Device.texture_from_shared_handle(d: Device, handle: u64, ty: bgpu_vk.ExternalMemoryHandleTypeFlags, desc: bgpu_hal.TextureDescriptor) -> bgpu_hal.Texture needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let i = d.import_shared_image(handle, ty, desc)?
-    let entry = std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> u32 { a.adopt(i.memory, 0, i.size, true) })
-    d.texture_from_image(i.raw, desc, entry)
-}
-
 /// A texture over a DMA-buf, the memory that devices and programs share on Linux. Only those of one plane.
 ///
 /// `modifier` says how its texels are laid out, `stride` how many bytes a row takes, and `offset` where they start. They
@@ -299,30 +291,4 @@ priv fn Device.import_dmabuf(d: Device, fd: i32, desc: bgpu_hal.TextureDescripto
 fn ImportedImage.destroy(i: ImportedImage, c: Context) needs { bgpu_hal.Gpu } {
     if i.raw.raw != 0 { c.raw.destroy_image(i.raw) }
     if i.memory.raw != 0 { c.raw.free_memory(i.memory) }
-}
-
-fn Device.import_shared_image(d: Device, handle: u64, ty: bgpu_vk.ExternalMemoryHandleTypeFlags, desc: bgpu_hal.TextureDescriptor) -> ImportedImage needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let table = d.external_memory_win32
-    if table.get_memory_win32_handle_fp == 0 {
-        std.Log.error("Vulkan driver does not support VK_KHR_external_memory_win32")
-        fail bgpu_hal.DeviceError.Unexpected
-    }
-    let type_bits = u32.MAX
-    let opaque = bgpu_vk.ExternalMemoryHandleTypeFlags.OPAQUE_WIN32.or(bgpu_vk.ExternalMemoryHandleTypeFlags.OPAQUE_WIN32_KMT)
-    if !ty.intersects(opaque) {
-        let p = bgpu_vk.MemoryWin32HandlePropertiesKHR {}
-        try { table.get_memory_win32_handle_properties(ty, handle, mut p)? } catch { e => fail oom_error(e) }
-        type_bits = p.memory_type_bits
-    }
-    let external = bgpu_vk.ExternalMemoryImageCreateInfo { handle_types: ty }
-    let image = d.create_image(desc, bgpu_vk.ImageTiling.OPTIMAL, bgpu_vk.At.external_memory_image_create_info(external))?
-    errdefer d.c.raw.destroy_image(image.raw)
-    let dedicated = bgpu_vk.MemoryDedicatedAllocateInfo { image: image.raw }
-    let import_ = bgpu_vk.ImportMemoryWin32HandleInfoKHR { p_next: bgpu_vk.At.memory_dedicated_allocate_info(dedicated), handle_type: ty, handle }
-    let .Some(memory_type_index) = d.find_memory_type(image.needed.memory_type_bits & type_bits, bgpu_vk.MemoryPropertyFlags.DEVICE_LOCAL) else { fail bgpu_hal.DeviceError.Unexpected }
-    let info = bgpu_vk.MemoryAllocateInfo { p_next: bgpu_vk.At.import_memory_win32_handle_info_khr(import_), allocation_size: image.needed.size, memory_type_index }
-    let memory = try { d.c.raw.allocate_memory(info)? } catch { e => fail oom_error(e) }
-    errdefer d.c.raw.free_memory(memory)
-    try { d.c.raw.bind_image_memory(image.raw, memory, 0)? } catch { e => fail oom_error(e) }
-    ImportedImage { raw: image.raw, memory, size: image.needed.size }
 }

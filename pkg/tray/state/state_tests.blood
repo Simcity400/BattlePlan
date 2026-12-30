@@ -65,6 +65,9 @@ test "what the game runs with is not what the settings say: told while it record
     now.content = .Some(.Differs("mod/a.mod is enabled there"))
     course.recording(now, .None, 3000)
     assert course.snapshot().settings_differ == .Some("mod/a.mod is enabled there") && course.snapshot().content_unknown.is_none() && course.snapshot().phase is .Recording
+    now.content = .Some(.Incomplete("mod alpha.mod changed"))
+    course.recording(now, .None, 3500)
+    assert course.snapshot().content_warning() == .Some("mod alpha.mod changed") && course.snapshot().settings_differ.is_none()
     now.content = .Some(.Unknown("the lists are gone"))
     course.recording(now, .None, 4000)
     assert course.snapshot().settings_differ.is_none() && course.snapshot().content_unknown == .Some("the lists are gone")
@@ -148,6 +151,20 @@ test "a recording that begins gets a key, and another campaign another one" {
     let next = course.snapshot().to_owned()
     assert next.session_key == .Some(2) && next.is_continued && next.revision > now.revision && next.started_at == .Some(2000)
 }
+test "a named connection holds its session key only until another session of that campaign" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    let key = course.snapshot().session_key
+    assert key.is_some() && !course.snapshot().is_live()
+    course.recording(progress("", .None), .None, 1000)
+    course.recording(progress("", .Some(own.clone())), .None, 2000)
+    assert course.snapshot().is_live() && course.snapshot().session_key == key
+    let another = progress("", .Some(own.clone()))
+    another.places.session = "/r/sessions/2"
+    course.recording(another, .None, 3000)
+    assert course.snapshot().is_live() && course.snapshot().session_key != key
+}
 test "nothing new is no new revision" {
     let course = Course.new()
     let idle = Idle { is_game_running: false, is_automatic: true, folders_unread: .Some("why") }
@@ -193,11 +210,15 @@ test "whoever quits the game in its menu is told nothing" {
 }
 test "a saved recording stays until somebody has seen it" {
     let course = recording()
-    course.saving()
+    course.saving(.None)
+    assert course.snapshot().phase is .Saving && course.snapshot().behind.is_none()
+    course.saving(.Some(412))
+    assert course.snapshot().phase is .Saving && course.snapshot().behind == .Some(412)
     course.ended(ended(captured([], false)), .Some((Saved { path: "/r/Germany 1936.battleplan", first_hour: .Some(START), last_hour: .Some(START + 9), bytes: 77 }, .Some(GERMANY.clone()))))
     assert course.shown_result() == .Some(("/r", GERMANY.clone()))
     course.idle(Idle { is_game_running: false, is_automatic: true, result: .Some(FileNow { path: "/r/Reich.battleplan", bytes: .Some(70), was_there: true }) })
     let shown = course.snapshot().to_owned()
+    assert shown.behind.is_none()
     assert shown.phase is .Saved && shown.name == .Some("Reich") && shown.saved_bytes == .Some(70) && shown.hour == .Some(START + 9)
     let control = recorder.session.Control.new()
     course.panel_opened()
@@ -206,10 +227,45 @@ test "a saved recording stays until somebody has seen it" {
     assert course.snapshot().phase is .NoGame && course.shown_result().is_none()
     provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } { control.close() } }
 }
+priv fn left_out(load: i64, hours: u64) -> publish.session.Omission { publish.session.Omission { campaign: GERMANY.clone(), load: .Some(load), hours, refusal: .Some(.Off) } }
+test "a recording that was saved while hours waited says how many are still being added, and at the end what was left out" {
+    let course = recording()
+    let own = captured([], false)
+    own.is_adding = true
+    own.hours_adding = .Some(1_204)
+    own.omitted = [left_out(76, 10), left_out(77, 20)]
+    course.ended(ended(own), .Some((Saved { path: "/r/Germany 1936.battleplan", first_hour: .Some(START), last_hour: .Some(START + 9), bytes: 77 }, .Some(GERMANY.clone()))))
+    assert course.snapshot().phase is .Saved && course.snapshot().behind == .Some(1_204) && adding_text(1_204) == "1204 Hours Being Added"
+    course.adding(.Some(412))
+    course.idle(Idle { is_game_running: false, is_automatic: true, result: .Some(FileNow { path: "/r/Germany 1936.battleplan", bytes: .Some(80), was_there: true }) })
+    assert course.snapshot().phase is .Saved && course.snapshot().behind == .Some(412) && course.snapshot().saved_bytes == .Some(80)
+    course.added(.Some((Saved { path: "/r/Germany 1936\u{2013}1937.battleplan", first_hour: .Some(START), last_hour: .Some(START + 9_000), bytes: 99 }, .Some(GERMANY.clone()))), [left_out(77, 60)])
+    let shown = course.snapshot().to_owned()
+    assert shown.omitted == .Some(Omitted { loads: 2, hours: 90, reason: .Some(.Off) })
+    assert shown.phase is .Saved && shown.behind.is_none() && shown.hour == .Some(START + 9_000) && shown.name == .Some("Germany 1936\u{2013}1937") && shown.saved_bytes == .Some(99) && shown.problem.is_none()
+    // What comes late changes nothing of the next recording, and a fault says that the hours are kept.
+    course.adding(.Some(3))
+    assert course.snapshot().behind.is_none()
+    course.not_added("the recorder's helper ended with code 1")
+    assert course.snapshot().problem is .Some(notice) && notice.title == "Last Hours Not Added Yet"
+    // One that waits to be saved is told as that, while its last hours come.
+    let other = recording()
+    let waits = captured([GERMANY.clone()], false)
+    waits.is_adding = true
+    other.ended(ended(waits), .None)
+    assert other.snapshot().phase is .Unsaved && other.snapshot().behind == .Some(0)
+}
 test "hours that wait are not told as saved" {
     let course = recording()
     course.ended(ended(captured([GERMANY.clone()], false)), .Some((Saved { path: "/r/Old.battleplan", bytes: 1 }, .Some(FRANCE.clone()))))
     assert course.snapshot().phase is .Unsaved && course.snapshot().campaign == .Some(GERMANY.clone())
+}
+test "a saved recording of campaign A is not reported as saved when campaign B is shown with zero hours" {
+    let course = recording()
+    course.recording(progress("", .Some(loaded(FRANCE, START))), .None, 3000)
+    assert course.snapshot().campaign == .Some(FRANCE.clone())
+    course.ended(ended(captured([], false)), .Some((Saved { path: "/r/Germany 1936.battleplan", first_hour: .Some(START), last_hour: .Some(START + 9), bytes: 77 }, .Some(GERMANY.clone()))))
+    assert course.snapshot().phase is .NotRecording && course.snapshot().campaign == .Some(FRANCE.clone())
 }
 test "a question is answered by its yes, its no or its session" {
     provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
@@ -230,6 +286,29 @@ test "a question is answered by its yes, its no or its session" {
         control.close()
     } }
 }
+test "quit and sign-out stay in effect through the first progress of a takeover" {
+    provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        for early in [false, true] { for sign_out in [false, true] {
+            let control = recorder.session.Control.new()
+            let course = Course.new()
+            let own = loaded(GERMANY, START)
+            assert course.may_begin()
+            if !early { course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true) }
+            if sign_out { course.leaves() } else { assert !course.quit() }
+            let stopping = course.settle(control) && control.is_stopping()
+            if early { course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true) }
+            let leaving = course.settle(control)
+            course.connecting()
+            course.recording(progress("", .None), .None, 1000)
+            course.recording(progress(r#"{"hours":1}"#, .Some(own)), .None, 2000)
+            let still_leaving = course.settle(control) && control.is_stopping()
+            control.close()
+            assert stopping && leaving && still_leaving
+            assert course.snapshot().is_stopping && course.snapshot().prompt.is_none() && !course.request()
+        } }
+    } }
+}
+
 test "quitting waits for the recording and then leaves" {
     provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
         let control = recorder.session.Control.new()
@@ -301,6 +380,21 @@ test "how much is recorded goes with the recording" {
     assert course.snapshot().coverage.is_none() && course.snapshot().missed_hours.is_none()
 }
 
+test "an interruption found during attachment stays visible when recording starts" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    course.has_recovered(["a first campaign was interrupted"])
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.has_recovered(["an hour is missing"])
+    course.connecting()
+    course.recording(progress("", .None), .None, 1000)
+    course.recording(progress(r#"{"hours":1}"#, .Some(own.clone())), .None, 2000)
+    assert course.snapshot().problem is .Some(notice) && notice.reason == .Some("a first campaign was interrupted") && notice.details == .Some("an hour is missing")
+    course.seen()
+    course.recording(progress(r#"{"hours":2}"#, .Some(own.clone())), .None, 3000)
+    assert course.snapshot().problem.is_none()
+}
+
 test "what became of an interrupted recording is shown until somebody has seen it" {
     let course = Course.new()
     course.has_recovered([])
@@ -313,4 +407,17 @@ test "what became of an interrupted recording is shown until somebody has seen i
     course.seen()
     course.idle(Idle { is_game_running: false, is_automatic: true })
     assert course.snapshot().problem.is_none()
+}
+
+test "after damage the next campaign names the new file and explains why" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    let refused = recorder.session.NotContinued { folder: "recordings", campaign: GERMANY, reason: "Earlier records could not be read", new_file: true }
+    course.goes_on_anew(refused)
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.connecting()
+    course.recording(progress("", .None), .None, 1000)
+    course.recording(progress(r#"{"hours":1}"#, .Some(own)), .None, 2000)
+    assert course.snapshot().phase is .Recording
+    assert course.snapshot().problem is .Some(note) && note.title == NEW_FILE && note.problem is .Some(.NewFile) && note.details == .Some(refused.reason.clone())
 }

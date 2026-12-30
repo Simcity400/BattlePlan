@@ -30,6 +30,7 @@ pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
 /// Only of a card that was asked to be `timed`, and it needs both.
 pub const Feature.TIMES: u32 = 0x09
 pub const Feature.TIMES_BETWEEN_PASSES: u32 = 0x0003_0024
+pub const Feature.TIMES_WITHIN_PASSES: u32 = 0x0003_0025
 
 /// Finished SPIR-V goes to the driver as it is. Only Vulkan has it.
 pub const Feature.OWN_SPIRV: u32 = 0x0003_0036
@@ -38,7 +39,7 @@ const WANTED: [u32; 6] = [
     Feature.TEXTURE_COMPRESSION_BC, Feature.FLOAT32_FILTERABLE, Feature.DUAL_SOURCE_BLENDING
     Feature.ADAPTER_FORMATS, Feature.CLAMP_TO_BORDER, Feature.PIPELINE_CACHE
 ]
-const FOR_TIMES: [u32; 2] = [Feature.TIMES, Feature.TIMES_BETWEEN_PASSES]
+const FOR_TIMES: [u32; 3] = [Feature.TIMES, Feature.TIMES_BETWEEN_PASSES, Feature.TIMES_WITHIN_PASSES]
 
 /// The device, its queue and what it can do. One task owns it and sends; others may borrow it to make objects and to record.
 /// A task that sends on its own gets a hand of its own, with `Card.again`.
@@ -88,24 +89,20 @@ pub fn device_ready(_status: u32, device: u64, move message: CText, reply: u64, 
 }
 
 const ANSWER_ANY_TIME: u32 = 3
-const ALL_BACKENDS: u64 = 0
 /// The driver gets no names, unless somebody asks for them (`CardAsk.named`).
 const DISCARD_HAL_LABELS: u64 = 4
-/// wgpu's own check of what an indirect draw or dispatch reads. Our code writes those numbers itself and goes without. Only
-/// DirectX 12 keeps it, because there a shader gets the first vertex, the first instance and the number of groups from it.
-const CHECK_INDIRECT: u64 = 32
 
 priv fn no_callback() -> CCallbackInfo {
     CCallbackInfo { next: 0, mode: ANSWER_ANY_TIME, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
 }
 
-priv fn open_instance(backends: u64, named: bool) -> CInstance needs { Gpu } fails { CardFault } {
+priv fn open_instance(named: bool) -> CInstance needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
     let extras = CInstanceExtras {
         chain: CChain { next: 0, kind: INSTANCE_EXTRAS }
-        backends, flags: (if named { 0 } else { DISCARD_HAL_LABELS }) | if backends & Backends.DX12 != 0 { CHECK_INDIRECT } else { 0 }
-        dx12_compiler: 0, gles3_minor: 0, gl_fence: 0, dxc_path: CText.none(), dxc_shader_model: 0, dx12_swapchain: 0
+        backends: Backends.VULKAN, flags: if named { 0 } else { DISCARD_HAL_LABELS }
+        reserved_words: [0; 3], reserved_text: CText.none(), reserved_options: [0; 2]
         creation_budget: 0, loss_budget: 0, display_kind: 0, display: [0, 0]
     }
     let made = Calls.create_instance(CInstanceDescriptor { next: room.instance_extras([extras]), feature_count: 0, features: 0, limits: 0 })
@@ -150,7 +147,7 @@ priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFa
     for feature in WANTED { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } }
     if ask.own_spirv && found.about.backend == .Vulkan && Calls.adapter_has(found.adapter, Feature.OWN_SPIRV) != 0 { features.push(Feature.OWN_SPIRV) }
     if ask.timed { for feature in FOR_TIMES { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } } }
-    let device = open_device(found.adapter, features)?
+    let device = open_device(found.adapter, features) catch { fault => fail opening_fault(fault, std.os.target() is .Windows) }
     errdefer Calls.release_device(device)
     let store = store_of(device, features, [])?
     let most = limits_of(found.adapter)
@@ -161,8 +158,21 @@ priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFa
     }
 }
 
+/// The driver can fail before there is even an adapter to name.
+fn opening_fault(fault: CardFault, windows: bool) -> CardFault {
+    let advice = if windows {
+        "BattlePlan couldn't open a Vulkan graphics device. Install the latest driver for a graphics card that supports Vulkan, then try again."
+    } else {
+        "BattlePlan couldn't open a Vulkan graphics device. Install the Vulkan loader and the Vulkan driver for your graphics card, then try again."
+    }
+    let why = if fault.why.is_empty() || fault.why == "Failed to create surface for any enabled backend: {}" { advice } else { "$advice ${fault.why}" }
+    CardFault { why, lost: fault.lost }
+}
+
 priv fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
-    if ask.backends == .None && std.os.target() is .Windows { find_on_windows(ask, window)? } else { find(ask.backends, ask, window)? }
+    let windows = std.os.target() is .Windows
+    let found = try find(ask, window)
+    match move found { .Ok(own) => own, .Err(fault) => fail opening_fault(fault, windows) }
 }
 
 pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {

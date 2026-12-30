@@ -131,8 +131,22 @@ fn Laying.reader(laying: Laying, table: record.file.TableDirectory, column: u64)
     record.layout.reader_of(record.file.Column { table: table.table, field: table.columns[column].field }).number()
 }
 
+/// What decides which remaining epochs of one table go into a pack when regrouping.
+@derive(Copy, Eq, Ord)
+priv struct TablePackKey {
+    reader: u8
+    first: i32
+    last: i32
+    kind: u8
+    /// Epochs longer than `MIXED_ITEM_BYTES` come first so large siblings share a pack before smaller ones fill what is left.
+    is_short: bool
+    column: u64
+    at: u64
+}
+
 /// Packs what is left of a table's short epochs, columns of one kind next to each other.
 fn Laying.pack_table(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
+    if laying.regroups { return laying.pack_table_regrouped(table, mut laid, roles) }
     let candidates = laid.candidates(table, 0, laying.from, laying.regroups, roles, TABLE_PACK_BYTES)
     let raw: u64 = 0
     let has_page = false
@@ -157,6 +171,40 @@ fn Laying.pack_table(mut laying: Laying, table: record.file.TableDirectory, mut 
             let items: Vec<PackItem> = [PackItem.Epoch(laid.lists[held.list].epochs[held.epoch].stretch()) for held in batch]
             let extent = laying.work(.Final, .Pack(items))
             for slot in 0..batch.len() { laid.lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
+        }
+        from = to
+    }
+}
+
+/// When regrouping, packs same-table sibling epochs of one reader, span and kind whenever at least one exceeds `MIXED_ITEM_BYTES`
+/// and would otherwise stand alone. Shorter-only groups stay for `pack_by_time`.
+priv fn Laying.pack_table_regrouped(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
+    let candidates = laid.candidates(table, 0, laying.from, true, roles, TABLE_PACK_BYTES)
+    if candidates.len() < 2 { return }
+    let order: Vec<TablePackKey> = []
+    for at in 0..candidates.len() {
+        let list = candidates[at].list
+        let column = laid.lists[list].column
+        let entry = laid.lists[list].epochs[candidates[at].epoch].entry
+        order.push(TablePackKey { reader: laying.reader(table, column), first: entry.first, last: entry.last, kind: kind_tag(candidates[at].kind), is_short: candidates[at].raw <= MIXED_ITEM_BYTES, column, at })
+    }
+    order.sort()
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from
+        while to < order.len() && order[to].reader == order[from].reader && order[to].first == order[from].first && order[to].last == order[from].last && order[to].kind == order[from].kind { to += 1 }
+        let reader = order[from].reader
+        let cap = if reader == record.layout.Reader.Nobody.number() { std.num.min(laying.shares.unread, TABLE_PACK_BYTES) } else if laying.shares.together < MIXED_ITEM_BYTES { 0 } else { TABLE_PACK_BYTES }
+        if cap > MIXED_ITEM_BYTES && to - from >= 2 {
+            let group: Vec<Candidate> = [candidates[held.at] for held in order[from..to]]
+            if group.any({ held => held.raw > MIXED_ITEM_BYTES }) {
+                for batch in batches_of(group, record.file.MAX_PACK_SLOTS, cap) {
+                    if batch.len() < 2 || !batch.any({ held => held.raw > MIXED_ITEM_BYTES }) { continue }
+                    let items: Vec<PackItem> = [PackItem.Epoch(laid.lists[held.list].epochs[held.epoch].stretch()) for held in batch]
+                    let extent = laying.work(.Final, .Pack(items))
+                    for slot in 0..batch.len() { laid.lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
+                }
+            }
         }
         from = to
     }

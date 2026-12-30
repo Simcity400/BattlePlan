@@ -80,6 +80,8 @@ priv fn shake(mut made: collector.sorties.Made, dice: u64) {
     }
 }
 
+priv fn count_of<R>(told: collector.projection.Told<R>) -> u64 { if told is .Changed { rows, .. } { rows.len() } else { 0 } }
+
 test "what the kept picture has of the countries is what a reading of everything has" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let watches = [collector.observe.changes.raids.AIR_SITES, KIND_CHANGES]
@@ -88,6 +90,13 @@ test "what the kept picture has of the countries is what a reading of everything
         let launch = RaidLaunch.new()
         let seed: u64 = 5
         let (quiet, planes, broken): (u64, u64, u64) = (0, 0, 0)
+        let stretch = collector.sorties.since(5)
+        let inputs: Map<uint.U128, record.tables.domains.projects.RaidCountryInputRow> = Map.new()
+        let stocks: Map<uint.U128, record.tables.domains.economy.StockpileArchetypeRow> = Map.new()
+        let aces: Map<uint.U128, record.tables.domains.projects.AceRangeInputRow> = Map.new()
+        let powers: Map<uint.U128, record.tables.domains.politics.CountryCommandPowerRow> = Map.new()
+        let (parts, some, alone): (u64, u64, u64) = (0, 0, 0)
+        let refused: i32 = 0
         for hour in 5i32..205 {
             for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
@@ -118,12 +127,32 @@ test "what the kept picture has of the countries is what a reading of everything
                 assert kept.countries == read.countries && kept.command_power == read.command_power && kept.reservations == read.reservations && kept.archetypes == read.archetypes && kept.aces == read.aces
                 for row in kept.countries { planes += (row.volunteer_stockpile_planes ?? 0).to_u64() }
                 if ends.archetypes is .Unavailable(_) { broken += 1 }
+                let told = launch.tell(at, stretch)
+                if refused + 1 == hour && !at.is_forced && ends.countries is .Rows(_) && ends.archetypes is .Rows(_) {
+                    assert told.countries is .Whole(_)
+                    if told.command_power is .Same { .. } | .Changed { .. } { alone += 1 }
+                }
+                if told.countries is .Changed { .. } {
+                    parts += 1
+                    some += count_of(told.countries)
+                }
+                assert collector.sorties.take_in(told.countries, mut inputs) == (ends.countries is .Rows(_)) && collector.sorties.has_all(inputs, [input_row(one, read.reservations) for one in read.countries])
+                assert collector.sorties.take_in(told.stockpiles, mut stocks) == (ends.archetypes is .Rows(_)) && collector.sorties.has_all(stocks, [archetype_row(one) for one in read.archetypes])
+                assert collector.sorties.take_in(told.aces, mut aces) == (ends.aces is .Rows(_)) && collector.sorties.has_all(aces, [ace_row(one) for one in read.aces])
+                assert collector.sorties.take_in(told.command_power, mut powers) == (ends.command_power is .Rows(_)) && collector.sorties.has_all(powers, [power_row(one) for one in read.command_power])
             }
             if launch.picture.cost().walked == 0 { quiet += 1 }
+            // The recording refuses one of the tables: it is told whole, and the others as ever.
+            if hour % 7 == 0 {
+                stretch.refuse(.RaidCountryInputs, hour)
+                refused = hour
+            }
             launch.picture.settled()
             launch.settled()
         }
         assert quiet > 8 && planes > 100 && broken > 10
+        // Of the four countries only those are told of whom something is another.
+        assert parts > 10 && some < parts * 2 && alone > 1
         collector.observe.changes.end(watches)
     }
 }

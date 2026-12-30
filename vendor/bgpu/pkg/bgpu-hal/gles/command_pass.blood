@@ -563,14 +563,14 @@ priv fn CommandEncoder.rebind_vertex_data(mut e: CommandEncoder, first_instance:
 
 fn CommandEncoder.draw_indirect(mut e: CommandEncoder, b: bgpu_hal.Buffer, offset: u64, draw_count: u32) {
     e.prepare_draw(0)
-    for i in 0..draw_count { e.push(Command { op: OP_DRAW_INDIRECT | (e.state.topology << 8), a: buffer_name(b), b: offset.to_u32() + i * bgpu_hal.dx12.DRAW_ARGS, c: e.state.first_instance }) }
+    for i in 0..draw_count { e.push(Command { op: OP_DRAW_INDIRECT | (e.state.topology << 8), a: buffer_name(b), b: offset.to_u32() + i * bgpu_hal.vulkan.DRAW_ARGS, c: e.state.first_instance }) }
 }
 
 fn CommandEncoder.draw_indexed_indirect(mut e: CommandEncoder, b: bgpu_hal.Buffer, offset: u64, draw_count: u32) {
     e.prepare_draw(0)
     for i in 0..draw_count {
         e.push(Command {
-            op: OP_DRAW_INDEXED_INDIRECT | (e.state.topology << 8) | (e.state.index_type << 16), a: buffer_name(b), b: offset.to_u32() + i * bgpu_hal.dx12.DRAW_INDEXED_ARGS,
+            op: OP_DRAW_INDEXED_INDIRECT | (e.state.topology << 8) | (e.state.index_type << 16), a: buffer_name(b), b: offset.to_u32() + i * bgpu_hal.vulkan.DRAW_INDEXED_ARGS,
             c: e.state.first_instance,
         })
     }

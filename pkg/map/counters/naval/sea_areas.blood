@@ -328,7 +328,7 @@ priv fn add_results(results: Results, provinces: [u32], mut out: Vec<u64>) fails
 
 /// The extension of the game that brought mines.
 priv const MINE_FEATURE: i64 = 1 << 4
-priv fn features_have_mines(hour: map.hour.Hour, mut rows: Vec<u32>) -> Result<bool, str> fails { map.hour.Withheld } {
+pub fn features_have_mines(hour: map.hour.Hour, mut rows: Vec<u32>) -> Result<bool, str> fails { map.hour.Withheld } {
     match move (try hour.whole(.SimulationFeatures)) {
         .Err(refused) => .Err(refused.why)
         .Ok(table) => {
@@ -371,9 +371,8 @@ priv fn levels_of(table: map.hour.TableAt, links: record.derive.Links, mut rows:
     record.derive.naval.MineLevels.of(move list, links) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
 }
 
-/// The numbers of the enemies whose mines count: those that still hold a state and did not give up.
-priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) -> Vec<u32> fails { map.hour.Withheld } {
-    let out: Vec<u32> = []
+/// The full enemy roster, including countries that affect placement but no longer contribute mines.
+pub fn mine_opponents(hour: map.hour.Hour, ours: u32, mut rows: Vec<u32>) -> Vec<u32> fails { map.hour.Withheld } {
     let relations = hour.whole(.AirCountryRelations)?
     let numbers = relations.numbers(ENEMY_NUMBER)?
     let found: Vec<(u32, u32)> = []
@@ -383,13 +382,20 @@ priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u3
     }
     found.sort_by { a, b => a.0.cmp(b.0) }
     for at in 0..found.len() { if found[at].0.to_u64() != at { fail map.hour.Withheld { why: "country diplomacy roster ordinal is incomplete" } } }
+    [one.1 for one in found]
+}
+
+/// The numbers of the enemies whose mines count: those that still hold a state and did not give up.
+priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) -> Vec<u32> fails { map.hour.Withheld } {
+    let found = mine_opponents(hour, ours, mut rows)?
+    let out: Vec<u32> = []
     if found.is_empty() { return out }
     // Each table is read when the first enemy asks for it: one that is not whole is told only then.
     let (states, lost): (Vec<(u32, i64)>, Vec<(u32, i64)>) = ([], [])
     let (knows_states, knows_lost) = (false, false)
     for one in found {
-        if one.1.to_i32() <= 0 { continue }
-        let .Some(slot) = links.slot(one.1) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
+        if one.to_i32() <= 0 { continue }
+        let .Some(slot) = links.slot(one) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
         if !knows_states {
             states = by_slot(hour, links, .CountryCounterInputs, STATE_COUNT, mut rows)?
             knows_states = true
@@ -401,7 +407,7 @@ priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u3
             knows_lost = true
         }
         let .Some(has_lost) = slot_value(lost, slot) else { fail map.hour.Withheld { why: "naval mine enemy capitulation unavailable" } }
-        if has_lost == 0 { out.push(one.1) }
+        if has_lost == 0 { out.push(one) }
     }
     out
 }

@@ -1,0 +1,62 @@
+namespace record.write.hours
+
+priv fn key_store() -> record.columnar.store.Store {
+    record.columnar.store.Store.new([record.columnar.store.TableShape { name: "keys", columns: [], kinds: [.I32], is_log: false, keeps_last: false, freezes: false }])
+}
+
+priv fn key_table() -> Vec<Recorded> { [Recorded.of(0, .Recorded(900), [.I32], false, .Hourly, .Full)] }
+
+priv const KEY_CALLER: [u8; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+priv fn add_keys(mut writer: HourWriter, mut store: record.columnar.store.Store, hour: i32, first: u64, end: u64) needs { record.write.Writing } fails { record.Invalid, record.write.NotWritten } {
+    store.begin_hour(hour, [])?
+    store.set_status(0, .Complete, true, .Some(hour), true)?
+    store.open(0)
+    for key in first..end {
+        let slot = store.insert(0, uint.U128.from_halves(7, key))?
+        store.write(0, slot, 0, .Number(key.to_i64()))?
+    }
+    store.end_hour()?
+    writer.hour(mut store, hour)?
+    writer.commit(store, KEY_CALLER)?
+}
+
+test "rebuilding on either side of a key block keeps the keys and writes the same bytes" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let edge = record.write.KEY_ROWS
+        for count in [edge - 1, edge, edge + 1] {
+            let path = "direct$count"
+            let copy = "reopened$count"
+            {
+                let store = key_store()
+                store.begin_run(100)
+                let writer = HourWriter.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES, RECORDING, key_table())?
+                defer writer.close()
+                writer.begin_run(0, 7, record.file.RunStart { first: 100, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+                add_keys(mut writer, mut store, 100, 0, count)?
+                std.sys.Fs.write(copy, std.sys.Fs.read(path)?)?
+                add_keys(mut writer, mut store, 101, count, edge + 2)?
+            }
+            {
+                let store = key_store()
+                let container = record.file.Container.open(copy, .Today)?
+                defer container.close()
+                let writer = HourWriter.resume(std.sys.Fs.open(copy, .ReadWrite)?, container, record.write.LIVE_RULES, RECORDING, key_table())?
+                defer writer.close()
+                let rebuilt = writer.rebuild(container, mut store) { _ => () }?
+                assert rebuilt is .GoesOn
+                assert writer.file.runs[0].states[0].rows() == count
+                for row in 0..count {
+                    assert store.rows(0).key(row) == uint.U128.from_halves(7, row)
+                }
+                add_keys(mut writer, mut store, 101, count, edge + 2)?
+            }
+            assert std.sys.Fs.read(path)? == std.sys.Fs.read(copy)?
+            let direct = record.file.Container.open(path, .Today)?
+            defer direct.close()
+            let reopened = record.file.Container.open(copy, .Today)?
+            defer reopened.close()
+            record.write.tells_the_same(direct, reopened, record.write.Stop.new())?
+        }
+    }
+}

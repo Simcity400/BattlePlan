@@ -31,12 +31,12 @@
 namespace map.input
 
 /// Which jobs go one after the other. Those of two lanes go side by side, each lane with a bench of its own, so that a card never waits for raids. A lane that has nothing to do sleeps, and
-/// gives its thread to whoever else has work: six of them take nothing away from a computer with four cores.
+/// gives its thread to whoever else has work.
 ///
-/// `Telling`: windows, names, clicks: what somebody has asked for by a click, so it never stands behind a card. `Cards`: cards and what the pointer is, 1 to 30 ms each. `Scripts`: 10 to 50 ms, with offers of raids up to seconds, unless `MapFiles.stop` is asked. `Ahead`: what nobody has asked for yet. `Making`: what
-/// needs files of the game or makes things on the card, 1 to 50 ms, a set of pipelines up to 300. `Hours`: while time plays, the hour of the next picture, one behind each picture. Two tasks serve it, for the picture after that may be begun before. It goes before all others: they begin nothing until both stand ready, and a round that ends goes on with it until nobody else is at work.
+/// `Telling`: windows, names, clicks: what somebody has asked for by a click, so it never stands behind a card. `Cards`: cards and what the pointer is, 1 to 30 ms each. `Scripts`: 10 to 50 ms, with offers of raids up to seconds, unless `MapFiles.stop` is asked. `Making`: what
+/// needs files of the game or makes things on the card, 1 to 50 ms, a set of pipelines up to 300. `Hours`: while time plays, the hour of the next picture, one behind each picture. Two tasks serve it, for the picture after that may be begun before. Both run on threads of their own (`beside_hours`), and a round that ends goes on with it until nobody else is at work.
 @derive(Copy, Eq, std.arena.Ordinal)
-pub enum MapLane { Telling, Cards, Scripts, Making, Ahead, Hours }
+pub enum MapLane { Telling, Cards, Scripts, Making, Hours }
 
 /// `recording`: which one (`map.hour.History.recording`): it stays the same when the recording grows. Two histories can share a run and even the same hour.
 @derive(Copy, Eq)
@@ -44,8 +44,9 @@ struct Shown { recording: u64, branch: u64, at: record.file.RunHour, seek: u64, 
 /// A ticket identifies one read. The question beside it says which map, picture and click can take the answer.
 @derive(Copy, Eq)
 struct Question { map_number: u64, shown: Shown, click: u64, through: i32 }
-/// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon.
-pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, what: JobWhat }
+/// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon. `opens`: somebody waits for the window that it writes, so the pictures that it
+/// lacks come with it (`Sprites.claim`).
+pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat }
 
 /// Who looks at which hour, and what he sees: a copy of what the layers have worked out, for a task that is lent nothing of a map.
 struct JobSeen {
@@ -91,18 +92,12 @@ enum JobWhat {
     Names(JobSeen)
     /// In a list, one: it is so wide that the compiler takes no pattern of a job that has it in it.
     NextHour(Vec<map.view.NextHour>)
-    /// The state of the hour that stands, before anybody asks for something of it.
-    State(record.file.RunHour)
-    /// The first window or card of that hour, which nobody sees: what all others of the hour are told with lies in the lane's bench behind it.
-    Ready { part: ReadyPart, seen: JobSeen }
-    /// What the first window of a battle needs, before anybody opens one: this battle's.
-    Warm { battle: u64, seen: JobSeen }
     Scripts(map.view.ScriptsAsked)
     Models(map.view.ModelsAsked)
     Passes { steps: Vec<map.world.Step>, quality: map.ground.Quality, format: wgpu.TextureFormat }
     Shape(map.view.ViewShape)
-    /// Sprites and flags that somebody looked for in vain, with `more` of them. `of_campaign`: and every flag that an hour of the recording shows, so that a jump finds its own.
-    Sprites { more: map.gui.sprites.Wanted, of_campaign: bool }
+    /// Sprites and flags that somebody looked for in vain, with the open window requests.
+    Sprites { more: map.gui.sprites.Wanted }
     Portraits(map.counters.land.PortraitsAsked)
     Cursors
     Battle(BattleReads)
@@ -110,14 +105,6 @@ enum JobWhat {
     Opening(OpeningReads)
 }
 
-/// What is written ahead for an hour that stands, each in the lane that writes its like. `Place` is the card of a province, `Division` that of a division of one's own and `Battle` the window of any battle on land, if there is one.
-@derive(Copy, Eq)
-enum ReadyPart { State(u32), Battle, Place(u32), Division }
-fn ReadyPart.lane(part: ReadyPart) -> MapLane { if part is .State(_) | .Battle { .Telling } else { .Cards } }
-fn ReadyPart.asked(part: ReadyPart) -> AskedFor { if part is .State(_) | .Battle { .Ready } else { .ReadyCard } }
-
-/// Whether nobody has asked for it: then it makes room for whatever somebody waits for, and is asked for again.
-fn JobWhat.is_ahead(what: JobWhat) -> bool { what is .Ready { .. } | .Warm { .. } }
 fn JobWhat.label(what: JobWhat) -> str {
     match what {
         .Click { .. } => "click"
@@ -127,14 +114,11 @@ fn JobWhat.label(what: JobWhat) -> str {
         .Window { .. } => "window"
         .Names(_) => "names"
         .NextHour(_) => "next hour"
-        .State(_) => "state of the hour"
-        .Ready { part, .. } => match part { .State(_) => "a window of the hour ahead", .Battle => "a battle of the hour ahead", .Place(_) => "a card of the hour ahead", .Division => "a division's card ahead" }
-        .Warm { .. } => "a battle ahead"
         .Scripts(_) => "scripts"
         .Models(_) => "models"
         .Passes { .. } => "passes"
         .Shape(_) => "targets to draw into"
-        .Sprites { of_campaign, .. } => if of_campaign { "flags of the campaign" } else { "flags and sprites" }
+        .Sprites { .. } => "flags and sprites"
         .Portraits(_) => "portraits"
         .Cursors => "cursors"
         .Battle(_) => "battle"
@@ -149,6 +133,22 @@ fn JobWhat.told(what: JobWhat) -> str {
         .Card { ask, .. } => "card: ${ask.label()}"
         _ => what.label()
     }
+}
+/// The parts of the still map that the card is written from. Those that what lies under the pointer is drawn with are there already.
+fn CardAsk.steps(ask: CardAsk) -> Vec<map.world.Step> {
+    let out: Vec<map.world.Step> = [.Cards, .UnitRules]
+    match ask {
+        // The air base, the launch site and the gun emplacement of a province stand where their buildings may.
+        .Of(own) => if own is .Province { card, .. } && card is .Location { .. } { out.push(.Buildings) }
+        .Division { .. } | .LandBattle(_) => add_steps(battle_steps(false), mut out)
+        .SeaBattle(_) => add_steps(battle_steps(true), mut out)
+        // What a sea does to ships.
+        .Terrain { is_sea, .. } => if is_sea { out.push(.Regions) }
+        .AirMission(_) | .SeaMission { .. } | .SeaRaiders { .. } | .Wings { .. } => add_steps([.Counters, .NavalCounters], mut out)
+        .Raid(_) => out.push(.Raids)
+        .Figures { ground, .. } => for own in ground { add_steps(own.steps(), mut out) }
+    }
+    out
 }
 fn CardAsk.label(ask: CardAsk) -> str {
     match ask {
@@ -172,8 +172,7 @@ fn JobWhat.reads_hours(what: JobWhat) -> bool { what is .NextHour(_) || what.hou
 fn JobWhat.hour(what: JobWhat) -> Option<record.file.RunHour> {
     match what {
         .Click { at, .. } => .Some(at)
-        .Targets { seen, .. } | .Card { seen, .. } | .Pointer { seen, .. } | .Window { seen, .. } | .Warm { seen, .. } | .Ready { seen, .. } | .Names(seen) => .Some(seen.moment.at)
-        .State(at) => .Some(at)
+        .Targets { seen, .. } | .Card { seen, .. } | .Pointer { seen, .. } | .Window { seen, .. } | .Names(seen) => .Some(seen.moment.at)
         .Scripts(asked) => .Some(asked.hour())
         .Battle(reads) => .Some(reads.first.at)
         .Opening(reads) => .Some(reads.first.at)
@@ -197,8 +196,6 @@ pub linear struct MapDone {
     targets: Vec<map.view.Targets>
     sprites: Vec<map.gui.sprites.SpriteArrival>
     portraits: Vec<map.gui.sprites.ShelfDelivery>
-    /// What was written ahead of this hour and gave way before it was through.
-    cut: Option<(record.file.RunHour, ReadyPart)> = .None
 }
 enum JobTold {
     Click(map.input.clicks.ClickTold)
@@ -213,7 +210,7 @@ enum JobTold {
     Battle(Vec<BattleHour>)
 }
 /// Why a job could not be done. `lost`: the card is.
-struct JobRefusal { why: str, lost: bool }
+struct JobRefusal { why: str, lost: bool, shape: Option<map.view.ViewShape> = .None, quality: Option<map.ground.Quality> = .None }
 /// What the rows of an answer are of, noted while the task still owns them: whoever takes the answer in compares this and copies none of them.
 @derive(Copy, Eq)
 struct AnswerRows { what: RowsOf, at: Option<record.file.RunHour> = .None, seek: Option<u64> = .None, viewer: Option<u32> = .None }
@@ -261,7 +258,8 @@ fn Question.has_hours(ask: Question, rows: AnswerRows) -> bool {
         _ => true
     }
 }
-fn MapDone.new(ticket: u64) -> MapDone {
+/// An answer in which nothing stands yet.
+pub fn MapDone.new(ticket: u64) -> MapDone {
     MapDone {
         ticket, is_for_still: false, told: [], refused: [], models: Vec.new_linear<map.view.ModelsRead>(), passes: Vec.new_linear<map.view.PassSet>(), targets: Vec.new_linear<map.view.Targets>()
         sprites: Vec.new_linear<map.gui.sprites.SpriteArrival>(), portraits: []
@@ -280,8 +278,6 @@ pub struct MapBench {
     cards: map.cards.CardRoom
     windows: map.windows.land_combat.host.WindowRoom
     layouts: map.gui.files.WindowSet = map.gui.files.WindowSet {}
-    /// Whether a battle was told in it.
-    is_warm: bool = false
     /// Whether the still map was seen to have everything that the windows of battles are made of.
     has_parts: bool = false
 }
@@ -315,14 +311,16 @@ pub struct MapFiles {
     pub stop: view content.layers.Stop
     /// For whoever measures: nothing, or where it is written down what took how long.
     pub marks: Option<view sys.marks.Marks> = .None
-    /// The level of the task that draws: the hour of its next picture is worked out at the same one, or a full computer would leave the map behind.
+    /// The level of the task that draws: the hour of its next picture is worked out at the same one, or a full computer would leave the map behind, and so is what a hand has asked for (`MapJob.is_for_hand`).
     pub level: Option<sys.process.Standing> = .None
     /// Whoever takes the answers hands on both halves of one (`MapDone.split`), so a window may bring its pictures along.
     pub takes_both: bool = false
-    /// Asked by what nobody waits for (`JobWhat.is_ahead`), and by nothing else.
-    pub way: Option<view map.base.GiveWay> = .None
+    /// `MapQueue.hour`.
+    pub hour: Option<view map.base.HourNow> = .None
     /// The state of the shown hour, for `MapFiles.map`.
     pub state: Option<view record.hour.StateShelf> = .None
+    /// For a window that is written once more with the pictures that it lacked (`WindowGiven.coming`).
+    coming: Option<view map.gui.sprites.SpriteArrival> = .None
 }
 /// The still map as every call here wants it. Nothing.
 pub fn MapFiles.map(files: MapFiles, parts: map.world.Parts) -> map.view.MapGiven from { files, parts } {
@@ -346,7 +344,10 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
     let since = files.source.on.container.asked()
     let before = files.load.basis.mount.failed_reads()
     let reads_hours = job.what.reads_hours()
-    let done = (move job).look_and_work(mut bench, given, files)
+    let claimed: Option<view map.gui.sprites.Sprites> = if job.opens && files.takes_both && (try given.world.sprites()) is .Ok(own) { .Some(own) } else { .None }
+    if claimed is .Some(sprites) { sprites.claim() }
+    let done = (move job).work_in_turn(mut bench, given, files)
+    if claimed is .Some(sprites) { sprites.unclaim() }
     done.question = question
     done.check_reads(mut bench, reads_hours, try files.source.on.container.answered(since), files.load.basis.mount.unanswered_since(before))
     if done.unread is .Some(_) && !done.sprites.is_empty() {
@@ -354,6 +355,20 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
         if (try given.world.sprites()) is .Ok(sprites) { sprites.end_reading(done.sprites[0].for_later) }
         done.is_for_still = false
     }
+    done
+}
+/// Whether it answers what a hand has just done on the screen.
+fn MapJob.is_for_hand(job: MapJob) -> bool { job.opens || job.what is .Click { .. } | .Targets { .. } }
+/// What a hand has asked for goes before everything: it gets a processor as soon as the picture itself does, also on a computer that is full.
+priv fn MapJob.work_in_turn(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
+    let level: Option<sys.process.Standing> = if job.is_for_hand() { files.level } else { .None }
+    let .Some(raised) = level else { return (move job).look_and_work(mut bench, given, files) }
+    let ticket = job.ticket
+    let own: Vec<MapJob> = [move job]
+    let made = Vec.new_linear<MapDone>()
+    raised.lend({ => if (try own.pop()) is .Ok(one) { made.push_linear((move one).look_and_work(mut bench, given, files)) } })
+    let done = made.pop_linear() catch { std.NotFound {} => MapDone.new(ticket) }
+    made.drain_with { move left => left.discard() }
     done
 }
 /// With what the memory has of its hour.
@@ -376,7 +391,6 @@ fn MapDone.check_reads(mut done: MapDone, mut bench: MapBench, reads_hours: bool
 }
 fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
     let MapJob { ticket, what, .. } = move job
-    let files = if what.is_ahead() { files } else { MapFiles { way: .None, ..files } }
     match move what {
         .Click { ask, at } => MapDone.with(ticket, .Click(click_told(move ask, at, given, files.source.on, files.kept)))
         .Targets { place, targets, seen } => {
@@ -398,65 +412,41 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             // Of the windows only that of an air region tells losses that a pass has cleared away.
             let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
-            if ask.selection is .Land(_) { bench.is_warm = true }
-            let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), ask)
+            let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
+            let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
+            if files.takes_both && move made.lacked() is .Some(more) {
+                bench.bring_pictures(given, files, move more, mut brought)
+                // Once more with them, before anybody has seen it: a round between the two costs a picture.
+                if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }
+            }
             made.seek = seek
-            let is_lacking = made.is_lacking
-            let done = MapDone.with(ticket, .Window(move made))
-            if is_lacking && files.takes_both { done.bring_pictures(given, files, map.gui.sprites.Wanted.nothing()) }
-            done
+            if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
+            MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }
         .Battle(reads) => {
-            let hours = read_battle(move reads, mut bench, given, files)
-            let is_lacking = hours.any({ hour => hour.read is .Ok(read) && read.is_lacking })
-            let done = MapDone.with(ticket, .Battle(move hours))
-            if files.takes_both { done.bring_battle(mut bench, is_lacking, given, files) }
-            done
+            let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
+            let hours = battle_with_pictures(reads, mut bench, given, files, mut brought)
+            MapDone.with(ticket, .Battle(move hours)).and_pictures(move brought)
         }
         .Opening(reads) => {
-            let done = MapDone.new(ticket)
-            if move reads.of_side(files) is .Some(battle) {
-                let hours = read_battle(move battle, mut bench, given, files)
-                if files.takes_both { done.bring_battle(mut bench, hours.any({ hour => hour.read is .Ok(read) && read.is_lacking }), given, files) }
+            let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
+            let .Some(battle) = move reads.of_side(files) else {
+                brought.drain_with { move own => discard_sprites(move own) }
+                return MapDone.new(ticket)
             }
-            done
+            let hours = battle_with_pictures(battle, mut bench, given, files, mut brought)
+            MapDone.with(ticket, .Battle(move hours)).and_pictures(move brought)
         }
         .Names(seen) => {
             let sprites = given.world.sprites() catch { map.hour.Withheld { why } => return refused(ticket, why) }
             MapDone.with(ticket, .Names(map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })))
         }
         .NextHour(next) => {
-            if files.level is .Some(own) { own.lend({ => next[0].work(files.source, given) }) } else { next[0].work(files.source, given) }
+            if files.level is .Some(own) { (if next[0].is_awaited() { own } else { own.lowered() }).lend({ => next[0].work(files.source, given) }) } else { next[0].work(files.source, given) }
             MapDone.with(ticket, .NextHour(move next))
         }
-        .Ready { part, seen } => {
-            bench.layouts.fit(given.world.basis().interface, seen.extent)
-            let is_lacking = write_ahead(part, seen, mut bench, for_windows(given, bench.layouts), files)
-            let done = MapDone.new(ticket)
-            // Without its pictures: the answer would end a round, and that is what somebody waits for.
-            if map.base.gives_way(files.way) {
-                done.cut = .Some((seen.moment.at, part))
-                return done
-            }
-            // What the first one lacks all others would lack.
-            if files.takes_both { if part is .Battle { done.bring_battle(mut bench, is_lacking, given, files) } else if is_lacking { done.bring_pictures(given, files, map.gui.sprites.Wanted.nothing()) } }
-            done
-        }
-        .Warm { battle, seen } => {
-            bench.layouts.fit(given.world.basis().interface, seen.extent)
-            let done = MapDone.new(ticket)
-            // The round ends for the last piece, and the next one begins with this bench (`MapBenches.hand_on`).
-            if !bench.windows.warm(window_given(seen, map.cards.AirRosters.nothing(), for_windows(given, bench.layouts), files), battle, seen.style.nato) {
-                bench.is_warm = true
-                if files.takes_both && move bench.lacks_parts(given) is .Some(parts) { done.bring_pictures(given, files, move parts) }
-                done.is_for_still = true
-            }
-            done
-        }
-        // `MapGiven.look` has made it.
-        .State(_) => MapDone.new(ticket)
         .Scripts(asked) => {
-            let read = asked.read(files.source.on, files.kept, given, files.stop)
+            let read = asked.read(files.source.on, files.kept, given, files.stop, files.hour)
             if files.marks is .Some(own) { own.at({ => "map scripts: ${read.took()}" }) }
             MapDone.with(ticket, .Scripts(move read))
         }
@@ -467,24 +457,27 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
         }
         .Passes { steps, quality, format } => {
             let opening = map.ground.Opening { card: files.load.card, passes: files.passes, shaders: files.load.shaders, basis: files.load.basis, quality }
-            let made = map.view.PassSet.open(given.world, opening, format, steps) catch { wgpu.CardFault { why, lost } => return card_refused(ticket, why, lost) }
+            let made = map.view.PassSet.open(given.world, opening, format, steps) catch {
+                wgpu.CardFault { why, lost } => return card_refused(ticket, JobRefusal { why, lost, quality: .Some(quality) })
+            }
             let done = MapDone.new(ticket)
             done.passes.push_linear(move made)
             done
         }
         .Shape(shape) => {
-            let made = map.view.Targets.open(files.load.card, shape) catch { wgpu.CardFault { why, lost } => return card_refused(ticket, why, lost) }
+            let made = map.view.Targets.open(files.load.card, shape) catch {
+                wgpu.CardFault { why, lost } => return card_refused(ticket, JobRefusal { why, lost, shape: .Some(shape) })
+            }
             let done = MapDone.new(ticket)
             done.targets.push_linear(move made)
             done
         }
-        .Sprites { more, of_campaign } => {
-            if of_campaign { more.countries = map.layers.counters.flags_of_campaign(files.source.on, files.kept) }
+        .Sprites { more } => {
             let sprites = given.world.sprites() catch { map.hour.Withheld { why } => return refused(ticket, why) }
             files.tell_asked(sprites)
             let read = sprites.read_asked(files.load.basis, files.load.shaders, files.load.card, move more) catch {
                 content.Failure { why, .. } => return refused(ticket, why)
-                wgpu.CardFault { why, lost } => return card_refused(ticket, why, lost)
+                wgpu.CardFault { why, lost } => return card_refused(ticket, JobRefusal { why, lost })
             }
             let done = MapDone.new(ticket)
             done.is_for_still = true
@@ -511,30 +504,47 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
         }))
     }
 }
-/// A window that opens is shown with its pictures and not before, so whoever has written it reads those that it lacks and brings both. They go into the still map first, and then it takes one more writing to name them
-/// (`LiveMap.window_again`). What could not be read is asked for by the map itself, as ever.
-priv fn MapDone.bring_pictures(mut done: MapDone, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted) needs { map.world.Loading } {
+/// The hours of a battle and the pictures that they lacked. A single one, as a window opens with, is written with these; of many that play the window has its picture already, and goes on without what is still to come.
+priv fn battle_with_pictures(reads: BattleReads, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, mut brought: Vec<map.gui.sprites.SpriteArrival>) -> Vec<BattleHour> needs { MapWorking } {
+    let hours = read_battle(reads.clone(), mut bench, given, files)
+    if !files.takes_both { return hours }
+    let .Some(more) = move lacked_of(hours) else { return hours }
+    bench.bring_pictures(given, files, move more, mut brought)
+    if brought.len_linear() == 0 || hours.len() != 1 { hours } else { read_battle(reads.clone(), mut bench, given, MapFiles { coming: .Some(brought[0]), ..files }) }
+}
+/// Pictures belong into the still map, and what else it tells comes behind them.
+fn MapDone.and_pictures(move done: MapDone, move brought: Vec<map.gui.sprites.SpriteArrival>) -> MapDone {
+    let own = move done
+    brought.drain_with { move one =>
+        own.sprites.push_linear(move one)
+        own.is_for_still = true
+    }
+    own
+}
+/// A window that opens is shown with its pictures and not before, so whoever has written it reads those that it lacks and brings both. They go into the still map first. What could not be read is asked for by the map itself,
+/// as ever, and then the window is written once more (`LiveMap.window_again`).
+priv fn MapBench.bring_pictures(mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted, mut brought: Vec<map.gui.sprites.SpriteArrival>) needs { map.world.Loading } {
     let sprites = given.world.sprites() catch { _ => return }
-    if sprites.is_reading() || !sprites.is_asked() && more.sprites.is_empty() && more.fonts.is_empty() && more.textures.is_empty() { return }
-    files.tell_asked(sprites)
-    let own = sprites.read_asked(files.load.basis, files.load.shaders, files.load.card, move more) catch {
+    let wants = if more.for_later { sprites.is_asked_later() } else { sprites.is_asked() }
+    if sprites.is_reading() || !wants && more.sprites.is_empty() && more.fonts.is_empty() && more.textures.is_empty() { return }
+    if !more.for_later { files.tell_asked(sprites) }
+    let own = sprites.read_asked(files.load.basis, files.load.shaders, files.load.card, move more, true) catch {
         content.Failure { .. } => return
         wgpu.CardFault { .. } => return
     }
-    done.sprites.push_linear(move own)
-    done.is_for_still = true
+    brought.push_linear(move own)
+    bench.windows.has_brought()
 }
-/// What the windows of battles are made of, if the still map doesn't have all of it: the first of them brings it along, or it would be found out piece by piece that something is missing. Some ms, until all of it was seen there once.
-priv fn MapBench.lacks_parts(mut bench: MapBench, given: map.view.MapGiven) -> Option<map.gui.sprites.Wanted> {
-    if bench.has_parts { return .None }
-    let sprites = given.world.sprites() catch { _ => return .None }
-    let more = map.gui.sprites.Wanted.nothing()
-    map.windows.land_combat.host.want_later(given.world.basis(), mut more)
-    bench.has_parts = sprites.art.has_all(more, given.world.basis().interface.registry)
-    if bench.has_parts { .None } else { .Some(move more) }
-}
-priv fn MapDone.bring_battle(mut done: MapDone, mut bench: MapBench, is_lacking: bool, given: map.view.MapGiven, files: MapFiles) needs { map.world.Loading } {
-    if move bench.lacks_parts(given) is .Some(parts) { done.bring_pictures(given, files, move parts) } else if is_lacking { done.bring_pictures(given, files, map.gui.sprites.Wanted.nothing()) }
+/// What several hours of a battle lack together.
+fn lacked_of(hours: [BattleHour]) -> Option<map.gui.sprites.Wanted> {
+    let (out, is_whole) = (map.gui.sprites.Wanted.nothing(), true)
+    for hour in hours {
+        if hour.read is .Ok(read) && read.lacked() is .Some(own) {
+            out.join(own)
+            is_whole = false
+        }
+    }
+    if is_whole { .None } else { .Some(move out) }
 }
 /// What goes into the still map, and what whoever has asked is told behind it. The second is empty for most.
 pub fn MapDone.split(move done: MapDone) -> (MapDone, MapDone) {
@@ -549,10 +559,10 @@ pub fn MapDone.split(move done: MapDone) -> (MapDone, MapDone) {
     (move own, move told)
 }
 pub fn MapDone.has_told(done: MapDone) -> bool { !done.told.is_empty() }
-fn refused(ticket: u64, why: str) -> MapDone { card_refused(ticket, why, false) }
-fn card_refused(ticket: u64, why: str, lost: bool) -> MapDone {
+fn refused(ticket: u64, why: str) -> MapDone { card_refused(ticket, JobRefusal { why: why.clone(), lost: false }) }
+fn card_refused(ticket: u64, move problem: JobRefusal) -> MapDone {
     let done = MapDone.new(ticket)
-    done.refused.push(JobRefusal { why: why.clone(), lost })
+    done.refused.push(move problem)
     done
 }
 
@@ -564,14 +574,14 @@ fn click_told(move ask: map.input.clicks.ClickAsk, at: record.file.RunHour, give
 }
 fn card_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.cards.CardGiven from { seen, rosters, given, files } {
     map.cards.CardGiven {
-        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style, way: files.way
+        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style
     }
 }
 fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.windows.land_combat.host.WindowGiven from { seen, rosters, given, files } {
     map.windows.land_combat.host.WindowGiven {
         on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, engagements: seen.engagements
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
-        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, scripts: files.scripts, events: files.events, program: files.program, pictures: seen.pictures, way: files.way
+        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming
     }
 }
 fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut windows: map.windows.land_combat.host.WindowRoom, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> CardMade needs { MapWorking } {
@@ -580,22 +590,22 @@ fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut win
         .Of(own) => of_card(cards.make(ours, own))
         .Division { ask: own, division } => {
             let made = of_card(cards.make(ours, own))
-            let below = windows.division_card(window_given(seen, rosters, given, files), division)
+            let below = windows.division_card(window_given(seen, rosters, given, files), files.scripts, division)
             made.tip.line(true, 2, "division panel", .Ok(below.tip.body.clone()))
             below.tip.refused.for_each { reason, count => made.tip.refused.insert("$reason", (made.tip.refused.get_cloned(reason) ?? 0) + count) }
             made.held = made.held.and(below.held)
             made
         }
         .Terrain { province, is_sea, routes } => of_card(cards.terrain(ours, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, seen.vision, province) }))
-        .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, given, files), battle, seen.style.nato))
-        .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, given, files), map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
-        .AirMission(own) => of_card(cards.naval(ours, map.counters.naval.air_mission_card_reads(), { naval => map.counters.naval.air_work_mission_card(naval, own) }))
+        .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, given, files), files.scripts, battle, seen.style.nato))
+        .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, given, files), files.scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
+        .AirMission(own) => of_card(cards.naval(ours, map.cards.CardTopic { kind: "air mission", numbers: own.wings.clone() }, map.counters.naval.air_mission_card_reads(), { naval => map.counters.naval.air_work_mission_card(naval, own) }))
         .SeaMission { area, mission, part, entry } => {
             let hit = map.counters.naval.MissionHit { area, mission, part, rect: [0.0f32; 4], layer: 0 }
-            of_card(cards.naval(ours, map.counters.naval.mission_card_reads(hit), { naval => map.counters.naval.mission_entry_card(naval, hit, entry) }))
+            of_card(cards.naval(ours, map.cards.CardTopic { kind: match part { .Button => "naval mission", .Status => "state of a naval mission", .Pride => "pride of the fleet" }, numbers: [area.to_u64(), mission.to_u64()] }, map.counters.naval.mission_card_reads(hit), { naval => map.counters.naval.mission_entry_card(naval, hit, entry) }))
         }
-        .SeaRaiders { area, force } => of_card(cards.naval(ours, map.counters.naval.raiders_card_reads(), { naval => map.counters.naval.raiders_card(naval, area, force) ?? no_sea_area_tip() }))
-        .Wings { wings, looks } => of_card(cards.naval(ours, map.counters.naval.wings_card_reads(), { naval => map.counters.naval.wing_looks_card(naval, wings, looks, seen.style.nato) }))
+        .SeaRaiders { area, force } => of_card(cards.naval(ours, map.cards.CardTopic { kind: "raiders", numbers: [area.to_u64(), force] }, map.counters.naval.raiders_card_reads(), { naval => map.counters.naval.raiders_card(naval, area, force) ?? no_sea_area_tip() }))
+        .Wings { wings, looks } => of_card(cards.naval(ours, map.cards.CardTopic { kind: "wings", numbers: wings.clone() }, map.counters.naval.wings_card_reads(), { naval => map.counters.naval.wing_looks_card(naval, wings, looks, seen.style.nato) }))
         .Raid(own) => of_card(own.make(mut cards, ours))
         .Figures { met, under, recorded, ground } => {
             let own = figures_card(met, under, recorded, seen, mut cards, ours, files)
@@ -604,25 +614,6 @@ fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut win
             card_made(ground[0], seen, mut cards, mut windows, rosters, given, files)
         }
     }
-}
-/// Writes one that nobody sees. What it reads and works out stays in the bench: the temperatures of all provinces, the world of the scripts, modifiers, medals and commanders. Whether a window lacked a picture.
-fn write_ahead(part: ReadyPart, seen: JobSeen, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> bool needs { MapWorking } {
-    let rosters = map.cards.AirRosters.nothing()
-    let ours = window_given(seen, rosters, given, files)
-    match part {
-        .State(province) => return bench.windows.read(ours, map.windows.land_combat.host.WindowAsk.unseen(.State(province), seen.style.nato)).is_lacking
-        // Without its list of tactics, which nobody waits for either: a click may come while this is written.
-        .Battle => return if bench.windows.battle_of(ours) is .Some(id) { bench.windows.read(ours, map.windows.land_combat.host.WindowAsk { tactics: false, ..map.windows.land_combat.host.WindowAsk.unseen(.Land(id), seen.style.nato) }).is_lacking } else { false }
-        .Place(province) => {
-            let ask: CardAsk = .Of(.Province { province, card: .Location { category: false }, routes: [], units: [], wings: [] })
-            let _ = card_made(ask, seen, mut bench.cards, mut bench.windows, rosters, given, files)
-        }
-        .Division => if bench.windows.division_of(ours) is .Some(division) {
-            let ask: map.cards.Ask = .Land(map.cards.LandAsk { control: .Normal, is_gun: false, ours: true, coarse: false, hidden: false, members: [division], authored: .None })
-            let _ = card_made(.Division { ask, division }, seen, mut bench.cards, mut bench.windows, rosters, given, files)
-        }
-    }
-    false
 }
 fn of_card(made: map.cards.Card) -> CardMade { CardMade { tip: made.tip.clone(), held: made.held } }
 fn of_battle(made: map.windows.land_combat.host.BattleCard) -> CardMade { CardMade { tip: made.tip.clone(), held: made.held } }
@@ -639,7 +630,6 @@ pub fn LiveMap.wants(own: LiveMap, ticket: u64) -> bool { own.wants_ticket(ticke
 pub fn LiveMap.take(mut own: LiveMap, given: map.view.MapGiven, move done: MapDone, mut card: wgpu.Card) needs { map.world.Loading } fails { wgpu.CardFault } { own.take_done(given, move done, mut card)? }
 /// An answer of this map went into the still map: then it may ask for more of the kind.
 pub fn LiveMap.has_arrived(mut own: LiveMap, ticket: u64) {
-    if own.under_way.any({ held => held.ticket == ticket && held.asked == .Warm }) { own.is_warmed = true }
     if own.unread is .Some(left) && own.under_way.any({ held => held.ticket == ticket && held.asked == left.asked }) { own.unread = .None }
     own.under_way.retain({ held => held.ticket != ticket })
     own.is_restless = true
@@ -666,9 +656,22 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
         for own in portraits { own.discard() }
         return
     }
-    // What was read first goes in first. All of it lies on the card already, so none of it can fail here.
+    // What was read first goes in first.
     let (broken, fault): (Option<content.Failure>, Option<wgpu.CardFault>) = (.None, .None)
-    for own in move sprites { parts.sprites[0].arrive(move own, mut notes) }
+    for own in move sprites {
+        let (one, is_laid) = (move own, true)
+        one.lay(parts.sprites[0], card) catch {
+            content.Failure { cause, why } => { broken = .Some(content.Failure { cause, why }); is_laid = false }
+            wgpu.CardFault { why, lost } => { fault = .Some(wgpu.CardFault { why, lost }); is_laid = false }
+        }
+        if is_laid {
+            parts.sprites[0].arrive(move one, mut notes)
+            continue
+        }
+        // Whoever shows one of them looks for it in vain, and then it is read again.
+        parts.sprites[0].end_reading(one.for_later)
+        discard_sprites(move one)
+    }
     for own in move portraits {
         if parts.land_counters.is_empty() {
             own.discard()
@@ -709,23 +712,20 @@ fn discard_sprites(move own: map.gui.sprites.SpriteArrival) needs { wgpu.Gpu } {
     own.discard()
 }
 
-/// One bench for each lane, in a list: so many of them side by side make a struct so wide that the compiler takes no pattern of one that has it in it.
-priv const LANES: u64 = 6
-pub struct MapBenches { lanes: Vec<MapBench> }
-pub fn MapBenches.new() -> MapBenches { MapBenches { lanes: [MapBench.new() for _ in 0u64..LANES] } }
-/// A lane's own, while the round lasts, and back.
-pub fn MapBenches.take(mut benches: MapBenches, lane: MapLane) -> MapBench { std.mem.replace(mut benches.lanes[std.arena.Ordinal.index(lane)], MapBench.new()) }
-pub fn MapBenches.lay_back(mut benches: MapBenches, lane: MapLane, move bench: MapBench) { benches.lanes[std.arena.Ordinal.index(lane)] = move bench }
-/// Between two rounds: whoever opens windows goes on with what was read ahead, unless he has read it himself.
-/// True: he did, and what was read for the shown hour in his own is gone (`LiveMap.is_ready_no_more`).
-pub fn MapBenches.hand_on(mut benches: MapBenches) -> bool {
-    if !benches.lanes[std.arena.Ordinal.index(MapLane.Ahead)].is_warm { return false }
-    let ready = benches.take(.Ahead)
-    if benches.lanes[std.arena.Ordinal.index(MapLane.Telling)].is_warm { return false }
-    benches.lay_back(.Telling, move ready)
-    true
+priv const LANES: u64 = 5
+/// Each task takes its own bench for the round, even the two that share the Hours queue. Moving the vector keeps the large bench off the worker's stack.
+pub linear struct MapBenches { lanes: Vec<std.sync.Mutex<Vec<MapBench>>> }
+pub fn MapBenches.new() -> MapBenches {
+    let lanes: Vec<std.sync.Mutex<Vec<MapBench>>> = Vec.new_linear()
+    for _ in 0u64..=LANES { lanes.push_linear(std.sync.Mutex.new<Vec<MapBench>>([MapBench.new()])) }
+    MapBenches { lanes: move lanes }
 }
-
+pub fn MapBenches.close(move benches: MapBenches) {
+    let MapBenches { lanes } = move benches
+    lanes.drain_with { move one => let _ = one.into_inner() }
+}
+pub fn MapBenches.other_hours(benches: MapBenches) -> view std.sync.Mutex<Vec<MapBench>> from { benches } { benches.lanes[LANES] }
+pub fn MapBenches.of(benches: MapBenches, lane: MapLane) -> view std.sync.Mutex<Vec<MapBench>> from { benches } { benches.lanes[std.arena.Ordinal.index(lane)] }
 /// The jobs of a round, each lane's in the order in which they came. Lent to the lanes and to whoever takes turns. It has to be closed, but isn't marked `linear`: the compiler lends no value
 /// with that mark to a task.
 pub struct MapQueue {
@@ -733,7 +733,6 @@ pub struct MapQueue {
     cards: std.sync.Channel<MapJob>
     scripts: std.sync.Channel<MapJob>
     making: std.sync.Channel<MapJob>
-    ahead: std.sync.Channel<MapJob>
     hours: std.sync.Channel<MapJob>
     /// What came behind the end, or was not begun before it.
     left: std.sync.Channel<MapJob>
@@ -742,25 +741,23 @@ pub struct MapQueue {
     /// How many lanes are at work (`MapQueue.work`), and how many tasks serve `Hours`.
     open: std.sync.Atomic<u64>
     open_hours: std.sync.Atomic<u64>
-    /// Which of these tasks have not begun yet (`MapQueue.wait_for_hours`).
-    hours_to_come: std.sync.Latch
-    way: map.base.GiveWay
+    /// At which hour the map is that all this is for (`map.raids.OfferStop`).
+    hour: map.base.HourNow
     /// A word from each lane that has left, for whoever waits for the last one.
     gone: std.sync.Channel<bool>
 }
-/// For `MapFiles.way`.
-pub fn MapQueue.way(queue: MapQueue) -> view map.base.GiveWay from { queue } { queue.way }
-/// Whether what nobody has asked for makes room (`LiveMap.works_ahead`). An ended round never waits for it.
-pub fn MapQueue.hold_ahead(queue: MapQueue, holds: bool) { queue.way.ask(holds || queue.is_ended.load(.Acquire)) }
+pub fn MapQueue.hour(queue: MapQueue) -> view map.base.HourNow from { queue } { queue.hour }
+/// The next picture is of this hour, or of one that plays: what is worked out for another one ends. Before each picture; a look.
+pub fn MapQueue.go_to(queue: MapQueue, hour: Option<i32>) { queue.hour.go_to(hour) }
 pub fn MapQueue.new() -> MapQueue {
     MapQueue {
-        telling: std.sync.Channel.unbounded<MapJob>(), cards: std.sync.Channel.unbounded<MapJob>(), scripts: std.sync.Channel.unbounded<MapJob>(), making: std.sync.Channel.unbounded<MapJob>(), ahead: std.sync.Channel.unbounded<MapJob>(), hours: std.sync.Channel.unbounded<MapJob>(), left: std.sync.Channel.unbounded<MapJob>()
-        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), hours_to_come: std.sync.Latch.new(map.view.ABREAST), gone: std.sync.Channel.unbounded<bool>(), way: map.base.GiveWay.new()
+        telling: std.sync.Channel.unbounded<MapJob>(), cards: std.sync.Channel.unbounded<MapJob>(), scripts: std.sync.Channel.unbounded<MapJob>(), making: std.sync.Channel.unbounded<MapJob>(), hours: std.sync.Channel.unbounded<MapJob>(), left: std.sync.Channel.unbounded<MapJob>()
+        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new()
     }
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
-    let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Ahead => queue.ahead.try_send(move job), .Hours => queue.hours.try_send(move job) }
+    let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }
     match move sent {
         .Ok(_) => {}
         .Err(.Full { item }) | .Err(.Closed { item }) => queue.keep(move item)
@@ -771,15 +768,13 @@ fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
     // It has no end and nobody closes it.
     assert sent is .Ok(_)
 }
-/// The lanes begin nothing more. What they are at they finish, and answer; what nobody has asked for leaves off. Only the next hour of a play goes on until `end`: one job of another lane may take seconds, and the map would stand as long.
+/// The lanes begin nothing more. What they are at they finish and answer. Only the next hour of a play goes on until `end`: one job of another lane may take seconds, and the map would stand as long.
 pub fn MapQueue.end_others(queue: MapQueue) {
     queue.is_ended.store(true, .Release)
-    queue.way.ask(true)
     queue.telling.close()
     queue.cards.close()
     queue.scripts.close()
     queue.making.close()
-    queue.ahead.close()
 }
 /// The same of all lanes.
 pub fn MapQueue.end(queue: MapQueue) {
@@ -791,9 +786,6 @@ pub fn MapQueue.end(queue: MapQueue) {
 pub fn MapQueue.is_idle(queue: MapQueue) -> bool { queue.are_others_idle() && queue.open_hours.load(.Acquire) == 0 }
 /// Whether nobody is at work but for the next hour of a play: behind `end_others` it is time for `end`.
 pub fn MapQueue.are_others_idle(queue: MapQueue) -> bool { queue.open.load(.Acquire) == 0 }
-/// Waits until both tasks of `Hours` stand ready. A task that has begun gets its place in the pool back as soon as something wakes it, and one that has not waits until somebody gives a place away: a step of the hours takes as
-/// many as there are on a computer with four, for a quarter of a second, and until 28 December the next hour of a play waited behind it whenever the two began together. So whoever works in a round begins behind this.
-pub fn MapQueue.wait_for_hours(queue: MapQueue) { queue.hours_to_come.wait() }
 /// The same, waited for behind `end`, so many nanoseconds at most: lanes that have nothing to do leave within some microseconds.
 pub fn MapQueue.wait_idle(queue: MapQueue, left: u64) -> bool {
     let end = std.perf.now_ns() + left
@@ -808,7 +800,7 @@ pub fn MapQueue.wait_idle(queue: MapQueue, left: u64) -> bool {
 }
 /// What was not begun, for the next round.
 pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
-    let MapQueue { telling, cards, scripts, making, ahead, hours, left, gone, .. } = move queue
+    let MapQueue { telling, cards, scripts, making, hours, left, gone, .. } = move queue
     gone.release()
     let out = std.sync.Channel.into_vec(move left)
     let more = std.sync.Channel.into_vec(move telling)
@@ -819,8 +811,6 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
     for job in move others { out.push(move job) }
     let last = std.sync.Channel.into_vec(move making)
     for job in move last { out.push(move job) }
-    let later = std.sync.Channel.into_vec(move ahead)
-    for job in move later { out.push(move job) }
     let coming = std.sync.Channel.into_vec(move hours)
     for job in move coming { out.push(move job) }
     // As they came: tickets count up.
@@ -829,10 +819,9 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
 }
 
 /// One lane of a round, on the thread that calls it: it sleeps while there is nothing to do, and returns behind `end`. Each answer goes into `done` as soon as it stands, one for each job. `bench`: the
-/// lane's own, from round to round. Six callbacks, one for each lane, run beside whoever takes the turns; see the head of this file.
+/// lane's own, from round to round. Six tasks, two for Hours, run beside whoever takes the turns; see the head of this file.
 pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
     // What a job has made goes to the card from here, so that no picture waits for it.
-    if which != .Hours { queue.wait_for_hours() }
     let hand = files.load.card.again()
     let marks = files.marks
     queue.serve(which, { move job =>
@@ -844,13 +833,24 @@ pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut bench: MapBench, given
     })
     hand.close()
 }
+/// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a
+/// picture waits for lay in the queue though the processors had nothing to do, and a step of the hours over all threads held it up as long. What an hour spreads over threads goes to the pool, and its own thread works
+/// on it whether or not anybody helps.
+pub fn beside_hours(coming: () -> (), more: () -> (), turns: () -> ()) {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+        scope {
+            let one = fork { coming() }
+            let other = fork { more() }
+            turns()
+            one.join_ok()
+            other.join_ok()
+        }
+    }
+}
 /// Hands the jobs of a lane on, one after the other, until the round ends; those that were not begun stay for the next one.
 fn MapQueue.serve(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()) {
     // Counted before it takes a job: whoever has ended the round and finds nobody at work knows that no job was begun.
-    if which == .Hours {
-        let _ = queue.open_hours.fetch_add(1, .AcqRel)
-        queue.hours_to_come.count_down()
-    } else { let _ = queue.open.fetch_add(1, .AcqRel) }
+    if which == .Hours { let _ = queue.open_hours.fetch_add(1, .AcqRel) } else { let _ = queue.open.fetch_add(1, .AcqRel) }
     loop {
         if !queue.serve_one(which, work) { break }
     }
@@ -859,7 +859,7 @@ fn MapQueue.serve(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()) {
 }
 /// Waits for the next one. False: the lane is closed and nothing lies in it any more.
 fn MapQueue.serve_one(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()) -> bool {
-    let next = match which { .Telling => try queue.telling.recv(), .Cards => try queue.cards.recv(), .Scripts => try queue.scripts.recv(), .Making => try queue.making.recv(), .Ahead => try queue.ahead.recv(), .Hours => try queue.hours.recv() }
+    let next = match which { .Telling => try queue.telling.recv(), .Cards => try queue.cards.recv(), .Scripts => try queue.scripts.recv(), .Making => try queue.making.recv(), .Hours => try queue.hours.recv() }
     let .Ok(job) = move next else { return false }
     let is_ended = if which == .Hours { queue.are_hours_ended.load(.Acquire) } else { queue.is_ended.load(.Acquire) }
     if is_ended { queue.keep(move job) } else { work(move job) }

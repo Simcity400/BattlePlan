@@ -101,7 +101,7 @@ priv fn finish_one(part: Finish, passes: shade.Passes, case_: FinishCase, mut ow
     let encoder = card.encoder()
     writes.record(mut piece, mut encoder)
     own.blur_shadows(part, targets, mut encoder)
-    own.draw(part, targets, mut encoder)
+    own.draw(part, targets, .None, mut encoder)
     own.is_written()
     own.finish_ground(part, targets, mut encoder)
     match move (try encoder.finish()) {

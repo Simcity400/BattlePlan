@@ -1,5 +1,5 @@
-/// `names-4.exe kinds GAME USER CACHE OUT RECORDING now|later|settle WORDS`: every name that a definition gives for the words of a file, one a line. `settle` ends the opening as the app does,
-/// `later` asks before the installed files are compared, `now` compares them first.
+/// `names-4.exe kinds GAME USER CACHE OUT RECORDING now|later|behind|settle WORDS`: every name that a definition gives for the words of a file, one a line. `settle` ends the opening as the app does,
+/// `later` asks before the installed files are compared, `now` compares them first. `behind` reads all of them, compares, and asks then: it has to say what `now` says, and to read nothing again.
 namespace parity_names_and_gaps
 
 fn kinds(args: Vec<str>, stop: content.layers.Stop, mut lines: Vec<str>) needs { All, record.file.Reading } fails { content.Failure } {
@@ -27,6 +27,17 @@ fn kinds(args: Vec<str>, stop: content.layers.Stop, mut lines: Vec<str>) needs {
         let done = try settled(files, stop, began)
         std.sys.Stdio.eprintln("settled after ${now_ms() - from} ms from the start: ${if done is .Err(failure) { failure.why.clone() } else { "nothing changed" }}")
         return
+    }
+    if args[6] == "behind" {
+        let (was_held_back, began) = (known.is_held_back(), now_ms())
+        while !files.is_compared() { let _ = files.settle(stop)? }
+        std.sys.Stdio.eprintln("compared in ${now_ms() - began} ms, held back until then $was_held_back, others ${files.are_not_as_drawn()}")
+        let told = now_ms()
+        if !files.are_not_as_drawn() {
+            files.vouch()
+            known.vouch(files)
+        }
+        std.sys.Stdio.eprintln("told ${now_ms() - told} ms behind it, ${now_ms() - from} ms from the start; is there anything to read again ${known.next() is .Some(_)}")
     }
     let bytes = std.sys.Fs.read(args[7]) catch { _ => fail failed("no words") }
     let text = std.text.from_utf8_lossy(bytes)

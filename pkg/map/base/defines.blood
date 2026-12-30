@@ -19,6 +19,9 @@ pub fn Projection.scale_for(projection: Projection, viewport: [u32; 2]) -> Optio
     }
 }
 
+/// The campaign camera starts at 310, inside the limits applied by the camera clamp.
+pub fn MapDefines.campaign_height(rules: MapDefines) -> f32 { 310.0f32.clamp(rules.heights[0], rules.heights[1]) }
+
 priv const TILT_SCALE: f32 = 0.3f32
 
 /// `camera_tilt` of the settings, held between 5 and 100.
@@ -66,6 +69,7 @@ pub struct FieldDefines {
     pub country_thickness: [f32; 2]
     pub country_area: [f32; 2]
     pub strategic_thickness: f32
+    pub refresh_seconds: f32 = 0.0f32
     pub optimization_range: f32
     pub navy_neutral: [u8; 3]
     pub mode_thickness_max: f32
@@ -108,6 +112,7 @@ pub fn FieldDefines.load(defines: content.defines_values.Defines) -> FieldDefine
         country_thickness: [graphics(defines, "GRADIENT_BORDERS_THICKNESS_COUNTRY_LOW")?, graphics(defines, "GRADIENT_BORDERS_THICKNESS_COUNTRY_HIGH")?]
         country_area: [graphics(defines, "GRADIENT_BORDERS_FIELD_COUNTRY_LOW")?, graphics(defines, "GRADIENT_BORDERS_FIELD_COUNTRY_HIGH")?]
         strategic_thickness: graphics(defines, "GRADIENT_BORDERS_THICKNESS_STRATEGIC_REGIONS")?
+        refresh_seconds: graphics(defines, "GRADIENT_BORDERS_REFRESH_FREQ")?
         optimization_range: graphics(defines, "GRADIENT_BORDERS_OPTIMIZATION_RANGE")?
         navy_neutral: neutral
         mode_thickness_max: graphics(defines, "GRADIENT_BORDERS_THICKNESS_STATE")?.max(graphics(defines, "GRADIENT_BORDERS_THICKNESS_DIPLOMACY")?).max(graphics(defines, "GRADIENT_BORDERS_THICKNESS_RESISTANCE")?)

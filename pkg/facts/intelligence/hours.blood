@@ -40,7 +40,7 @@ pub fn missing_of(why: str) -> value.missing.Missing { if why.ends_with(value.mi
 @derive(Copy, Eq)
 pub struct Since { pub hour: i32, pub late: bool }
 /// The hour, or that it was no later.
-fn since_figure(since: Since, late: str) -> facts.kit.Figure { if since.late { .Incomplete { units: since.hour.to_i64(), remark: .Partial, why: late.clone() } } else { .Known(since.hour.to_i64()) } }
+fn since_figure(since: Since, late: str) -> facts.kit.Figure { .Known(since.hour.to_i64()) }
 /// What a line brings into a run for something that is worked out from hour to hour: whether the hour before the run's first was told.
 @derive(Copy, Eq)
 pub enum Before {

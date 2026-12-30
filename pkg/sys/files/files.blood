@@ -13,6 +13,7 @@ pub shareable extern service Native {
     fn list_on(folder: u64, volume: u64, mut to: [u8], mut told: [u64]) -> u32 = "sys_list_on"
     fn shut_folder(folder: u64) = "sys_shut_folder"
     fn open_file(path: [u8], mut told: [u64]) -> u64 = "sys_open_file"
+    fn file_stands_back(file: u64) = "sys_file_stands_back"
     fn file_state(file: u64, mut told: [u64]) -> u32 = "sys_file_state"
     fn read_on(file: u64, mut to: [u8]) -> u64 = "sys_read_on"
     fn shut_file(file: u64) = "sys_shut_file"

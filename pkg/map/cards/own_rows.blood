@@ -48,7 +48,7 @@ priv const GATES: record.derive.Wanted = record.derive.wanted_of(.SimulationFeat
 const NAMED: Vec<record.derive.Wanted> = [PROVINCE, WEATHER, STANDING, PORT, STATE, FLAGS, SKY, LOSSES, UNITS, ICONS, BUILDINGS, TEMPLATES, WORDS, INTEL, FACILITIES, AIRFIELDS, GATES, LOOKS, RULERS, PARTIES, STATUSES]
 
 fn OwnRows.add(mut own: OwnRows, given: CardGiven, asked: [record.derive.RowsAsked]) needs { record.file.Reading, std.tasks.Tasks } {
-    for held in move own.book.read(given.on, given.kept, asked, given.moment.at) { own.rows.frame.put(move held) }
+    for held in move own.book.read(given.on, given.kept, asked, given.moment.at) { own.rows.put_part(move held) }
 }
 fn OwnRows.add_whole(mut own: OwnRows, given: CardGiven, wanted: [record.derive.Wanted]) needs { record.file.Reading, std.tasks.Tasks } { let _ = own.rows.fill_wanted(given.on, given.kept, given.moment.at, wanted) }
 /// The numbers of the countries in these slots, rising.
@@ -143,12 +143,18 @@ fn OwnRows.bring(mut own: OwnRows, given: CardGiven, province: u32, category: bo
 }
 /// Whether planes of ours were lost or did damage over the province's region.
 fn tells_losses(world: map.world.World, rows: HourRows, ours: u32, province: u32) -> bool {
-    let (.Some(area), .Some(held)) = (area_of(world, province), rows.frame.table(.AirRegionCombat)) else { return false }
-    rows.links.raws_of(ours).any({ raw => held.place_of(record.derive.pair_key(raw, area)) is .Some(_) })
+    let .Some(area) = area_of(world, province) else { return false }
+    rows.links.raws_of(ours).any({ raw => (try rows.frame.has_row(.AirRegionCombat, record.derive.pair_key(raw, area))) is .Ok(true) })
 }
 /// What the card asked for that was not brought: a row, a table or a column. Then it is made of whole tables.
 fn lack_in(tip: map.base.Tooltip) -> Option<str> {
     let lacks: Option<str> = .None
-    tip.refused.for_each { reason, _ => if reason.contains(record.derive.ONLY_SOME) || reason.contains(record.derive.NOT_SELECTED) || reason.contains(record.derive.COLUMN_NOT_SELECTED) { lacks = .Some(reason.clone()) } }
+    tip.refused.for_each { reason, _ => if tells_lack(reason) { lacks = .Some(reason.clone()) } }
     lacks
 }
+/// The same among some refusals.
+fn lack_among(refused: [str]) -> Option<str> {
+    for reason in refused { if tells_lack(reason) { return .Some(reason.clone()) } }
+    .None
+}
+priv fn tells_lack(reason: str) -> bool { reason.contains(record.derive.ONLY_SOME) || reason.contains(record.derive.NOT_SELECTED) || reason.contains(record.derive.COLUMN_NOT_SELECTED) }

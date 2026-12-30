@@ -10,8 +10,10 @@
 ///     FINDING|name|MB                                                                              with `tour` behind the last page, the dearest first
 ///     LOOK|page|look|first picture ms|whole ms|longest turn, ms of its thread|turns of 8 ms or more|of so many|ms of all processors, until nobody had anything to do|longest turn by the clock, which alone tells anything under Wine|turns of 3 ms by the clock
 ///
-/// `tour [PAGE ..]` in place of `fall`: each page once and then each once more, as somebody goes through them, for what all of it holds. `tour-all`: with the columns of all hours held. `tour-anew`: what a
+/// `beside`, `inturn` in place of `fall`: see beside.blood. `tour [PAGE ..]` in place of `fall`: each page once and then each once more, as somebody goes through them, for what all of it holds. `tour-all`: with the columns of all hours held. `tour-anew`: what a
 /// finding had asked of the game's files in vain makes everything anew, as it did before `Campaign.renew_for`. A tour ends with 1 when a page that comes a second time draws a chart: at the same hour each stood already.
+///
+/// `tour-read`: a tour, and what the pages need of the game's files is read before the first look, as in the app, where it is there long before somebody turns to a page. What is timed then is what the recording costs.
 ///
 /// `views FROM COUNT STEP` in place of a page: views of the catalogue, each alone on a page and looked at once: the one at FROM, the one STEP further and so on, COUNT of them, round the end of the catalogue. With a STEP that shares no
 /// factor with their number each comes once; with that number less STEP they come the other way round, and what one left ready is another's to make. `VIEWS|of so many`. A page is called KIND/VIEW then.
@@ -21,7 +23,7 @@
 namespace parity_spain_pages
 
 /// What the two work with.
-priv bundle Behind = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, sys.process.Native, sys.heap.Native }
+bundle Behind = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, sys.process.Native, sys.heap.Native }
 /// What is asked of the keeper. `Parts`: the game's files as they are read by now.
 linear enum Order {
     Search { ticket: u64, job: campaign.open.SearchJob, searcher: campaign.open.Searcher }
@@ -30,6 +32,7 @@ linear enum Order {
     /// `by_finding`: not a name of the page but the maker has asked.
     Lacked { lacked: campaign.content.Lacked, by_finding: bool }
     Parts(campaign.content.Content)
+    Telling(campaign.content.Telling)
     Stop
 }
 linear enum Came {
@@ -51,7 +54,7 @@ struct Hands { maker: std.sync.Channel<campaign.making.Work>, keeper: std.sync.C
 /// Whether something of either waits for the page.
 priv fn Hands.has_news(hands: Hands) -> bool { hands.came.len() > 0 || hands.told.len() > 0 }
 priv fn send(to: std.sync.Channel<Order>, move order: Order) { match move to.send(move order) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => throw_order(move item) } }
-priv fn throw_order(move order: Order) { match move order { .Parts(own) => own.close(), .Search { .. } | .Texts(_) | .Read(_) | .Lacked { .. } | .Stop => {} } }
+priv fn throw_order(move order: Order) { match move order { .Parts(own) => own.close(), .Telling(own) => own.close(), .Search { .. } | .Texts(_) | .Read(_) | .Lacked { .. } | .Stop => {} } }
 priv fn tell(to: std.sync.Channel<Came>, move what: Came) { match move to.send(move what) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => throw_came(move item) } }
 priv fn throw_came(move what: Came) { match move what { .Content(own) => own.close(), .Found { .. } | .Told(_) | .Did(_) | .Lost { .. } | .WasLacking | .Over | .Failed(_) => {} } }
 
@@ -61,8 +64,15 @@ priv fn end(to: std.sync.Channel<Came>, clock: std.time.Timer, who: str, what: s
 priv fn first_parts(orders: std.sync.Channel<Order>) -> Option<campaign.content.Content> {
     let first = try orders.recv()
     match move first {
-        .Ok(order) => match move order { .Parts(own) => .Some(move own), .Search { .. } | .Texts(_) | .Read(_) | .Lacked { .. } | .Stop => .None }
+        .Ok(order) => match move order { .Parts(own) => .Some(move own), .Telling(own) => { own.close(); .None }, .Search { .. } | .Texts(_) | .Read(_) | .Lacked { .. } | .Stop => .None }
         .Err(_) => .None
+    }
+}
+priv fn first_telling(orders: std.sync.Channel<Order>) -> campaign.content.Telling {
+    let next = try orders.recv()
+    match move next {
+        .Ok(order) => match move order { .Telling(own) => move own, other => { throw_order(move other); campaign.content.Telling.new() } }
+        .Err(_) => campaign.content.Telling.new()
     }
 }
 /// The app's own maker (`campaign.making`), with a hand of its own on the file.
@@ -83,9 +93,10 @@ priv fn work_as_keeper(place: campaign.open.Known, records: record.session.Recor
     let files = campaign.content.Files.open(on, records, places, reading, mut memory, mut unpacker)
     defer files.close()
     let .Some(own) = first_parts(hands.keeper) else { return }
+    let telling = first_telling(hands.keeper)
     // As in the app, where they are open long before somebody turns to a page.
     tell(hands.came, .Over)
-    let (telling, stop, kept) = (campaign.content.Telling.new(), record.write.Stop.new(), record.hour.Kept.nothing())
+    let (stop, kept) = (record.write.Stop.new(), record.hour.Kept.nothing())
     loop {
         let .Ok(order) = (try hands.keeper.recv()) else { break }
         let began = clock.elapsed_ns()
@@ -106,7 +117,7 @@ priv fn work_as_keeper(place: campaign.open.Known, records: record.session.Recor
             }
             .Texts(due) => {
                 let tables = script.triggers.TableSet {}
-                let _ = own.tell_due(telling, on, kept, due, { => true }) { move texts =>
+                let _ = own.tell_due_with(telling, .Some(countries), on, kept, due, { => true }) { move texts =>
                     tables = tables.and(texts.tables)
                     tell(hands.came, .Told(move texts))
                 }
@@ -131,6 +142,7 @@ priv fn work_as_keeper(place: campaign.open.Known, records: record.session.Recor
                 if is_ahead { continue }
             }
             .Parts(news) => own.take(move news)
+            .Telling(other) => other.close()
         }
         tell(hands.came, .Over)
     }
@@ -140,7 +152,7 @@ priv fn work_as_keeper(place: campaign.open.Known, records: record.session.Recor
 
 /// The page on the side that draws. `away`: orders that somebody waits for and that are not done. `asked`, `settled`: so many times the maker was told what is missing, and for so many of them he
 /// has done everything.
-priv linear struct Drawer { page: dash.page.Page, meter: sys.process.Meter, listed: dash.countries.Countries, telling: campaign.content.Telling, away: u64, asked: u64 = 0, settled: u64 = 0, holds_all: bool = false, lacks: Vec<campaign.content.Lacked> = [], all_anew: bool = false, lacked: Vec<campaign.content.Lacked> = [], has_lacked: bool = false, charts: u64 = 0, ticket: u64, naming: u64, pieces: Vec<Piece>, has_news: bool }
+priv linear struct Drawer { aside: Aside, page: dash.page.Page, meter: sys.process.Meter, listed: dash.countries.Countries, telling: campaign.content.Telling, away: u64, asked: u64 = 0, settled: u64 = 0, holds_all: bool = false, lacks: Vec<campaign.content.Lacked> = [], all_anew: bool = false, lacked: Vec<campaign.content.Lacked> = [], has_lacked: bool = false, charts: u64 = 0, ticket: u64, naming: u64, pieces: Vec<Piece>, has_news: bool }
 priv fn Drawer.took(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, move what: Came) needs { Reads } fails { Failed } {
     match move what {
         .Found { ticket, page, searcher } => {
@@ -187,7 +199,7 @@ priv fn Drawer.send(mut drawer: Drawer, own: campaign.open.Campaign, known: camp
     drawer.ticket += 1
     if drawer.page.lines_job(ROLE, own, drawer.ticket) is .Some(job) { drawer.away += 1; campaign.making.send(hands.maker, campaign.making.Work.lines(drawer.ticket, move job)) }
     drawer.ticket += 1
-    if move drawer.page.search_job(ROLE, own, drawer.ticket, true) is .Some((job, searcher)) {
+    if move drawer.page.search_job(ROLE, own, drawer.ticket) is .Some((job, searcher)) {
         if !job.is_ahead() { drawer.away += 1 }
         send(hands.keeper, .Search { ticket: drawer.ticket, job: move job, searcher: move searcher })
     }
@@ -201,31 +213,42 @@ priv fn Drawer.send(mut drawer: Drawer, own: campaign.open.Campaign, known: camp
     }
 }
 
-fn falling(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, given: Given, hour: i32, is_tour: bool, holds_all: bool, all_anew: bool, names: [str]) needs { Reads } fails { Failed } {
+fn falling(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, given: Given, hour: i32, is_tour: bool, holds_all: bool, all_anew: bool, how: How, is_read: bool, names: [str]) needs { Reads, Letters } fails { Failed } {
     let (anchor, telling) = (sys.process.Anchor.now(), campaign.content.Telling.new())
     defer telling.close()
     let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
     let stateless = campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) }
     let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), stateless)
     let line = own.lines[given.line].clone()
+    let aside = Aside.open(how, own)?
     let hands = Hands { maker: std.sync.Channel.unbounded<campaign.making.Work>(), keeper: std.sync.Channel.unbounded<Order>(), came: std.sync.Channel.unbounded<Came>(), told: std.sync.Channel.unbounded<campaign.making.Told>() }
+    let tasks = Tasks.new()
     let clock = std.time.Timer.start()
-    campaign.making.send(hands.maker, campaign.making.Work.names(campaign.making.Named.of(known, countries, line)))
+    campaign.making.send(hands.maker, campaign.making.Work.names(campaign.making.Named.with_telling(known, countries, telling, line)))
     send(hands.keeper, .Parts(known.share()))
-    let drawer = Drawer { page: dash.page.Page.new(), meter: anchor.meter(), listed, telling: campaign.content.Telling.beside(), away: 1, holds_all, all_anew, ticket: 0, naming: 1, pieces: [], has_news: false }
+    send(hands.keeper, .Telling(telling.share(false)))
+    let drawer = Drawer { aside: move aside, page: dash.page.Page.new(), meter: anchor.meter(), listed, telling: telling.share(true), away: 1, holds_all, all_anew, ticket: 0, naming: 1, pieces: [], has_news: false }
     let done: Result<(), Failed> = .Ok(())
     let place = own.known()
     scope {
         let maker = fork { work_as_maker(place, hands, clock) }
         let keeper = fork { work_as_keeper(place, records, places, countries, line, hands, clock) }
-        done = try look_at_all(mut drawer, mut own, mut known, countries, given, hands, clock, hour, is_tour, names)
+        let thinker = fork { think_pages(tasks, countries) }
+        let layers = fork { lay_widgets(tasks) }
+        done = try look_at_all(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, hour, is_tour, is_read, names)
         campaign.making.send(hands.maker, campaign.making.Work.stop())
         send(hands.keeper, .Stop)
         std.tasks.Task.join_ok(move maker)
         std.tasks.Task.join_ok(move keeper)
+        tasks.plays.close()
+        tasks.lays.close()
+        std.tasks.Task.join_ok(move thinker)
+        std.tasks.Task.join_ok(move layers)
     }
-    let Drawer { telling: told_there, .. } = move drawer
+    let Drawer { telling: told_there, aside, .. } = move drawer
     told_there.close()
+    aside.close()
+    tasks.close()
     hands.maker.close_drain { move left => left.discard() }
     hands.keeper.close_drain { move left => throw_order(move left) }
     hands.came.close_drain { move left => throw_came(move left) }
@@ -256,7 +279,7 @@ priv fn sheets_of_file(path: str) -> Vec<Sheet> needs { std.sys.Fs } fails { Fai
     [Sheet { name: page.id.text.clone(), placements: page.layout().placements.clone() } for page in document.pages if !page.layout().placements.is_empty()]
 }
 priv fn built_in(given: Given, at: u64) -> Sheet { Sheet { name: given.catalogue.pages[at].id.text.clone(), placements: given.catalogue.pages[at].placements.clone() } }
-priv fn look_at_all(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, clock: std.time.Timer, hour: i32, is_tour: bool, names: [str]) needs { Reads } fails { Failed } {
+priv fn look_at_all(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, tasks: Tasks, clock: std.time.Timer, hour: i32, is_tour: bool, is_read: bool, names: [str]) needs { Reads, Letters } fails { Failed } {
     let is_own = !names.is_empty() && (names[0] == "views" || names[0] == "saved")
     let sheets: Vec<Sheet> = []
     if is_own { sheets = if names[0] == "views" { sheets_of_views(given, names[1..])? } else if names.len() == 2 { sheets_of_file(names[1])? } else { fail failed("saved FILE") } }
@@ -267,13 +290,14 @@ priv fn look_at_all(mut drawer: Drawer, mut own: campaign.open.Campaign, mut kno
         let ready = try hands.came.recv()
         if move ready is .Ok(what) { drawer.took(mut own, mut known, move what)? } else { break }
     }
-    for sheet in sheets { look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, sheet, hour, "first")? }
+    if is_read { read_for(mut drawer, mut own, mut known, given, hands, sheets, pages)? }
+    for sheet in sheets { look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, sheet, hour, "first")? }
     if is_tour {
         let again: Vec<str> = []
         for look in ["first", "second"] {
             for at in pages {
                 let before = drawer.charts
-                look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, at), hour, look)?
+                look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, at), hour, look)?
                 if look == "second" && drawer.charts != before { again.push("${given.catalogue.pages[at].id.text} ${drawer.charts - before}") }
             }
         }
@@ -282,19 +306,33 @@ priv fn look_at_all(mut drawer: Drawer, mut own: campaign.open.Campaign, mut kno
         return
     }
     for at in pages {
-        look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, at), hour, "first")?
-        look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, at), std.num.max(hour - HALF_A_YEAR, given.branch.extent.first), "away")?
-        look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, at), hour, "back")?
+        look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, at), hour, "first")?
+        look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, at), std.num.max(hour - HALF_A_YEAR, given.branch.extent.first), "away")?
+        look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, at), hour, "back")?
         // Another page in between, as somebody does who turns back to one.
         let other = if at == 0 { 1 } else { at - 1 }
-        look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, other), hour, "between")?
-        look_at_page(mut drawer, mut own, mut known, countries, given, hands, clock, built_in(given, at), hour, "second")?
+        look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, other), hour, "between")?
+        look_at_page(mut drawer, mut own, mut known, countries, given, hands, tasks, clock, built_in(given, at), hour, "second")?
+    }
+}
+/// Has the keeper read what all of the pages need of the game's files, and waits for it.
+priv fn read_for(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, given: Given, hands: Hands, sheets: [Sheet], pages: [u64]) needs { Reads } fails { Failed } {
+    let datasets: Vec<facts.all.Dataset> = []
+    for sheet in sheets { datasets.append_copy(dash.page.datasets_of(given.kinds, given.catalogue, sheet.placements, ROLE, ROLE)) }
+    for at in pages { datasets.append_copy(dash.page.datasets_of(given.kinds, given.catalogue, built_in(given, at).placements, ROLE, ROLE)) }
+    let parts = known.lacking(campaign.content.parts_of(datasets))
+    if parts.is_empty() { return }
+    drawer.away += 1
+    send(hands.keeper, .Read(parts))
+    while drawer.away > 0 {
+        let ready = try hands.came.recv()
+        if move ready is .Ok(what) { drawer.took(mut own, mut known, move what)? } else { break }
     }
 }
 /// A widget on its way: when it had its picture, and what it waited for in the last turn before.
 priv const NONE: [facts.all.Dataset; 0] = []
 priv struct Way { title: str, at: Option<u64>, waited: str }
-priv fn look_at_page(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, clock: std.time.Timer, sheet: Sheet, hour: i32, look: str) needs { Reads } fails { Failed } {
+priv fn look_at_page(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, tasks: Tasks, clock: std.time.Timer, sheet: Sheet, hour: i32, look: str) needs { Reads, Letters } fails { Failed } {
     let name = sheet.name.clone()
     let placements: [settings.pages.Placement] = sheet.placements.view_of()
     let design = draw.style.Design.built_in()
@@ -322,22 +360,16 @@ priv fn look_at_page(mut drawer: Drawer, mut own: campaign.open.Campaign, mut kn
     let is_lacking = !parts.is_empty()
     drawer.has_news = false
     loop {
-        take_all_that_came(mut drawer, mut own, mut known, hands, mut is_lacking)?
-        let from = clock.elapsed_ns()
-        let took = drawer.one_turn(own, known, countries, given, hands, hour)?
-        let to = clock.elapsed_ns()
+        let (took, from, to) = drawer.whole_turn(mut own, mut known, countries, given, hands, tasks, clock, hour, mut is_lacking)?
         slowest = std.num.max(slowest, (to - from) / 1_000)
         if to - from >= NOTED { held_up += 1; drawer.pieces.push(Piece { who: "turn", what: "turn $turns", from: from / 1_000, to: to / 1_000 }) }
-        // As the app does behind a turn (`App.read_one`).
-        let has_news = own.want_newest(drawer.page.newest_asked(ROLE))
-        if own.want_parts(drawer.page.parts_asked(ROLE)) || has_news { drawer.ask_maker(own, hands) }
         turns += 1
         longest = std.num.max(longest, took)
         if took >= TOO_LONG { late += 1 }
         drawer.note_waits(mut ways, clock.elapsed_ns())
-        if !drawer.is_waiting() && !drawer.page.is_making() && !hands.has_news() && drawer.lacks.is_empty() { break }
+        if drawer.is_whole(hands) { break }
         // A frame of a screen, or as soon as something comes.
-        if !drawer.page.is_making() && !hands.has_news() { std.sys.Clock.sleep(std.time.millis(1)) }
+        if !drawer.page.is_making() && (drawer.aside.is_thinking || !hands.has_news()) && tasks.done.len() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
     }
     let (first, whole): (u64, u64) = (std.u64.MAX, 0)
     for way in ways { if way.at is .Some(ns) { first = std.num.min(first, ns - began); whole = std.num.max(whole, ns - began) } }
@@ -345,11 +377,63 @@ priv fn look_at_page(mut drawer: Drawer, mut own: campaign.open.Campaign, mut kn
         for piece in drawer.pieces { say("DID|$name|$look|${piece.who}|${piece.what}|${told(piece.from - std.num.min(piece.from, began / 1_000))}|${told(piece.to - std.num.min(piece.to, began / 1_000))}")? }
         for n in 0..ways.len() { if ways[n].at is .Some(ns) { say("SHOWN|$name|$look|${ways[n].title}|${told((ns - began) / 1_000)}|${ways[n].waited}")? } else { say("WAITS|$name|${ways[n].title}|${ways[n].waited}")? } }
         say("LOOK|$name|$look|${told(first / 1_000)}|${told(whole / 1_000)}|${told(longest)}|$late|$turns|${told((sys.process.process_ns() - cpu) / 1_000)}|${told(slowest)}|$held_up")?
+        if drawer.aside.how != .Asks {
+            say_marks(mut drawer.page, name, look)?
+            drawer.pull(mut own, mut known, countries, given, hands, tasks, clock, hour, name, look)?
+            say_marks(mut drawer.page, name, "$look, pulled")?
+        }
         let (all, held) = (sys.process.memory(), own.memory())
         say("HOLDS|$name|$look|${all.private / MB}|${all.peak_private / MB}|${held.directories / MB}|${held.columns / MB}|${held.findings / MB}")?
     }
 }
 priv const MB: u64 = 1_048_576
+/// A turn with what the app does before and behind it: how long this thread worked, in microseconds, and when it began and ended, in nanoseconds.
+priv fn Drawer.whole_turn(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, tasks: Tasks, clock: std.time.Timer, hour: i32, mut is_lacking: bool) -> (u64, u64, u64) needs { Reads, Letters } fails { Failed } {
+    // While the page is thought about the campaign is away, and what came waits for it (`App.take_piece`).
+    if !drawer.aside.is_thinking { take_all_that_came(mut drawer, mut own, mut known, hands, mut is_lacking)? }
+    let from = clock.elapsed_ns()
+    let took = drawer.one_turn(mut own, known, countries, given, hands, tasks, hour)?
+    let to = clock.elapsed_ns()
+    // As the app does behind a turn (`App.read_one`).
+    if !drawer.aside.is_thinking {
+        let has_news = own.want_newest(drawer.page.newest_asked(ROLE))
+        if own.want_parts(drawer.page.parts_asked(ROLE)) || has_news { drawer.ask_maker(own, hands) }
+    }
+    (took, from, to)
+}
+priv fn Drawer.is_whole(drawer: Drawer, hands: Hands) -> bool { !drawer.aside.is_away() && !drawer.is_waiting() && !drawer.page.is_making() && !hands.has_news() && drawer.lacks.is_empty() }
+priv const PULLED: u64 = 60
+/// A picture of a screen with sixty of them, in nanoseconds.
+priv const PICTURE: u64 = 16_666_667
+/// Somebody pulls the hour and lets go of it where it was. Every turn it isn't away a widget is told as changed here, for nobody takes its sheet: so that counts the pictures that it was there for.
+priv fn Drawer.pull(mut drawer: Drawer, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, tasks: Tasks, clock: std.time.Timer, hour: i32, name: str, look: str) needs { Reads, Letters } fails { Failed } {
+    let count = drawer.page.widgets().len()
+    let (before, last, most, there): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([drawer.page.read_counts(n).changed for n in 0..count], Vec.filled(count, clock.elapsed_ns()), Vec.filled(count, 0), Vec.filled(count, 0))
+    let is_lacking = false
+    drawer.aside.is_pulled = true
+    for step in 0..PULLED {
+        let now_at = std.num.max(hour - (step + 1).to_i32() * 24, given.branch.extent.first)
+        if !drawer.holds_all && own.look_at(given.line, now_at) { drawer.ask_maker(own, hands) }
+        let (_, from, to) = drawer.whole_turn(mut own, mut known, countries, given, hands, tasks, clock, now_at, mut is_lacking)?
+        for n in 0..count {
+            let now = drawer.page.read_counts(n).changed
+            if now == before[n] { continue }
+            before[n] = now
+            there[n] += 1
+            most[n] = std.num.max(most[n], to - last[n])
+            last[n] = to
+        }
+        if to - from < PICTURE { std.sys.Clock.sleep(std.time.nanos(PICTURE - (to - from))) }
+    }
+    for n in 0..count { say("PULLED|$name|$look|${drawer.page.widgets()[n].title}|${there[n]}|$PULLED|${told(std.num.max(most[n], clock.elapsed_ns() - last[n]) / 1_000)}")? }
+    drawer.aside.is_pulled = false
+    if !drawer.holds_all && own.look_at(given.line, hour) { drawer.ask_maker(own, hands) }
+    loop {
+        let _ = drawer.whole_turn(mut own, mut known, countries, given, hands, tasks, clock, hour, mut is_lacking)?
+        if drawer.is_whole(hands) { break }
+        if !drawer.page.is_making() && tasks.done.len() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}
 /// A turn of so long by the clock is told among what was done, in nanoseconds: a picture of the screen may take no longer for its page.
 priv const NOTED: u64 = 3_000_000
 /// What each finding of all runs takes, those of a megabyte or more.
@@ -379,10 +463,16 @@ priv fn take_all_that_came(mut drawer: Drawer, mut own: campaign.open.Campaign, 
     }
 }
 /// One turn of the page and what it asks for: microseconds of this thread.
-priv fn Drawer.one_turn(mut drawer: Drawer, own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, hour: i32) -> u64 needs { Reads } fails { Failed } {
+priv fn Drawer.one_turn(mut drawer: Drawer, mut own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hands: Hands, tasks: Tasks, hour: i32) -> u64 needs { Reads, Letters } fails { Failed } {
     let cpu = drawer.meter.thread_ns()
-    drawer.turn(own, known, countries, given, hour)?
-    drawer.send(own, known, hands)
+    drawer.aside.take(mut drawer.page, mut own, given, tasks, hour)?
+    drawer.turn(mut own, known, countries, given, tasks, hour)?
+    for (ticket, errands) in move std.mem.replace(mut drawer.aside.errands, []) {
+        let dash.page.PlayErrands { lines, search } = move errands
+        if move lines is .Some(job) { drawer.away += 1; campaign.making.send(hands.maker, campaign.making.Work.lines(ticket, move job)) }
+        if move search is .Some((job, searcher)) { drawer.away += 1; send(hands.keeper, .Search { ticket: ticket + 1, job: move job, searcher: move searcher }) }
+    }
+    if !drawer.aside.is_thinking { drawer.send(own, known, hands) }
     (drawer.meter.thread_ns() - cpu) / 1_000
 }
 priv fn Drawer.note_waits(drawer: Drawer, mut ways: Vec<Way>, now: u64) {
@@ -396,16 +486,16 @@ priv fn Drawer.note_waits(drawer: Drawer, mut ways: Vec<Way>, now: u64) {
         } else if ways[n].at is .None { ways[n].at = .Some(now) }
     }
 }
-priv fn Drawer.turn(mut drawer: Drawer, own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hour: i32) needs { Reads } fails { Failed } {
+priv fn Drawer.turn(mut drawer: Drawer, mut own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, tasks: Tasks, hour: i32) needs { Reads, Letters } fails { Failed } {
     let naming = drawer.naming
-    turn_page(mut drawer.page, drawer.telling, naming, drawer.listed, own, known, countries, given, hour)?
-}
-priv fn turn_page(mut page: dash.page.Page, telling: campaign.content.Telling, naming: u64, listed: dash.countries.Countries, own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hour: i32) needs { Reads } fails { Failed } {
     let follow: dash.countries.Follow = .Player
     let track = dash.page.Track {
-        kinds: given.kinds, catalogue: given.catalogue, role: ROLE, era: 1, line: given.line, branch: given.branch.id, extent: given.branch.extent, follow, player: given.branch.player_slot, is_choosing: false, countries: .Some(listed), groups: []
+        kinds: given.kinds, catalogue: given.catalogue, role: ROLE, era: 1, line: given.line, branch: given.branch.id, extent: given.branch.extent, follow, player: given.branch.player_slot, is_choosing: false, countries: .Some(drawer.listed), groups: []
         naming, searches_beside: true, lines_beside: true
     }
+    if drawer.aside.how == .Asks { read_page(mut drawer.page, track, drawer.telling, own, known, countries, given, hour)? } else { drawer.aside.turn(mut drawer.page, mut own, track, drawer.telling, known, countries, given, tasks, hour)? }
+}
+fn read_page(mut page: dash.page.Page, track: dash.page.Track, telling: campaign.content.Telling, own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, given: Given, hour: i32) needs { Reads } fails { Failed } {
     let turned = provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), campaign.content.Recorded(known, countries, telling, own.recording, own.lines[given.line], false) } { page.read(track, own, dash.page.Moment.resting(hour)) }
     if turned == .Rewritten { fail failed("the recording was written anew") }
 }

@@ -5,6 +5,7 @@
 ///     parity_drive_gone bare PATH                        the same without `Patient`: what the scenario has to refuse
 ///     parity_drive_gone hasty PATH                       a question may take a tenth of a second: for pausing at each question of an opening
 ///     parity_drive_gone every PATH [EACH FROM]           each question of an opening, of the pieces of a page and of its lists fails once, in turn
+///     parity_drive_gone twice PATH [GAP_HOUR]           fail twice on one page reader, with a successful retry between failures
 ///     parity_drive_gone content PATH                     the same for the game's files, country names and the membership of groups
 ///     parity_drive_gone sizes PATH                       what `battleplan-cli dev sizes` reads, once, for timing beside the Rust app
 namespace parity_drive_gone
@@ -112,6 +113,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if args.is_empty() { return 2 }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, record.drives.Callbacks } {
         if args[0] == "content" { return provide { lua.Native, sys.maths.C } { every_question_of_content(args[1]) } }
+        if args[0] == "twice" {
+            if args.len() == 2 { return twice(args[1], .None) }
+            if args.len() != 3 { return 2 }
+            let hour = std.num.parse_i32(args[2]) ?? { return 2 }
+            return twice(args[1], .Some(hour))
+        }
         if args[0] == "every" { return every_question(args[1], if args.len() > 3 { std.num.parse_i64(args[2]) ?? 1 } else { 1 }, if args.len() > 3 { std.num.parse_i64(args[3]) ?? 0 } else { 0 }) }
         if args[0] == "bare" { run_told(args[1]); return 0 }
         if args[0] == "hasty" { provide { record.drives.Patient(100_000_000, 100_000_000) } { run_told(args[1]) }; return 0 }

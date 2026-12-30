@@ -27,12 +27,10 @@ namespace bgpu_c.any
     chain: CChain
     backends: u64
     flags: u64
-    dx12_compiler: u32
-    gles3_minor: u32
-    gl_fence: u32
-    dxc_path: CText
-    dxc_shader_model: u32
-    dx12_swapchain: u32
+    /// Keep the offsets and alignment of the C interface.
+    reserved_words: [u32; 3]
+    reserved_text: CText
+    reserved_options: [u32; 2]
     creation_budget: u64
     loss_budget: u64
     display_kind: u32

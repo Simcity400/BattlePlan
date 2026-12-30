@@ -515,15 +515,60 @@ test "only a chart's sprite says what its lines are drawn with" {
     assert art.line_chart(map.gui.files.SpriteId { at: 0 }) == .Some((map.gui.files.EffectId { at: 5 }, 1.5f32)) && art.line_chart(map.gui.files.SpriteId { at: 1 }) is .None
 }
 
+test "fading lines share a page cell between two opaque layers at the window zoom" {
+    provide { sys.maths.C } {
+        let batch = Batch.new()
+        let plain = Quad { picture: map.gui.files.PictureId { at: 0 }, rect: [0.0, 0.0, 1.0, 1.0], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] }
+        batch.at_layer(3)
+        batch.push(plain)
+        batch.at_layer(2)
+        let zoom = Zoom { pivot: [0.0, 0.0], shift: [50.0, 0.0], scale: 1.5 }
+        for at in 1u64..3 {
+            line_chart(map.gui.files.EffectId { at: 0 }, .LineChart, [10.0, 20.0, 80.0, 40.0], 1.0, [[1.0, 0.0, 0.0, 0.2], [1.0, 0.0, 0.0, 0.8]], mut batch)?
+            batch.now.quads[at].zoom = .Some(zoom)
+            batch.now.quads[at].color[3] = 0.4
+        }
+        batch.at_layer(1)
+        batch.push(plain)
+        batch.done()
+        let scene = Scene { size: [800, 600], viewport: [800, 600], ui_scale: 1.0 }
+        let (keys, groups): (Vec<OrderKey>, Vec<Group>) = ([], [])
+        let largest = batch.arrange(scene, mut keys, mut groups)
+        assert [key.at for key in keys] == [3u32, 1, 2, 0]
+        assert groups.len() == 1 && groups[0].from == 1 && groups[0].end == 3
+        assert groups[0].fading is .Some((box_, alpha)) && alpha == 0.4 && box_[0] > 50 && largest[0] >= 120 && largest[1] >= 60
+    }
+}
+
+test "what a window's pictures take on their way to the card counts the rows as the card wants them" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let part = Sprites.bare()?
+        let rooms: Vec<u64> = []
+        // 1200 small flags are 328 KiB of texels, and more than a piece in rows of 256 bytes.
+        for count in [1u64, 1200] {
+            let own = SpriteArrival.bare()
+            for at in 0..count { own.small.texels.push((at.to_u32(), Vec.filled(10 * 7 * 4, 9u8))) }
+            rooms.push(own.room(part))
+            own.discard()
+        }
+        // A texel of 16 bits goes there as four floats.
+        let own = SpriteArrival.bare()
+        own.read.images.push(content.image.Texture { format: .B5G6R5, width: 512, height: 300, faces: 1, mips: [[content.image.MipLevel { width: 512, height: 300, at: 0, bytes: 512 * 300 * 2 }]], data: Vec.filled(512 * 300 * 2, 9u8) })
+        rooms.push(own.room(part))
+        own.discard()
+        assert rooms == [7 * 256, 1200 * 7 * 256, 512 * 16 * 300] && rooms[1] > map.base.PIECE && rooms[2] > map.base.PIECE
+    }
+}
+
 test "a refused sprite lets a film go on and closed windows never take its marks" {
-    provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+    provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-sprites")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         content.layers.installation(root)?
         let mount = content.layers.keeping(root, "1", 1)?
         defer { let _ = mount.close() }
-        let shaders = shade.Store.open("", .None)
+        let shaders = shade.Store.open(.None)
         defer shaders.close()
         let registry = content.gui.native.resources.Registry.from_files([])
         let from = ArtGiven { layers: mount.layers(), registry, recorded: .None, decode: content.image.Decode { force_pow2_textures: false }, language: "english", map_size: [8, 8], shaders }
@@ -562,18 +607,26 @@ test "a refused sprite lets a film go on and closed windows never take its marks
         let ready = part.is_reading() && !part.is_waiting()
         part.arrive(move unused, mut notes)
         assert ready && !part.is_reading()
-    } }
+        // Speculative lookups record in asked_later without making a visible picture wait.
+        let fresh = Sprites.bare()?
+        assert fresh.art.sprite_later(map.gui.files.SpriteId { at: 0 }) is .None
+        assert fresh.is_asked_later() && !fresh.is_asked() && !fresh.is_waiting()
+        let spec = fresh.read_from(from, Wanted { for_later: true, ..Wanted.nothing() })?
+        assert !fresh.is_asked_later() && fresh.is_reading() && !fresh.is_waiting()
+        fresh.arrive(move spec, mut notes)
+        assert !fresh.is_reading() && !fresh.is_waiting()
+    }
 }
 
 test "whoever makes pipelines gets the shader files of the interface before its pictures are put together" {
-    provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+    provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-ways")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         content.layers.installation(root)?
         let mount = content.layers.keeping(root, "1", 1)?
         defer { let _ = mount.close() }
-        let shaders = shade.Store.open("", .None)
+        let shaders = shade.Store.open(.None)
         defer shaders.close()
         let registry = content.gui.native.resources.Registry.from_files([])
         let from = ArtGiven { layers: mount.layers(), registry, recorded: .None, decode: content.image.Decode { force_pow2_textures: false }, language: "english", map_size: [8, 8], shaders }
@@ -584,7 +637,7 @@ test "whoever makes pipelines gets the shader files of the interface before its 
         came.release()
         // The three files that belong to no sprite are asked for by every map.
         assert told == 3 && more == 0 && read is .Ok(own) && own.ways.files.len() == 3
-    } }
+    }
 }
 
 test "flags fold case keeping the first spelling, honour archive case, and move pixels without copying" {
@@ -612,4 +665,117 @@ test "out-of-range effect ids return empty metadata instead of panicking" {
     assert art.effect_name(map.gui.files.EffectId { at: 77 }) == ""
     assert art.defines_of(map.gui.files.EffectId { at: 0 }).is_empty()
     assert art.defines_of(map.gui.files.EffectId { at: 77 }).is_empty()
+}
+
+test "moving anchors in place keeps the painting and records only the moved quad ranges" {
+    provide { sys.maths.C } {
+        let art = Art.empty()
+        let batch = Batch.new()
+        let pieces = [Piece { id: at, version: at + 1, at: [at.to_i32() * 10, 4], layer: at, anchor: .Some(anchor_at(at.to_f32() + 1.0f32)), part: .None } for at in 0u64..5]
+        // Two consecutive sections sharing one anchor (a two-counter column).
+        pieces[3].anchor = pieces[2].anchor
+        let _ = batch.painted(pieces, art)
+        let (painting, moves) = (batch.painting, batch.moves)
+        // Sub-pixel glide: world anchor changes, screen pixel stays -> neither painting nor moves rises.
+        pieces[1].anchor = .Some(anchor_at(10.5f32))
+        pieces[2].anchor = .Some(anchor_at(20.5f32))
+        pieces[3].anchor = .Some(anchor_at(20.5f32))
+        let _ = batch.painted(pieces, art)
+        let anew = Batch.new()
+        let _ = anew.painted(pieces, art)
+        assert batch.painting == painting && batch.moves == moves && batch.now.anchors == anew.now.anchors
+        for at in 0..batch.now.quads.len() { assert batch.told(at) == anew.told(at) }
+        // Pixel step on sections 1 and 2..3 only: painting stays, moves rises by 1, only moved quads are listed.
+        pieces[1].anchor = .Some(anchor_at(11.5f32))
+        pieces[1].at[0] += 1
+        pieces[2].anchor = .Some(anchor_at(21.5f32))
+        pieces[2].at[1] -= 2
+        pieces[3].anchor = .Some(anchor_at(21.5f32))
+        let _ = batch.painted(pieces, art)
+        let anew2 = Batch.new()
+        let _ = anew2.painted(pieces, art)
+        assert batch.painting == painting && batch.moves == moves + 1 && !batch.moved_all && batch.moved_ranges.len() == 2 && batch.now.anchors == anew2.now.anchors
+        for at in 0..batch.now.quads.len() { assert batch.told(at) == anew2.told(at) }
+        // Conflict on shared anchor (section 2 moves, section 3 keeps old anchor) parts cleanly and matches anew.
+        pieces[2].anchor = .Some(anchor_at(22.5f32))
+        let _ = batch.painted(pieces, art)
+        let anew3 = Batch.new()
+        let _ = anew3.painted(pieces, art)
+        assert batch.painting == painting + 1 && batch.now.anchors == anew3.now.anchors
+        for at in 0..batch.now.quads.len() { assert batch.told(at) == anew3.told(at) }
+        // Collision onto an existing anchor parts cleanly and matches anew.
+        pieces[1].anchor = pieces[0].anchor
+        let _ = batch.painted(pieces, art)
+        let anew4 = Batch.new()
+        let _ = anew4.painted(pieces, art)
+        assert batch.painting == painting + 2 && batch.now.anchors == anew4.now.anchors
+        for at in 0..batch.now.quads.len() { assert batch.told(at) == anew4.told(at) }
+    }
+}
+
+test "panning a PoolView updates root positions in place without rewriting or allocating, and falls back when admission changes" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let interface = map.gui.files.sample_interface("containerWindowType = { name = Pin size = { width = 20 height = 10 } iconType = { name = icon spriteType = GFX_plain position = { x = 1 y = 2 } } }")
+        let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+        let sample = map.gui.files.Sample.new()
+        let plan = Plan { name: "Pin", kind: .Capital, alignment: 0x12, padded: true }
+        let view_ = PoolView.new<u32>()
+        let walk = map.gui.files.Walk.new()
+        let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let writes: u64 = 0
+        let now = Presenting { given: map.gui.files.Given.of(interface, texts, sample), viewport: [800, 600], time: .Some(1.0f32), stamp: 1 }
+        let owners: Vec<Owner<u32>> = [
+            Owner { id: 1, screen: [100.0f32, 80.0f32], version: .Some(10) }
+            Owner { id: 2, screen: [300.0f32, 200.0f32], version: .Some(20) }
+            Owner { id: 3, screen: [2000.0f32, 2000.0f32], version: .Some(30) }
+        ]
+        view_.present(now, plan, owners, { _, _, mut _, _ => { writes += 1; .None } }, mut walk, mut notes)
+        assert writes == 2 && view_.drawn.len() == 2 && view_.drawn[0].origin == [90, 75] && view_.drawn[1].origin == [290, 195]
+        let ver0 = view_.drawn_version
+        // Identical frame: zero writes, zero allocs.
+        now.time = .Some(1.02f32)
+        let alloc0 = std.perf.heap_allocs()
+        view_.present(now, plan, owners, { _, _, mut _, _ => { writes += 1; .None } }, mut walk, mut notes)
+        assert std.perf.heap_allocs() == alloc0 && writes == 2 && view_.drawn_version == ver0
+        // Sub-pixel pan (same rounded pixel): zero writes, zero allocs, drawn_version unchanged.
+        owners[0].screen = [100.1f32, 80.1f32]
+        owners[1].screen = [300.1f32, 200.1f32]
+        now.time = .Some(1.04f32)
+        let alloc1 = std.perf.heap_allocs()
+        view_.present(now, plan, owners, { _, _, mut _, _ => { writes += 1; .None } }, mut walk, mut notes)
+        assert std.perf.heap_allocs() == alloc1 && writes == 2 && view_.drawn_version == ver0
+        // Pixel pan without changing admission: zero writes, zero allocs, origins and instance positions updated in place.
+        owners[0].screen = [112.0f32, 75.0f32]
+        owners[1].screen = [312.0f32, 195.0f32]
+        now.time = .Some(1.06f32)
+        let alloc2 = std.perf.heap_allocs()
+        view_.present(now, plan, owners, { _, _, mut _, _ => { writes += 1; .None } }, mut walk, mut notes)
+        assert std.perf.heap_allocs() == alloc2 && writes == 2 && view_.drawn_version == ver0 + 1
+        assert view_.drawn[0].origin == [102, 70] && view_.drawn[1].origin == [302, 190]
+        assert view_.instance(view_.drawn[0].slot) is .Some(inst0) && inst0.position() == [102, 70]
+        assert view_.instance(view_.drawn[1].slot) is .Some(inst1) && inst1.position() == [302, 190]
+        // Entering the admitted viewport falls back and admits the third icon.
+        owners[2].screen = [400.0f32, 300.0f32]
+        now.time = .Some(1.08f32)
+        view_.present(now, plan, owners, { _, _, mut _, _ => { writes += 1; .None } }, mut walk, mut notes)
+        assert writes == 3 && view_.drawn.len() == 3 && view_.drawn[2].owner == 3 && view_.drawn[2].origin == [390, 295]
+    }
+}
+test "a kept flag index round-trips through Keep and resolves the same flags as Flags.find" {
+    let paths = FlagPaths { all: [(b"gfx/flags/small/ger.tga", false), (b"gfx/flags/small/ENG.tga", true), (b"gfx/flags/medium/GER.tga", false), (b"gfx/flags/FRA.tga", false)] }
+    let index = FlagIndex {
+        small: Flags.build_index(paths, .Small)
+        medium: Flags.build_index(paths, .Medium)
+        large: Flags.build_index(paths, .Normal)
+    }
+    let bytes = content.kept.kept_bytes(index)
+    let at = content.kept.HEAD
+    let restored: FlagIndex = content.kept.Keep.take(bytes, mut at)?
+    assert at == bytes.len()
+    let direct = Flags.find(paths, .Small, [10, 7], 256)?
+    let from_kept = Flags.from_index(move restored.small, .Small, [10, 7], 256)?
+    assert from_kept.len() == direct.len() && from_kept.contains("GER") && from_kept.contains("ENG") && !from_kept.contains("eng") && !from_kept.contains("FRA")
+    let medium = Flags.from_index(move restored.medium, .Medium, [41, 26], 256)?
+    let large = Flags.from_index(move restored.large, .Normal, [82, 52], 256)?
+    assert medium.contains("GER") && large.contains("FRA")
 }

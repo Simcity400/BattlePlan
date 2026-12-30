@@ -151,7 +151,7 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
         let time = step.to_f32()
         let alpha = fade.advance(camera, time, step == 0)
         let given = map.lines.LinesGiven {
-            seen: map.ground.Seen { camera, size, copies, shadows: .None }, world_size: size, graphics: bench.ask.opening.options.graphics, interface: true, province_borders: true, time, rail_alpha: alpha
+            seen: map.ground.Seen { camera, size, copies, shadows: .None }, graphics: bench.ask.opening.options.graphics, interface: true, province_borders: true, time, rail_alpha: alpha
         }
         constants.begin()
         constants.frames = constants.add_floats([0.0f32; 104])
@@ -177,7 +177,6 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
         towns.show(parts, map.buildings.FiguresGiven { camera: low, size, time, copies, is_on: true, jumps: step == 0 }, step, mut out)
         writes.forget()
         lines.lost()
-        fade.hold(time)
     }
     for own in lines.rivers { if own.refusal(constants) is .Some(why) { out.push(why) } }
     for own in lines.rails { if own.refusal(constants) is .Some(why) { out.push(why) } }

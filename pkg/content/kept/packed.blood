@@ -1,7 +1,7 @@
 /// Bytes that wait to be written, packed. What readers make at a first opening is over 100 MB for the map alone, and lies there until the first picture stands.
 ///
 ///     let file = content.kept.Packed.of(front)
-///     file.push(rest)
+///     file.join(content.kept.Packed.of(rest))
 ///     std.sys.Fs.write_atomic(path, content.kept.sealed(key, file.whole()))?
 namespace content.kept
 
@@ -10,22 +10,19 @@ pub struct Packed { priv blocks: Vec<Block>, priv length: u64 }
 priv struct Block { packed: Vec<u8>, length: u64 }
 /// In bytes. The packer looks back no farther.
 priv const BLOCK: u64 = 65_536
+/// So many blocks one thread takes: half a millisecond.
+priv const AT_A_TIME: u64 = 8
 
 pub fn Packed.nothing() -> Packed { Packed { blocks: [], length: 0 } }
-pub fn Packed.of(bytes: [u8]) -> Packed {
-    let out = Packed.nothing()
-    out.push(bytes)
-    out
-}
-pub fn Packed.push(mut packed: Packed, bytes: [u8]) {
-    let at: u64 = 0
-    while at < bytes.len() {
-        let end = std.num.min(at + BLOCK, bytes.len())
+/// Side by side: whoever packs has read what the first picture waits for.
+pub fn Packed.of(bytes: [u8]) -> Packed needs { std.tasks.Tasks } {
+    let turns = Vec.from_fn((bytes.len() + BLOCK - 1) / BLOCK) { at => at }
+    let blocks = std.tasks.par_map_dynamic(turns, AT_A_TIME) { at =>
+        let own: [u8] = bytes[at * BLOCK..std.num.min((at + 1) * BLOCK, bytes.len())]
         // The packer's own list has room for what can't be packed.
-        packed.blocks.push(Block { packed: codec.lz4.compress(bytes[at..end]).view_of().to_vec(), length: end - at })
-        at = end
+        Block { packed: codec.lz4.compress(own).view_of().to_vec(), length: own.len() }
     }
-    packed.length += bytes.len()
+    Packed { blocks, length: bytes.len() }
 }
 /// Puts another one behind it, as it lies.
 pub fn Packed.join(mut packed: Packed, move more: Packed) {

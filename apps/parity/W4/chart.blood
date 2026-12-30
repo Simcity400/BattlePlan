@@ -37,9 +37,15 @@ priv fn a_summary(mut g: Given) -> value.series.Summary {
     let last = g.float()
     let min = g.float()
     let max = g.float()
-    let partial_min = g.float()
-    let partial_max = g.float()
-    value.series.Summary { first, last, min, max, partial_min, partial_max, flags: g.int().to_u8() }
+    // The original test stream has two pairs of extrema, tagged by bits 6 and 1.
+    let other_min = g.float()
+    let other_max = g.float()
+    let flags = g.int().to_u8()
+    if flags & 2 != 0 {
+        min = if flags & 64 != 0 { min.min(other_min) } else { other_min }
+        max = if flags & 64 != 0 { max.max(other_max) } else { other_max }
+    }
+    value.series.Summary { first, last, min, max, flags: flags & ~(2u8 | 64u8) }
 }
 priv fn two_units(mut g: Given) -> (i64, i64) {
     let low = g.int()

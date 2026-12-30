@@ -22,17 +22,25 @@ pub fn produced_models_reads() -> Vec<facts.kit.Field> {
     for field in facts.shared.design_reads() { fields.push(field) }
     fields
 }
+/// What `ModelTotals.handed_on` reads at a join hour.
+pub fn produced_models_handed_on_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [
+        MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE
+        OBSERVED_SINCE, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON
+        ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT, ARCHETYPE
+    ]
+    for field in facts.shared.design_reads() { fields.push(field) }
+    fields
+}
 pub fn produced_models_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
 
 /// The places of the figures: whether the design's type can be converted or refitted, and the marks below.
 pub const MODEL_REWORKS: u64 = 0
 pub const MODEL_FLAGS: u64 = 1
 const MODEL_DECIMALS: [u8; 2] = [0, 0]
-/// What the marks of a country's row say: its production was recorded, that of rocket sites was, and a load missed hours, so that every
-/// total is at least its amount. Those of a design's: its type was recorded, and a rocket site made it.
+/// What the marks of a country's row say: production and rocket sites. A design's marks identify its type and rocket origin.
 pub const WAS_RECORDED: i64 = 1
 pub const HAS_ROCKETS: i64 = 2
-pub const MISSED_A_LOAD: i64 = 4
 pub const KNOWN_TYPE: i64 = 1
 pub const IS_ROCKET: i64 = 2
 /// Behind them, twelve columns that no descriptor names. A design's row: for each purpose, by its number, the units, how many of its counts
@@ -42,8 +50,8 @@ pub const IS_ROCKET: i64 = 2
 priv const COUNTS_FROM: u64 = 2
 priv const COUNT_COLUMNS: u64 = 12
 /// Behind those one more that no descriptor names: to which category of the production screen a design belongs, as one more than its place in
-/// `MODEL_CATEGORIES`, or 0 where it has none or the recording does not say. A country's row says nothing. Views group 4,000 rows by it
-/// without a name; the names say why a design has none.
+/// `MODEL_CATEGORIES`. A negative number keeps just the recorded domain when the category cannot be read. Zero means neither is
+/// available. A country's row says nothing. These numbers are internal to the answer, the names say why a category is absent.
 pub const MODEL_KIND: u64 = 14
 /// The categories in the order of the game.
 pub const MODEL_CATEGORIES: [facts.shared.Category; 6] = [facts.shared.Category.Land, facts.shared.Category.Armor, facts.shared.Category.Air, facts.shared.Category.CapitalShips, facts.shared.Category.ScreenShips, facts.shared.Category.OtherShips]
@@ -64,7 +72,9 @@ priv const MODELS_UNPLACED: str = "Some produced models could not be placed on a
 priv const NO_MODEL_TYPE: str = "Equipment type was not recorded for this design"
 
 /// What a design looked like when it was last produced in an earlier run (`detail/produced.rs::look` in Rust).
-priv struct KeptModelLook { country: u32, kind: u8, variant: u64, design: Vec<u8>, token: u32, type_word: Option<str> }
+/// `design` indexes `ModelTotals.kept_designs`; `type_word` is 0 for none or `1 + index` into `ModelTotals.kept_words`.
+@derive(Copy)
+struct KeptModelLook { country: u32, kind: u8, variant: u64, design: u32, token: u32, type_word: u32, domain: Option<record.tables.domains.economy.EquipmentDomain> }
 
 /// What the runs before had counted: by country, design and purpose, units, inexact counts, IC and in how many runs it was not known; by
 /// country and design of a rocket site, units, in how many runs they were not exact, and IC; and kept design/type looks for carried rows.
@@ -74,19 +84,55 @@ pub struct ModelTotals {
     /// Why the IC of a design was not known, by the keys of `designs`, in their order.
     reasons: Vec<((u32, u64, u8), u8)>
     looks: Vec<KeptModelLook>
+    kept_designs: Vec<Vec<u8>>
+    kept_words: Vec<str>
 }
-pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), reasons: [], looks: [] } }
+pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), reasons: [], looks: [], kept_designs: [], kept_words: [] } }
+priv fn intern_word(tables: facts.kit.Tables, token: u32, mut cache: Map<u32, u32>, mut words: Vec<str>) -> u32 {
+    if token == 0 { return 0 }
+    if cache.get_cloned(token) is .Some(held) { return held }
+    let idx: u32 = if word_or_why(tables, token) is .Ok(.Some(w)) {
+        words.push(w)
+        words.len().to_u32()
+    } else { 0 }
+    cache.insert(token, idx)
+    idx
+}
+priv fn intern_design(designs: facts.shared.Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64, mut cache: Map<u64, u32>, mut pool: Vec<Vec<u8>>) -> u32 {
+    if cache.get_cloned(variant) is .Some(held) { return held }
+    let idx = pool.len().to_u32()
+    pool.push(designs.query(tables, holding, variant).spelled())
+    cache.insert(variant, idx)
+    idx
+}
+priv fn pool_design(move bytes: Vec<u8>, mut ids: Map<Vec<u8>, u32>, mut pool: Vec<Vec<u8>>) -> u32 {
+    if ids.get_cloned(bytes) is .Some(held) { return held }
+    let idx = pool.len().to_u32()
+    ids.insert(bytes.clone(), idx)
+    pool.push(move bytes)
+    idx
+}
+priv fn pool_word(move word: str, mut ids: Map<str, u32>, mut pool: Vec<str>) -> u32 {
+    if ids.get_cloned(word) is .Some(held) { return held }
+    let idx = pool.len().to_u32() + 1
+    ids.insert(word.clone(), idx)
+    pool.push(move word)
+    idx
+}
 pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ModelTotals {
     let coverage = MadeCoverage.at(tables)
     let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let (keys, counts): (Vec<(u32, u64, u8)>, Vec<i64>) = ([], [])
-    let reasons: std.BTreeMap<(u32, u64, u8), u8> = std.BTreeMap.new()
+    let reasons: Map<(u32, u64, u8), u8> = Map.new()
     for one in before.reasons { reasons.insert(one.0, one.1) }
-    let looks_map: std.BTreeMap<(u32, u8, u64), KeptModelLook> = std.BTreeMap.new()
-    for one in before.looks { looks_map.insert((one.country, one.kind, one.variant), one.clone()) }
+    let looks_map: Map<(u32, u8, u64), (bool, KeptModelLook)> = Map.new()
+    for one in before.looks { looks_map.insert((one.country, one.kind, one.variant), (true, one)) }
+    let (new_designs, new_words): (Vec<Vec<u8>>, Vec<str>) = ([], [])
     let designs = facts.shared.Designs.at(tables)
     let holding = facts.kit.Holding.at(tables)
+    let spelled_cache: Map<u64, u32> = Map.new()
+    let word_cache: Map<u32, u32> = Map.new()
     if totals.complete() {
         for row in totals.rows() {
             let made = made_of(totals, row)
@@ -96,8 +142,9 @@ pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over
             // The first reason of a line stays the one that is told.
             if is_unknown && !reasons.contains(made.key) { reasons.insert(made.key, if made.now.spent is .None { made.now.spent_reason } else { coverage.lines_reason }) }
             let token = archetype_of(definitions, made.archetype, made.key.1)
-            let type_word: Option<str> = if token != 0 { if word_or_why(tables, token) is .Ok(.Some(w)) { .Some(w) } else { .None } } else { .None }
-            looks_map.insert((made.key.0, 1, made.key.1), KeptModelLook { country: made.key.0, kind: 1, variant: made.key.1, design: designs.query(tables, holding, made.key.1).spelled(), token, type_word })
+            let type_word = intern_word(tables, token, mut word_cache, mut new_words)
+            let design = intern_design(designs, tables, holding, made.key.1, mut spelled_cache, mut new_designs)
+            looks_map.insert((made.key.0, 1, made.key.1), (false, KeptModelLook { country: made.key.0, kind: 1, variant: made.key.1, design, token, type_word, domain: kind_of(definitions, made.key.1) }))
         }
     }
     let rockets: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
@@ -112,24 +159,41 @@ pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over
             rocket_keys.push((country, key.low))
             for count in [made.units, if is_inexact { 1i64 } else { 0 }, made.spent] { rocket_counts.push(count) }
             let token = archetype_of(definitions, 0, key.low)
-            let type_word: Option<str> = if token != 0 { if word_or_why(tables, token) is .Ok(.Some(w)) { .Some(w) } else { .None } } else { .None }
-            looks_map.insert((country, 2, key.low), KeptModelLook { country, kind: 2, variant: key.low, design: designs.query(tables, holding, key.low).spelled(), token, type_word })
+            let type_word = intern_word(tables, token, mut word_cache, mut new_words)
+            let design = intern_design(designs, tables, holding, key.low, mut spelled_cache, mut new_designs)
+            looks_map.insert((country, 2, key.low), (false, KeptModelLook { country, kind: 2, variant: key.low, design, token, type_word, domain: kind_of(definitions, key.low) }))
         }
     }
     let all: Vec<((u32, u64, u8), u8)> = []
     reasons.for_each { key, reason => all.push((key, reason)) }
+    all.sort_by_key { one => one.0 }
+    let surviving: Vec<(bool, KeptModelLook)> = []
+    looks_map.for_each { _, pair => surviving.push(pair) }
+    surviving.sort_by_key { pair => (pair.1.country, pair.1.kind, pair.1.variant) }
+    let (kept_designs, kept_words): (Vec<Vec<u8>>, Vec<str>) = ([], [])
+    let design_ids: Map<Vec<u8>, u32> = Map.new()
+    let word_ids: Map<str, u32> = Map.new()
     let kept_looks: Vec<KeptModelLook> = []
-    looks_map.for_each { _, look => kept_looks.push(look.clone()) }
+    for (from_before, look) in surviving {
+        let design = pool_design(if from_before { before.kept_designs[look.design.to_u64()].clone() } else { new_designs[look.design.to_u64()].clone() }, mut design_ids, mut kept_designs)
+        let type_word: u32 = if look.type_word > 0 {
+            pool_word(if from_before { before.kept_words[look.type_word.to_u64() - 1].clone() } else { new_words[look.type_word.to_u64() - 1].clone() }, mut word_ids, mut kept_words)
+        } else { 0 }
+        kept_looks.push(KeptModelLook { design, type_word, ..look })
+    }
     // Both are told with one sentence about what is missing, so an hour that lacks one of them is missing for both.
     let is_stale = !totals.complete() || !coverage.has_rockets
-    ModelTotals { designs: before.designs.handed_on(keys, counts, over, is_stale), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, is_stale), reasons: all, looks: kept_looks }
+    ModelTotals { designs: before.designs.handed_on(keys, counts, over, is_stale), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, is_stale), reasons: all, looks: kept_looks, kept_designs, kept_words }
 }
-priv fn ModelTotals.kept_look(before: ModelTotals, countries: [u32], kind: u8, variant: u64) -> Option<view KeptModelLook> from { before } {
+fn ModelTotals.kept_look(before: ModelTotals, countries: [u32], kind: u8, variant: u64) -> Option<KeptModelLook> {
     for country in countries {
         let at = before.looks.view_of().partition_point({ one => (one.country, one.kind, one.variant) < (country, kind, variant) })
         if at < before.looks.len() && before.looks[at].country == country && before.looks[at].kind == kind && before.looks[at].variant == variant { return .Some(before.looks[at]) }
     }
     .None
+}
+fn ModelTotals.kept_word(before: ModelTotals, look: KeptModelLook) -> Option<str> {
+    if look.type_word > 0 { .Some(before.kept_words[look.type_word.to_u64() - 1].clone()) } else { .None }
 }
 priv fn ModelTotals.reason_of(before: ModelTotals, key: (u32, u64, u8)) -> u8 {
     let at = before.reasons.view_of().partition_point({ one => one.0 < key })
@@ -208,23 +272,21 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     let makers = before.makers(tables, coverage)
     for maker in makers { if place_of_country(tables, desk, maker) != .Stands { answer.population.unplaced += 1 } }
     say_unplaced(desk, MODELS_UNPLACED, mut answer)
-    let missed = before.designs.missed || before.rockets.missed
-    let why_missed: u16 = if missed { answer.say(.AtLeast, value.Reason.of((if before.designs.missed { before.designs.uncounted.reason() } else { before.rockets.uncounted.reason() }) ?? PRODUCTION_MISSED)) } else { 0 }
     let shown: Vec<(u32, Vec<u32>)> = []
     for slot in asked_slots(desk, which) {
         let own: Vec<u32> = [id for id in desk.ids_of(tables, slot) if makers.contains(id)]
         if own.is_empty() { continue }
         let recorded = wholes.complete() && own.any({ id => wholes.find(0, id.to_u64()) is .Some(_) })
-        push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }) | (if missed { MISSED_A_LOAD } else { 0 }), why_missed)
+        push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }))
         shown.push((slot, own))
     }
     let types = TypesMade { reworks: Map.new(), targets: [], kinds: Map.new() }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     for one in shown {
         for made in before.designs_of(tables, one.1) {
-            let kept: Option<view KeptModelLook> = if made.archetype is .None { before.kept_look(one.1, 1, made.variant) } else { .None }
+            let kept: Option<KeptModelLook> = if made.archetype is .None { before.kept_look(one.1, 1, made.variant) } else { .None }
             let token = if kept is .Some(own) { own.token } else { archetype_of(definitions, made.archetype ?? 0, made.variant) }
-            push_model_row(mut answer, tables, one.0, .Design(made.variant), token, kept, mut types)
+            push_model_row(mut answer, tables, before, one.0, .Design(made.variant), token, kept, mut types)
             for purpose in 0..4u64 {
                 let column = COUNTS_FROM + purpose * 3
                 let .Some(row) = made.rows[purpose] else { for next in 0..3u64 { answer.push_said(column + next, 0, facts.kit.NOTHING) }; continue }
@@ -234,9 +296,9 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
             }
         }
         for made in before.rockets_of(tables, coverage, one.1) {
-            let kept: Option<view KeptModelLook> = if !made.is_now { before.kept_look(one.1, 2, made.variant) } else { .None }
+            let kept: Option<KeptModelLook> = if !made.is_now { before.kept_look(one.1, 2, made.variant) } else { .None }
             let token = if kept is .Some(own) { own.token } else { archetype_of(definitions, 0, made.variant) }
-            push_model_row(mut answer, tables, one.0, .Rocket(made.variant), token, kept, mut types)
+            push_model_row(mut answer, tables, before, one.0, .Rocket(made.variant), token, kept, mut types)
             answer.push_said(COUNTS_FROM, made.made.units, 0)
             answer.push_said(COUNTS_FROM + 1, if made.made.units_exact { 1 } else { 0 }, 0)
             answer.push_said(COUNTS_FROM + 2, made.made.spent, 0)
@@ -333,10 +395,10 @@ priv fn put_rocket(mut places: std.BTreeMap<u64, u32>, mut all: Vec<RocketMade>,
     if is_now { all[at].is_now = true }
 }
 
-priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, coverage: MadeCoverage, slot: u32, countries: [u32], flags: i64, missed: u16) {
+priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, coverage: MadeCoverage, slot: u32, countries: [u32], flags: i64) {
     answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: 0 })
     answer.push_said(MODEL_REWORKS, 0, facts.kit.NOTHING)
-    answer.push_said(MODEL_FLAGS, flags, missed)
+    answer.push_said(MODEL_FLAGS, flags, 0)
     let own: Option<game.model.production_detail.ProductionCoverage> = .None
     for country in countries { if own is .None { own = coverage_of(tables, country, record.tables.derived.ProductionCoverageRow.ROCKET) } }
     let column = COUNTS_FROM
@@ -352,6 +414,8 @@ priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables,
 }
 /// What is worked out once for the designs of an answer, by the word of their type or of their equipment.
 priv struct TypesMade { reworks: Map<u32, (i64, u16)>, targets: Vec<ReworkTargets>, kinds: Map<(u32, bool), i64> }
+/// The recorded capital ship flag takes precedence over the type's category.
+priv const CAPITAL_SHIP: i64 = 64
 /// What `MODEL_KIND` holds for a design: the category that `facts.shared.Designs` gives it.
 priv fn TypesMade.kind(mut types: TypesMade, tables: facts.kit.Tables, variant: u64) -> i64 needs { facts.kit.Content } {
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
@@ -367,11 +431,12 @@ priv fn TypesMade.kind(mut types: TypesMade, tables: facts.kit.Tables, variant: 
     kind
 }
 /// The first two figures, the last one, the key and the ids of a design's row.
-priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, slot: u32, what: ModelRow, token: u32, kept: Option<view KeptModelLook>, mut types: TypesMade) needs { facts.kit.Content } {
+priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, before: ModelTotals, slot: u32, what: ModelRow, token: u32, kept: Option<KeptModelLook>, mut types: TypesMade) needs { facts.kit.Content } {
     let (kind, variant): (u64, u64) = match what { .Rocket(variant) => (2, variant), .Design(variant) => (1, variant), .Country => (0, 0) }
     answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | kind, low: variant })
-    let spelled: Result<Option<str>, str> = if kept is .Some(own) {
-        if own.type_word is .Some(word) { .Ok(.Some(word.clone())) } else { .Ok(.None) }
+    let kept_word: Option<str> = if kept is .Some(own) { before.kept_word(own) } else { .None }
+    let spelled: Result<Option<str>, str> = if kept is .Some(_) {
+        if kept_word is .Some(word) { .Ok(.Some(word.clone())) } else { .Ok(.None) }
     } else if token == 0 { .Ok(.None) } else { facts.shared.spelling(tables, token) }
     if kept is .None && types.reworks.get_cloned(token) is .Some(held) { answer.push_said(MODEL_REWORKS, held.0, held.1) } else {
         answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut types.targets) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
@@ -381,13 +446,18 @@ priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, s
         }
     }
     answer.push_said(MODEL_FLAGS, (if spelled is .Ok(.Some(_)) { KNOWN_TYPE } else { 0 }) | (if kind == 2 { IS_ROCKET } else { 0 }), 0)
-    let model_kind: i64 = if kept is .Some(own) { kept_kind(own.design) } else { types.kind(tables, variant) }
+    let model_kind = if kept is .Some(own) { kept_kind(before.kept_designs[own.design.to_u64()]) } else { types.kind(tables, variant) }
+    // A category depends on the installed definitions. A design's factory and branch are in the recording itself.
+    if model_kind == 0 {
+        let domain = if kept is .Some(own) { own.domain } else { kind_of(tables.at(facts.kit.VARIANT_DEFINITIONS), variant) }
+        model_kind = domain_kind(domain)
+    }
     answer.push_said(MODEL_KIND, model_kind, 0)
     for id in [slot.to_u64(), kind, variant, token.to_u64()] { answer.ids.push(.Number(id)) }
     if kept is .Some(own) {
-        let d_id = answer.word(std.text.from_utf8_lossy(own.design))
+        let d_id = answer.word(std.text.from_utf8_lossy(before.kept_designs[own.design.to_u64()]))
         answer.ids.push(d_id)
-        let t_id: facts.kit.NameId = if own.type_word is .Some(word) { answer.word(word) } else { .Nothing }
+        let t_id: facts.kit.NameId = if kept_word is .Some(word) { answer.word(word) } else { .Nothing }
         answer.ids.push(t_id)
     } else {
         answer.ids.push(.Nothing)
@@ -426,6 +496,10 @@ pub fn produced_models_names(tables: facts.kit.Tables, desk: facts.shared.Desk, 
         names.texts[MODEL_NAME].push(.Some(design.name))
         names.arts[MODEL_ART].push(.Some(design.art))
         facts.shared.push_category(design.category, MODEL_FACTORY, MODEL_CATEGORY_ART, mut names)
+        if model_group(answer, row.to_u64()) is .Some(group) && group.category is .None {
+            let factory = if group.domain == .Naval { facts.shared.Category.OtherShips } else { facts.shared.Category.Land }
+            names.texts[MODEL_FACTORY][names.texts[MODEL_FACTORY].len() - 1] = .Some(facts.shared.plain_text(factory.factory()))
+        }
         let (name, word): (value.Value<value.Text>, value.Value<value.Text>) = if answer.ids[at + 5] is .Word(place) {
             let own = archetype_word(answer.words[place.to_u64()])
             (facts.kit.text_of(own), if (try value.Text.of(own)) is .Ok(text) { value.Value.Known(text) } else { unrecorded(NO_MODEL_TYPE) })
@@ -473,10 +547,20 @@ pub fn model_coverage(answer: facts.kit.Answer, row: u64, of: u64) -> Option<gam
     if answer.is_nothing(column + 3, row) { return .None }
     .Some(game.model.production_detail.ProductionCoverage { observation: hour_in(answer, column, row), units_unknown_from: hour_in(answer, column + 1, row), spending_unknown_from: hour_in(answer, column + 2, row), reason: answer.figures[column + 3].units[row].to_u8() })
 }
-/// The category of a design's row, or nothing where it has none or the recording does not say (`MODEL_KIND`).
-pub fn model_category(answer: facts.kit.Answer, row: u64) -> Option<facts.shared.Category> {
+/// When the installation changed the production category can be unavailable even though the recording identifies the factory.
+@derive(Copy, Eq)
+pub struct ModelGroup { pub category: Option<facts.shared.Category>, pub domain: record.tables.domains.economy.EquipmentDomain }
+priv const DOMAINS: [record.tables.domains.economy.EquipmentDomain; 3] = [record.tables.domains.economy.EquipmentDomain.Land, .Air, .Naval]
+fn domain_kind(domain: Option<record.tables.domains.economy.EquipmentDomain>) -> i64 {
+    if domain is .Some(held) && DOMAINS.find_index({ one => one == held }) is .Some(at) { return -1 - at.to_i64() }
+    0
+}
+pub fn model_group(answer: facts.kit.Answer, row: u64) -> Option<ModelGroup> {
     let kind = answer.figures[MODEL_KIND].units[row]
-    if answer.is_nothing(MODEL_KIND, row) || kind == 0 { .None } else { .Some(MODEL_CATEGORIES[kind.to_u64() - 1]) }
+    if answer.is_nothing(MODEL_KIND, row) || kind == 0 { return .None }
+    if kind < 0 { return .Some(ModelGroup { category: .None, domain: DOMAINS[(-1 - kind).to_u64()] }) }
+    let category = MODEL_CATEGORIES[kind.to_u64() - 1]
+    .Some(ModelGroup { category: .Some(category), domain: if category.is_naval() { .Naval } else if category == .Air { .Air } else { .Land } })
 }
 priv fn hour_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if answer.is_nothing(column, row) { .None } else { .Some(answer.figures[column].units[row].to_i32()) } }
 /// The counts of a row in the packed form that agents are given: `1:120:0:560000000:0` for a design, three coverages for a country.

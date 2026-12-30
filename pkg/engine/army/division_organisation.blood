@@ -41,8 +41,9 @@ pub fn LandSteps.find(location: Result<RoutePlace, engine.memory.Refused>, count
 }
 priv fn why_of(place: Result<RoutePlace, engine.memory.Refused>) -> str { if place is .Err(refusal) { refusal.why.clone() } else { "" } }
 
-/// The provinces that a pass has met.
-priv struct OrganisationMemo { places: Map<u64, RoutePlace>, provinces: Option<engine.memory.List>, threshold: Option<Result<i64, engine.memory.Refused>>, redeployments: RedeploymentMemo }
+/// The provinces that a pass has met, and by the number of the province in which a way ends and whose the division is, whether an enemy has it.
+priv struct OrganisationMemo { places: Map<u64, RoutePlace>, provinces: Option<engine.memory.List>, threshold: Option<Result<i64, engine.memory.Refused>>, redeployments: RedeploymentMemo, enemies: Map<(u32, u32), bool> }
+priv fn OrganisationMemo.new() -> OrganisationMemo { OrganisationMemo { places: Map.new(), provinces: .None, threshold: .None, redeployments: RedeploymentMemo.new(), enemies: Map.new() } }
 
 priv fn route_place(province: u64, expected: Option<u32>, mut memo: OrganisationMemo) -> RoutePlace needs { engine.memory.Game } fails { engine.memory.Refused } {
     let kept = memo.places.lookup(province)
@@ -72,15 +73,24 @@ priv fn is_below(current: i64, maximum: i64, threshold: i64) -> bool fails { eng
     std.num.clamp(share, 0, 100_000) < threshold
 }
 
-/// Fills in `movement_organisation` of a part's rows, and counts what was refused. A way that is what it was isn't walked again.
-priv fn read_movement_organisation(state: u64, seeds: [DivisionSeed], stand: [bool], mut part: StatusPart) needs { engine.memory.Game } {
-    let before = std.mem.take(mut part.marches)
-    let is_known = stand.len() == seeds.len() && before.len() == seeds.len()
+/// The share of its organisation below which a division attacks slower. `.None`: it can't be read.
+pub fn low_organisation() -> Option<i64> needs { engine.memory.Game } { (try rule<i64>(LOW_ORGANISATION_FOR_ATTACK_RVA)).ok() }
+/// Whether `movement_organisation` of a division that is what it was, but for what runs on, has to be read again. `marches` is what is known of its way. One that stays above `threshold` is slowed by nothing, as before.
+pub fn StatusRow.may_be_slowed(row: StatusRow, seed: DivisionSeed, marches: Option<bool>, threshold: Option<i64>) -> bool {
+    if marches != .Some(true) { return false }
+    if row.movement_organisation != .Some(.None) { return true }
+    let .Some(least) = threshold else { return true }
+    let .Some(current) = seed.organisation else { return true }
+    (try is_below(current, row.maximum_organisation, least)) != .Ok(false)
+}
+
+/// Fills in `movement_organisation` of a part's rows, and counts what was refused. A way of which `known` says something isn't walked again.
+priv fn read_movement_organisation(state: u64, seeds: [DivisionSeed], known: [Option<bool>], mut part: StatusPart, mut memo: OrganisationMemo) needs { engine.memory.Game } {
+    part.marches.clear()
     part.marches.reserve(seeds.len())
-    let memo = OrganisationMemo { places: Map.new(), provinces: .None, threshold: .None, redeployments: RedeploymentMemo.new() }
     for i in 0..part.rows.len() {
         let refused: u64 = 0
-        let marches: Option<bool> = if is_known && stand[i] { before[i] } else { .None }
+        let marches: Option<bool> = if known.len() == seeds.len() { known[i] } else { .None }
         let value = try slowed_attack(state, seeds[i], part.rows[i].maximum_organisation, mut memo, mut refused, mut marches)
         part.marches.push(marches)
         part.organisation_refused += refused
@@ -107,7 +117,7 @@ priv fn slowed_attack(state: u64, seed: DivisionSeed, maximum: i64, mut memo: Or
     if known(seed.strategic_redeployment, "organisation redeployment unreadable")? != 0 {
         let lent = known(seed.expeditionary_owner, "organisation owner unreadable")?
         let owner = if lent.to_i32() > 0 { lent } else { known(seed.roster_owner, "organisation roster unreadable")? }
-        let pointer = resolved(state, owner)?
+        let pointer = memo.redeployments.pointer_of(state, owner)?
         let inputs = try Army.strategic_redeployment_inputs_with(state, owner, pointer, seed.roster_owner, mut memo.redeployments) { try object<engine.world.Province>(location).expect(engine.world.Province.STATE, PRESENTATION) }
         match inputs {
             .Ok(found) => if !found.blocked() { return .None }
@@ -117,5 +127,36 @@ priv fn slowed_attack(state: u64, seed: DivisionSeed, maximum: i64, mut memo: Or
     let current = known(seed.organisation, "movement organisation unreadable")?
     if memo.threshold.is_none() { memo.threshold = .Some(try rule<i64>(LOW_ORGANISATION_FOR_ATTACK_RVA)) }
     if !is_below(current, maximum, settled(memo.threshold.clone() ?? .Ok(0))?)? { return .None }
-    if Army.movement_attacking(state, seed.pointer)? { .Some([current, maximum]) } else { .None }
+    if attacks(state, seed, route, mut memo)? { .Some([current, maximum]) } else { .None }
+}
+/// `Army.movement_attacking`, asked once for all divisions of a country that go to the same province.
+priv fn attacks(state: u64, seed: DivisionSeed, route: engine.memory.List, mut memo: OrganisationMemo) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(owner) = seed.logical_owner else { return Army.movement_attacking(state, seed.pointer)? }
+    let last = route_step(route, route.count - 1)?
+    if memo.enemies.lookup((last, owner)) is .Some(known) { return known }
+    let found = Army.movement_attacking(state, seed.pointer)?
+    memo.enemies.insert((last, owner), found)
+    found
+}
+
+/// For whoever keeps the rows of divisions: what many of them share in an hour when they are asked whether the lack of organisation slows them, and whether the railway takes them.
+pub struct OrganisationReader { priv memo: OrganisationMemo }
+pub fn OrganisationReader.new() -> OrganisationReader { OrganisationReader { memo: OrganisationMemo.new() } }
+/// For whoever knows already what the railway says, or some of it.
+pub fn OrganisationReader.knowing(railway: RedeploymentMemo) -> OrganisationReader {
+    let reader = OrganisationReader.new()
+    reader.memo.redeployments = railway.clone()
+    reader
+}
+/// All that is known of the railway by now.
+pub fn OrganisationReader.railway(reader: OrganisationReader) -> view RedeploymentMemo from { reader } { reader.memo.redeployments }
+/// What was asked of it and wasn't known. Once.
+pub fn OrganisationReader.take_fresh(mut reader: OrganisationReader) -> Vec<RailAsked> { reader.memo.redeployments.take_fresh() }
+/// Works out anew whether its lack of organisation slows a division that is what it was but for what runs on, and for its way when `marches` is `.None`; otherwise that says whether the way has a step from land to land, and afterwards what was found. Answers whether the row is another one now, `.None` when it can't be read: then the division has to be read as a new one.
+pub fn StatusRow.takes_organisation(mut row: StatusRow, state: u64, seed: DivisionSeed, mut marches: Option<bool>, mut reader: OrganisationReader) -> Option<bool> needs { engine.memory.Game } {
+    let refused: u64 = 0
+    let now = (try slowed_attack(state, seed, row.maximum_organisation, mut reader.memo, mut refused, mut marches)).ok()?
+    if row.movement_organisation == .Some(now) { return .Some(false) }
+    row.movement_organisation = .Some(now)
+    .Some(true)
 }

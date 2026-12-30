@@ -159,7 +159,8 @@ line = "widget.core: the button of an empty body"
 lines = 0
 shown = "pkg/widget/matrix/matrix_tests.blood: Show All lights up, speaks and acts in an empty matrix"
 reason = "Rust widget-core/src/states.rs hashes the empty message and actions without the state of the button. Show All stays dark under the pointer, or stays lit after a resize. The W5 reference now includes the action and press in that hash. The widget draws each change of hover, press and release."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "cells, matrices"
@@ -167,7 +168,8 @@ line = "the way back from a matrix cell in an hour with no parts"
 lines = 19691
 shown = "pkg/widget/matrix/matrix_tests.blood: an empty cell can be left by mouse and keyboard unless it is the saved root"
 reason = "Rust widget-heat/src/breakdown/layout.rs drilled_of drops the header when the parts disappear although the cell is still open. Keep its back button for as long as Escape can leave the cell. The Rust side is not repaired here: in the 14 widgets of cells (as made, and AGAIN=21) in which a cell loses its parts while it is open, every step that differs has that button on our side (looked at in 12 of them, and in the three of matrices); 3 of 300 widgets of matrices (AGAIN=21) are the same: 15,347 and 4,344 lines."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "matrices, cells, views, views-uk8"

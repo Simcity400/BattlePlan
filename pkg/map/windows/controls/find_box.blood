@@ -151,7 +151,13 @@ fn FindBox.is_typing(own: FindBox) -> bool { own.is_open && own.field.is_focused
 fn FindBox.is_holding(own: FindBox) -> bool { own.slider is .Some(_) || own.board.any({ board => board.window.is_holding() }) }
 fn FindBox.is_active(own: FindBox) -> bool { own.is_open && (own.field.is_focused || own.is_due || own.board.any({ board => board.window.is_active() })) }
 fn FindBox.is_changing(own: FindBox) -> bool { own.is_open && (own.is_due || own.board.any({ board => board.window.is_active() })) }
-fn FindBox.is_reading(own: FindBox) -> bool { own.is_open && (own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading)) }
+fn FindBox.is_reading(own: FindBox) -> bool {
+    if !own.is_open { return false }
+    if own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading) { return true }
+    // Edits arrive after the window was laid out. Its old results cannot answer the next click.
+    own.index[0].error is .None && !own.has_searched()
+}
+priv fn FindBox.has_searched(own: FindBox) -> bool { own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text }
 fn FindBox.is_going(own: FindBox) -> bool { own.pending is .Some(_) || own.pending_battle is .Some(_) }
 
 fn FindBox.toggle(mut own: FindBox, now: f32) {
@@ -240,7 +246,7 @@ fn FindBox.search(mut own: FindBox) {
         }
         return
     }
-    if own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text { return }
+    if own.has_searched() { return }
     let index: view SearchIndex = own.index[0]
     let refused: std.BTreeMap<str, u64> = index.refused.clone()
     own.town_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }
@@ -478,7 +484,7 @@ fn FindBox.show_battle(mut own: FindBox, battle: Option<SoughtBattle>) {
     own.pending_battle = battle
 }
 /// Both may wait. Then the camera ends where the player has sent it, as in the Rust app, which goes to the battle first.
-fn FindBox.take_wish(mut own: FindBox, basis: map.world.Basis, camera_x: f32, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<CameraWish> needs { sys.maths.C } {
+fn FindBox.take_wish(mut own: FindBox, basis: map.world.Basis, camera_x: f32, attacker_of: (u64) -> Option<(u32, u32)>) -> Option<CameraWish> needs { sys.maths.C } {
     let battle = own.take_battle(basis, attacker_of)
     let target = std.mem.replace(mut own.pending, .None)
     let place: Option<[f32; 2]> = if target is .Some(sought) { place_of_target(basis, sought) } else { .None }
@@ -499,12 +505,12 @@ priv fn middle_of_state(basis: map.world.Basis, state: u32) -> Option<[f32; 2]> 
     let at = (try basis.centers.get(state)).ok()?
     .Some([at[0].to_f32(), at[1].to_f32()])
 }
-/// The place of the battle that waits. It goes on waiting while nobody knows from where it is attacked.
-priv fn FindBox.take_battle(mut own: FindBox, basis: map.world.Basis, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<[f32; 2]> needs { sys.maths.C } {
+/// A battle from the log may have no live marker. The defender's position alone still locates it.
+priv fn FindBox.take_battle(mut own: FindBox, basis: map.world.Basis, attacker_of: (u64) -> Option<(u32, u32)>) -> Option<[f32; 2]> needs { sys.maths.C } {
     let battle = own.pending_battle?
     let place: Option<[f32; 3]> = .None
     if battle.is_naval { place = basis.stacks.at(battle.province, map.base.STANDSTILL) } else {
-        let attacker = attacker_of(battle.battle)?
+        let attacker = attacker_of(battle.battle)
         if (try map.counters.land.battle_place(basis, battle.province, attacker)) is .Ok(own_place) { place = .Some(own_place.at) }
     }
     own.pending_battle = .None

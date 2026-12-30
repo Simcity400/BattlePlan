@@ -33,6 +33,8 @@ pub fn SearchJob.again(job: SearchJob) -> SearchJob { SearchJob { state: job.sta
 pub fn SearchJob.told(job: SearchJob) -> str { if job.only_counts { "feed counts" } else { job.due.question.dataset.descriptor().name.clone() } }
 /// What came of it.
 pub struct Searched { state: u64, called: u64, page: Option<facts.all.SearchedPage>, counts: Option<FeedCounts> }
+/// Whether it only names rows for whoever types next, and brings no counts either that an open menu shows.
+pub fn Searched.is_ahead(found: Searched) -> bool { found.counts is .None && found.page is .Some(page) && page.is_ahead() }
 struct FeedCounts { line: u64, named: u64, kinds: Vec<(str, u64)> }
 /// What a board has sent. `logs`: those whose findings the searcher has, in which state of the campaign; `named`: those whose names it has. `stood`:
 /// the hour of the page when somebody asked last. `going`: where the names of the last log go on, one or none. `sent_at`: how the page stood when the search that is away was sent, while the campaign
@@ -66,8 +68,8 @@ pub fn Board.search_job(mut board: Board, campaign: Campaign, may_go_ahead: bool
     let due = wanted
     let line: view record.hour.Line = campaign.lines[campaign.lines.find_index({ own => own.id == due.line })?]
     let dataset = due.question.dataset
-    // Its log is being made for the page. Whoever searched it now would work it out a second time beside that.
-    if !board.searching.logs.contains(dataset) && (campaign.wants.shown.contains(dataset) || campaign.wants.others.contains(dataset)) && campaign.has_to_make(dataset) { return .None }
+    // Its log is being made whole for the page. Whoever searched it now would work it out a second time beside that.
+    if !board.searching.logs.contains(dataset) && campaign.wants.shown.contains(dataset) && !campaign.is_shown_in_part(dataset) && campaign.has_to_make(dataset) { return .None }
     let missing: Vec<Missing> = []
     if !board.searching.logs.contains(dataset) {
         missing.push(campaign.missing_of([dataset], []))
@@ -157,7 +159,7 @@ pub fn Board.feed_counts(board: Board) -> Vec<(str, u64)> {
     if board.searching.state == board.state && board.searching.counts is .Some(own) && own.line == board.line && own.named == board.named { return own.kinds.clone() }
     []
 }
-/// A board without a question that knows how often each kind of event comes, for whoever asks for that while the board itself is away.
+/// A board without a question that knows how often each kind of event comes, for whoever asks for that while the board itself is away, and for which hours the answers of before hold.
 pub fn Board.counts_alone(board: Board) -> Board {
     let own = Board.nothing()
     own.line = board.line
@@ -165,6 +167,7 @@ pub fn Board.counts_alone(board: Board) -> Board {
     own.searching.state = board.searching.state
     if board.searching.counts is .Some(held) { own.searching.counts = .Some(FeedCounts { line: held.line, named: held.named, kinds: held.kinds.clone() }) }
     own.named = board.named
+    own.held = board.held
     own
 }
 /// The searcher failed or was ended. It is asked again, with everything that it needs.
@@ -177,20 +180,30 @@ pub fn Board.lose_search(mut board: Board) {
 pub struct Searcher { state: u64, counted: Option<(u64, u64)> = .None, ready: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, kept: record.hour.Kept, near: Option<(u64, i32)> = .None, out: facts.all.Answers }
 pub fn Searcher.nothing() -> Searcher { Searcher { state: 0, ready: [], found: [], kept: record.hour.Kept.nothing(), out: facts.all.Answers.nothing() } }
 /// What was named while the file did not answer is no name. What the runs hold stays.
-pub fn Searcher.forget_names(mut searcher: Searcher) { searcher.out = facts.all.Answers.nothing() }
+pub fn Searcher.forget_names(mut searcher: Searcher) {
+    searcher.out = facts.all.Answers.nothing()
+    searcher.counted = .None
+}
+/// Drops only entries named while something of the game's files was lacking; whole names stay in the index.
+pub fn Searcher.keep_whole_names(mut searcher: Searcher) {
+    searcher.out.keep_whole_index()
+    searcher.counted = .None
+}
+/// How often names may have become other ones (not only more) on this campaign.
+pub fn Campaign.called_version(campaign: Campaign) -> u64 { campaign.called }
 /// Its page is not shown any more. The names of the logs stay for the next search; what the runs hold of them is the campaign's as well and comes with that (`Board.rest`).
-pub fn Searcher.rest(mut searcher: Searcher) {
-    searcher.out.let_go_of_tables()
+pub fn Searcher.rest(mut searcher: Searcher, mut left: Left) {
+    left.tables.push(searcher.out.part_with_tables())
     searcher.ready = []
-    searcher.found = []
-    searcher.kept = record.hour.Kept.nothing()
+    for own in move std.mem.replace(mut searcher.found, []) { left.found.push(own) }
+    left.kept.push(std.mem.replace(mut searcher.kept, record.hour.Kept.nothing()))
     searcher.near = .None
 }
-/// Holds the columns of its logs near the hour whose names come next, for whoever names rows ahead. A search that somebody waits for reads what lies elsewhere from the file.
+/// Holds the columns of its logs behind the hour whose names come next, for whoever names rows ahead. A search that somebody waits for reads what lies elsewhere from the file.
 priv fn Searcher.hold(mut searcher: Searcher, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
-    if searcher.near is .Some(held) && held.0 == line.id && (held.1.to_i64() - hour.to_i64()).abs() <= HELD_AROUND.to_i64() / 2 { return }
+    if searcher.near is .Some(held) && held.0 == line.id && hour <= held.1 && (held.1.to_i64() - hour.to_i64()) <= HELD_AROUND.to_i64() / 2 { return }
     let columns = columns_of(searcher.ready)
-    searcher.kept.hold(on, columns, hours_near(line, hour))
+    searcher.kept.hold(on, columns, hours_near(line, hour, .Backward, .None))
     searcher.near = .Some((line.id, hour))
 }
 /// `goes_on`: whether one that only names rows ahead may go on, asked every few rows.
@@ -227,9 +240,14 @@ pub fn Searcher.search_in_steps(mut searcher: Searcher, on: record.file.Recordin
         }
     }
     let counts: Option<FeedCounts> = .None
-    if due.question.dataset is .FeedMoments && searcher.counted != .Some((line.id, named)) {
-        counts = .Some(FeedCounts { line: line.id, named, kinds: facts.all.feed_counts(searcher.found, line, loads) })
-        searcher.counted = .Some((line.id, named))
+    if due.question.dataset is .FeedMoments && (only_counts || searcher.counted != .Some((line.id, named))) {
+        let kinds = facts.all.feed_counts(searcher.found, line, loads)
+        if has_all() {
+            counts = .Some(FeedCounts { line: line.id, named, kinds })
+            searcher.counted = .Some((line.id, named))
+        } else if only_counts {
+            return .Short(.None)
+        }
     }
     .Done(Searched { state, called, page: move page, counts: move counts })
 }

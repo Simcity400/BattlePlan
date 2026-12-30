@@ -1,0 +1,46 @@
+{
+ "about": "Restore day and night and then the shaders at the same camera. Compare the preview with its first picture before saving it.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"check": [
+    "change = lambda name, value: {'app': {'MapChoice': {'Switch': [name, value]}}}",
+    "edit = {'app': {'Export': {'Edit': {'from': 60759821, 'to': 60759825, 'hours_per_second': 10, 'skip_gaps': False, 'cut_card_seconds': 1, 'width': 640, 'height': 360, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': False, 'audio': False, 'output': 'Picture', 'at': 60759821}}}}"]},
+  {"for": "place", "in": ["Main", "PopOut"], "do": [
+    {"play": [
+      3, "settle",
+      "$([{'app': {'PopOut': 'Open'}}, 3, 'settle'] if place == 'PopOut' else [])",
+      "$(change('highGfxShaders', True))", "$(change('dayNight', True))", 3, "settle",
+      {"app": {"ExportOf": "Map"}}, 4, "$(edit)",
+      3, "settle", 4, {"snapshot": "first"}, {"shot": "first"},
+      {"app": {"Export": {"Destination": "$(run)/$(place)-before.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4,
+      {"app": {"Export": "Another"}}, 3, "settle", 4,
+      "$(change('dayNight', False))", 3, "settle", 4, {"shot": "off"},
+      "$(change('dayNight', True))", 3, "settle", 4, {"shot": "again"},
+      "$(change('highGfxShaders', False))", 3, "settle", 4,
+      "$(change('highGfxShaders', True))", 3, "settle", 4, {"snapshot": "restored"}, {"shot": "restored"},
+      {"app": {"Export": {"Destination": "$(run)/$(place).png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4],
+     "size": "1109x1000", "points": true, "with": ["--recording", "$(campaign)", "--hour", "60759821", "--camera", "2900,1500,600"],
+     "so": [
+      "first.map.place == restored.map.place == ('Page' if place == 'Main' else 'PopOut')",
+      "first.map.camera == restored.map.camera == [2900, 1500, 600]",
+      "first.exportPreview.shownHour == restored.exportPreview.shownHour == 60759821",
+      "area = box(first, 'Preview', 'Image')",
+      "preview = lambda name: picture(run + '/' + name + '.png').part(area, 2)",
+      "apart(preview('first'), preview('off')) > 0",
+      "apart(preview('first'), preview('again')) == 0 and apart(preview('first'), preview('restored')) == 0",
+      "saved = picture(run + '/' + place + '.png')",
+      "it.app.export.state == 'done' and saved.size == [640, 360]",
+      "saved == picture(run + '/' + place + '-before.png')",
+      "rgb = saved.texels[2:-2, 2:-2, :3]",
+      "bool((rgb != rgb[0, 0]).any())",
+      "apart(rgb, preview('restored')[:, :, :3]) == 0"]}]}
+ ]
+}

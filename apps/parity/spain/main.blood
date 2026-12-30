@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, lua.Native } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, lua.Native } {
         let done = try run(args[0], args.slice(1, args.len()))
         if done is .Err(Failed { message }) {
             say(message)

@@ -354,7 +354,7 @@ pub fn map_defines(map: [u32; 2]) -> Vec<str> {
     ["MAP_SIZE_X ${map[0]}.000", "MAP_SIZE_Y ${map[1]}.000", "GRADIENT_BORDERS", "MAP_POW2_X 1.000", "MAP_POW2_Y 1.000", "FOW_POW2_X 1.000", "FOW_POW2_Y 1.000"]
 }
 
-/// The words that make DXC lay shaders out as the viewer does.
+/// The binding arguments in the reference capture.
 pub fn effect_words(effect: Effect, stage: shade.Stage) -> Vec<str> {
     let words = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-HV", "2016", "-E", "main", "-T", if stage == .Vertex { "vs_6_0" } else { "ps_6_0" }, "effect.hlsl"].to_vec()
     for block in effect.block_slots(stage) { bind(mut words, "b", block, stage, 0) }

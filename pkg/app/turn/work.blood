@@ -143,21 +143,8 @@ priv fn Work.label(work: Work) -> str {
         _ => "other"
     }
 }
-/// Independent operations that closing waits for. A theme export and an image copy share FileJobs.
-@derive(Copy, Eq)
-enum Writing { Document, File, Forget, Edit, Folders, Film }
-fn Work.writing(work: Work) -> Option<Writing> {
-    match work {
-        .Save { .. } => .Some(.Document)
-        .Export { .. } | .Store { .. } => .Some(.File)
-        .Forget { .. } => .Some(.Forget)
-        .Edit { .. } => .Some(.Edit)
-        .CheckFolders { .. } => .Some(.Folders)
-        .FilmJob => .Some(.Film)
-        _ => .None
-    }
-}
-fn Work.is_saved(work: Work) -> bool { work.writing().is_some() }
+/// Whether closing waits for it.
+fn Work.is_saved(work: Work) -> bool { work is .Save { .. } | .Export { .. } | .Store { .. } | .Forget { .. } | .Edit { .. } | .CheckFolders { .. } | .FilmJob }
 /// Whether it is one of the jobs that a script lets fail (`fail-jobs`). As in the Rust app none that saves something, and none that comes by itself or belongs to the library: those would use up the count that was
 /// meant for another one.
 fn Work.counts_for_scripts(work: Work) -> bool {
@@ -572,11 +559,15 @@ priv fn update_event(effect: settings.app.UpdateEffect, reopen: Option<(str, str
             if !now.enabled { return .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(now) })) }
             match (try update.Updates.check()) { .Ok(state) => .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(state) })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
         }
-        .Download { token } => match (try update.Updates.download()) { .Ok(state) => .Some(.Downloaded(settings.app.DownloadedVersion { token, blocked: state.manual.clone() })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
-        .Install { .. } => {
+        .Download { token } => match (try update.Updates.download()) {
+            .Ok(state) => .Some(.Downloaded(settings.app.DownloadedVersion { token, blocked: state.manual.clone() }))
+            .Err(refused) => .Some(if update.Updates.state().status == .Idle { .Dropped(token) } else { not_updated(effect, refused.why) })
+        }
+        .Install { token } => {
             if reopen is .Some(again) && (try app.start.remember_reopening(lasting, again.0, again.1)) is .Err(refused) { return .Some(not_updated(effect, "Couldn\u{2019}t save the replay path for restart. ${refused.why}")) }
             let .Err(refused) = try update.Updates.install() else { return .None }
             if reopen is .Some(_) { app.start.forget_reopening(lasting) }
+            if update.Updates.state().status == .Idle { return .Some(.Dropped(token)) }
             .Some(not_updated(effect, refused.why))
         }
     }
@@ -599,7 +590,7 @@ priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
 }
 
 /// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed.
-pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>) }
+pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
 /// The same, and what had to be worked out of a recording stays for the session.
 fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
     match move old {
@@ -634,10 +625,15 @@ fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
         .Hours(_) => {}
         // The scripts' of a map that was left.
         .Worlds(_) => {}
+        .Left(_) => {}
         .Hand(own) => own.close()
         // Not thrown away but kept for the next start, by the same task, for the card is asked some ms for it.
         .Ready { card, data, prepared } => {
             prepared.remember(card.about)
+            if (try card.pipelines()) is .Ok(bytes) { app.start.keep_pipelines(data, card.about, bytes) }
+            card.close()
+        }
+        .Pipelines { card, data } => {
             if (try card.pipelines()) is .Ok(bytes) { app.start.keep_pipelines(data, card.about, bytes) }
             card.close()
         }
@@ -651,7 +647,8 @@ fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
 /// has the clicks and everything that is being read to take in meanwhile.
 pub linear struct OpenedCard { pub card: wgpu.Card, pub surface: Option<wgpu.Surface>, kit: Option<CardKit> }
 /// In the format that the window takes.
-linear struct CardKit { store: draw.card.Store, format: wgpu.TextureFormat }
+/// `first`: what its surface is already set up for, if it is.
+linear struct CardKit { store: draw.card.Store, format: wgpu.TextureFormat, first: Option<Fitted> }
 /// One that no window has a surface of.
 pub fn OpenedCard.alone(move card: wgpu.Card) -> OpenedCard { OpenedCard { card: move card, surface: .None, kit: .None } }
 pub fn OpenedCard.close(move opened: OpenedCard) needs { wgpu.Gpu } {
@@ -668,8 +665,8 @@ pub linear enum Made {
     Campaign(Piece)
     /// The card and the surface of the app's window, or why there is none.
     Card(Result<OpenedCard, str>)
-    /// A hand on the card that comes next, while what the window is drawn with is still being made: for what is put on it for the map.
-    CardSoon(wgpu.Card)
+    /// A hand on the card that comes next, with the surface's format, while what the window is drawn with is still being made: for what is put on it for the map.
+    CardSoon { card: wgpu.Card, format: wgpu.TextureFormat }
     /// Events for `App.act`, in this order: what a job has answered that needs nothing else done.
     Events(Vec<settings.app.AppEvent>)
     /// For `settings.app.App.listed`, which takes the lists over.
@@ -717,16 +714,23 @@ pub linear enum Made {
     BattleWindow(app.simulator.host.WindowDone)
     /// For `App.has_played`.
     Played(PlayDone)
+    /// For `App.has_played_in_part`: widgets ready of a page while the rest is made.
+    PlayedInPart(dash.page.PlayPart)
+    /// For `App.has_asked_in_part`: errands noted for other lanes while the rest is made.
+    AskedInPart(dash.page.PlayAsked)
+    /// For `App.has_laid`.
+    Laid(LayDone)
 }
 /// Throws it away, with what it holds of the card.
 pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
     match move made {
         .Campaign(piece) => piece.discard()
         .Card(result) => match move result { .Ok(opened) => opened.close(), .Err(_) => {} }
-        .CardSoon(hand) => hand.close()
+        .CardSoon { card, .. } => card.close()
         .Simulated(news) => news.discard()
         .BattleWindow(done) => done.close()
         .Played(done) => done.close()
+        .Laid(_) | .PlayedInPart(_) | .AskedInPart(_) => {}
         .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
         .Film { end, .. } => end.drop()
         .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
@@ -746,6 +750,7 @@ pub struct Beside {
     priv films: std.sync.Channel<FilmJob>
     priv reads: std.sync.Channel<ControlsRead>
     priv plays: std.sync.Channel<PlayTask>
+    priv lays: std.sync.Channel<(LayTask, glyph.Text)>
     priv saving: Atomic<u64>
     priv running: Atomic<u64>
     priv holds: Mutex<HeldBack>
@@ -763,13 +768,13 @@ pub struct Beside {
 }
 pub fn Beside.new() -> Beside {
     Beside {
-        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
+        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: std.sync.Channel.unbounded<(LayTask, glyph.Text)>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
         cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
     }
 }
 /// After `run` has returned.
-pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu } {
-    let Beside { jobs, old, films, reads, plays, holds, cancelled, campaigns, findings, .. } = move beside
+pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Beside { jobs, old, films, reads, plays, lays, holds, cancelled, campaigns, findings, .. } = move beside
     findings.close()
     let _ = Mutex.into_inner(move holds)
     let _ = Mutex.into_inner(move cancelled)
@@ -782,6 +787,7 @@ pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu } {
     films.close_drain { move one => one.drop() }
     reads.close_drain { move one => one.close() }
     plays.close_drain { move one => one.close() }
+    lays.close_drain { move pair => { let (one, text) = move pair; one.close(); text.close() } }
 }
 /// Never waits. 0.3 us and the job's own box. After `shut` nothing is begun any more but what is saved.
 pub fn Beside.send(beside: Beside, move work: Work) {
@@ -800,6 +806,8 @@ pub fn Beside.read(beside: Beside, move part: ControlsRead) needs { wgpu.Gpu } {
 }
 /// Never waits. Whoever makes a page's pictures is awake at once: he sleeps on this list alone.
 pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { match move beside.plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+/// The same for a widget that is laid out.
+pub fn Beside.lay(beside: Beside, move task: LayTask, move text: glyph.Text) needs { glyph.shape.HarfBuzz } { match move beside.lays.send((move task, move text)) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { let (one, t) = move item; one.close(); t.close() } } }
 /// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
 /// an app at rest has nothing running.
 fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
@@ -817,92 +825,60 @@ pub fn Beside.throw_away(beside: Beside, move old: Old) needs { std.sys.Fs, wgpu
 ///
 ///     fork { beside.run(inbox, given) }
 ///
-/// Each kind of write has a task ready from the start. One that is only forked then waits in the pool's line behind whatever is being read: thousands of files of the game after
-/// an opening, on a computer at work for more than ten seconds, so that closing gave up on the user's settings. A task that sleeps on a list keeps a thread of its own and is awake at once.
+/// Each job has a thread of its own and none of the pool's places (`Beside.hand_out`): most of them wait, for a drive, a pipe, another program or the net, and the pool has only so many places. A job in its line stood behind
+/// thousands of files of the game after an opening, so that closing gave up on the user's settings, and with 16 processors the question for an update was never asked (30 December 2026).
+/// What a job computes on many threads goes to the pool.
 ///
 /// A job that hangs keeps this from returning. So the program doesn't wait for it: once `App.finish` has said that all is saved, `app.start.run` ends the process.
 pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Working } {
-    let (handing, writes, there) = (app.base.Handing.new<Work>(), std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<bool>())
-    let others: Vec<Writing> = [.File, .Forget, .Edit, .Folders, .Film]
-    let count = DOCUMENTS + others.len()
-    let free = Mutex.new<Vec<Writing>>(move others)
+    let handing = app.base.Handing.new<Work>()
     scope {
         let clearing = fork { beside.clear() }
-        let playing = fork { play_pages(beside.plays, inbox) }
-        let writers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0u64..count { writers.push_linear(fork { beside.write_jobs(writes, free, there, inbox, given) }) }
-        // Before the first job is handed out, or they would stand in the same line themselves.
-        for _ in 0u64..count { let _ = try there.recv() }
-        let crew = app.base.Crew.new()
-        let waiting: Vec<Work> = []
-        loop {
-            let said = (try beside.jobs.recv()).ok() ?? .None
-            if move said is .Some(work) { waiting.push(move work) }
-            let is_over = beside.is_shut.load(std.sync.Ordering.Acquire)
-            let holds = beside.holds.with { mut held => held }
-            let all = std.mem.replace(mut waiting, [])
-            for work in move all {
-                let (is_saved, counts) = (work.is_saved(), work.counts())
-                if is_over && !is_saved {
-                    beside.has_ended(counts)
-                    continue
-                }
-                if !is_over && (if is_saved { holds.saves } else { holds.others || holds.vanished || beside.stop.is_asked() }) {
-                    waiting.push(move work)
-                    continue
-                }
-                if work.for_writer(free) {
-                    if writes.send(move work).is_err() { beside.has_ended(counts) }
-                    continue
-                }
-                if !handing.put(move work) {
-                    beside.has_ended(counts)
-                    continue
-                }
-                let number = crew.next()
-                crew.add(number, fork { handing.take(number, { move own => beside.do_one(move own, inbox, given) }) })
-            }
-            // Waits for no job: here everybody would wait with it.
-            crew = crew.let_go(handing)
-            if is_over && beside.jobs.len() == 0 { break }
-        }
-        // What lies there already is written first.
-        writes.close()
-        for one in move writers { std.tasks.Task.join_ok(move one) }
-        crew.join()
+        let playing = fork { make_pages(beside.plays, beside.lays, inbox) }
+        beside.hand_out(handing) { number => handing.take(number, { move own => beside.do_one(move own, inbox, given) }) }
         beside.plays.close()
+        beside.lays.close()
         std.tasks.Task.join_ok(move playing)
         beside.old.close()
         std.tasks.Task.join_ok(move clearing)
     }
     handing.close()
-    let _ = Mutex.into_inner(move free)
-    writes.release()
-    there.release()
 }
-/// As many as there are documents, for each has at most one write under way (`app.base.Lane`): so none waits for another one whose file somebody holds.
-priv const DOCUMENTS: u64 = 4
-/// A second operation of the same kind (e.g. a second unused image) can still run in the crew.
-/// It must never take the place of an unrelated write or of one of the four documents.
-fn Work.for_writer(work: Work, free: Mutex<Vec<Writing>>) -> bool {
-    let .Some(kind) = work.writing() else { return false }
-    if kind == .Document { return true }
-    let taken = free.with { mut slots => take_writer(mut slots, kind) }
-    taken
-}
-fn take_writer(mut slots: Vec<Writing>, kind: Writing) -> bool {
-    let at = slots.find_index({ own => own == kind })
-    if at is .Some(index) { let _ = try slots.swap_remove(index) }
-    at is .Some(_)
-}
-/// One of those tasks, until the list is closed.
-priv fn Beside.write_jobs(beside: Beside, writes: std.sync.Channel<Work>, free: Mutex<Vec<Writing>>, there: std.sync.Channel<bool>, inbox: Inbox, given: WorkGiven) needs { Working } {
-    let _ = there.send(true)
-    loop {
-        let .Some(one) = move (try writes.recv()).ok() else { return }
-        let writing = one.writing()
-        beside.do_one(move one, inbox, given)
-        if writing is .Some(kind) && kind != .Document { free.with { mut slots => slots.push(kind) } }
+/// Until it was shut and all jobs have ended. `take`: what the thread with this number does.
+fn Beside.hand_out(beside: Beside, handing: app.base.Handing<Work>, take: u64 -> ()) {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+        scope {
+            let crew = app.base.Crew.new()
+            let waiting: Vec<Work> = []
+            loop {
+                let said = (try beside.jobs.recv()).ok() ?? .None
+                if move said is .Some(work) { waiting.push(move work) }
+                let is_over = beside.is_shut.load(std.sync.Ordering.Acquire)
+                let holds = beside.holds.with { mut held => held }
+                let all = std.mem.replace(mut waiting, [])
+                for work in move all {
+                    let (is_saved, counts) = (work.is_saved(), work.counts())
+                    if is_over && !is_saved {
+                        beside.has_ended(counts)
+                        continue
+                    }
+                    if !is_over && (if is_saved { holds.saves } else { holds.others || holds.vanished || beside.stop.is_asked() }) {
+                        waiting.push(move work)
+                        continue
+                    }
+                    if !handing.put(move work) {
+                        beside.has_ended(counts)
+                        continue
+                    }
+                    let number = crew.next()
+                    crew.add(number, fork { take(number) })
+                }
+                // Waits for no job: here everybody would wait with it.
+                crew = crew.let_go(handing)
+                if is_over && beside.jobs.len() == 0 { break }
+            }
+            crew.join()
+        }
     }
 }
 fn Beside.begin_campaign(beside: Beside) -> (u64, std.sync.Shared<Stops>) {

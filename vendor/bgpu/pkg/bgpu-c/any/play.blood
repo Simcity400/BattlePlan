@@ -51,8 +51,9 @@ priv const BEGIN_COUNT: u32 = 13
 priv const END_COUNT: u32 = 14
 priv const DISPATCH: u32 = 15
 priv const DISPATCH_INDIRECT: u32 = 16
+priv const WRITE_TIMESTAMP: u32 = 17
 
-fn play_render(mut pass: bgpu_core.RenderPass, noted: Noted, mut recorder: Recorder) needs { std.Unsafe } {
+fn play_render(mut pass: bgpu_core.RenderPass, noted: Noted, mut recorder: Recording) needs { std.Unsafe } {
     let (words, offsets): (Words, Vec<u32>) = (Words { from: std.ffi.Ptr.from_raw<u32>(noted.at) }, [])
     while words.at < noted.count {
         match words.next() {
@@ -83,7 +84,7 @@ fn play_render(mut pass: bgpu_core.RenderPass, noted: Noted, mut recorder: Recor
 }
 
 /// A piece of nothing is a mistake in the caller's code, though bgpu would take it.
-priv fn play_buffer(mut pass: bgpu_core.RenderPass, mut words: Words, mut recorder: Recorder) needs { std.Unsafe } {
+priv fn play_buffer(mut pass: bgpu_core.RenderPass, mut words: Words, mut recorder: Recording) needs { std.Unsafe } {
     let (what, word, id) = (words.next(), words.next(), bgpu_core.BufferId.from_raw(words.id()))
     let (offset, size) = (words.long(), words.long())
     match what {
@@ -117,6 +118,10 @@ priv fn play_state(mut pass: bgpu_core.RenderPass, mut words: Words) needs { std
         }
         BEGIN_COUNT => pass.begin_occlusion_query(words.next())
         END_COUNT => pass.end_occlusion_query()
+        WRITE_TIMESTAMP => {
+            let set = bgpu_core.QuerySetId.from_raw(words.id())
+            pass.write_timestamp(set, words.next())
+        }
         // Nothing else is ever noted: the rest could not be read.
         _ => assert false
     }

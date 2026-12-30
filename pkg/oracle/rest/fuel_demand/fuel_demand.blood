@@ -5,11 +5,11 @@ namespace oracle.rest.fuel_demand
 /// wings of the save. It makes no group of its own: `oracle.state.economy.compare` runs it inside "economy CountryFuel", behind the fuel
 /// itself, and its refusal is that group's.
 ///
-///     oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+///     oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, recorded, mut report) }
 ///
 /// Refuses a demand of another hour, one that was not read whole, and a unit that the save lacks. A recording from before the demand was
 /// kept is only noted. Never in a frame.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+pub fn compare(captured: oracle.Captured, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, mut report: oracle.Report) fails { record.Invalid } {
     let groups = oracle.saved_groups(save.naval_history)
     let rows = demands_of(captured.frame)?
     let countries = captured.required_countries()?
@@ -27,13 +27,13 @@ pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: o
         compare_task_forces(pack, save, countries, label, mut report)?
         compare_fleets(pack, save, label, mut report)?
         compare_groups(pack, save.plans, groups, label, mut report)?
-        compare_wings(pack, save, countries, label, mut report)?
+        compare_wings(pack, save, countries, recorded, label, mut report)?
         report.compared("CountryFuel current demand", pack.divisions.len() + pack.task_forces.len())
         report.limitation("division retained name cache is unsaved; authored generator operands cannot certify these possibly stale language bytes", label.clone())
         report.limitation("raw surrender-target and country-link alias bits are not serialized; cached unit and roster quantities do not prove fresh hover-getter equality", label.clone())
         report.limitation("command raw parent pointer and discriminator bits beyond saved boolean truthiness need a same-boundary native witness", label.clone())
         report.limitation(
-            "air-site lists/repeated pool occurrences, selected mission, active count, period, live fuel/modifier/ace/capacity/weather operands and daily wrapping projection are unsaved supplying-read state; recording arithmetic is checked, but exact native current-pool/tooltip agreement requires a same-boundary passive witness",
+            "air-site lists/repeated pool occurrences, live fuel/modifier/ace/capacity/weather operands and daily wrapping projection require a matched native read. The selected mission, active count and period are compared when read.",
             label
         )
     }
@@ -134,7 +134,7 @@ priv fn compare_owners(actual: Option<[u32; 3]>, roster: Vec<u8>, logical: Vec<u
     report.equal({ => "$label.expeditionary" }, volunteer, oracle.lent(expeditionary))
 }
 
-priv fn compare_wings(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+priv fn compare_wings(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, countries: oracle.Countries, recorded: Result<content.script.Vocabulary, str>, label: str, mut report: oracle.Report) fails { record.Invalid } {
     for site in pack.sites {
         if !site.reason.is_empty() { fail oracle.invalid("fuel demand air site has a capture refusal") }
         for wing in site.wings {
@@ -144,11 +144,19 @@ priv fn compare_wings(pack: record.tables.domains.economy.FuelDemandRead, save: 
             let .Some(name) = oracle.lent(saved.name) else { fail oracle.invalid("saved wing name missing") }
             report.equal_text({ => "$own.name" }, captured_name(wing.name)?.view_of(), name.view_of())
             let .Some(inputs) = oracle.there(wing.inputs) else { fail oracle.invalid("fuel demand wing has a capture refusal") }
+            let execution = oracle.rest.air_missions.saved_execution(saved, recorded)?
+            report.equal({ => "$own.mission_first" }, inputs.mission_first, execution)
             if inputs.mission_first == 0 {
                 report.equal({ => "$own.mask" }, inputs.mask, saved.mission_mask)
-                if inputs.reached { report.equal({ => "$own.planes" }, inputs.planes, saved.planes) }
             }
-            if inputs.reached { report.equal({ => "$own.region" }, inputs.area, saved.mission_region) }
+            if inputs.reached {
+                report.equal({ => "$own.mission_selected" }, inputs.mission_selected, execution)
+                if inputs.mission_selected == 0 { report.equal({ => "$own.planes" }, inputs.planes, saved.planes) }
+                else { report.equal({ => "$own.active_count" }, inputs.active_count, saved.effective_planes_count ?? 0) }
+                let signed: Option<i8> = .Some(inputs.period.to_i8())
+                report.equal({ => "$own.period" }, signed, saved.period)
+                report.equal({ => "$own.region" }, inputs.area, saved.mission_region)
+            }
             // The rate itself is not saved; only that it can be worked out is asked.
             let _ = record.derive.economy.wing_rate(pack, wing)?
         }

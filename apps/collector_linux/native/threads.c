@@ -27,7 +27,7 @@ __declspec(noinline) Thread *core_arrive(u32 family) {
     atomic_fetch_add(&arriving, 1);
     Thread *t = adopt();
     if (!t || pthread_setspecific(ends, t)) { atomic_fetch_sub(&arriving, 1); core_stop(NO_MEMORY, "a new thread", "no memory for its record"); return &spare; }
-    bump(&t->entered[family]);
+    bump(&t->passed[family].entered);
     atomic_store(&t->id, GetCurrentThreadId());
     core_cursor_is(t);
     core_own = t;
@@ -43,8 +43,8 @@ void core_thread_ends(void) {
     core_cursor_goes(t);
     core_opens_end(t);
     for (u32 family = 0; family < FAMILIES; family++) {
-        u64 entered = atomic_load(&t->entered[family]), left = atomic_load(&t->left[family]);
-        atomic_store(&t->escaped[family], entered - left);
+        u64 entered = atomic_load(&t->passed[family].entered), left = atomic_load(&t->passed[family].left);
+        atomic_store(&t->passed[family].escaped, entered - left);
     }
     atomic_store(asks_of(t), 0);
     atomic_store(&t->inside, 0);
@@ -73,7 +73,7 @@ static Traffic earlier[FAMILIES];
 static void thread_traffic(u32 family, Traffic *sum) {
     *sum = (Traffic){0};
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
-        u64 left = atomic_load(&t->left[family]), escaped = atomic_load(&t->escaped[family]), entered = atomic_load(&t->entered[family]);
+        u64 left = atomic_load(&t->passed[family].left), escaped = atomic_load(&t->passed[family].escaped), entered = atomic_load(&t->passed[family].entered);
         sum->entered += entered;
         sum->escaped += escaped;
         sum->inside += entered - left;
@@ -90,8 +90,8 @@ void core_threads_anew(void) { for (u32 family = 0; family < FAMILIES; family++)
 
 static int is_free(const Thread *t) {
     u64 over = 0, begun = 0;
-    for (u32 family = 0; family < FAMILIES; family++) over += atomic_load(&t->left[family]) + atomic_load(&t->escaped[family]);
-    for (u32 family = 0; family < FAMILIES; family++) begun += atomic_load(&t->entered[family]);
+    for (u32 family = 0; family < FAMILIES; family++) over += atomic_load(&t->passed[family].left) + atomic_load(&t->passed[family].escaped);
+    for (u32 family = 0; family < FAMILIES; family++) begun += atomic_load(&t->passed[family].entered);
     return over == begun;
 }
 static int calls_left(void) {

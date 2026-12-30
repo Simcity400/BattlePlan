@@ -15,12 +15,18 @@ priv fn lay(path: str, bytes: [u8], mode: u32) needs { std.os.Libc, std.sys.Fs }
 }
 priv fn said_at(path: str) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native } { match (try Image.at(path)) { .Ok(_) => "ok", .Err(update.Refused { why }) => why.clone() } }
 priv fn said_of(done: Result<str, update.Refused>) -> str { match done { .Ok(path) => "ok $path", .Err(update.Refused { why }) => why.clone() } }
-priv fn said_target(target: Target) -> str { match target { .Windows { .. } => "windows", .AppImage(image) => "image ${image.path}", .Debian => "debian", .Manual(why) => why.clone() } }
+priv fn said_target(target: Target) -> str { match target { .Windows { .. } => "windows", .AppImage(image) => "image ${image.path}", .Debian | .DebianByHand => "debian", .Manual(why) => why.clone() } }
 
 priv fn replaced(image: Image, bytes: [u8]) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     let package = sys.blocks.Blocks.new()
     let _ = try package.append(bytes, bytes.len())
-    let done = try image.replace_with(package)
+    let done = try {
+        let staged = image.stage(package)?
+        let put = try image.put(staged)
+        if put.is_err() { let _ = try std.sys.Fs.remove(staged) }
+        put?
+        image.path.clone()
+    }
     package.free()
     done?
 }
@@ -61,6 +67,42 @@ priv fn tried_out(folder: str) -> Vec<str> needs { std.os.Libc, std.sys.Fs, std.
     said
 }
 
+test "a staged launch must report the signed version and an invalid Debian package cannot reach installation" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.os.Libc, sys.errors.Native, sys.blocks.Native } {
+        let folder = std.r#test.TempDir.with_prefix("staged")?.keep()
+        let path = "$folder/battleplan"
+        lay(path, std.bytes.of_str("#!/bin/sh\n[ \"$$1\" = --version ] && echo battleplan 1.2.3\n"), 0o755)?
+        let good = try check_program(path, "1.2.3")
+        let wrong = try check_program(path, "1.2.4")
+        let package = sys.blocks.Blocks.new()
+        let _ = try package.append(b"broken", 6)
+        let deb = try install_deb(package, "1.2.3")
+        package.free()
+        std.sys.Fs.remove_tree(folder)?
+        assert good.is_ok() && wrong.is_err() && deb.is_err()
+    }
+}
+
+test "an AppImage that cannot start leaves the current one in place" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.os.Libc, sys.errors.Native, sys.blocks.Native } {
+        let folder = std.r#test.TempDir.with_prefix("unusable")?.keep()
+        let path = "$folder/App.AppImage"
+        lay(path, image_bytes("old"), 0o755)?
+        let image = Image.at(path)?
+        let bytes = image_bytes("incomplete")
+        let package = sys.blocks.Blocks.new()
+        let _ = try package.append(bytes, bytes.len())
+        let result = try image.replace_with(package, "1.2.3")
+        package.free()
+        let kept = std.sys.Fs.read(path)?
+        let files = std.sys.Fs.list(folder)?
+        std.sys.Fs.remove_tree(folder)?
+        assert result.is_err() && kept == image_bytes("old") && files.len() == 1
+    }
+}
+
 test "an AppImage is replaced in one step, or not at all" {
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, std.os.Libc, sys.errors.Native, sys.blocks.Native } {
@@ -97,17 +139,21 @@ test "the new AppImage is started without what the old one's starter left behind
     provide { std.sys.Host, std.os.Libc, sys.errors.Native, sys.blocks.Native } {
         let folder = std.r#test.TempDir.with_prefix("restart")?.keep()
         let (path, out) = ("$folder/New.AppImage", "$folder/said")
-        lay(path, std.bytes.of_str("#!/bin/sh\necho began $$APPIMAGE. >'$out'\n"), 0o755)?
+        lay(path, std.bytes.of_str("#!/bin/sh\nprintf 'began %s. %s <%s> <%s>\\n' \"$$APPIMAGE\" \"$$#\" \"$$1\" \"$$2\" >'$out'\n"), 0o755)?
         // A named pipe: reading it waits for whoever writes into it, which is the new program.
         let made = std.sys.command("mkfifo")
         made.args = [out.clone()]
         let _ = std.sys.run_bytes(made, 1000)?
-        let started = try restart_into_update(path)
+        let started = try restart_into_update(path, .None)
         let said = if started.is_ok() { std.sys.Fs.read_text(out) ?? "" } else { "" }
-        let missing = try restart_into_update("$folder/none")
+        let chosen = try restart_into_update(path, .Some("$folder/Profile with spaces"))
+        let again = if chosen.is_ok() { std.sys.Fs.read_text(out) ?? "" } else { "" }
+        let missing = try restart_into_update("$folder/none", .None)
         std.sys.Fs.remove_tree(folder)?
         assert started.is_ok()
-        assert said == "began .\n"
-        assert (if missing is .Err(update.Refused { why }) { why.clone() } else { "" }) == "The new AppImage is in place at $folder/none, but it couldn’t be started: No such file or directory (os error 2)"
+        assert said == "began . 0 <> <>\n"
+        assert chosen.is_ok()
+        assert again == "began . 2 <--data> <$folder/Profile with spaces>\n"
+        assert (if missing is .Err(update.Refused { why }) { why.clone() } else { "" }) == "BattlePlan was updated at $folder/none, but it couldn’t be restarted: No such file or directory (os error 2)"
     }
 }

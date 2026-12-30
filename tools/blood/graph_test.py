@@ -52,6 +52,14 @@ class Graph(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "nobody"):
             graph.below(found, {"nobody"})
 
+    def test_a_package_with_only_inline_tests_is_still_scheduled(self):
+        self.write("pkg/map/layers.blood", 'namespace map\ntest "empty" {}\n')
+        self.assertTrue(graph.packages(self.root)["map"].has_tests)
+
+    def test_an_inline_target_attribute_does_not_hide_the_only_test(self):
+        self.write("pkg/map/layers.blood", 'namespace map\n@target(os: "windows") test "empty" {}\n')
+        self.assertTrue(graph.packages(self.root)["map"].has_tests)
+
     def test_a_path_belongs_to_the_deepest_package(self):
         self.package("pkg/record/inner", "never a member")
         found = graph.packages(self.root)

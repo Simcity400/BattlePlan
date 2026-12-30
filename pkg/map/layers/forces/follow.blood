@@ -1,12 +1,11 @@
 /// Where single units are at an hour and which way they go, straight out of its rows: a look for each unit that somebody shows, without building a layer.
 ///
-/// The layers of figures and of counters are dealt out over the pictures (`Layers.pick`), so while the campaign plays they are often of different hours. This is of the hour of the
-/// picture always, so a figure and its counter stand at one place, and what a layer still says of an hour before lags alone.
+/// A figure and its counter share a position from the hour on screen, even when a layer can reuse its earlier drawing.
 namespace map.layers.forces
 
 /// Room that stays from hour to hour.
-pub struct FollowRoom { bytes: Vec<u8>, steps: Vec<u32>, way: map.reads.routes.WayRoom }
-pub fn FollowRoom.new() -> FollowRoom { FollowRoom { bytes: [], steps: [], way: map.reads.routes.WayRoom.new() } }
+pub struct FollowRoom { rows: Vec<(map.base.Unit, u64)>, bytes: Vec<u8>, steps: Vec<u32>, way: map.reads.routes.WayRoom }
+pub fn FollowRoom.new() -> FollowRoom { FollowRoom { rows: [], bytes: [], steps: [], way: map.reads.routes.WayRoom.new() } }
 
 priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
 priv const GUN_ROLE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_role")
@@ -22,7 +21,7 @@ priv const GUN_OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCount
 priv struct Following { hour: map.hour.Hour, now: i32, still: view map.world.World, basis: view map.world.Basis, world: Option<map.reads.routes.RouteWorld>, units: [map.base.Unit] }
 
 /// Tells `glides` where these units are at the hour. The columns are those that the layers which show them read. Units that it has looked up for this hour already cost a search, those
-/// that have the same province and way as in the hour before a look at their rows, and the others 5 us. Missing or refused rows leave the unit unknown for this hour.
+/// that have the same province and way as in the hour before a look at their rows, and the others 5 us.
 pub fn follow_units(hour: map.hour.Hour, still: map.world.World, units: [map.base.Unit], mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } {
     let .Some(now) = hour.hour() else { return }
     let (divisions, forces, guns) = (false, false, false)
@@ -41,17 +40,33 @@ pub fn follow_units(hour: map.hour.Hour, still: map.world.World, units: [map.bas
     if guns { let _ = try own.guns(mut glides, mut room) }
 }
 
+/// Look up membership before asking for movement. A delayed movement table cannot keep a lost unit alive.
+priv fn roster(hour: map.hour.Hour, units: [map.base.Unit], which: record.tables.Table, table: map.hour.TableAt, mut glides: map.reads.routes.Glides, mut rows: Vec<(map.base.Unit, u64)>) fails { map.hour.Withheld } {
+    rows.clear()
+    let .Some(now) = hour.hour() else { return }
+    let complete = hour.seen(which)? == .Complete
+    for unit in units {
+        let id = match unit {
+            .Division(id) => if which == .Divisions { id } else { continue }
+            .TaskForce(id) => if which == .TaskForces { id } else { continue }
+            .RailwayGun(id) => if which == .RailwayGunCounterInputs { id } else { continue }
+        }
+        if glides.knows(unit, now) { continue }
+        if table.find(key_of(id)) is .Some(row) { rows.push((unit, row)) }
+        else if complete { glides.note_absent(unit, now) }
+    }
+}
+
 priv fn Following.divisions(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
     let .Some(table) = rows_of(own.hour, .Divisions)? else { return }
+    roster(own.hour, own.units, .Divisions, table, mut glides, mut room.rows)?
     let provinces = table.numbers(DIVISION_PROVINCE)?
     let movement = rows_of(own.hour, .DivisionMovement)?
     let ways: Option<DivisionWays> = if movement is .Some(rows) { .Some(DivisionWays.of(rows)?) } else { .None }
     let stacks: view map.view.StackPlaces = own.basis.stacks
     let land_ways: Option<view content.map.movement.MovementMap> = if own.world is .Some(land) { .Some(land.ways) } else { .None }
-    for unit in own.units {
+    for (unit, row) in room.rows {
         let .Division(id) = unit else { continue }
-        if glides.knows(unit, own.now) { continue }
-        let .Some(row) = table.find(key_of(id)) else { continue }
         let province = (provinces.value(row) ?? 0).to_u32()
         if province == 0 { continue }
         let way: Option<DivisionWay> = .None
@@ -75,14 +90,14 @@ priv fn Following.divisions(own: Following, mut glides: map.reads.routes.Glides,
 
 priv fn Following.forces(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
     let .Some(table) = rows_of(own.hour, .TaskForces)? else { return }
+    roster(own.hour, own.units, .TaskForces, table, mut glides, mut room.rows)?
     let .Some(motion) = whole_of(own.hour, .TaskForceMapMotion)? else { return }
     let (provinces, ways) = (table.numbers(FORCE_PROVINCE)?, ForceWays.of(motion)?)
     let (basis, world): (view map.world.Basis, Option<map.reads.routes.RouteWorld>) = (own.basis, own.world)
     let counters = try own.still.counters()
-    for unit in own.units {
+    for (unit, row) in room.rows {
         let .TaskForce(id) = unit else { continue }
-        if glides.knows(unit, own.now) { continue }
-        let (.Some(row), .Some(found)) = (table.find(key_of(id)), motion.find(key_of(id))) else { continue }
+        let .Some(found) = motion.find(key_of(id)) else { continue }
         let province = (provinces.value(row) ?? 0).to_u32()
         if province == 0 { continue }
         room.steps.clear()
@@ -102,13 +117,11 @@ priv fn Following.forces(own: Following, mut glides: map.reads.routes.Glides, mu
 
 priv fn Following.guns(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
     let .Some(table) = rows_of(own.hour, .RailwayGunCounterInputs)? else { return }
+    roster(own.hour, own.units, .RailwayGunCounterInputs, table, mut glides, mut room.rows)?
     let (provinces, roles, combats, battles) = (table.numbers(GUN_PROVINCE)?, table.numbers(GUN_ROLE)?, table.numbers(GUN_COMBATS)?, table.numbers(GUN_BATTLE)?)
     let (targets, shipped, paths, others) = (table.numbers(GUN_TARGET)?, table.numbers(GUN_SHIPPED)?, table.bytes(GUN_PATH)?, table.bytes(GUN_OTHER_PATH)?)
     let stacks: view map.view.StackPlaces = own.basis.stacks
-    for unit in own.units {
-        let .RailwayGun(id) = unit else { continue }
-        if glides.knows(unit, own.now) { continue }
-        let .Some(row) = table.find(key_of(id)) else { continue }
+    for (unit, row) in room.rows {
         let province = (provinces.value(row) ?? 0).to_u32()
         if province == 0 { continue }
         room.steps.clear()

@@ -139,7 +139,8 @@ case = "panel"
 line = "the list scrolls along when the keyboard or a screen reader goes to a recording out of sight"
 shown = "pkg/tray/panel/window.blood: the keyboard and a screen reader reach every recording in a long list, and it scrolls along"
 reason = "in the Rust panel Tab goes on to the rows below too, but the list stays where it is, so nobody sees which recording Enter would open (recorder-app/src/view.rs has no scroll_to; egui does not do it by itself)"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "recovered"

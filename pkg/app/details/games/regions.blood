@@ -56,6 +56,8 @@ fn region_name(spot: map.windows.host.Region, title: str) -> str {
     let has_hover = match spot.hover { .Some(_) => true, .None => false }
     match control_of(spot) {
         .Some(.Close) => return "Close $title"
+        // A disabled button has no press. Its caption still says what a tooltip can leave out, such as the cost of saving a design.
+        .Some(.Note) => if spot.is_disabled && spot.label is .Some(caption) && !caption.is_empty() { return caption.clone() }
         .Some(.Scroll(_)) => if !has_hover { return LIST.clone() }
         .Some(.Act) => if !has_hover {
             let done: str = match spot.press { .Some(press) => press.act.text(), .None => "" }

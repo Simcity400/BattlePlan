@@ -92,7 +92,7 @@ fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused 
     let start = plane.states.len()
     let marks = if flags & HAS_MARKS != 0 { Marks.ahead(c, count)? } else { Marks.none() }
     c.skip(marks.bits.len())?
-    for at in 0..count { plane.states.push(marks.state(at)) }
+    plane.states.append_copy(marks.states(count))
     let used = plane.read_chunk_numbers(c, flags, marks, count)?
     c.skip(used)?
     if plane.kind == .Number {
@@ -144,14 +144,32 @@ priv fn spread(mut numbers: Vec<i64>, start: u64, carried: u64, marks: Marks, co
     for _ in carried..count { numbers.push(0) }
     let next = carried
     let at = count
+    let own = numbers.slice_mut(start, start + count)
     while at > 0 {
+        // Four cells stand in a byte. In a long table most of them are alike: none of the four is there, or each.
+        if at & 3 == 0 {
+            let four = marks.bits[(at >> 2) - 1]
+            if four & 0xaa == 0xaa {
+                at -= 4
+                for i in 0..4u64 { own[at + i] = 0 }
+                continue
+            }
+            if four & 0xaa == 0 {
+                at -= 4
+                next -= 4
+                if next == at { return }
+                let i: u64 = 4
+                while i > 0 { i -= 1; own[at + i] = own[next + i] }
+                continue
+            }
+        }
         at -= 1
         let number: i64 = 0
         if marks.state(at).carries() {
             next -= 1
-            number = numbers[start + next]
+            number = own[next]
         }
-        numbers[start + at] = number
+        own[at] = number
     }
 }
 
@@ -210,15 +228,19 @@ fn read_packed_part(mut c: Cursor, base: i64, held: u64, from: u64, to: u64, mut
     let width = c.u8()?.to_u64()
     if width > 64 { fail damaged("a section", "packs values wider than 64 bits") }
     let bytes = c.raw((held * width + 7) / 8)?
-    numbers.reserve(to - from)
+    let own = Vec.filled(to - from, base)
     match width {
-        0 => for _ in from..to { numbers.push(base) }
-        8 => for at in from..to { numbers.push(base.wrapping_add(bytes[at].to_i64())) }
-        16 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u16_le(bytes, 2 * at).to_i64())) }
-        32 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u32_le(bytes, 4 * at).to_i64())) }
-        64 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * at).to_i64())) }
-        _ => for at in from..to { numbers.push(base.wrapping_add(packed_at(bytes, width, at).to_i64())) }
+        0 => ()
+        8 => {
+            let lane = bytes[from..to]
+            for at in 0..own.len() { own[at] = base.wrapping_add(lane[at].to_i64()) }
+        }
+        16 => for at in 0..own.len() { own[at] = base.wrapping_add(std.bytes.load_u16_le(bytes, 2 * (from + at)).to_i64()) }
+        32 => for at in 0..own.len() { own[at] = base.wrapping_add(std.bytes.load_u32_le(bytes, 4 * (from + at)).to_i64()) }
+        64 => for at in 0..own.len() { own[at] = base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * (from + at)).to_i64()) }
+        _ => for at in 0..own.len() { own[at] = base.wrapping_add(packed_at(bytes, width, from + at).to_i64()) }
     }
+    numbers.append_copy(own)
 }
 
 /// Entry `at` of numbers packed at a width that is not a whole number of bytes.

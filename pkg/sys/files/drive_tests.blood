@@ -12,9 +12,9 @@ fn hang(given: u64) -> u64 {
     let own = std.hot.box_into_inner<std.sync.Channel<bool>>(gate)
     let _ = try own.recv()
     own.release()
+    provide { Native } { turn.end(is_told) }
     let _ = reply.send(number)
     reply.release()
-    provide { Native } { turn.end(is_told) }
     0
 }
 priv fn held(number: u64, is_told: bool, started: std.sync.Channel<bool>, gate: u64, move reply: std.sync.Sink<u64>, move turn: Turn) -> Option<u64> {
@@ -66,7 +66,7 @@ test "a call that hangs lets the first asker go in time and refuses all others a
             assert opener.send(true).is_ok()
             let clock = std.sync.Channel.unbounded<bool>()
             defer clock.release()
-            for _ in 0..10_000 { if Native.hanging(drive.name, 0) > 1 { let _ = clock.recv_timeout(1_000_000) } }
+            for _ in 0..10_000 { if Native.hanging(drive.name, 0) > 1 { let _ = clock.recv_timeout(1_000_000) } else { break } }
             // A late answer gives the drive its time back; a late refusal of the way there doesn't.
             assert Native.hanging(drive.name, 0) == if is_told { 0 } else { 1 }
             let (next, other) = a_gate(true)

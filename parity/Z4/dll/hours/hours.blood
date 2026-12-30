@@ -33,6 +33,9 @@ pub struct Reader {
     told_last: i32
 }
 priv const READER: collector.slots.Root<Reader> = collector.slots.Root.at(.CollectorSmall)
+priv fn Reader.new(at: u64, mode: record.file.CaptureMode, number: u64) -> Reader {
+    Reader { at, mode, countries: collector.projection.Rows.new(), campaign: collector.projection.Rows.new(), stretch: collector.projection.Stretch.from_hour(0, 0), number, stands: .None, told_last: std.i32.MIN }
+}
 
 pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Opening } fails { collector.core.Failure } {
     let at = collector.core.named(c"game_world")
@@ -43,8 +46,9 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
     let read: u64 = 0
     let own = record.records.Session.take(session.config.session_start, mut read) catch { record.Invalid { why } => fail collector.core.Failure { why } }
     if !collector.spool.verify(.Verified { launcher: own.identity.roster(), memory: own.identity.roster() }) { fail collector.core.Failure { why: "the made-up content can't be vouched for" } }
-    let reader = Reader { at, mode: session.start.mode, countries: collector.projection.Rows.new(), campaign: collector.projection.Rows.new(), stretch: collector.projection.Stretch.from_hour(0, 0), number: 0, stands: .None, told_last: std.i32.MIN }
+    let reader = Reader.new(at, session.start.mode, 0)
     if !READER.open(move reader) || !NAMES.open([]) { fail collector.core.Failure { why: "no memory for the reader" } }
+    collector.slots.Slot.TestgameWorld.store(at)
     collector.core.Opened { first_event: 0, first_world }
 }
 
@@ -90,11 +94,12 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     if said.begins_anew { r.forget() }
     let Read { head, seen, rows } = r.look(capture)?
     let _ = collector.core.take_events(capture)
-    collector.core.reading_is_over()
+    if !collector.core.reading_is_over() { fail collector.core.Unreadable {} }
     let goes_on = if r.stands is .Some(before) { before.hour + 1 == seen.hour && before.load_signal == seen.load_signal && before.campaign == seen.campaign && before.world == seen.world } else { false }
     if !goes_on {
         r.forget()
         r.number += 1
+        collector.slots.Slot.TestgameStretch.store(r.number)
         r.stretch = collector.projection.Stretch.from_hour(r.number, seen.hour)
     }
     head.stretch = r.number
@@ -121,14 +126,16 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
 }
 pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
     let _ = NAMES.with { mut names => names.clear() }
+    if READER.is_lost() {
+        READER.close()
+        if !READER.open(Reader.new(collector.slots.Slot.TestgameWorld.load(), .Full, collector.slots.Slot.TestgameStretch.load())) { return .Failed }
+    }
     let ready = READER.with { mut r =>
         let done: Option<bool> = try r.read(capture)
         done ?? false
     } ?? false
     if ready { .Staged } else { .Unreadable }
 }
-/// Whoever tells something here is played in every recording.
-pub fn is_unheard(_family: collector.timing.Family, _mode: record.file.CaptureMode) -> bool { false }
 pub const HOUR_AT: u64 = WORLD_HOUR
 
 pub fn write(frame: [u8]) -> bool needs { collector.spool.Writing } { collector.spool.write(frame) }

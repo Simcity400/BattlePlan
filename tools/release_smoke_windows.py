@@ -5,7 +5,7 @@ running the installer on the host machine) or inspects a staged directory, and
 verifies EVERY path, file type, byte size and SHA-256 hash against the package
 manifest and packaging/windows/shipped.json.
 
-Separates the staged files, W8 (uninstall.exe), the optional Start menu and desktop shortcut
+Separates the staged files, W6 (uninstall.exe), the optional Start menu and desktop shortcut
 definitions and explicitly named NSIS internal archive members. Rejects any
 missing file, extra file, size/hash mismatch, case collision, unexpected symlink,
 unlisted NSIS internal, forbidden PE import or missing/mismatched program resource.
@@ -20,8 +20,10 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
-sys.path.insert(0, str(TOOLS))
+sys.path[:0] = [str(TOOLS), str(TOOLS / "blood")]
 
+import native_names
+import packages
 import release_pack_windows as rpw
 
 SECRET_PREFIXES = (
@@ -66,6 +68,10 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
     if man_ids != expected_ids:
         problems.append(f"manifest entry IDs are {man_ids}, expected exactly {expected_ids}")
         return problems
+    tested = manifest.get("tested_libraries")
+    runtime = packages.runtime_names(spec)
+    if not manifest.get("fixture_mode") and (not isinstance(tested, dict) or set(tested) != set(runtime)):
+        problems.append(f"expected tested library hashes for {', '.join(runtime)}")
     for entry in man_entries:
         spec_entry = spec_by_id[entry["id"]]
         expected_path = spec_entry["path"].replace("{label}", label)
@@ -77,11 +83,12 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
             problems.append(f"{entry['id']} type is {entry.get('type')!r}, expected {spec_entry['type']!r}")
         if entry.get("origin") != spec_entry["origin"]:
             problems.append(f"{entry['id']} origin is {entry.get('origin')!r}, expected {spec_entry['origin']!r}")
-        if spec_entry["origin"] in ("library", "dxc_archive") and not manifest.get("fixture_mode"):
+        if spec_entry["origin"] == "library" and not manifest.get("fixture_mode"):
             pin = spec_entry.get("sha256")
             if not pin or entry.get("sha256") != pin:
-                source = spec_entry.get("source_build", "")[:8]
-                problems.append(f"{spec_entry['path']}: expected pinned SHA-256 {pin} {source}".strip())
+                problems.append(f"{spec_entry['path']}: expected pinned SHA-256 {pin}")
+        if expected_path in runtime and isinstance(tested, dict) and tested.get(expected_path) != entry.get("sha256"):
+            problems.append(f"{expected_path}: expected tested SHA-256 {tested.get(expected_path)}")
         if entry.get("startable") != spec_entry["startable"]:
             problems.append(f"{entry['id']} startable is {entry.get('startable')!r}, expected {spec_entry['startable']!r}")
         if spec_entry["type"] == "shortcut" and entry.get("target") != spec_entry.get("target"):
@@ -135,6 +142,9 @@ def resource_problems(label: str, file_name: str, spec_entry: dict, rsrc: dict, 
         return problems
     numeric = manifest["version"].partition("-")[0] + ".0"
     fixed = ver.get("fixed") or {}
+    expected_type = 2 if file_name.lower().endswith(".dll") else 1
+    if fixed.get("file_type") != expected_type:
+        problems.append(f"{label}: RT_VERSION dwFileType is {fixed.get('file_type')!r}, expected {expected_type}")
     for field in ("file_version", "product_version"):
         if fixed.get(field) != numeric:
             problems.append(f"{label}: RT_VERSION {field} is {fixed.get(field)!r}, expected {numeric!r}")
@@ -178,8 +188,8 @@ def audit_pe_file(
         if dll.lower() in forbidden:
             problems.append(f"{entry_id} ({path.name}): imports forbidden library {dll}")
 
-    if pe_info["resources"].get("manifest", {}).get("segment_heap") and path.name not in rpw.SEGMENT_HEAP:
-        problems.append(f"{entry_id} ({path.name}): RT_MANIFEST opts in to SegmentHeap")
+    if problem := rpw.heap_problem(path.name, pe_info):
+        problems.append(f"{entry_id}: {problem}")
     wanted = spec_entry.get("subsystem")
     if wanted and (wanted == "cui" or require_gui_subsystem) and pe_info["subsystem"] != wanted:
         problems.append(f"{entry_id} ({path.name}): PE subsystem is {pe_info['subsystem']}, expected {wanted}")
@@ -207,12 +217,12 @@ def verify_directory_layout(
     manifest_internals = {item["path"]: item for item in manifest.get("nsis_internals", [])}
 
     expected_payload: dict[str, dict] = {}
-    w8_entry = None
+    uninstaller_entry = None
     for entry in manifest.get("entries", []):
         if entry["location"] != "install_dir":
             continue
         if entry["origin"] == "nsis_generated":
-            w8_entry = entry
+            uninstaller_entry = entry
         else:
             expected_payload[entry["path"]] = entry
 
@@ -249,24 +259,24 @@ def verify_directory_layout(
             if pe_info is not None:
                 pe_audit[expected["id"]] = pe_info
 
-    w8_extracted = False
+    uninstaller_extracted = False
     if is_extracted_installer:
-        if w8_entry is None:
-            problems.append("manifest is missing W8 (uninstall.exe)")
+        if uninstaller_entry is None:
+            problems.append("manifest is missing W6 (uninstall.exe)")
         else:
-            w8_rel = w8_entry["path"]
-            if w8_rel in found:
-                w8_extracted = True
-                consumed.add(w8_rel)
-                w8_path = found[w8_rel]
-                if "size" in w8_entry and w8_path.stat().st_size != w8_entry["size"]:
-                    problems.append(f"W8 ({w8_rel}): size {w8_path.stat().st_size} != manifest {w8_entry['size']}")
-                if "sha256" in w8_entry and rpw.sha256_file(w8_path) != w8_entry["sha256"]:
-                    problems.append(f"W8 ({w8_rel}): sha256 mismatch against manifest")
+            uninstaller_rel = uninstaller_entry["path"]
+            if uninstaller_rel in found:
+                uninstaller_extracted = True
+                consumed.add(uninstaller_rel)
+                uninstaller_path = found[uninstaller_rel]
+                if "size" in uninstaller_entry and uninstaller_path.stat().st_size != uninstaller_entry["size"]:
+                    problems.append(f"W6 ({uninstaller_rel}): size {uninstaller_path.stat().st_size} != manifest {uninstaller_entry['size']}")
+                if "sha256" in uninstaller_entry and rpw.sha256_file(uninstaller_path) != uninstaller_entry["sha256"]:
+                    problems.append(f"W6 ({uninstaller_rel}): sha256 mismatch against manifest")
                 pe_info, pe_problems = audit_pe_file(
-                    w8_path,
-                    "W8",
-                    spec_by_id["W8"],
+                    uninstaller_path,
+                    "W6",
+                    spec_by_id["W6"],
                     spec,
                     manifest,
                     require_resources=False,
@@ -274,9 +284,9 @@ def verify_directory_layout(
                 )
                 problems.extend(pe_problems)
                 if pe_info is not None:
-                    pe_audit["W8"] = pe_info
-            elif w8_entry.get("generated_at_install") is False:
-                problems.append(f"missing W8 ({w8_rel}) in extracted installer")
+                    pe_audit["W6"] = pe_info
+            elif uninstaller_entry.get("generated_at_install") is False:
+                problems.append(f"missing W6 ({uninstaller_rel}) in extracted installer")
 
     verified_internals = []
     for rel in sorted(found):
@@ -305,9 +315,9 @@ def verify_directory_layout(
         problems.append("legacy LICENSES folder is present")
 
     report = {
-        "verified_payload_count": len(consumed) - (1 if w8_extracted else 0),
-        "verified_uninstaller": w8_extracted,
-        "w8_synthesized_at_install": bool(is_extracted_installer and w8_entry is not None and not w8_extracted),
+        "verified_payload_count": len(consumed) - (1 if uninstaller_extracted else 0),
+        "verified_uninstaller": uninstaller_extracted,
+        "uninstaller_synthesized_at_install": bool(is_extracted_installer and uninstaller_entry is not None and not uninstaller_extracted),
         "verified_nsis_internals": verified_internals,
         "pe_audit": pe_audit,
         "shortcut_entries": [
@@ -319,13 +329,24 @@ def verify_directory_layout(
     return report, problems
 
 
+def check_imports(root: Path, spec: dict):
+    """Repeat the build's import check with the DLLs from the actual installer."""
+    shipped = [entry["path"] for entry in spec["entries"] if entry.get("pe") and entry["origin"] != "nsis_generated"]
+    try:
+        for name in shipped:
+            native_names.check_beside(root / name, shipped)
+        native_names.check(ROOT, windows_package=root)
+    except native_names.Refused as error:
+        raise SmokeError(str(error)) from error
+
+
 def compiled_versions(root: Path, version: str, out: Path) -> dict[str, str]:
     """The CLI delegates to the desktop. The recorder has its own compiled update version."""
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(SECRET_PREFIXES)}
-    env.pop("BATTLEPLAN_CLI_SHIM", None)
+    system = {"COMSPEC", "PATH", "PATHEXT", "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in system}
     profile = out / "version-profile"
     profile.mkdir(exist_ok=True)
-    env.update(LOCALAPPDATA=str(profile), APPDATA=str(profile), USERPROFILE=str(profile))
+    env.update(LOCALAPPDATA=str(profile), APPDATA=str(profile), USERPROFILE=str(profile), TEMP=str(profile), TMP=str(profile))
     answers = {}
     for program in ("battleplan-cli", "battleplan", "battleplan-recorder"):
         command = [root / f"{program}.exe", "--version"]
@@ -336,7 +357,8 @@ def compiled_versions(root: Path, version: str, out: Path) -> dict[str, str]:
         line = result.stdout.strip()
         expected = f"{program} {version}"
         if program == "battleplan-cli":
-            expected += " (schema 3)"
+            schema = json.loads((ROOT / "pkg/agent/schema-v4.json").read_bytes())["schemaVersion"]
+            expected += f" (schema {schema})"
         if result.returncode or line != expected:
             raise SmokeError(f"{program} --version returned {line!r} (exit {result.returncode}), expected {expected!r}")
         answers[program] = line
@@ -489,6 +511,7 @@ def smoke_windows(
         raise SmokeError("Windows layout check failed:\n" + "\n".join(f"  - {line}" for line in problems))
 
     if release is not None:
+        check_imports(target_root, spec)
         report["compiled_versions"] = compiled_versions(target_root, release, out_dir)
     if recording is not None and script is not None:
         report["headless"] = run_headless_smoke(target_root, recording, script, out_dir / "headless")
@@ -539,7 +562,7 @@ def main(argv=None) -> int:
         )
         print(
             f"Windows layout verified: {report['verified_payload_count']} staged payload files"
-            + (", W8 uninstall.exe" if report["verified_uninstaller"] else "")
+            + (", W6 uninstall.exe" if report["verified_uninstaller"] else "")
             + f", {len(report['verified_nsis_internals'])} named NSIS internals, "
             + f"{len(report['shortcut_entries'])} shortcuts defined "
             + f"({report['version']} / {report['channel_label']})."

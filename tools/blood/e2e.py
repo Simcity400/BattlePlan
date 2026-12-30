@@ -75,6 +75,7 @@ All programs of a run lie in one job of this tool (started.py): they end with it
 import argparse
 import contextlib
 import datetime
+from functools import cache
 import hashlib
 import itertools
 import json
@@ -87,6 +88,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import tempfile
 
 import numpy
@@ -103,6 +105,7 @@ from started import Programs, beside, room
 from tickets import Refused
 
 SCRIPTS = ROOT / "e2e"
+DECISIONS = SCRIPTS / "pictures.toml"
 MAP_REPORT = SCRIPTS / "map-modes" / "asks" / "kept" / "made-up-world.json"
 LOOKS = ("dark@1",)
 SIZE = (1500, 950)
@@ -116,6 +119,7 @@ BETWEEN_LOOKS = 0.01
 FADES = 20
 A_FRAME = 1 / 30
 PEAKS = {}
+SOWN = None
 BACKLOG = ("inFlight", "arrived", "saving", "opening")
 NEW_VIEW = 10
 NEW_VIEWS = {"move", "open", "show"}
@@ -162,6 +166,11 @@ def called(words, named=False):
     return "click at" if words[1] == "click" and not named and any(word.startswith(("at:", "map:")) for word in words[2:]) else words[1]
 
 
+@cache
+def known_commands():
+    return json.loads((ROOT / "pkg" / "agent" / "schema-v4.json").read_text(encoding="utf-8"))
+
+
 def shader_place(app):
     """A folder for the compiled shaders that no other play uses now, and the lock that says so. A program that begins without them
     needs twenty seconds more. They are kept by the program's bytes."""
@@ -189,6 +198,8 @@ class App:
         self.worked_out = folder / "private" / "agent" / "cache"
         if seed is not None and seed.is_dir():
             shutil.copytree(seed, self.worked_out)
+        elif SOWN:
+            asks.sow(SOWN, self.worked_out)
         self.replies = []
         self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(inputs.home()), "(reference)"),
                                  (inputs.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
@@ -206,10 +217,18 @@ class App:
             raise Refused("picture script exceeded its deadline")
         return min(patience, left)
 
-    def ask(self, words, keep=True, more=()):
+    def ask(self, words, keep=True, more=(), refused=False):
         """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
-        it is only the harness's own. `battleplan-cli` does nothing but start the app beside it with the mark
+        it is only the harness's own. The server that stays answers it as the command line does; one that has to be `refused` is asked of
+        the command line, whose words for it are others. `battleplan-cli` does nothing but start the app beside it with the mark
         BATTLEPLAN_CLI_SHIM, so starting that one ourselves saves a process for each command."""
+        if self.session and not refused and (tool := asks.as_tool([*words, *more], known_commands())):
+            reply = self.called(*tool, words)
+            if reply.get("ok") and reply.get("result") in (None, {}, [], ""):
+                raise Refused(f"{words} gave an empty result")
+            if keep and reply.get("ok"):
+                self.replies.append(kept_reply(words, 0, reply))
+            return reply
         try:
             done = self.programs.run([str(self.app), *words, *more, "--data", str(self.data)],
                                      self.remaining(MINUTES * 60), env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"})
@@ -235,22 +254,16 @@ class App:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         return reply["result"]
 
-    def own(self, words):
-        """What the harness itself wants to know. Starting a program can take seconds on a busy computer, so these questions
-        go to one that stays, `battleplan-cli mcp`, and only the script's own commands start one each."""
+    def called(self, name, given, words):
+        """The whole reply of a tool of `battleplan-cli mcp`, one of which stays for the run: starting a program for each command can take
+        seconds on a busy computer."""
         if self.server is None:
             self.server = self.programs.start([str(self.app), "mcp", "--groups", "app", "--data", str(self.data)],
                                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.lines = queue.Queue()
             threading.Thread(target=self.listen, daemon=True).start()
-        given, at = {"session": "e2e"}, 2
-        while at < len(words):
-            name = re.sub("-(.)", lambda letter: letter[1].upper(), words[at].removeprefix("--"))
-            valued = at + 1 < len(words) and not words[at + 1].startswith("--")
-            given[name] = (json.loads(words[at + 1]) if name in NUMBERS else words[at + 1]) if valued else True
-            at += 2 if valued else 1
         self.asked += 1
-        call = {"jsonrpc": "2.0", "id": self.asked, "method": "tools/call", "params": {"name": "_".join(words[:2]), "arguments": given, "_meta": SPOKEN}}
+        call = {"jsonrpc": "2.0", "id": self.asked, "method": "tools/call", "params": {"name": name, "arguments": given, "_meta": SPOKEN}}
         self.server.stdin.write((json.dumps(call) + "\n").encode())
         self.server.stdin.flush()
         answered = {}
@@ -265,7 +278,17 @@ class App:
             answered = json.loads(line, object_pairs_hook=inputs.unique_object)
         if "result" not in answered:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(answered.get('error'), ensure_ascii=False)}")
-        reply = json.loads(answered["result"]["content"][0]["text"], object_pairs_hook=inputs.unique_object)
+        return json.loads(answered["result"]["content"][0]["text"], object_pairs_hook=inputs.unique_object)
+
+    def own(self, words):
+        """What the harness itself wants to know."""
+        given, at = {"session": "e2e"}, 2
+        while at < len(words):
+            name = re.sub("-(.)", lambda letter: letter[1].upper(), words[at].removeprefix("--"))
+            valued = at + 1 < len(words) and not words[at + 1].startswith("--")
+            given[name] = (json.loads(words[at + 1]) if name in NUMBERS else words[at + 1]) if valued else True
+            at += 2 if valued else 1
+        reply = self.called("_".join(words[:2]), given, words)
         if not reply.get("ok"):
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         if reply.get("result") in (None, {}, [], ""):
@@ -415,7 +438,7 @@ class App:
         if self.on_map:
             self.arrived()
         self.here = False
-        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
+        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)), refused=fails is not None)
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         self.since.append(called(words, named))
         if words[:2] == ["app", "show"] and reply.get("ok"):
@@ -482,6 +505,8 @@ class App:
 
     def undisturbed(self, note, out):
         """The map at the clock and from the camera of a kept picture, when nothing has been done to it."""
+        if not note["map"]:
+            return
         if note["camera"] != self.camera:
             self.step(["app", "map", "--move", ",".join(repr(note["camera"][part]) for part in ("x", "z", "height")), "--timeout", str(PATIENCE)])
             self.camera = note["camera"]
@@ -692,7 +717,7 @@ def main(argv):
             if asked.freeze and was and not asked.again:
                 judge(script, was, target, look)
                 return False, f"kept {name} {look} already"
-            new = freeze(script, program, by, look, target, held, asked.marks, said.append) if asked.freeze else against(script, program, by, look, target, held, asked, was, say=said.append)
+            new = freeze(script, program, by, look, target, held, asked.marks, said.append) if asked.freeze else against(script, program, by, look, target, held, asked, was, case=name, say=said.append)
             if new:
                 with writing:
                     kept = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
@@ -840,7 +865,35 @@ def freeze(script, program, by, look, target, held, marks, say=print):
     return recorded(script, by, look, card, digest(target), told)
 
 
-def against(script, program, by, look, target, held, asked, was, *, progress=None, seconds=0, say=print):
+def approved(case, look, files):
+    """Approved changes to pictures, spoken sequences and replies. Never used to keep or confirm a reference."""
+    decisions = tomllib.loads(DECISIONS.read_text(encoding="utf-8"))
+    places = {}
+    for group in decisions["group"]:
+        if look != group["look"] or case not in group["cases"]:
+            continue
+        for part in group["part"]:
+            reason = decisions["reasons"][part["name"]]
+            if not reason["why"].strip() or not reason["evidence"].strip():
+                raise Refused(f"{DECISIONS}: {part['name']} lacks a reason or evidence")
+            if part["name"] == "schema-4":
+                if "replies.json" in files:
+                    places["replies.json"] = files["replies.json"]
+                continue
+            if "nodes" in part:
+                for name, pair in part["nodes"].items():
+                    if not name.endswith(".nodes.json") or len(pair) != 2:
+                        raise Refused(f"{DECISIONS}: expected two digests for a spoken sequence, got {name}")
+                    if name in files:
+                        places.setdefault(name, []).append(pair)
+                continue
+            for name in files:
+                if name.endswith(".png") and part.get("shot", name) == name:
+                    places.setdefault(name, []).append(part)
+    return places
+
+
+def against(script, program, by, look, target, held, asked, was, *, case=None, progress=None, seconds=0, say=print):
     """One run of either program against what is kept. With --confirm the program may be another one than the record names,
     or the script another text: when it shows the same all the same, the new record is returned."""
     if asked.confirm:
@@ -852,11 +905,16 @@ def against(script, program, by, look, target, held, asked, was, *, progress=Non
     card, notes = play(script, program, look, fresh(held / "first"), asked.marks, progress=progress, seconds=seconds)
     if card != was["card"]:
         raise Refused(f"kept on {was['card']}, drawn on {card}")
-    found = alike.folders(held / "first", target, diffs=fresh(held / "differs"))
+    places = {}
+    if case and asked.program == "blood" and not asked.confirm and not asked.marks and inputs.keeper() == "rust":
+        places = approved(case, look, was["files"])
+    found = alike.folders(held / "first", target, diffs=fresh(held / "differs"), approved=places)
     if not asked.confirm:
         say(f"     {found}")
         if found.differ:
-            raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
+            refusal = Refused(f"{found.differ:,} differ, see {held / 'differs'}")
+            refusal.wrong = found.parts
+            raise refusal
         return None
     number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in was["files"] if alike.VERSION.search(name)), default=0)
     wrote = alike.keep_versions(target, held / "first", number, chances(script, look)) if found.differ else []

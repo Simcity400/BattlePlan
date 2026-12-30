@@ -2,16 +2,17 @@
 namespace facts.sweep
 
 /// `slots`: in rising order. `countries`: every country that ever held one of them or whose link names one, in rising order. `armies`: those that the countries ever have in the log of losses, and all that these ever stood
-/// under, where some sweep goes by them. `combats`, `ships`: the same of the battles at sea in which the countries had a part, and of who fought in them.
+/// under, where some sweep goes by them. `combats`, `ships`, `results`: the same of the battles at sea in which the countries had a part, of who fought in them, and of what came of them. `ideas`: the numbers of the words of all that they ever hold, where
+/// somebody goes by them (`facts.politics.word_number`).
 @derive(Eq)
-pub struct CountriesAsked { pub slots: Vec<u32>, pub countries: Vec<u32>, pub armies: Vec<u64> = [], pub combats: Vec<u64> = [], pub ships: Vec<u64> = [] }
+pub struct CountriesAsked { pub slots: Vec<u32>, pub countries: Vec<u32>, pub armies: Vec<u64> = [], pub combats: Vec<u64> = [], pub ships: Vec<u64> = [], pub results: Vec<u64> = [], pub ideas: Vec<u32> = [] }
 priv const LINKED_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
 priv const STANDS_UNDER: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("parent")
 /// For whoever wants to know whether something comes in part at all.
 pub fn CountriesAsked.nobody() -> CountriesAsked { CountriesAsked { slots: [], countries: [] } }
 /// `runs`: those of a line, by their numbers. `reads`: the columns of the sweeps that will go by it: what these don't look at isn't looked for. Nothing when it cannot be read who held the slots, or what else is theirs: then only
-/// a pass over everybody can say it.
-pub fn CountriesAsked.in_runs(on: record.file.Recording, runs: [u32], slots: [u32], reads: [facts.kit.Field], mut unpacker: record.file.Unpacker) -> Option<CountriesAsked> needs { record.file.Reading } fails { record.file.Refused } {
+/// a pass over everybody can say it. `hours`: only battles at sea of these hours are looked for, by whoever goes through no others.
+pub fn CountriesAsked.in_runs(on: record.file.Recording, runs: [u32], slots: [u32], reads: [facts.kit.Field], mut unpacker: record.file.Unpacker, hours: Option<(i32, i32)> = .None) -> Option<CountriesAsked> needs { record.file.Reading } fails { record.file.Refused } {
     let asked = CountriesAsked { slots: slots.to_vec(), countries: [] }
     for number in runs {
         let .Some(run) = on.run(number) else { continue }
@@ -25,10 +26,18 @@ pub fn CountriesAsked.in_runs(on: record.file.Recording, runs: [u32], slots: [u3
     asked.countries.dedup()
     if reads.any({ field => field.table == facts.kit.COMBAT_LOG_GROUPS.id }) && !asked.find_armies(on, runs, mut unpacker)? { return .None }
     if reads.any({ field => field.table == facts.kit.NAVAL_COMBAT_PARTICIPANTS.id }) {
-        let (combats, ships): (Vec<u64>, Vec<u64>) = ([], [])
-        if !facts.naval.find_battles(on, runs, asked.countries, mut combats, mut ships, mut unpacker)? { return .None }
+        let (combats, ships, results): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+        if !facts.naval.find_battles(on, runs, hours, asked.countries, mut combats, mut ships, mut results, mut unpacker)? { return .None }
         asked.combats = combats
         asked.ships = ships
+        asked.results = results
+    }
+    if facts.politics.goes_by_ideas(reads) {
+        let ideas: Vec<u32> = []
+        for number in runs { if on.run(number) is .Some(run) && !facts.politics.find_ideas(on.container, run, asked, mut ideas, mut unpacker)? { return .None } }
+        ideas.sort()
+        ideas.dedup()
+        asked.ideas = ideas
     }
     .Some(asked)
 }
@@ -61,6 +70,10 @@ pub fn CountriesAsked.has_slot(asked: CountriesAsked, slot: u32) -> bool {
 pub fn CountriesAsked.has_country(asked: CountriesAsked, country: u64) -> bool {
     let at = asked.countries.view_of().partition_point({ own => own.to_u64() < country })
     at < asked.countries.len() && asked.countries[at].to_u64() == country
+}
+pub fn CountriesAsked.has_idea(asked: CountriesAsked, idea: u32) -> bool {
+    let at = asked.ideas.view_of().partition_point({ own => own < idea })
+    at < asked.ideas.len() && asked.ideas[at] == idea
 }
 priv fn CountriesAsked.has_army(asked: CountriesAsked, army: u64) -> bool {
     let at = asked.armies.view_of().partition_point({ own => own < army })

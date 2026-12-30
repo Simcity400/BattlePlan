@@ -68,7 +68,6 @@ pub struct Column {
     pub trims_art: bool = false
     pub icon: Option<value.Art> = .None
     pub missing: Option<value.Reason> = .None
-    pub partial: Option<value.Reason> = .None
     pub sort_by: Option<u64> = .None
     pub subject: Option<Subject> = .None
     pub inapplicable: Option<str> = .None

@@ -32,9 +32,8 @@ priv struct Packed { at: u32, head: u32, units: i64 }
 priv const WIDE: u32 = 7
 priv fn pack(mut wide: Vec<Reading>, point: Point) -> Packed {
     match point.reading {
-        .Figure { x, bound, reason } => {
-            let kind: u32 = if bound is .Some(known) { if known is .Partial { 1 } else { 2 } } else { 0 }
-            if reason < 0x100_0000 { if (try x.units().to_i64()) is .Ok(units) { return Packed { at: point.at, head: kind | (x.scale().to_u32() << 3) | (reason << 8), units } } }
+        .Figure { x } => {
+            if (try x.units().to_i64()) is .Ok(units) { return Packed { at: point.at, head: x.scale().to_u32() << 3, units } }
         }
         .Missing { gap, reason } => {
             let kind: u32 = match gap { .Pending => 3, .NotRecorded => 4, .NotApplicable => 5 }
@@ -49,9 +48,8 @@ priv fn unpack(wide: [Reading], packed: Packed) -> Point {
     let kind = packed.head & 7
     if kind == WIDE { return Point { at: packed.at, reading: wide[packed.units.to_u64()] } }
     if kind >= 3 { return Point { at: packed.at, reading: .Missing { gap: match kind { 3 => .Pending, 4 => .NotRecorded, _ => .NotApplicable }, reason } } }
-    let bound: Option<value.Bound> = match kind { 0 => .None, 1 => .Some(.Partial), _ => .Some(.AtLeast) }
     let x = value.number.Fixed.from_i64(packed.units, ((packed.head >> 3) & 31).to_u8()) ?? value.number.Fixed.ZERO
-    Point { at: packed.at, reading: .Figure { x, bound, reason } }
+    Point { at: packed.at, reading: .Figure { x } }
 }
 
 pub fn History.new() -> History { History { window: .None, enter: .None, points: [], wide: [], filled: 0, open: Summary.EMPTY, steps: [], edge: 0 } }

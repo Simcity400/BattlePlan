@@ -83,7 +83,7 @@ priv fn parted(on: record.file.Recording, words: [str], hours: i64, mut unpacker
     let focus: facts.all.Focus = if words[1] == "slot" { .Slots([number.to_u32() for number in numbers]) } else { .Division(numbers[0]) }
     let (clock, cpu, cycles, bytes) = (std.time.Timer.start(), sys.process.process_ns(), sys.process.Native.thread_cycles(), 0u64)
     let runs: Vec<u32> = [run.directory.run for run in on.runs]
-    let made = facts.all.find_part(on, runs, [facts.all.FINDINGS[at]], focus, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+    let made = facts.all.find_part(on, runs, [], [facts.all.FINDINGS[at]], focus, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
     match move made { .Some(all) => for found in all { bytes += found.memory() }, .None => say("NONE")? }
     say("PART|${words[0]}|${words[1]} ${words[2]}|$hours|${clock.elapsed_ns() / 1000}|${(sys.process.process_ns() - cpu) / 1000}|${(sys.process.Native.thread_cycles() - cycles) / 1_000_000}|$bytes")?
 }

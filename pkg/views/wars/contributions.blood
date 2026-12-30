@@ -18,7 +18,6 @@ const SHARE_MEASURES: [ShareMeasure; 10] = [
 /// The columns of the table: short heads, and which measure each is.
 priv const SHARE_COLUMNS: [(str, u64); 10] = [("Participation", 9), ("Equipment", 0), ("Territory", 1), ("Air", 2), ("Naval", 4), ("Casualties", 6), ("Bombing", 3), ("Convoys", 5), ("Lend-Lease Out", 7), ("Lend-Lease In", 8)]
 priv const NO_SHARE: str = "No part of this measure was recorded for either side"
-priv const NOBODYS_CASUALTIES: str = "Part of these casualties the game attributes to no single enemy"
 priv const SHARES_NOT_READ: str = "This war's contributions were not read at this hour"
 priv const NO_MEMBER_NAME: str = "This country's name was not read"
 
@@ -183,23 +182,17 @@ priv fn shares_of(answer: facts.kit.Answer, war: ShownWar, measure: facts.wars.W
     let total = game.model.war_overview.war_total(missing.is_empty(), is_participation, sizes[0], sizes[1])
     WarShares { sides: [game.model.war_overview.measure_side(own, is_participation, total) for own in known], missing: if missing.is_empty() { NO_SHARE.clone() } else { missing } }
 }
-/// Why a figure is only a part.
-fn partial_reason(note: Option<str>, is_unattributed: bool) -> Option<str> {
-    if note is .Some(own) { return .Some(if is_unattributed { "$own $NOBODYS_CASUALTIES" } else { own.clone() }) }
-    if is_unattributed { .Some(NOBODYS_CASUALTIES.clone()) } else { .None }
-}
-priv fn as_known(figure: value.number.Fixed, partial: Option<str>) -> value.Value<value.number.Fixed> { if partial is .Some(why) { .Part { value: figure, reason: value.Reason.of(why), bound: .Partial } } else { .Known(figure) } }
 /// A share out of hundredths of a percent. `missing`: why there is none.
-fn share_value(share: Option<u32>, is_zero: bool, partial: Option<str>, missing: str) -> value.Value<value.number.Fixed> {
+fn share_value(share: Option<u32>, missing: str) -> value.Value<value.number.Fixed> {
     let .Some(own) = share else { return value.not_recorded(value.Reason.of(missing)) }
     let figure: Option<value.number.Fixed> = (try value.number.Fixed.from_i64(own.to_i64(), 4)).ok()
     let .Some(x) = figure else { return value.not_recorded(value.Reason.of(missing)) }
-    as_known(if is_zero && partial is .None { value.number.Fixed.ZERO } else { x }, partial)
+    .Known(x)
 }
 /// What the game counted, out of hundred thousandths.
-fn raw_value(units: i64, partial: Option<str>) -> value.Value<value.number.Fixed> {
+fn raw_value(units: i64) -> value.Value<value.number.Fixed> {
     let figure: Option<value.number.Fixed> = (try value.number.Fixed.from_i64(units, 5)).ok()
-    if figure is .Some(x) { as_known(x, partial) } else { value.not_recorded(value.Reason.of("The recorded figure cannot be shown exactly")) }
+    if figure is .Some(x) { .Known(x) } else { value.not_recorded(value.Reason.of("The recorded figure cannot be shown exactly")) }
 }
 /// "As of 3 June 1941", unless it is this very hour.
 priv fn as_of_words(war: ShownWar, hour: i32) -> Option<str> { if war.as_of == hour { .None } else { .Some("As of ${value.date.format_day(war.as_of)}") } }
@@ -213,8 +206,7 @@ priv fn share_halves(answer: facts.kit.Answer, war: ShownWar, shares: WarShares,
     let halves: Vec<ShareHalf> = []
     for own in shares.sides[side].members {
         let member: view ShareMember = war.sides[side].members[own.who]
-        let partial = partial_reason(war.note, own.partial)
-        halves.push(ShareHalf { key: member.key.clone(), who: member.who.clone(), share: share_value(if measure == .Participation { own.share_of_side } else { own.share_of_war }, own.value == 0, partial, shares.missing), raw: raw_value(own.value, partial) })
+        halves.push(ShareHalf { key: member.key.clone(), who: member.who.clone(), share: share_value(if measure == .Participation { own.share_of_side } else { own.share_of_war }, shares.missing), raw: raw_value(own.value) })
     }
     for member in war.sides[side].members {
         if raw_share(answer, measure, member.row) is .Err(why) { halves.push(ShareHalf { key: member.key.clone(), who: member.who.clone(), share: facts.rules.untold(why), raw: facts.rules.untold(why) }) }
@@ -226,7 +218,7 @@ priv fn side_words(war: ShownWar, shares: WarShares, side: u64) -> str {
     let name: str = if war.lead(side) is .Some(own) { words_of(own.who.name) } else { "" }
     if name.is_empty() { name = war.titles[side].clone() }
     let own: view game.model.war_overview.MeasureSide<u64> = shares.sides[side]
-    let share = share_value(own.share_of_war, own.total == .Some(game.number.Wide.ZERO), .None, NO_SHARE)
+    let share = share_value(own.share_of_war, NO_SHARE)
     let .Some(x) = share.figure() else { return name }
     let text: str = (try value.format.format_shown(x, .Share)).ok() ?? ""
     "$name $text"
@@ -349,11 +341,10 @@ fn contribution_table(options: views.shared.Options, on: views.shared.Ground, mu
                 let label: str = SHARE_MEASURES[SHARE_COLUMNS[at].1].label.clone()
                 if shares[at].sides[side].members.find_index({ own => own.who == place }) is .Some(found) {
                     let own: view game.model.war_overview.MeasureMember<u64> = shares[at].sides[side].members[found]
-                    let partial = partial_reason(war.note, own.partial)
-                    let cell = widget.table.Figure { amount: share_value(own.share_of_side, own.value == 0, partial, NO_SHARE), paint: member.who.paint }
-                    if own.share_of_side is .Some(share) { cell.bar = .Some(share_value(.Some(share), false, .None, NO_SHARE)) }
+                    let cell = widget.table.Figure { amount: share_value(own.share_of_side, NO_SHARE), paint: member.who.paint }
+                    if own.share_of_side is .Some(share) { cell.bar = .Some(share_value(.Some(share), NO_SHARE)) }
                     line.put(columns[at], cell)
-                    line.info.tips.push(widget.table.TipLine.amount(label, raw_value(own.value, partial), raw_format()))
+                    line.info.tips.push(widget.table.TipLine.amount(label, raw_value(own.value), raw_format()))
                 } else {
                     let why: str = if raw_share(answer, measures[at], member.row) is .Err(own) { own.clone() } else { SHARES_NOT_READ.clone() }
                     line.amount(columns[at], facts.rules.untold(why))
@@ -372,7 +363,7 @@ fn contribution_table(options: views.shared.Options, on: views.shared.Ground, mu
         line.put(who, widget.table.Who.named(if war.note is .Some(_) { "Group Share" } else { "War Share" }))
         for at in 0..measures.len() {
             let own: view game.model.war_overview.MeasureSide<u64> = shares[at].sides[side]
-            line.amount(columns[at], if measures[at] == .Participation { value.not_applicable(value.Reason.of("Participation is already each country's share of its side")) } else { share_value(own.share_of_war, own.total == .Some(game.number.Wide.ZERO), partial_reason(war.note, own.partial), shares[at].missing) })
+            line.amount(columns[at], if measures[at] == .Participation { value.not_applicable(value.Reason.of("Participation is already each country's share of its side")) } else { share_value(own.share_of_war, shares[at].missing) })
         }
         table.push(move line)
     }

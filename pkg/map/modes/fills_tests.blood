@@ -1,5 +1,20 @@
 namespace map.modes
 
+test "a gradient holds changes until the deadline, but a new layer and a seek draw immediately" {
+    let clock = GradientClock {}
+    clock.begin(.Some(1.0f32), 0.125f32)
+    assert !clock.defer(true)
+    clock.begin(.Some(1.0625f32), 0.125f32)
+    assert !clock.defer(false) && !clock.pending
+    assert clock.defer(true) && clock.pending && clock.delay == 0.0625f32
+    clock.begin(.Some(1.125f32), 0.125f32)
+    assert !clock.defer(true) && !clock.pending
+    clock.begin(.Some(0.0f32), 0.125f32)
+    assert !clock.defer(true)
+    clock.begin(.None, 0.125f32)
+    assert !clock.defer(true)
+}
+
 priv const FIELD: map.base.FieldDefines = map.base.FieldDefines {
     center: 2.0f32, country_thickness: [4.0f32, 20.0f32], country_area: [100.0f32, 1100.0f32], strategic_thickness: 10.0f32, optimization_range: 30.0f32, navy_neutral: [1, 2, 3], mode_thickness_max: 12.0f32
 }
@@ -12,6 +27,15 @@ test "the cells of a province are those that its pixels lie in" {
     let words: Vec<u32> = []
     packed_pairs(content.map.raster.ProvincePicture.of(3, 1, [1, 2, 3]), 0, 2, mut words)
     assert words == [1u32 | 2u32 << 16, 3]
+    // Multi-row and slice boundaries match pixel-by-pixel packing across runs.
+    let raw: Vec<u32> = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4, 5, 6, 6, 7, 7, 7, 8, 9, 9]
+    let sample = content.map.raster.ProvincePicture.of(19, 1, raw)
+    for (from_, to) in [(0u64, 10u64), (1, 5), (3, 10), (0, 3), (7, 10)] {
+        let packed: Vec<u32> = []
+        packed_pairs(sample, from_, to, mut packed)
+        let expected: Vec<u32> = [raw[2 * at] | if 2 * at + 1 < raw.len() { raw[2 * at + 1] << 16 } else { 0 } for at in from_..to]
+        assert packed == expected
+    }
     let odd = Grid.of(content.map.raster.ProvincePicture.of(18, 1, Vec.filled(18, 1u32)))
     assert odd.columns == 2 && odd.rows == 1 && odd.boxes[1] == CellBox { left: 0, top: 0, right: 1, bottom: 0 }
 }
@@ -92,4 +116,21 @@ test "each half has a layer of its own" {
     let style = record.derive.Style { color: [1, 2, 3, 4], pulse: false, fill: 1.0f32 }
     let styles = [record.derive.StyleOf { key: 3, style }, record.derive.StyleOf { key: 8, style }]
     assert style_at(styles, 8) == .Some(style) && style_at(styles, 5) is .None && style_at([], 5) is .None
+}
+
+priv fn spirv_entries(words: [u8]) -> u64 {
+    if words.len() < 20 || words.len() % 4 != 0 || std.bytes.load_u32_le(words, 0) != 0x0723_0203 { return 0 }
+    let (at, count): (u64, u64) = (20, 0)
+    while at < words.len() {
+        let word = std.bytes.load_u32_le(words, at)
+        let size = (word >> 16).to_u64() * 4
+        if size == 0 || size > words.len() - at { return 0 }
+        if word & 0xffff == 15 { count += 1 }
+        at += size
+    }
+    count
+}
+
+test "precompiled map fill shaders are intact SPIR-V modules with their entry points" {
+    assert spirv_entries(FILL_SPV) == 7 && spirv_entries(STRIPES_SPV) == 1
 }

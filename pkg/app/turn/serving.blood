@@ -37,10 +37,13 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
     let done = a.nothing_seen()
     for act in asked.acts {
         if act is .Measure { name, given } && is_turn_measure(name) {
-            if name == "drag" {
+            if name == "storm" {
+                let measured = try a.measure_storm(given, asked, around, still, mut done)
+                if measured is .Err(why) { done.refused = .Some(why.clone()) }
+            } else if name == "drag" {
                 a.measure_drag(given, asked, around, still, mut done)
             } else {
-                a.measure_until_pictured(given, asked, around, still, mut done)
+                a.measure_until_pictured(name == "surfaced", given, asked, around, still, mut done)
             }
             if done.refused is .Some(_) { break }
             continue
@@ -55,6 +58,7 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
     if done.refused is .None && !asked.is_only_look && !is_measured {
         // What the desktop and background tasks have said meanwhile comes with this turn, before what the command does.
         let turn = a.take_in(around.inbox, still)
+        if around.inbox.marks.is_on() && !(asked.events.is_empty() && asked.acts.is_empty()) { a.clock.visits.hears(.Command) }
         for event in asked.events { if a.act(event) is .Refused(why) { if done.refused is .None { done.refused = .Some(agent.Failure.refused("app.refused", why)) } } }
         let input = std.mem.replace(mut turn.input, [])
         let zoom = settings.choices.interface_zoom(a.state.interface_scale())
@@ -69,7 +73,7 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
         loop {
             let rest: Vec<window.input.Event> = input[from..].to_vec()
             let count = std.num.min(ui.route.next_turn(rest), rest.len())
-            let part = Turn { seconds: if is_first { time } else { 0.0 }, input: rest[..count].to_vec(), is_clock_held: is_held, draws, is_asked: turn.is_asked }
+            let part = Turn { seconds: if is_first { time } else { 0.0 }, input: rest[..count].to_vec(), is_clock_held: is_held, draws, is_asked: turn.is_asked, waits_for_row: true }
             if is_first {
                 part.events = std.mem.replace(mut turn.events, [])
                 part.reader = std.mem.replace(mut reader, [])
@@ -83,6 +87,8 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
         }
         around.closing.follow(mut a)
         a.after(around.inbox, still)
+        // Whoever waits asks for one turn behind the other: as long as the last picture waits for its beat only what comes meanwhile is worth one.
+        if a.is_windowed && (a.clock.is_due || a.clock.is_withheld) { a.wait_for_row(around.inbox, .None, false) }
     }
     let seen = a.see(asked.look, around.inbox, still)
     seen.framed = done.framed
@@ -93,13 +99,18 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
 }
 /// One turn with its mark, as the loop of the turns marks its own: whoever measures a play would take the picture of a command for one that never came.
 priv fn App.turn_marked(mut a: App, move part: Turn, inbox: Inbox, still: MapStill) needs { Drawing } {
+    a.clock.is_measured = inbox.marks.is_on()
     let begun = inbox.marks.begin()
     let shown = a.turn(move part, still)
     inbox.marks.end(begun, { => a.turn_told(shown) })
+    a.tell_visit(inbox.marks, begun, shown)
+    a.tell_hand_over(inbox.marks)
+    a.tell_gpu_times(inbox.marks, false)
+    a.tell_parts(inbox.marks)
     if shown.drew is .Sent { a.note_picture() }
 }
 priv fn measures(acts: [app.agent.Act]) -> bool { acts.any({ act => act is .Measure { .. } }) }
-fn is_turn_measure(name: str) -> bool { name == "until-pictured" || name == "drag" }
+fn is_turn_measure(name: str) -> bool { name == "until-pictured" || name == "surfaced" || name == "drag" || name == "storm" }
 priv fn App.nothing_seen(a: App) -> app.agent.Seen { app.agent.Seen { size: a.seen_size(), pixels_per_point: a.dress.scale, page: [0.0, 0.0, 0.0, 0.0] } }
 /// Whether a campaign is on its way, or something that pages of an open one want of it is still being made.
 priv fn App.is_updating(a: App) -> bool {
@@ -108,8 +119,6 @@ priv fn App.is_updating(a: App) -> bool {
 }
 priv fn App.seen_size(a: App) -> agent.sessions.Size { agent.sessions.Size { width: a.shell.shape.size.width, height: a.shell.shape.size.height } }
 
-/// Which jobs of the map a script holds back: nobody here can tell them apart yet.
-priv fn not_held() -> agent.Failure { agent.Failure.unavailable("map.hold", "This build of BattlePlan can\u{2019}t hold back the map\u{2019}s jobs.") }
 /// Performs one act. The caller stops the turn on the first refusal.
 priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapStill, mut seen: app.agent.Seen) needs { Drawing } fails { agent.Failure } {
     match act {
@@ -138,9 +147,9 @@ priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapSti
             a.books.saves_held = on
             Errands.hold(true, on)
         }
-        .HoldPreviews => {}
+        .HoldPreviews => a.hold_previews()
         .HoldMap { work, on } => around.inbox.holds.with({ own => own.hold(work, on) })
-        .SlowMapReads { .. } => fail not_held()
+        .SlowMapReads { ms } => around.inbox.read_delay_ms.store(ms, std.sync.Ordering.Release)
         .ReplaceOnOpen { path, scratch } => {
             if !a.places.is_own_data { fail agent.Failure.refused("path.protected", app.agent.script.NEEDS_DATA) }
             a.books.replacing = .Some((path.clone(), scratch.clone()))
@@ -158,7 +167,7 @@ priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapSti
             for held in a.own.held { held.ask(.Release([])) }
             sys.heap.return_freed()
         }
-        .Settle => match a.settle_round(around.inbox, still) {
+        .Settle => match a.settle_round(around.inbox, still, !around.desk.draws_only_asked()) {
             .Rests => {}
             .GoesOn => seen.is_settling = true
             .Late(why) => fail agent.Failure.failed("app.busy", why)
@@ -211,18 +220,27 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     if ask.is_card_wanted { provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { card = a.card_seen() } } } }
     if ask.is_card_wanted && card.is_empty() { card = a.map_card_seen() }
     let windows = a.own.windows.waiting_for(false)
+    if a.awaits_map_click(true) { windows.push("the map window is opening") }
     let file = a.file_use()
     let (running, _) = Errands.running()
     let countries: Option<view dash.countries.Countries> = .None
     // A command can follow ChooseBranch before the next turn has changed the header.
     let shown = a.state.campaigns().shown_role()
     let has_heading = false
-    if shown is .Some(role) && a.place_of(role) is .Some(at) && a.line_shown(at) is .Some(line) {
+    let same_countries = false
+    if shown is .Some(role) && a.place_of(role) is .Some(at) && a.line_shown(at) is .Some(line) && !a.own.held[at].waits_for_mount() {
         let held: view Held = a.own.held[at]
         let id = held.campaign.lines[line].id
         if held.listed_of == .Some(id) { countries = first(held.listed) }
-        has_heading = a.head.role == shown && held.line == .Some(id) && a.head.edition == held.edition
-        if !a.head.countries.is_empty() && a.state.sample() is .Some(sample) && !a.head.held.holds(sample.hour()) { has_heading = false }
+        let same_line = a.head.role == shown && held.line == .Some(id)
+        has_heading = same_line && a.head.edition == held.edition
+        if !a.head.countries.is_empty() && a.state.sample() is .Some(sample) {
+            if !a.head.held.holds(sample.hour()) { has_heading = false }
+            // News between commands can change the edition without changing a single country in the last picture.
+            else if ask.is_snapshot_wanted && !has_heading && same_line && a.head.listed_line == .Some(id) && countries is .Some(current) {
+                same_countries = a.head.countries == current.listed(sample.hour()).countries
+            }
+        }
     }
     let zoom = settings.choices.interface_zoom(a.state.interface_scale())
     let map_typing = if a.own.maps.stands() is .Some(own) { own.is_typing } else { false }
@@ -238,12 +256,22 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     if ask.is_app_wanted { seen.usable = .Some(a.usable()) }
     // Without a campaign nothing is waited for, but one that is on its way is.
     if a.is_opening() && a.state.campaigns().shown().is_none() { seen.awaited.push(app.agent.Awaited { title: "Recording", reason: .Some("the recording is being opened") }) }
+    // The first picture can still have empty labels while the new history names its rows.
+    if has_page && (a.page.is_naming() || a.own.held.any({ held => held.waits_for_comparison(a.page.widgets()) })) {
+        seen.awaited.push(app.agent.Awaited { title: "Dashboard", reason: .Some("the visible widgets are still waiting for names") })
+    }
     if a.asked.needs_art_frame || a.own.art.is_waiting() || a.ui.bars.waits_for_art() { seen.awaited.push(app.agent.Awaited { title: "Pictures" }) }
     if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && !a.own.maps.live[0].stands().is_whole {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("some of the map\u{2019}s layers are still being drawn") })
     }
+    if a.is_catalogue_drawing() {
+        seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("the map\u{2019}s preview is still being drawn") })
+    }
+    if a.state.export().configuring() is .Some(open) && open.preview is .Shown && !a.own.films.studio.is_whole() {
+        seen.awaited.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
+    }
     if a.state.page() is .Simulator { for why in a.own.stage.awaits() { seen.awaited.push(app.agent.Awaited { title: "Simulator", reason: .Some(why.clone()) }) } }
-    if ask.is_snapshot_wanted { provide { campaign.art.Shelved(a.own.art) } { seen.snapshot = [app.agent.seen.snapshot(parts, a.known_here(inbox, still, has_heading))] } }
+    if ask.is_snapshot_wanted { provide { campaign.art.Shelved(a.own.art) } { seen.snapshot = [app.agent.seen.snapshot(parts, a.known_here(inbox, still, has_heading || same_countries))] } }
     seen
 }
 priv fn held_work(inbox: Inbox, work: app.agent.script.MapWork) -> Vec<app.agent.script.MapHeld> {
@@ -290,7 +318,7 @@ pub fn App.shoot(mut a: App, ask: app.agent.Shoot, still: MapStill) -> (content.
     if ask.is_popout && !a.shows_popped() { fail agent.Failure.usage("popout.none", NO_POPOUT_TO_SHOOT) }
     if a.own.screen.is_empty() { fail agent.Failure.unavailable("gpu.lost", "The graphics device is being opened. Try again in a moment.") }
     // Nothing was drawn yet, or the last turns drew nothing on purpose. And while time plays the map may still stand at the hour of the picture before: whoever takes one sees that of the playhead.
-    if !a.own.screen[0].has_drawn || a.clock.is_undrawn || a.clock.is_due || a.is_hour_moving() && a.lacks_map() { let _ = a.turn(Turn { is_asked: true, is_clock_held: true }, still) }
+    if !a.own.screen[0].has_drawn || a.clock.is_undrawn || a.clock.is_due || a.clock.is_withheld || a.is_hour_moving() && a.lacks_map() { let _ = a.turn(Turn { is_asked: true, is_clock_held: true }, still) }
     if a.own.screen.is_empty() { fail agent.Failure.unavailable("gpu.lost", "The graphics device was lost while the window was drawn.") }
     if ask.is_popout && (a.own.popped.is_empty() || a.own.popped[0].on_card.is_empty()) { fail agent.Failure.usage("popout.none", NO_POPOUT_TO_SHOOT) }
     let target = if ask.is_popout { a.own.popped[0].on_card[0].picture.target() } else { a.own.screen[0].picture.target() }
@@ -361,23 +389,27 @@ priv fn App.is_map_pending(a: App, wanted_hour: i32) -> bool {
     let is_refused = a.state.map().is_failed() || (!a.own.maps.live.is_empty() && a.own.maps.live[0].clock_refused() is .Some(_))
     if is_refused { return false }
     let .Some(stands) = a.own.maps.stands() else { return true }
-    if stands.is_loading || !stands.is_whole { return true }
+    if stands.is_loading || !stands.is_whole || a.shows_map_loading() { return true }
     match stands.shown {
         .None => true
         .Some(ms) => ms.is_stale || a.own.maps.is_behind || ms.hour != wanted_hour
     }
 }
-priv fn App.wanted_hour_for(a: App, widget: dash.page.WidgetAt, page_hour: i32) -> i32 {
+priv fn App.wanted_hour_for(a: App, widget: dash.page.WidgetAt, page_hour: i32, comparison: Option<settings.pages.Compare>) -> i32 {
     let .Some(placed) = a.state.pages().placement(widget.placement) else { return page_hour }
     if placed.time is .Pin(pinned) { return pinned }
     if widget.role is .Some(role) {
+        if placed.time is .Follow && comparison is .Some(tracks) {
+            return tracks.hour(role, page_hour.to_f64()) ?? page_hour
+        }
         if a.state.campaigns().shown_in(role) is .Some(open) {
             return dash.groups.shown_hour(placed.time, page_hour, open.branch.extent)
         }
     }
     page_hour
 }
-priv fn is_widget_pending(body: Option<value.body.Body>, shown_hour: Option<i32>, wanted_hour: i32) -> bool {
+priv fn App.is_widget_pending(a: App, widget: dash.page.WidgetAt, body: Option<value.body.Body>, shown_hour: Option<i32>, wanted_hour: i32) -> bool {
+    if widget.waits_for_campaign(a.state.campaigns()) { return true }
     let .Some(own) = body else { return true }
     match own {
         .Picture => match shown_hour {
@@ -391,36 +423,50 @@ priv fn is_widget_pending(body: Option<value.body.Body>, shown_hour: Option<i32>
 priv fn App.map_shown_hour(a: App) -> Option<i32> {
     if a.own.maps.stands() is .Some(stands) && stands.shown is .Some(ms) { .Some(ms.hour) } else { .None }
 }
-priv fn App.pictured_look(a: App) -> PicturedLook {
+fn App.hold_previews(mut a: App) { a.own.films.is_preview_held = true }
+fn App.is_catalogue_drawing(a: App) -> bool { is_adding(a.state) && a.own.films.catalogue.len() == 1 && a.own.films.catalogue[0] is .Drawing }
+fn App.export_preview_pending(a: App) -> bool {
+    let .Some(open) = a.state.export().configuring() else { return false }
+    match open.preview {
+        .Stale | .Rendering(_) | .Failed(_) => true
+        .Shown => !a.own.films.studio.is_whole()
+    }
+}
+fn App.pictured_look(a: App) -> PicturedLook {
     let page = a.measure_page_name()
     let failed = a.failed_open()
     let .Some(shown) = a.state.campaigns().shown() else { return PicturedLook { page, failed } }
     let .Some(sample) = a.state.sample() else { return PicturedLook { page, failed } }
     let hour = sample.hour()
+    let export_open = a.state.export().configuring().is_some()
+    let export_pending: u64 = if a.export_preview_pending() { 1 } else { 0 }
     if a.state.page() is .Map {
         let is_showing = !a.own.maps.showing.is_empty() && a.own.maps.showing[0].recording == shown.recording.id && !a.own.maps.live.is_empty()
         if !is_showing { return PicturedLook { page, failed } }
-        let pending: u64 = if a.is_map_pending(hour) { 1 } else { 0 }
+        let pending: u64 = (if a.is_map_pending(hour) { 1 } else { 0 }) + export_pending
         return PicturedLook { page, hour: .Some(hour), visible: .Some(1), pending: .Some(pending), failed }
     }
     if !(a.state.page() is .Analytics && a.is_page_shown()) {
+        if export_open { return PicturedLook { page, hour: .Some(hour), visible: .Some(1), pending: .Some(export_pending), failed } }
         return PicturedLook { page, failed }
     }
-    let (visible, pending): (u64, u64) = (0, 0)
+    let (visible, pending): (u64, u64) = (0, export_pending)
+    let comparison = a.state.compare()
     let widgets = a.page.widgets()
     for at in 0..widgets.len() {
         let w: view dash.page.WidgetAt = widgets[at]
         if w.is_hidden || w.is_excluded { continue }
         visible += 1
         let body: Option<value.body.Body> = if a.page.body(at) is .Some(own) { .Some(own.to_owned()) } else { .None }
-        let target = a.wanted_hour_for(w, hour)
+        let target = a.wanted_hour_for(w, hour, comparison)
         let is_wait = if w.is_map && a.state.map_shows(.Widget(w.placement)) is .Live && body == .Some(.Picture) {
             a.is_map_pending(target)
         } else {
-            is_widget_pending(body, a.page.hour_of(at), target)
+            a.is_widget_pending(w, body, a.page.hour_of(at), target)
         }
         if is_wait { pending += 1 }
     }
+    if export_open && visible == 0 { visible = 1 }
     PicturedLook { page, hour: .Some(hour), visible: .Some(visible), pending: .Some(pending), failed }
 }
 priv fn App.drag_census(a: App, hour: i32) -> Vec<DragWidgetRead> {
@@ -429,17 +475,18 @@ priv fn App.drag_census(a: App, hour: i32) -> Vec<DragWidgetRead> {
     }
     if !(a.state.page() is .Analytics && a.is_page_shown()) { return [] }
     let reads: Vec<DragWidgetRead> = []
+    let comparison = a.state.compare()
     let widgets = a.page.widgets()
     for at in 0..widgets.len() {
         let w: view dash.page.WidgetAt = widgets[at]
         if w.is_hidden || w.is_excluded { continue }
-        let target = a.wanted_hour_for(w, hour)
+        let target = a.wanted_hour_for(w, hour, comparison)
         let body: Option<value.body.Body> = if a.page.body(at) is .Some(own) { .Some(own.to_owned()) } else { .None }
         let is_live_map = w.is_map && a.state.map_shows(.Widget(w.placement)) is .Live
         let is_settled = if is_live_map && body == .Some(.Picture) {
             !a.is_map_pending(target)
         } else {
-            !is_widget_pending(body.clone(), a.page.hour_of(at), target)
+            !a.is_widget_pending(w, body.clone(), a.page.hour_of(at), target)
         }
         let shown_hour: Option<i32> = if is_live_map {
             a.map_shown_hour()
@@ -454,7 +501,7 @@ priv fn App.drag_census(a: App, hour: i32) -> Vec<DragWidgetRead> {
     reads
 }
 /// Waits for the last submitted frame on the GPU card, matching Rust `measure.rs:presented`.
-priv fn App.wait_presented(mut a: App) needs { Drawing } fails { agent.Failure } {
+fn App.wait_presented(mut a: App) needs { Drawing } fails { agent.Failure } {
     if !a.own.screen.is_empty() {
         let sent = std.mem.replace(mut a.own.screen[0].last_sent, .None)
         if sent is .Some(own) {
@@ -583,7 +630,19 @@ priv fn App.measure_drag(mut a: App, given: std.json.Value, asked: app.agent.Tur
     let held = a.holds()
     a.clock.measures.record(key, drag_entry(a.measure_page_name(), all_exact, all_frames, move runs, sample, peak, held, a.own.held.len()))
 }
-priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app.agent.Turn, around: Around, still: MapStill, mut done: app.agent.Seen) needs { Drawing } {
+/// A map or a window may start loading more pictures behind its first clear turn.
+priv fn App.surface_look(a: App, still: MapStill) -> PicturedLook needs { Drawing } {
+    let pending = a.own.windows.waiting_for(false).len()
+    let failed = a.failed_open()
+    let seen = a.map_seen(still, false)
+    if seen.is_open && !a.is_map_unseen() {
+        if failed is .None { failed = seen.refused.clone() }
+        pending += seen.loading.len()
+        if pending == 0 && !seen.is_report_ready { pending = 1 }
+    }
+    PicturedLook { page: a.measure_page_name(), failed, visible: .Some(1), pending: .Some(pending) }
+}
+priv fn App.measure_until_pictured(mut a: App, surfaces: bool, given: std.json.Value, asked: app.agent.Turn, around: Around, still: MapStill, mut done: app.agent.Seen) needs { Drawing } {
     let is_first = true
     let active = if move std.mem.replace(mut a.clock.measures.active, .None) is .Some(own) {
         is_first = false
@@ -614,8 +673,8 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
         let _ = a.turn(move part, still)
         around.closing.follow(mut a)
         a.after(around.inbox, still)
-        let look = a.pictured_look()
-        if look.failed is .None && look.visible is .Some(count) && count > 0 && look.pending == .Some(0) {
+        let look = if surfaces { a.surface_look(still) } else { a.pictured_look() }
+        if surfaces || look.failed is .None && look.visible is .Some(count) && count > 0 && look.pending == .Some(0) {
             if (try a.wait_presented()) is .Err(why) {
                 done.refused = .Some(why.clone())
                 return
@@ -624,7 +683,7 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
         let now = std.sys.Clock.now()
         let sample = sys.process.memory()
         a.clock.measures.observe(sample)
-        match active.advance(now, sample, look, a.leaves_round(still)) {
+        match active.advance(now, sample, look, a.leaves_round(still), surfaces) {
             .Yield => {
                 a.clock.measures.active = .Some(active)
                 done.is_settling = true
@@ -633,7 +692,8 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
             .Continue => { let _ = around.inbox.wait(.Some(0.016)) }
             .Done | .TimedOut | .Failed => {
                 let held = a.holds()
-                a.clock.measures.record(active.name, pictured_entry(active, now, sample, held, a.own.held.len()))
+                let entry = if surfaces { surfaced_entry(active, sample, held, a.own.held.len()) } else { pictured_entry(active, now, sample, held, a.own.held.len()) }
+                a.clock.measures.record(active.name, entry)
                 return
             }
         }
@@ -668,22 +728,25 @@ pub fn App.holds(a: App) -> Holds needs { Drawing } {
 /// How long `settle` waits at most, in seconds: something that never ends is not waited for, and whoever asked hears that it goes on.
 priv const SETTLE_WITHIN: f64 = 120.0
 /// Waits until every task that works on something has handed it over, takes all of it in and gives memory back: for tests and measurements alone (`Act.Settle`), never for a window.
-pub fn App.settle(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } { let _ = a.settle_round(inbox, still) }
+pub fn App.settle(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } { let _ = a.settle_round(inbox, still, true) }
 /// How a wait for rest ended. `GoesOn`: it made way for the next round of the map before its time was over, and the caller asks for `Act.Settle` again. `Late`: the time is over, and
 /// the app still works.
 enum Settling { Rests, GoesOn, Late(str) }
-fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill) -> Settling needs { Drawing } {
+fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill, draws: bool) -> Settling needs { Drawing } {
     let end = a.clock.settle_until ?? std.sys.Clock.now().saturating_add(nanoseconds(SETTLE_WITHIN))
     loop {
         let turn = a.take_in(inbox, still)
+        turn.draws = draws
         let _ = a.turn(move turn, still)
         a.after(inbox, still)
+        // An app that has left takes nothing in any more: whatever is still to be saved is waited for by `App.finish`.
+        if a.exits { break }
         let (running, saving) = Errands.running()
         // No time passes here, so nothing that moves would ever come to rest.
-        if running == 0 && saving == 0 && !inbox.has_news() && a.has_all() && settle_map_ready(a.own.maps.is_used(), still.signs is .Some(_)) { break }
+        if running == 0 && saving == 0 && !inbox.has_news() && a.has_all_for(still.signs is .Some(_)) && settle_map_ready(a.own.maps.is_used(), still.signs is .Some(_)) { break }
         if std.sys.Clock.now() >= end {
             a.clock.settle_until = .None
-            return .Late(still_busy(running, saving, a.is_page_shown() && !a.page.waiting().is_empty()))
+            return .Late(still_busy(running, saving, a.lacks(still.signs is .Some(_))))
         }
         // The map goes on only between two rounds, which this command holds up.
         if a.leaves_round(still) {
@@ -697,11 +760,11 @@ fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill) -> Settling needs
     .Rests
 }
 /// What a script reads that waited for rest in vain.
-fn still_busy(running: u64, saving: u64, has_waiting: bool) -> str {
+fn still_busy(running: u64, saving: u64, lacks: Option<str>) -> str {
     let left: Vec<str> = []
     if running > 0 { left.push("tasks that still run: $running") }
     if saving > 0 { left.push("saves that are not finished: $saving") }
-    if has_waiting { left.push("widgets without their figures") }
+    if lacks is .Some(what) { left.push(what.clone()) }
     let named = if left.is_empty() { "" } else { " (${std.text.join(left, ", ")})" }
     "BattlePlan was still at work after ${SETTLE_WITHIN.to_i64()} seconds$named, so what this script shows next may not be complete."
 }

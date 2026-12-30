@@ -103,15 +103,21 @@ test "a page waits for the orders of its own history alone, and nothing else on 
         defer film.close()
         assert film.orders_due([.CampaignClock]) == [first] && opened.orders_due([.CampaignClock]) == [other]
         let (missing, never) = (opened.missing(), record.write.Stop.new())
-        let ready: Vec<(bool, bool)> = []
+        // Hold the orders back explicitly. The maker can schedule them before the page sweeps.
+        let orders = std.mem.replace(mut missing.orders, [])
+        assert orders == [other]
         loop {
             let piece = make(opened.recording, mut missing, never)?
             let .Some(own) = move piece else { break }
             assert opened.take(move own)
-            ready.push((opened.readiness(.ProductionLines) == .Ready, opened.readiness(.CampaignClock) == .Ready))
+            assert opened.readiness(.CampaignClock) == .Making
         }
-        // The other dataset is there before the orders are.
-        assert ready.contains((true, false)) && ready[ready.len() - 1] == (true, true) && !ready.contains((false, true))
+        assert opened.readiness(.ProductionLines) == .Ready
+        missing.orders = orders
+        let piece = make(opened.recording, mut missing, never)?
+        let .Some(own) = move piece else { assert false; return }
+        assert opened.take(move own)
+        assert opened.readiness(.ProductionLines) == .Ready && opened.readiness(.CampaignClock) == .Ready
         assert opened.has_orders(1 - main, false) && !opened.has_orders(main, false) && opened.progress() == .Settled
         opened.show_line(main)
         assert opened.readiness(.CampaignClock) == .Making && opened.readiness(.ProductionLines) == .Ready && opened.missing().left() == 1
@@ -151,6 +157,12 @@ test "the temperatures of the regions are found when a page asks for them" {
         // Other files of the game may tell others.
         opened.renew()
         assert !opened.found.any({ found => found.has(.Temperatures) }) && !opened.swept.any({ own => own.1 == .Temperatures })
+        // The page can be the first to ask, before the maker receives the game's files.
+        opened.want([.WeatherTemperature], [])
+        opened.lacks_content([.WeatherTemperature])
+        assert !opened.missing().needed().contains(.Temperatures)
+        opened.lacks_content([])
+        assert opened.missing().needed().contains(.Temperatures)
     }
 }
 
@@ -216,7 +228,6 @@ priv fn reading_text(reading: facts.kit.Reading, reasons: [str]) -> str {
     match reading {
         .Absent => "absent"
         .Value(u) => "val:$u"
-        .AtLeast { units, why } => "atleast:$units:${reasons[why.to_u64()]}"
         .Missing(why) => "missing:${reasons[why.to_u64()]}"
     }
 }
@@ -512,6 +523,8 @@ test "a board upgrades from clock-only orders to full orders without keeping emp
         }
         assert opened.has_orders(0, true)
         let _ = opened.turn(0, PageHour { hour: last }, mut board)
+        assert board.place(3) is .Some(player) && board.given.of[player.rows[0]].answer.keys.len() == 1
+        assert count_points(board.given.charts[0].lines, 5).0 > 0
         let fresh = Board.nothing()
         fresh.ask(asks)
         assert opened.turn(0, PageHour { hour: last }, mut fresh) == .Answered

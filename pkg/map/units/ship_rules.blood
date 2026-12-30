@@ -21,6 +21,22 @@ struct ShipRules {
 priv const FORMATION_FILE: str = "gfx/naval_combat.txt"
 priv const CAPITAL_NODE: str = "root"
 
+/// Only ships in formation need these locators. Patrols and land models use their own positions.
+fn formations_of(layers: content.layers.Layers, models: map.world.Models, below: Option<view map.world.Models>, mut notes: Vec<str>) -> Vec<ShipRules> needs { content.Reading } {
+    let read = layers.artwork("naval formation") { stack =>
+        if !stack.shows_visual_mods() && below is .Some(own) { try ShipRules.load(stack, own, mut notes) }
+        else { try ShipRules.load(stack, models, mut notes) }
+    }
+    match move read {
+        .Ok(ships) => [ships]
+        .Err(failure) => {
+            layers.note_refused("model layer: naval formation")
+            notes.push("Naval formations are off for this content (${failure.why}).")
+            []
+        }
+    }
+}
+
 fn ShipRules.load(layers: content.layers.Layers, models: map.world.Models, mut notes: Vec<str>) -> ShipRules needs { content.Reading } fails { content.Failure } {
     let (name, scale) = read_formation(layers.words(), layers.read_uncovered(FORMATION_FILE)?, mut notes)?
     if models.roster.unreadable_attachment(name) is .Some((reached, path)) { fail content.Failure.invalid("entity $name reaches $reached, whose declaration is undecided after unreadable descriptor $path") }

@@ -1,10 +1,12 @@
 {
- "about": "Lost equipment says both why its first hour is only partly known and what could not be observed later. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "about": "Lost equipment has plain counts and empty cells where a source is missing",
  "from": ["#1949 equipment_losses_explain_missing_sources_after_a_partial_first_hour"],
- "recordings": {"campaign": "loss-coverage"},
+ "recordings": {"campaign": "loss-coverage", "counted": "reload-totals-1"},
  "steps": [
   [["data", "read", "$(campaign)", "production.losses", "--hour", "12"],
-    "'only partly recorded' in compact(it.reasons)",
-    "'Scripted equipment removals could not be observed' in compact(it.reasons)"]
+    "it.reasons == []",
+    "[(row[1], row[7], row[13]) for row in it.readings[0].rows if row[0] == 'ZZA#7'] == [('Zedland', None, None)]"],
+  [["data", "read", "$(counted)", "production.losses", "--branch", "1", "--hour", "14"],
+    "[(row[7], row[13]) for row in it.readings[0].rows if row[0] == 'ZZA#7'] == [(2, 2)]"]
  ]
 }

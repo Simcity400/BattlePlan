@@ -46,6 +46,7 @@ const WAYS: [(str, Carry); 68] = [
     ("land.leader-commands", Carry.Carried { takes_load_hour: false })
     ("land.service-record", Carry.Carried { takes_load_hour: false })
     ("naval.battles-log", Carry.Carried { takes_load_hour: false })
+    ("world.threat-events", Carry.Carried { takes_load_hour: false })
     ("naval.sinkings-log", Carry.Carried { takes_load_hour: false })
     ("politics.active-ideas", Carry.Carried { takes_load_hour: false })
     ("politics.focus", Carry.Carried { takes_load_hour: false })
@@ -78,7 +79,6 @@ const WAYS: [(str, Carry); 68] = [
     ("naval.battle-links", Carry.Listed)
     ("politics.decisions", Carry.Listed)
     ("politics.feed", Carry.Listed)
-    ("world.threat-events", Carry.Listed)
 ]
 /// The datasets of the app that take nothing along.
 const ALONE: [str; 115] = [

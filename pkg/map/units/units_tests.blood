@@ -84,6 +84,45 @@ test "a line of trade shows as many ships as the settings allow" {
     assert convoys_are_shown(own, 99.0, true, true) && !convoys_are_shown(own, 100.0, true, true) && !convoys_are_shown(own, 1.0, true, false)
 }
 
+/// Two lines that cross, with so many ships for each.
+priv fn sailing(ships: u32, radius: f32) -> ConvoysShown {
+    let shown = ConvoysShown.new()
+    shown.points = [[10.0, 10.0], [60.0, 10.0], [110.0, 10.0], [60.0, 5.0], [60.0, 55.0]]
+    shown.lines = [ConvoyLine { seed: 0, count: ships, points: Span { first: 0, count: 3 } }, ConvoyLine { seed: 1, count: ships, points: Span { first: 3, count: 2 } }]
+    shown.radius = .Some(radius)
+    shown
+}
+
+test "the ships that are out keep apart as they sail, and none is there where a mod asks for millions" {
+    let room: Vec<u8> = Vec.filled(256 * 64, 0u8)
+    let heights = map.base.HeightField { width: 256, height: 64, values: room }
+    let rules = ConvoyDefines { scale_factor: 1.0, most: std.i32.MAX, speed: 3.0, sleep: 0.5, route_offset: 0.0, cutoff: 100.0 }
+    for (ships, radius, count) in [(4u32, 0.75f32, 8u64), (60, 0.75, 120), (20, 0.0, 40), (30, 40.0, 60), (50_001, 0.75, 0), (std.u32.MAX, 0.75, 0)] {
+        let shown = sailing(ships, radius)
+        shown.go_out(rules, .Repeatable, 1.0, heights)
+        assert shown.convoys.len() == count
+        let near = (radius + radius) * (radius + radius)
+        let (met, sailed): (u64, u64) = (0, 0)
+        for _ in 0..200 {
+            for at in 0..shown.convoys.len() { shown.sail(at, 0.11, rules, heights) }
+            for at in 0..shown.convoys.len() {
+                let own = shown.convoys[at].position
+                let is_met = false
+                for other in 0..shown.convoys.len() {
+                    if other == at || !shown.convoys[other].is_active { continue }
+                    let place = shown.convoys[other].position
+                    let (dx, dy, dz) = (own[0] - place[0], own[1] - place[1], own[2] - place[2])
+                    if dx * dx + dy * dy + dz * dz < near { is_met = true }
+                }
+                assert shown.collides(at) == is_met
+                if is_met { met += 1 }
+                if shown.convoys[at].is_active { sailed += 1 }
+            }
+        }
+        assert count == 0 || sailed > 0 && (met > 0 || ships == 4 || radius == 0.0)
+    }
+}
+
 test "the second colour of a line stands between two bad provinces and spreads as it is divided" {
     let mark = WayMark { used: 0, in_port: false, is_bad: false }
     let bad = WayMark { is_bad: true, ..mark }
@@ -112,6 +151,18 @@ test "what a figure does follows from its way and its battle" {
     let still = LandStack { province: 1, owner: 1, oldest: 9, route: .None, placing: .None, retreats: false, side: .None, exercises: .Some(true), looks_move: false, scale: 1.0 }
     assert deed(.None, 0, false, still) == .Some(.Training) && deed(.None, 0, false, LandStack { side: .Some(.Attacks), ..still }) == .Some(.Attack)
     assert deed(.None, 0, false, LandStack { exercises: .None, ..still }) is .None
+    provide { sys.maths.C } {
+        let room = map.reads.routes.WayRoom.new()
+        let clock = record.tables.domains.land.FigureClock { name: content.parser.variable_hash(b"training"), variation: 1, age: 0x4022_0000_0000_0000, position: 0x3fe0_0000_0000_0000 }
+        let newer = LandStack { standing_turn: .Value(.Some(0xbf00_0000)), figure_clock: .Some(clock), ..still }
+        let (figure, _) = land_figure(newer, EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)?
+        assert figure.instance.rotation == MESH_FORWARD - 0.5f32
+        assert figure.instance.observed == .Some(map.models.Observed { variation: 1, age: 9.0f32, position: 0.5f32 })
+        assert map.models.Play.Defend.observed(clock.name, 1, clock.age, clock.position).is_none()
+        let (old, _) = land_figure(still, EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)?
+        assert old.instance.rotation == map.models.hash_rotation(2654435761u32 ^ 1)
+        assert old.instance.observed.is_none()
+    }
     let path: Vec<u32> = [2]
     let route = map.reads.routes.UnitRoute { class: .Division, combat_role: 0, combat_count: 0, combat_province: 0, target: 0, naval_transfer: false, path_total: 1, path, alternate_total: 0, alternate_path: [] }
     let going = LandStack { route: .Some(route), ..still }
@@ -148,10 +199,84 @@ test "labels that come again are numbered, and the second row of a list is the o
     assert (try second_row(std.bytes.of_str("None"), unknown)).is_err()
 }
 
+test "a declared missile is still available when the unit rules cannot be read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-missile")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.join("game")?, [("gfx/entities/launch.asset", "entity = { name = launch_entity }")])?
+        defer content.script.close_sample(move mount)
+        let layers = mount.layers()
+        let models = map.world.Models { roster: content.map.mesh.descriptors.Roster.read(layers)?, textures: content.map.mesh.descriptors.TextureIndex.read(layers)? }
+        let notes: Vec<str> = []
+        let figures = Figures.of(.Err(content.Failure.invalid("missing unit rules")), .Err("no trade routes"), Waters.none(), .Some(models), .None, mut notes)
+        assert figures.off is .Some(_) && figures.rules() is .None && figures.ships() is .None
+        let .Some(id) = figures.entity("launch_entity") else { assert false; return }
+        assert figures.name(id) == "launch_entity" && figures.source(id) == .Shown
+        assert figures.entity("unknown_entity") is .None
+        // A visual mod may insert a name ahead of the same plane in the recording's files.
+        let overlay = Figures.of(.Err(content.Failure.invalid("missing unit rules")), .Err("no trade routes"), Waters.none(), .Some(models), .None, mut notes)
+        overlay.names.insert(0, "added_entity")?
+        assert overlay.matching({ name => name == "launch_entity" }) == [EntityId { at: 1 }]
+        assert figures.matching({ name => name == "launch_entity" }) == [id]
+        let warnings: Vec<str> = []
+        let formations = formations_of(layers, models, .None, mut warnings)
+        assert formations.is_empty() && warnings.len() == 1 && warnings[0].contains("gfx/naval_combat.txt")
+    }
+}
+
+test "a recorded continent needs no continent file, an older state still asks for it" {
+    let capital: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u32(1))?
+    capital.continent = .Value(.Some(7))
+    let older: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u32(2))?
+    older.continent = .NotRecorded
+    let word = record.tables.domains.politics.LexicalTokenRow { token: 7, literal: std.bytes.of_str("North") }
+    let frame = record.derive.Frame.empty(24)
+    frame.put(record.derive.Held.of_rows([capital, older], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([word], .Complete, .None)?)
+    let shown = map.hour.FrameHour.of(frame, [record.derive.Reads { table: .States, columns: "continent" }, record.derive.Reads { table: .LexicalTokens, columns: "literal" }])?
+    let hour = shown.look()
+    let states = hour.whole(.States)?
+    let missing: Result<content.graphics.equipment_graphics.context.Content, content.Failure> = .Err(content.Failure.invalid("missing continent file"))
+    let room: Vec<u8> = []
+    assert continent_of_state(hour, states, missing, 1, mut room)? == .Ok(.Some("north"))
+    assert continent_of_state(hour, states, missing, 2, mut room)? == .Err("missing continent file")
+}
+
+test "a division with no camouflage needs no category file, including before categories were recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-camouflage")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.join("game")?, [("common/other.txt", "")])?
+        defer content.script.close_sample(move mount)
+        let defines = content.defines_values.Defines.load([("a.lua", std.bytes.of_str("NDefines = { Scenario = { CHANGE_AT = 0.37 } }"))])?
+        let show_at = try defines.fixed5("Scenario", "CHANGE_AT")
+        let rules = Camouflage.load(mount.layers(), .None, defines)
+        assert rules.show_at is .Err(_)
+        assert rules.categories is .Err(failure) && failure.why.contains("common/acclimatation.txt")
+        let current: record.tables.domains.land.DivisionStatusRow = record.rows.blank_row(uint.U128.from_u32(1))?
+        current.camouflage = .Value(.Some(record.tables.domains.land.DivisionCamouflage { category: .None }))
+        let older: record.tables.domains.land.DivisionStatusRow = record.rows.blank_row(uint.U128.from_u32(2))?
+        older.camouflage = .NotRecorded
+        older.acclimatization_maximum = .Some(100)
+        older.acclimatization = [record.tables.domains.land.DivisionAcclimatization { category: 7, weight: 36 }]
+        let reached = older.clone()
+        reached.division = 3
+        reached.acclimatization[0].weight = 37
+        let frame = record.derive.Frame.empty(24)
+        frame.put(record.derive.Held.of_rows([current, older, reached], .Complete, .None)?)
+        let shown = map.hour.FrameHour.of(frame, [record.derive.Reads { table: .DivisionStatus, columns: "camouflage acclimatization acclimatization_maximum" }])?
+        let status = shown.look().whole(.DivisionStatus)?
+        let room: Vec<u8> = []
+        assert category_of(status, 0, rules.show_at, mut room)? is .None
+        assert category_of(status, 1, show_at, mut room)? is .None
+        assert category_of(status, 2, show_at, mut room)? == .Some(7)
+    }
+}
+
 test "how a unit looks in the heat and the cold is read from the game's file" {
-    let rules = CamouflageRules.parse(std.bytes.of_str("cold = { change_camo_when = { a b } forbid_camo_when = { c } }\nhot = { change_camo_when = { d } }"), 1, 2)?
+    let rules = CamouflageRules.parse(std.bytes.of_str("cold = { change_camo_when = { a b } forbid_camo_when = { c } }\nhot = { change_camo_when = { d } }"))?
     assert rules.names == ["cold", "hot"] && rules.kind("hot")? == 1 && (try rules.kind("wet")).is_err()
-    assert (try CamouflageRules.parse(std.bytes.of_str("cold = { } cold = { }"), 1, 2)).is_err()
+    assert (try CamouflageRules.parse(std.bytes.of_str("cold = { } cold = { }"))).is_err()
 }
 
 priv fn some_picture(was: bool, now: bool, passed: f32) -> PictureStep {
@@ -262,6 +387,64 @@ test "a province without units counts as seen only once more figures could come 
     }
 }
 
+test "a new model is counted on the first picture that submits it alongside its neighbour during a drag" {
+    provide { sys.maths.C } {
+        let (shown, stock) = (UnitsShown.new(), Stock.new())
+        let drag = PictureStep { whole: true, ..some_picture(true, true, 0.02) }
+        let first = some_standing(.Division(1), 1, 0)
+        let second = Standing { entity: EntityId { at: 0 }, ..some_standing(.Division(2), 2, 0) }
+        shown.lands = [first, second]
+        shown.places = [stood_alone(first.unit, first.origin), stood_alone(second.unit, second.origin)]
+        stock.shelves = [Shelf { place: 0, name: "neighbour", why: "" }]
+        let figures: Vec<DrawnFigure> = []
+        for picture in 0..4u64 {
+            if picture == 1 { stock.shelves.push(Shelf { place: REFUSED, name: "new", why: "missing mesh" }) }
+            if picture == 2 { stock.shelves[1] = Shelf { place: 1, name: "new", why: "" } }
+            let missing: Vec<EntityId> = []
+            stock.missing([first.entity, second.entity], mut missing)
+            shown.begin_figures()
+            shown.stand_lands(drag, 0, 2, 0, shown.before.len(), std.u32.MAX)
+            shown.place(stock, true)
+            let members: Vec<map.base.Unit> = []
+            shown.drawn_units(mut members, mut figures)
+            assert figures.len() == shown.placed.len() && [own.lead for own in figures] == members
+            if picture < 2 {
+                assert members == [second.unit] && shown.placed[0].model == 0
+                if picture == 0 { assert missing == [first.entity] } else { assert stock.why(first.entity) is .Some(why) && why == "missing mesh" }
+            } else {
+                assert missing.is_empty() && members == [first.unit, second.unit]
+                assert [item.model for item in shown.placed] == [1u32, 0] && shown.placed[0].instance.scale == 2.0f32
+            }
+        }
+    }
+}
+
+test "the motion comparison reads the submitted division and the origin of a turned ship formation" {
+    provide { sys.maths.C } {
+        let (shown, stock) = (UnitsShown.new(), Stock.new())
+        stock.shelves = Vec.filled(2, Shelf { place: 0, name: "model", why: "" })
+        let division = some_standing(.Division(1), 1, 0)
+        let ship = some_standing(.TaskForce(7), 2, 0)
+        ship.instance.position = [4.0f32, 0.0f32, 0.0f32]
+        shown.places = [stood_alone(division.unit, division.origin), stood_alone(ship.unit, ship.origin)]
+        shown.figures = [
+            ShownFigure { standing: division, identity: 1, graphics: 0, scale: 1.0, is_shrinking: false }
+            ShownFigure { standing: ship, identity: 2, graphics: 0, scale: 0.5, is_shrinking: false }
+        ]
+        shown.glides = [Glide { unit: ship.unit, base: ship.origin, at: [8.0, 0.0, 1.0], turn: 1.5707964f32, scale: 2.0 }]
+        shown.place(stock, false)
+        // Plant a translation after prediction. A comparison against the prediction itself would miss both.
+        shown.placed[0].instance.position[0] += 9.0f32
+        shown.placed[1].instance.position[2] += 7.0f32
+        let members: Vec<map.base.Unit> = []
+        let figures: Vec<DrawnFigure> = []
+        shown.drawn_units(mut members, mut figures)
+        assert members == [division.unit, ship.unit] && figures.len() == 2
+        assert figures[0].at == [9.0f32, 0.0f32, 0.0f32]
+        assert (figures[1].at[0] - 8.0f32).abs() < 0.0001f32 && (figures[1].at[2] - 8.0f32).abs() < 0.0001f32
+    }
+}
+
 test "a division and a ship that arrived in a drag have their own animation on release" {
     let shown = UnitsShown.new()
     shown.lands = [some_standing(.Division(1), 1, 0)]
@@ -293,6 +476,37 @@ priv fn hour_at(tick: i32) -> i32 { clock_at(std.num.max(tick, 0)).to_i32() }
 priv fn place_at(hour: i32, goes_once: bool) -> [f32; 3] { [if goes_once { if hour < 107 { 0.0f32 } else { 10.0f32 } } else { (hour - 100).to_f32() * 10.0f32 }, 0.0f32, 0.0f32] }
 
 priv fn stood_alone(unit: map.base.Unit, at: [f32; 3]) -> StoodAt { StoodAt.of(UnitPlace { unit, position: map.reads.routes.Position.still(at), rotation: 0.0, scale: 1.0 }) }
+
+test "a late layer keeps an unread division but loses it on the first picture of a confirmed removal" {
+    provide { sys.maths.C } {
+        let (shown, glides, stock) = (UnitsShown.new(), map.reads.routes.Glides.new(), Stock.new())
+        stock.shelves = Vec.filled(2, Shelf { place: 0, name: "", why: "" })
+        let unit = map.base.Unit.Division(136300787143273)
+        shown.lands = [Standing { province: 4637, ..some_standing(unit, 1, 0) }]
+        let stack = map.reads.routes.StackAt { province: 4637, kind: 0, count: 1 }
+        shown.places = [StoodAt { stack, ..stood_alone(unit, [0.0f32; 3]) }]
+        for tick in 0..5i32 {
+            let hour = if tick == 0 { 60817656i32 } else if tick == 4 { 60817658i32 } else { 60817657i32 }
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() * 0.04f32, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            shown.follow(mut glides, { units, mut glides =>
+                assert units.len() == 1 && units[0] == unit
+                if tick == 0 || tick == 4 { glides.follow(unit, hour, 4637, 0, .None, [0.0f32; 3], .None, .None, 4096.0) }
+                if tick == 2 { glides.note_absent(unit, hour) }
+            })
+            shown.begin_figures()
+            shown.stand_lands(some_picture(true, true, 0.04), 0, 1, 0, shown.before.len(), 1)
+            shown.glide(mut glides)
+            shown.place(stock, false)
+            assert glides.knows(unit, hour) == (tick != 1)
+            if tick == 2 || tick == 3 {
+                assert glides.spot(unit, true) is .None
+                assert shown.on_land.is_empty() && shown.placed.is_empty()
+            } else {
+                assert shown.on_land.len() == 1 && shown.placed.len() == 1 && shown.placed[0].instance.scale == 2.0f32
+            }
+        }
+    }
+}
 
 test "a figure and its counter are at one place and go evenly, whichever layer is late" {
     provide { sys.maths.C } {
@@ -595,4 +809,17 @@ test "look2 the only ship of a new patrol is placed once even when zooming out" 
             assert [one.instance.scale for one in shown.placed] == [1.0f32]
         }
     }
+}
+
+test "camouflage rules and arm definitions round-trip through kept bytes" {
+    let rules = CamouflageRules.parse(b"winter = { change_camo_when = { snow } forbid_camo_when = { desert } }\n")?
+    let camo = Camouflage { show_at: .Ok(50_000), show_in_state: .Ok(25_000), categories: .Ok(rules) }
+    let arm = Arm { name: "gun", archetype: 0, family: 0, category: 7, priority: 1, visual_level: 2, depth: 0, sprite: "inf", has_slots: true, derived_name: b"d", variant_name: b"v", user: 3, fault: "" }
+    let out = std.bytes.Bytes.new()
+    content.kept.Keep.put((arm, camo), mut out)
+    let at: u64 = 0
+    let (back_arm, back_camo): (Arm, Camouflage) = content.kept.Keep.take(out.view_of(), mut at)?
+    assert at == out.len() && back_arm.name == "gun" && back_arm.user == 3 && back_arm.has_slots
+    assert back_camo.show_at == .Ok(50_000) && back_camo.show_in_state == .Ok(25_000)
+    assert back_camo.categories is .Ok(own) && own.kind("WINTER")? == 0 && own.kinds[0].change == ["snow"] && own.kinds[0].forbid == ["desert"]
 }

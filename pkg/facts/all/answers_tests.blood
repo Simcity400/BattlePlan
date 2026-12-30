@@ -103,7 +103,7 @@ test "rows beside a reason are left out only where the app has none" {
 }
 
 test "an answer stands only for the question it was given for" {
-    let held = Given { dataset: LOSSES, which: .All, lists: [], entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), widths: [], kept: .Nothing }
+    let held = Given { dataset: LOSSES, which: .All, lists: [], entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), kept: .Nothing }
     held.answer.held = record.hour.Held { from: 45, until: 51 }
     let ask = asked(LOSSES, .Some(4))
     assert held.answers(ask)
@@ -146,7 +146,7 @@ test "names, keys and order of an answer can be asked for between a new opening 
             answer.push(0, .Known(slot.to_i64()))
         }
         let first = Answers.nothing()
-        first.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        first.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), kept: .Nothing })
         first.start_anew(0, { _ => .Nothing }, { _ => false })
         assert !first.of[0].answer.held.holds(6_500)
         // Each of them may be the first that asks.

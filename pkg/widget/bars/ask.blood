@@ -18,7 +18,7 @@ pub struct Ask {
     pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None
     pub needs: bool = false
     pub detail: Option<str> = .None
-    /// Whether the dataset says of its rows which countries they are. Rows of one that doesn't are not entered, and are never called by a tag.
+    /// Whether a row's tag can open its country. A view may still know the tag to show beside its flag.
     pub has_tags: bool = true
     pub absent: Option<str> = .None
     pub nothing: Option<value.body.Empty> = .None
@@ -217,19 +217,16 @@ pub fn Bars.asked(hour: i32, move spec: Spec, given: [BarRow], ask: Ask) -> Bars
     }
     if form is .Race {
         spec.empty = .Some(value.body.Empty { label: "No ${spec.label}" })
-        let (unread, figures): (u64, Vec<value.Value<value.number.Fixed>>) = (0, [])
+        let unread: u64 = 0
         for asked in chosen.asked {
             match asked {
                 .Row(i) => {
-                    if rows[i].figure is .Some(own) { figures.push(own.clone()) }
                     if rows[i].figure is .None || is_known_as(rows[i].figure, .NotRecorded) || is_known_as(rows[i].figure, .Pending) { unread += 1 }
                 }
                 .Lacking { figure, .. } => if is_known_as(.Some(figure.clone()), .NotRecorded) || is_known_as(.Some(figure.clone()), .Pending) { unread += 1 }
             }
         }
         if unranked is .None && unread > 0 { unranked = .Some(incomplete(unread, "not recorded")) }
-        let open = lower_bounds(figures)
-        if unranked is .None && open > 0 { unranked = .Some(incomplete(open, LOWER_BOUND)) }
     }
     let (placed, of, is_nothing) = place_rows(rows, form, move chosen, ask)
     let top: Option<u32> = if ask.only is .Some(_) || ask.top == .Some(0) { .None } else { ask.top }
@@ -288,8 +285,14 @@ priv fn asked_row(row: BarRow, spec: Spec, ask: Ask) -> BarRow {
         out.outflow = .Some(known(row.outflow))
     }
     if ask.detail is .Some(detail) { if !game.text.trim(detail).is_empty() { out.action = .Some(detail.clone()) } }
-    out.country = if ask.has_tags && row.country is .Some(tag) { country_of(tag) } else { .None }
+    if row.country is .Some(tag) { out.country = country_of(tag) }
+    if !ask.has_tags { out.without_history() }
     out
+}
+/// A country may supply the label even when the source has no link to a history.
+pub fn BarRow.without_history(mut row: BarRow) {
+    let tag = row.country.take()
+    if row.short is .None { row.short = tag }
 }
 priv fn country_of(tag: str) -> Option<str> {
     let own = if tag_of(tag) is .Some(short) { "$short" } else { tag.clone() }
@@ -325,5 +328,11 @@ priv fn summed(spec: Spec, rows: [BarRow], format: value.format.Format) -> Optio
     if !(spec.form is .Race | .Shares) { return .None }
     let figures = [known(row.figure) for row in rows]
     let whole = value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(UNSUMMED)) }
+    // The foot promises a total over all countries, even those outside the ranking.
+    if whole is .Known(_) {
+        for figure in figures {
+            if figure is .Absent { gap: .NotRecorded, .. } { whole = figure.clone(); break }
+        }
+    }
     .Some(widget.core.Total { figure: whole, format: format.clone(), unit: spec.unit.clone() })
 }

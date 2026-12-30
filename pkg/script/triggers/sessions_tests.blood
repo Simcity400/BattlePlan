@@ -101,7 +101,7 @@ test "trucks and random numbers that an effect writes into a variable" {
 
 test "a character's name comes before a number of the same spelling" {
     let rows = sample_rows()
-    let hans: record.tables.domains.intelligence.CharacterRow = blank(0, 77)
+    let hans: CharacterRow = blank(0, 77)
     hans.country = 11
     hans.name_token_id = 103
     rows.characters.push(hans)

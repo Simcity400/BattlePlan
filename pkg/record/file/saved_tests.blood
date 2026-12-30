@@ -125,6 +125,10 @@ test "a second hand on a recording shows the state that the first one has open" 
         assert told(later) == "revision 5 length 1470 damaged 0 hours Some((0, 59))"
         let links = known.take_links()
         assert !links.is_empty() && known.take_links().is_empty() && links == known.container.record_links(mut unpacker)?
+        // A second hand that only needs the runs does not unpack the recorder's records again.
+        let runs_only = Recording.open_until_runs("r", place, mut unpacker)?
+        defer runs_only.close()
+        assert runs_only.runs.len() == saved.runs.len() && runs_only.take_links().is_empty() && runs_only.container.revision() == place
         // The recorder laid the file anew, or it is shorter than it was.
         let gone = Refused.Superseded { revision: place.number }.text()
         std.sys.Fs.write("r", other)?

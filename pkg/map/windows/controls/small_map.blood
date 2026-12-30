@@ -141,7 +141,7 @@ struct SmallMap {
     /// Whether the player has moved it once: from then on it stays where he put it.
     is_chosen: bool
     /// The screen and the corner that it was laid to rest for, and whether a window lay there.
-    rested: Option<([i32; 2], [i32; 2], bool)>
+    rested: Option<([i32; 2], [i32; 2], bool, bool)>
     armed: Option<Ping>
     ping: Option<Ping>
     is_dragging: bool
@@ -204,14 +204,14 @@ fn SmallMap.press(mut own: SmallMap, over: Option<Control>, press: MapPress, has
     false
 }
 
-/// Lets the window rest where the player has not moved it: out, unless it is too large for the screen or meets the open window. `beside` is how far the larger bar pushes it.
-priv fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32; 2], beside: f32, window: Option<view map.windows.land_combat.host.Footprint>) {
+/// On a small map only, rest closed if the minimap crowds the view or overlaps a window.
+fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32; 2], compact: bool, beside: f32, window: Option<view map.windows.land_combat.host.Footprint>) {
     if own.is_chosen { return }
     let size: [i32; 2] = [view_[0].wrapping_sub(frame.at[0]).wrapping_sub(beside.round().to_i32()), view_[1].wrapping_sub(frame.at[1])]
     let is_met = match window { .Some(ground) => ground.any({ rect => meets_corner(rect, size, view_) }), .None => false }
-    if own.rested == .Some((view_, size, is_met)) { return }
-    own.slide = SlideState { is_open: !crowds(size, view_) && !is_met, start: .None }
-    own.rested = .Some((view_, size, is_met))
+    if own.rested == .Some((view_, size, is_met, compact)) { return }
+    own.slide = SlideState { is_open: !compact || !crowds(size, view_) && !is_met, start: .None }
+    own.rested = .Some((view_, size, is_met, compact))
 }
 
 /// Lays it out. `beside` is how far the larger bar pushes it. True when it has to be painted anew. `is_mine` says of a point whether nothing of the bar and the search lies over it.
@@ -234,7 +234,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
     }
     let frame = own.board[0].frame
     own.place_refused = std.BTreeMap.new()
-    own.rest(frame, view_, beside, given.window)
+    own.rest(frame, view_, now.is_compact(), beside, given.window)
     let slide: i32 = 0
     match slide_rules(given.world) {
         .Ok(rules) => {

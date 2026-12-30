@@ -1,0 +1,152 @@
+/// Where the sea hides its floor, so that nobody has to light it. The land's shader is the dearest there is, and seen from high above half of a picture was worked out by it and then covered by water that lets
+/// nothing through.
+///
+/// Such land is drawn all the same, with the same corners and by the same shader, but that one ends in black: the compiler then leaves out all that only its colours needed. What the land leaves behind besides
+/// its colours, its depth and how much light it gives, is the game's own. Where the water is another one than the game's, all land is lit.
+namespace map.ground
+
+/// Pixels of the map along a side of a cell, and how many cells the sides of a drawn square have for each of its tiles.
+priv const FLOOR_CELL: u64 = 16
+priv const TILE_CELLS: u64 = 8
+const TILES: u32 = 8
+const ALL_TILES: u64 = 0xffff_ffff_ffff_ffff
+priv const FLOOR_LEVELS: u64 = 5
+/// The highest byte of the height map over which the game's water is not clear at all: 91 / 95.7 is below 0.954. The shader says so whatever height the water has, so the floor must lie below that as well.
+priv const COVERED: u8 = 91
+/// How far to the side of what a ray meets on the floor it may go through the water: a cell counts only when those around it lie as deep, and the water looks at the height a pixel or two away.
+priv const ASIDE: f32 = 14.0
+
+struct FloorLevel { columns: u64, rows: u64, cells: Vec<bool> }
+
+struct SeaFloor {
+    /// By level, the southern row first: whether all of a cell and all around it lies so deep that the water covers it. None when the water may let something through.
+    levels: Vec<FloorLevel> = []
+    /// By cell whether water may be seen in it.
+    wet: Vec<bool> = []
+    columns: u64 = 0
+    rows: u64 = 0
+    /// How high the water stands.
+    level: f32 = 0.0
+    /// How far below the water the deepest floor lies that is hidden.
+    deepest: f32 = 0.0
+}
+
+/// `water`: how high the water stands, or none when nobody says. `covers`: whether it is the game's own.
+fn SeaFloor.of(bytes: [u8], size: [u32; 2], water: Option<f32>, covers: bool) -> SeaFloor {
+    let (width, height) = (size[0].to_u64(), size[1].to_u64())
+    let out = SeaFloor { columns: width / FLOOR_CELL, rows: height / FLOOR_CELL }
+    let .Some(level) = water else { return out }
+    out.level = level
+    // The highest byte over which water may still be seen.
+    let shown: u8 = 0
+    let covered: Option<u8> = .None
+    for byte in 0u32..256 {
+        if byte.to_f32() * map.base.HEIGHT_SCALE <= level + 0.05f32 { shown = byte.to_u8() }
+        if byte <= COVERED.to_u32() && byte.to_f32() * map.base.HEIGHT_SCALE <= level - 0.05f32 { covered = .Some(byte.to_u8()) }
+    }
+    let count = out.columns * out.rows
+    let (wet, deep): (Vec<bool>, Vec<bool>) = (Vec.filled(count, false), Vec.filled(count, true))
+    let lowest: u8 = COVERED
+    for z in 0..height {
+        let (from_, to) = ((height - 1 - z) * width, z / FLOOR_CELL * out.columns)
+        for column in 0..out.columns {
+            if wet[to + column] && !deep[to + column] { continue }
+            let (low, high): (u8, u8) = (255, 0)
+            for own in bytes[from_ + column * FLOOR_CELL..from_ + (column + 1) * FLOOR_CELL] {
+                low = std.num.min(low, own)
+                high = std.num.max(high, own)
+            }
+            if low <= shown { wet[to + column] = true }
+            if covered is .None || high > (covered ?? 0) { deep[to + column] = false }
+            lowest = std.num.min(lowest, low)
+        }
+    }
+    out.wet = Vec.from_fn(count) { at => out.around(at).any({ own => wet[own] }) }
+    if !covers { return out }
+    out.deepest = (level - lowest.to_f32() * map.base.HEIGHT_SCALE).max(0.0f32)
+    let first = FloorLevel { columns: out.columns, rows: out.rows, cells: Vec.from_fn(count) { at => out.around(at).all({ own => deep[own] }) } }
+    out.levels.push(first)
+    while out.levels.len() < FLOOR_LEVELS { out.levels.push(out.levels[out.levels.len() - 1].coarser()) }
+    out
+}
+
+/// A cell and those around it. The map goes on to the east and west; beyond its north and south there is nothing that could be seen.
+priv fn SeaFloor.around(floor: SeaFloor, at: u64) -> [u64; 9] {
+    let (column, row) = (at % floor.columns, at / floor.columns)
+    let columns: [u64; 3] = [(column + floor.columns - 1) % floor.columns, column, (column + 1) % floor.columns]
+    let rows: [u64; 3] = [row.saturating_sub(1), row, std.num.min(row + 1, floor.rows - 1)]
+    let out: [u64; 9] = [0; 9]
+    for own in 0..9u64 { out[own] = rows[own / 3] * floor.columns + columns[own % 3] }
+    out
+}
+
+/// Cells twice as wide, hidden where all four of them are. What is left over beside the last two is not.
+priv fn FloorLevel.coarser(finer: FloorLevel) -> FloorLevel {
+    let (columns, rows) = (finer.columns / 2, finer.rows / 2)
+    FloorLevel { columns, rows, cells: Vec.from_fn(columns * rows) { at =>
+        let first = at / columns * 2 * finer.columns + at % columns * 2
+        finer.cells[first] && finer.cells[first + 1] && finer.cells[first + finer.columns] && finer.cells[first + finer.columns + 1]
+    } }
+}
+
+/// Which tiles of a square are hidden, bit n for the tile in column n % 8 and row n / 8.
+fn SeaFloor.hidden(floor: SeaFloor, square: Square) -> u64 {
+    let power = power_of(square.step).to_u64()
+    // A tile of the finest squares is half a cell wide.
+    let at = power.saturating_sub(1)
+    if at >= floor.levels.len() { return 0 }
+    let level: view FloorLevel = floor.levels[at]
+    let side = FLOOR_CELL << at
+    let mask: u64 = 0
+    for tile in 0..(TILES * TILES).to_u64() {
+        let column = (square.origin[0].to_u64() + (tile % 8 * TILE_CELLS << power)) / side
+        let row = (square.origin[1].to_u64() + (tile / 8 * TILE_CELLS << power)) / side
+        if column < level.columns && row < level.rows && level.cells[row * level.columns + column] { mask |= 1u64 << tile.to_u8() }
+    }
+    mask
+}
+
+/// Whether water may be seen on the piece of the map: only then does anybody look at the sea bed.
+fn SeaFloor.shows_water(floor: SeaFloor, piece: map.base.Footing, copies: [f32]) -> bool {
+    if floor.wet.is_empty() { return true }
+    let cell = FLOOR_CELL.to_f32()
+    for row in 0..floor.rows {
+        let south = row.to_f32() * cell
+        let .Some(span) = piece.span(south, south + cell) else { continue }
+        for offset in copies {
+            let first = std.num.clamp(((span[0] - offset) / cell).floor().to_i32(), 0, floor.columns.to_i32())
+            let last = std.num.clamp(((span[1] - offset) / cell).ceil().to_i32(), 0, floor.columns.to_i32())
+            for column in first..last { if floor.wet[row * floor.columns + column.to_u64()] { return true } }
+        }
+    }
+    false
+}
+
+/// Whether the rays through the corners of a picture go down steeply enough for the water over a hidden cell to be that cell's own or its neighbour's.
+fn SeaFloor.is_below(floor: SeaFloor, sight: [[f32; 4]; 4]) -> bool {
+    if floor.levels.is_empty() { return false }
+    let .Some(piece) = map.base.Footing.of(sight, 0.0f32, map.base.WATER_HEIGHT) else { return false }
+    piece.slant() * floor.deepest <= ASIDE * map.base.WATER_HEIGHT
+}
+
+// ---- What the shaders say.
+
+/// How the land's shader hands its colours over, and how it does where nobody sees them.
+const LAND_ENDS: str = "return float4( vOut,"
+const LAND_ENDS_BLACK: str = "return float4( float3( 0.0f, 0.0f, 0.0f ),"
+
+priv const WATER_SAMPLES: str = "floatMultiSampleTexX(insampler2DTexCh,infloat2vUV){#ifdefLOW_END_GFXreturntex2D(TexCh,vUV).x;#elsefloatvOffsetX=-0.5f/MAP_SIZE_X;floatvOffsetY=-0.5f/MAP_SIZE_Y;floatvResult=tex2D(TexCh,vUV).x;vResult+=tex2D(TexCh,vUV+float2(-vOffsetX,0)).x;vResult+=tex2D(TexCh,vUV+float2(0,-vOffsetY)).x;vResult+=tex2D(TexCh,vUV+float2(vOffsetX,0)).x;vResult+=tex2D(TexCh,vUV+float2(0,vOffsetY)).x;vResult+=tex2D(TexCh,vUV+float2(-vOffsetX,-vOffsetY)).x;vResult+=tex2D(TexCh,vUV+float2(vOffsetX,-vOffsetY)).x;vResult+=tex2D(TexCh,vUV+float2(vOffsetX,vOffsetY)).x;vResult+=tex2D(TexCh,vUV+float2(-vOffsetX,vOffsetY)).x;vResult/=9;returnvResult;#endif}"
+priv const WATER_SHORE: str = "{floatwaterHeight=MultiSampleTexX(HeightTexture,Input.uv)/(95.7f/255.0f);floatwaterShore=saturate((waterHeight-0.954f)*25.0f);"
+priv const WATER_LEAVES: str = "returnfloat4(vOut,1.0f-waterShore);"
+priv const WATER_PLACE: str = "VertexOut.uv=float2((VertexIn.position.x+0.5f)/MAP_SIZE_X,(VertexIn.position.y+0.5f-MAP_SIZE_Y)/-MAP_SIZE_Y);VertexOut.uv*=float2(MAP_POW2_X,MAP_POW2_Y);"
+
+/// Whether the water covers all that lies deep below it, whatever that is. It says so once and changes nothing about it.
+fn is_covering(effect: shade.Effect, name: str) -> Option<bool> {
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[effect.place(name)?]
+    let (vertex, pixel) = (entry_code(effect.program, .Vertex, technique.vertex)?, entry_code(effect.program, .Pixel, technique.pixel)?)
+    let state = (try effect.state(name)).ok()?
+    // The colour as strongly as the shader says and the rest of what lay there, but not how much light it gives.
+    let blends = state.mask == 7 && state.blend is .Some(own) && own.color == (wgpu.BlendPart { source: .SrcAlpha, destination: .OneMinusSrcAlpha })
+    let has_words = std.text.contains(vertex, WATER_PLACE) && std.text.contains(pixel, WATER_SAMPLES) && std.text.contains(pixel, WATER_SHORE) && std.text.contains(pixel, WATER_LEAVES)
+    .Some(has_words && blends && std.text.count(pixel, "waterShore") == 2 && std.text.count(pixel, "waterHeight") == 2 && std.text.count(pixel, "returnfloat4(") == 1 && !std.text.contains(pixel, "clip(") && !std.text.contains(pixel, "discard"))
+}

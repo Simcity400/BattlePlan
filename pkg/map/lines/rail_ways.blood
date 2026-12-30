@@ -179,17 +179,34 @@ priv fn river_points(move traced: TracedRivers, provinces: map.base.ProvinceMap,
 }
 
 /// The middle of the longest piece of a border.
-priv fn boundary_middle(line: [[u16; 2]]) -> [i32; 2] {
-    let left: std.BTreeSet<(i32, i32)> = std.BTreeSet.new()
-    for point in line { let _ = left.insert((point[1].to_i32(), point[0].to_i32())) }
+fn boundary_middle(line: [[u16; 2]]) -> [i32; 2] {
+    // By row and column, each once, and whether a piece has it already.
+    let left: Vec<u32> = Vec.with_capacity(line.len())
+    for point in line { left.push(point[1].to_u32() << 16 | point[0].to_u32()) }
+    left.sort()
+    left.dedup()
+    let taken = Vec.filled(left.len(), false)
     let best: Vec<[i32; 2]> = []
-    while left.pop_first() is .Some(first) {
-        let piece: Vec<[i32; 2]> = [[first.1, first.0]]
+    for from in 0..left.len() {
+        if taken[from] { continue }
+        taken[from] = true
+        let piece: Vec<[i32; 2]> = [[(left[from] & 0xffff).to_i32(), (left[from] >> 16).to_i32()]]
         let next: u64 = 0
         while next < piece.len() {
             let (x, z) = (piece[next][0], piece[next][1])
             next += 1
-            for dz in -1i32..2 { for dx in -1i32..2 { if left.remove((z + dz, x + dx)) { piece.push([x + dx, z + dz]) } } }
+            for row in std.num.max(z - 1, 0i32)..std.num.min(z + 1, 0xffffi32) + 1 {
+                let last = row.to_u32() << 16 | std.num.min(x + 1, 0xffffi32).to_u32()
+                let first = row.to_u32() << 16 | std.num.max(x - 1, 0i32).to_u32()
+                let at = std.slice.partition_point(left, { own => own < first })
+                while at < left.len() && left[at] <= last {
+                    if !taken[at] {
+                        taken[at] = true
+                        piece.push([(left[at] & 0xffff).to_i32(), row])
+                    }
+                    at += 1
+                }
+            }
         }
         if piece.len() > best.len() { best = piece }
     }

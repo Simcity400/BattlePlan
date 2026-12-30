@@ -8,7 +8,7 @@ fn World.character_at(world: World, mut notes: Notes, id: u32) -> Option<u64> fa
     if at is .None && id != 0 { let _ = notes.lost_reference(.Characters, .Some(.Character(id))) }
     at
 }
-pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { world } fails { Failure } {
+pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<view CharacterRow> from { world } fails { Failure } {
     world.look_at(.Characters)
     if world.character_at(mut notes, id)? is .Some(at) { .Some(world.rows.characters[at]) } else { .None }
 }

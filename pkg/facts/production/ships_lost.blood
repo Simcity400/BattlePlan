@@ -125,8 +125,10 @@ pub struct ShipSweep {
     is_later: bool
     /// The second hour, while the first one is being looked at.
     next: i32
+    /// Whether counts were given out already.
+    has_counts: bool
 }
-pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), ships: Map.new(), costs: Set.new(), convoys: Set.new(), makers: [], row: [], drain: [], count: NOTHING_SAID, countries: Map.new(), first: .None, is_later: false, next: std.i32.MAX } }
+pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), ships: Map.new(), costs: Set.new(), convoys: Set.new(), makers: [], row: [], drain: [], count: NOTHING_SAID, countries: Map.new(), first: .None, is_later: false, next: std.i32.MAX, has_counts: false } }
 pub fn ShipSweep.found(mut sweep: ShipSweep) -> ShipsLost {
     let found = std.mem.replace(mut sweep.found, ShipsLost.nothing())
     found.put_in_order()
@@ -175,6 +177,17 @@ impl facts.sweep.Sweep for ShipSweep {
     fn wake(sweep: ShipSweep) -> i32 { sweep.next }
     fn remembers(sweep: ShipSweep) -> i32 { let _ = sweep.count; std.i32.MAX }
     fn end(mut sweep: ShipSweep, through: i32) { let _ = (sweep.count, through) }
+    /// The reasons are few and looked for again, so they stay for the last part.
+    fn shed(mut sweep: ShipSweep) -> Option<Vec<u8>> {
+        let found: view ShipsLost = sweep.found
+        let weight = found.sunk.len() * std.mem.size_of<FoundSunk>() + found.costs.len() * std.mem.size_of<FoundCost>() + found.makers.len() * std.mem.size_of<FoundMaker>() + found.convoys.len() * std.mem.size_of<FoundConvoyDesign>()
+            + found.counts.len() * std.mem.size_of<FoundLossCount>() + found.countries.len() * std.mem.size_of<FoundLossCountry>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, ShipsLost.nothing())
+        sweep.has_counts = sweep.has_counts || !part.counts.is_empty()
+        sweep.found.texts = std.mem.take(mut part.texts)
+        facts.sweep.part_of(part)
+    }
 }
 /// The rows of a table that are new or another than an hour ago, or all of them when nobody saw the hour before; none while it is not whole.
 priv fn news(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
@@ -218,7 +231,7 @@ priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, 
         if !why.is_empty() { count.why = place_in_texts(mut sweep.found.texts, why) + 1 }
     }
     // The first of them says also that the recorder spoke of its count at all.
-    if sweep.found.counts.is_empty() || is_anew || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
+    if (sweep.found.counts.is_empty() && !sweep.has_counts) || is_anew || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
     sweep.count = count
     sweep.row = now
     sweep.drain = drain

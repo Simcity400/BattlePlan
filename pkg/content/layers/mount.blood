@@ -113,6 +113,29 @@ pub linear struct Mount {
     priv standing: Standing
 }
 priv struct Recording { identity: Identity, options: ResolveOptions }
+/// What has to match for two mounts to give the same files. The flag keeps reporting changes discovered after the drawings were made.
+pub linear struct FileSource {
+    priv recording: Option<Recording>
+    priv packs: Vec<[u8; 32]>
+    priv changed: std.sync.Shared<std.sync.Atomic<bool>>
+}
+pub fn Mount.source_for_windows(mount: Mount) -> FileSource {
+    let recording: Option<Recording> = if mount.shown.is_empty() { mount.recording.clone() } else { .None }
+    FileSource { recording, packs: [pack.fingerprint for pack in mount.packs], changed: mount.standing.changed.share() }
+}
+pub fn FileSource.close(move source: FileSource) {
+    let FileSource { changed, .. } = move source
+    std.sync.Shared.release_atomic(move changed)
+}
+/// Both are mounted for the same recording out of the same folders, neither shows a visual mod, and nobody has met a changed file.
+pub fn FileSource.gives_the_same(source: FileSource, other: Mount) -> bool {
+    let .Some(one) = source.recording else { return false }
+    let .Some(two) = other.recording else { return false }
+    if one.identity != two.identity || one.options.game_dir != two.options.game_dir || one.options.user_dir != two.options.user_dir { return false }
+    if source.packs.len() != other.packs.len() || !other.shown.is_empty() { return false }
+    for at in 0..source.packs.len() { if source.packs[at] != other.packs[at].fingerprint { return false } }
+    !other.has_changed() && !source.changed.with({ flag => flag.load(std.sync.Ordering.Acquire) })
+}
 /// Whether the facts are read from what the recording carries.
 fn Mount.carries_files(mount: Mount) -> bool {
     for at in 0..mount.packs.len() { if !mount.packs[at].install_backed { return true } }
@@ -151,6 +174,14 @@ priv const CHANGED_LAYER: str = "changed since the recording (content hash misma
 /// Puts the changed layers and the mount's own lines into a list of warnings, in place of those of an earlier mount.
 pub fn Mount.append_changes(mount: Mount, mut warnings: Vec<str>) {
     let own = mount.compared()
+    let mods = mount.standing.held.with { mut held => held.mods.clone() }
+    for check in mods {
+        own.changed.retain({ old => old.kind != "Mod" || old.id != check.id })
+        match check.installed {
+            .Ok(digest) => check_hash(mut own.changed, "Mod", check.id, digest, check.recorded)
+            .Err(why) => own.lines.push("Mod ${check.id} is unavailable: $why")
+        }
+    }
     warnings.retain { line => !(line.ends_with(CHANGED_LAYER) || mount.lines.contains(line) || own.lines.contains(line)) }
     for one in own.changed { warnings.push(one.text()) }
     for line in own.lines { warnings.push(line.clone()) }

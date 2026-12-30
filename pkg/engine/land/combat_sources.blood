@@ -1,12 +1,23 @@
 /// What the divisions in one hour's battles share: their countries, templates, weather and leaders are worked out once.
 namespace engine.land
 
-/// Clear it before the next hour. Answers are kept with their refusals, so that a damaged object is not read again.
+/// Clear it before the next hour, or say `next_hour`. Answers are kept with their refusals, so that a damaged object is not read again.
+///
+/// **Some of it lasts (`Lasting`).** It hangs on one object of the game alone, so it stands for as long as nothing that was read for it is another one. Whoever goes on with `next_hour` knows that: he keeps a picture of the reads of each (`take_fresh` names the new ones), and has
+/// those that differ read again (`renew`) before anybody asks.
 pub struct CombatSources {
-    /// Of `division_combat_inputs`.
+    /// Of `division_combat_inputs`. These and `paces` and `battalions` last.
     priv widths: Map<u64, Result<TemplateWidth, engine.memory.Refused>>
+    priv origins: Map<u64, Result<[i32; 3], engine.memory.Refused>>
+    priv names: Map<u64, Result<KnownName, engine.memory.Refused>>
+    priv next_gen: u64
     priv context_metadata: Option<Result<ContextMetadata, engine.memory.Refused>>
     priv context_modifiers: Map<u64, Result<[ContextModifier; 3], engine.memory.Refused>>
+    /// Those that last and were read in this hour for the first time.
+    priv fresh: Vec<(Lasting, u64)>
+    /// The sets of modifiers that somebody knows divisions to go by, by their addresses, and the countries by their numbers.
+    priv blocks: Map<u64, Option<engine.army.MovementBlock>>
+    priv countries: Map<u32, engine.memory.Country>
     /// The set of modifiers of the division that was asked for last, by its address and its handle.
     priv leader: Option<HeldLeader>
     /// What the divisions of an army share.
@@ -30,13 +41,25 @@ pub struct CombatSources {
     /// The lists of modifiers that a speed was asked from.
     priv lists: engine.world.SnapshotArena
 }
+/// What lasts, by the object that it hangs on: the battalions of a design, where a design in exile comes from, three modifiers of a list, what the game says of these modifiers (0), what a name is made of, the modifiers that a design's battalions
+/// bring, and how many battalions it has.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Lasting { Width, Origin, Modifiers, Metadata, Name, Paces, Battalions }
+/// A name with its own texts.
+priv struct KnownName { gen: u64, inputs: engine.army.NameGroupMemberInputs, texts: Vec<u8> }
 priv struct HeldLeader { army: u64, handle: u64, block: Result<Option<engine.army.MovementBlock>, engine.memory.Refused> }
 
 pub fn CombatSources.new() -> CombatSources {
     CombatSources {
         widths: Map.new()
+        origins: Map.new()
+        names: Map.new()
+        next_gen: 1
         context_metadata: .None
         context_modifiers: Map.new()
+        fresh: []
+        blocks: Map.new()
+        countries: Map.new()
         leader: .None
         leaders: engine.army.LeaderMemo.new()
         definitions: Map.new()
@@ -54,7 +77,171 @@ pub fn CombatSources.new() -> CombatSources {
         lists: engine.world.SnapshotArena.vacant()
     }
 }
-pub fn CombatSources.clear(mut sources: CombatSources) { sources = CombatSources.new() }
+pub fn CombatSources.clear(mut sources: CombatSources) {
+    let next_gen = sources.next_gen
+    sources = CombatSources.new()
+    sources.next_gen = next_gen
+}
+priv fn CombatSources.alloc_gen(mut sources: CombatSources) -> u64 {
+    let gen = sources.next_gen
+    sources.next_gen += 1
+    gen
+}
+/// Another hour: only what lasts is left.
+pub fn CombatSources.next_hour(mut sources: CombatSources) {
+    sources.fresh.clear()
+    sources.blocks.clear()
+    sources.countries.clear()
+    sources.leader = .None
+    sources.leaders.clear()
+    sources.definitions.clear()
+    sources.weather.clear()
+    sources.state_lists.clear()
+    sources.relations.clear()
+    sources.core_supply.clear()
+    sources.infrastructure.clear()
+    sources.air_wars.clear()
+    sources.air_support.clear()
+    sources.sea_enemies.clear()
+    sources.sea_control.clear()
+    sources.lists.clear()
+}
+/// What was read in this hour for the first time, of all that lasts. Once.
+pub fn CombatSources.take_fresh(mut sources: CombatSources) -> Vec<(Lasting, u64)> { std.mem.take(mut sources.fresh) }
+/// Reads again what hangs on an object. One that can't be read is forgotten, so that whoever asks for it hears why. False for such a one.
+pub fn CombatSources.renew(mut sources: CombatSources, kind: Lasting, at: u64) -> bool needs { engine.memory.Game } {
+    sources.read_lasting(kind, at)
+    let is_read = match kind {
+        .Width => sources.widths.get_view(at) is .Some(.Ok(_))
+        .Origin => sources.origins.get_view(at) is .Some(.Ok(_))
+        .Modifiers => sources.context_modifiers.get_view(at) is .Some(.Ok(_))
+        .Metadata => sources.context_metadata is .Some(.Ok(_))
+        .Name => sources.names.get_view(at) is .Some(.Ok(_))
+        .Paces => sources.paces.get_view(at) is .Some(.Ok(_))
+        .Battalions => sources.battalions.get_view(at) is .Some(.Ok(_))
+    }
+    if is_read { return true }
+    match kind {
+        .Width => { let _ = sources.widths.remove(at) }
+        .Origin => { let _ = sources.origins.remove(at) }
+        .Modifiers => { let _ = sources.context_modifiers.remove(at) }
+        .Metadata => sources.context_metadata = .None
+        .Name => { let _ = sources.names.remove(at) }
+        .Paces => { let _ = sources.paces.remove(at) }
+        .Battalions => { let _ = sources.battalions.remove(at) }
+    }
+    false
+}
+priv fn CombatSources.read_lasting(mut sources: CombatSources, kind: Lasting, at: u64) needs { engine.memory.Game } {
+    match kind {
+        .Width => {
+            match move (try read_width(at)) {
+                .Ok(width) => {
+                    let keep = if sources.widths.get_view(at) is .Some(.Ok(old)) && old.handle == width.handle && old.terms == width.terms { old.gen } else { 0u64 }
+                    width.gen = if keep != 0 { keep } else { sources.alloc_gen() }
+                    let _ = sources.widths.insert(at, .Ok(move width))
+                }
+                .Err(refused) => { let _ = sources.widths.insert(at, .Err(refused)) }
+            }
+        }
+        .Origin => { let _ = sources.origins.insert(at, try read_origin(at)) }
+        .Modifiers => { let _ = sources.context_modifiers.insert(at, try context_modifiers(at)) }
+        .Metadata => sources.context_metadata = .Some(try read_context_metadata())
+        .Name => {
+            match move (try read_name(at)) {
+                .Ok(name) => {
+                    let keep = if sources.names.get_view(at) is .Some(.Ok(old)) && old.inputs == name.inputs && old.texts == name.texts { old.gen } else { 0u64 }
+                    name.gen = if keep != 0 { keep } else { sources.alloc_gen() }
+                    let _ = sources.names.insert(at, .Ok(move name))
+                }
+                .Err(refused) => { let _ = sources.names.insert(at, .Err(refused)) }
+            }
+        }
+        .Paces => { let _ = sources.paces.insert(at, try read_pace_keys(at)) }
+        .Battalions => { let _ = sources.battalions.insert(at, try count_battalions(at)) }
+    }
+}
+/// Ensures a template's width terms are cached and returns `(handle, gen)`.
+pub fn CombatSources.ensure_width(mut sources: CombatSources, design: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Width, design)
+    let .Some(known) = sources.widths.get_view(design) else { return (0, 0) }
+    match known {
+        .Ok(width) => (width.handle, width.gen)
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+/// Number of cached width terms for a template.
+pub fn CombatSources.width_terms_len(sources: CombatSources, design: u64) -> u64 {
+    if sources.widths.get_view(design) is .Some(.Ok(width)) { width.terms.len() } else { 0 }
+}
+/// Passes a zero-copy view of a cached template's width terms to `visit`.
+pub fn CombatSources.with_width_terms(sources: CombatSources, design: u64, visit: ([WidthTerm]) -> ()) {
+    if sources.widths.get_view(design) is .Some(.Ok(width)) { visit(width.terms.view_of()) } else { visit([]) }
+}
+/// Ensures a template's exile origin `[origin_type, country, country_fallback]` is cached.
+pub fn CombatSources.ensure_origin(mut sources: CombatSources, design: u64) -> [i32; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Origin, design)
+    settled(sources.origins.lookup(design) ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
+}
+/// Ensures a division name member is cached and returns `(inputs, gen)`.
+pub fn CombatSources.ensure_name(mut sources: CombatSources, member: u64) -> (engine.army.NameGroupMemberInputs, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Name, member)
+    let .Some(known) = sources.names.get_view(member) else { return refuse(INPUTS_LOST)? }
+    match known {
+        .Ok(name) => (name.inputs, name.gen)
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+/// Passes a zero-copy view of a cached name member's texts to `visit`.
+pub fn CombatSources.with_name_texts(sources: CombatSources, member: u64, visit: ([u8]) -> ()) {
+    if sources.names.get_view(member) is .Some(.Ok(name)) { visit(name.texts.view_of()) } else { visit([]) }
+}
+/// Cached name member inputs (zeroed if not cached).
+pub fn CombatSources.name_inputs(sources: CombatSources, member: u64) -> engine.army.NameGroupMemberInputs {
+    if sources.names.get_view(member) is .Some(.Ok(name)) { name.inputs } else { engine.army.NameGroupMemberInputs { kind: 0, order: 0, ordered: 0, programmatic: 0, custom: engine.memory.Span { start: 0, length: 0 }, group: engine.memory.Span { start: 0, length: 0 }, template: 0 } }
+}
+/// Ensures the three context modifiers at an accumulator are cached.
+pub fn CombatSources.ensure_context_modifiers(mut sources: CombatSources, accumulator: u64) -> [ContextModifier; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    modifiers_of(mut sources, accumulator)?
+}
+/// Ensures the context modifier metadata is cached: `(kinds, feature_flags, callback)`.
+pub fn CombatSources.ensure_context_metadata(mut sources: CombatSources) -> ([[u32; 2]; 3], u32, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Metadata, 0)
+    let metadata = settled(sources.context_metadata.clone() ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
+    (metadata.kinds, metadata.feature_flags, metadata.callback)
+}
+/// Ensures a division's movement block is known (reusing census when supplied).
+pub fn CombatSources.ensure_movement_block(mut sources: CombatSources, army: u64, handle: u64) -> Option<engine.army.MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    movement_block(mut sources, army, handle)?
+}
+/// Resolves a country number with per-hour memoization.
+pub fn CombatSources.ensure_country(mut sources: CombatSources, countries: engine.country.CountryReader, number: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    country_of(mut sources, countries, number)?
+}
+/// Has it read unless it is known.
+fn CombatSources.have(mut sources: CombatSources, kind: Lasting, at: u64) needs { engine.memory.Game } {
+    let is_known = match kind {
+        .Width => sources.widths.contains(at)
+        .Origin => sources.origins.contains(at)
+        .Modifiers => sources.context_modifiers.contains(at)
+        .Metadata => sources.context_metadata.is_some()
+        .Name => sources.names.contains(at)
+        .Paces => sources.paces.contains(at)
+        .Battalions => sources.battalions.contains(at)
+    }
+    if is_known { return }
+    sources.read_lasting(kind, at)
+    sources.fresh.push((kind, at))
+}
+/// The set of modifiers that somebody knows a division to go by in this hour, `.None` for one without a leader.
+pub fn CombatSources.know_block(mut sources: CombatSources, army: u64, block: Option<engine.army.MovementBlock>) { let _ = sources.blocks.insert(army, block) }
+/// The country with this number.
+priv fn country_of(mut sources: CombatSources, countries: engine.country.CountryReader, number: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sources.countries.lookup(number) is .Some(known) { return known }
+    let country = countries.resolve(number)?
+    sources.countries.insert(number, country)
+    country
+}
 
 /// The answer for a key, worked out when it is asked for first.
 priv fn shared<K: std.Hash + std.Eq + std.Clone, V: std.Copy>(mut kept: Map<K, Result<V, engine.memory.Refused>>, key: K, read: () -> Result<V, engine.memory.Refused>) -> V fails { engine.memory.Refused } {
@@ -66,6 +253,7 @@ priv fn shared<K: std.Hash + std.Eq + std.Clone, V: std.Copy>(mut kept: Map<K, R
 
 /// The set of modifiers that a division's leader gives it, `.None` without one.
 priv fn movement_block(mut sources: CombatSources, army: u64, handle: u64) -> Option<engine.army.MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sources.blocks.lookup(army) is .Some(known) { return known }
     if sources.leader is .Some(held) && held.army == army && held.handle == handle { return settled(held.block)? }
     let block = try engine.army.ArmyLeader.movement_block_with(army, mut sources.leaders)
     sources.leader = .Some(HeldLeader { army, handle, block: block.clone() })

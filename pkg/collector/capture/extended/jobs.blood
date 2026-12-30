@@ -21,6 +21,8 @@ struct Common {
     at: collector.projection.At
     /// Who has read before his time (`HourRead.owed`).
     owed: collector.capture.sampling.Owed
+    /// Who isn't called. What he told last is told on (`Resting.carry`).
+    rests: collector.capture.sampling.Rests
     stretch: collector.projection.Stretch
     standing: collector.capture.sampling.Standing
     events: Vec<collector.core.Event>
@@ -32,18 +34,18 @@ struct Round { errands: Vec<Errand>, common: Common }
 /// The hour as this part was read in it. Told with `at`, a table that was read before its time would be passed over as not due, and be missing until the next day. The parts whose `tell` takes no hour have kept the one they were read with.
 fn Common.at_of(hour: Common, part: collector.capture.sampling.DailyPart) -> collector.projection.At { collector.capture.sampling.hour_of_part(hour.at, hour.owed, part) }
 
-/// A job on its way there and back. In a `Box`, for a case is copied whole each time that it is matched.
+/// A job on its way there and back: a list with its one work, for a case is copied whole each time that it is matched, and what lies in a list is worked on where it lies.
 enum Errand {
-    World(Box<WorldWork>)
-    Army(Box<ArmyWork>)
-    Works(Box<WorksWork>)
-    Air(Box<AirWork>)
-    Government(Box<GovernmentWork>)
-    Projects(Box<ProjectsWork>)
-    Intel(Box<collector.intel.Intel>)
-    Designs(Box<collector.capture.sampling.Designs>)
-    Fights(Box<FightsWork>)
-    People(Box<collector.capture.sampling.People>)
+    World(Vec<WorldWork>)
+    Army(Vec<ArmyWork>)
+    Works(Vec<WorksWork>)
+    Air(Vec<AirWork>)
+    Government(Vec<GovernmentWork>)
+    Projects(Vec<ProjectsWork>)
+    Intel(Vec<collector.intel.Intel>)
+    Designs(Vec<collector.capture.sampling.Designs>)
+    Fights(Vec<FightsWork>)
+    People(Vec<collector.capture.sampling.People>)
 }
 /// What a job has told.
 enum Said {
@@ -76,54 +78,54 @@ fn run(move errand: Errand, hour: Common) -> Done needs { collector.core.Afterwa
     let took = Took.new()
     match move errand {
         .World(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .World(Box.new(move work)), said: .World(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .World(move work), said: .World(Box.new(move said)), took: move took }
         }
         .Army(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .Army(Box.new(move work)), said: .Army(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .Army(move work), said: .Army(Box.new(move said)), took: move took }
         }
         .Works(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .Works(Box.new(move work)), said: .Works(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .Works(move work), said: .Works(Box.new(move said)), took: move took }
         }
         .Air(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .Air(Box.new(move work)), said: .Air(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .Air(move work), said: .Air(Box.new(move said)), took: move took }
         }
         .Government(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .Government(Box.new(move work)), said: .Government(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .Government(move work), said: .Government(Box.new(move said)), took: move took }
         }
         .Projects(given) => {
-            let work = unboxed(move given)
-            let said = work.tell(hour, mut took)
-            Done { errand: .Projects(Box.new(move work)), said: .Projects(Box.new(move said)), took: move took }
+            let work = move given
+            let said = work[0].tell(hour, mut took)
+            Done { errand: .Projects(move work), said: .Projects(Box.new(move said)), took: move took }
         }
         .Intel(given) => {
-            let intel = unboxed(move given)
-            let said = took.telling(.Intel) { mut times => intel.tell(hour.at_of(.Intel), hour.stretch, mut times) }
-            Done { errand: .Intel(Box.new(move intel)), said: .Intel(Box.new(move said)), took: move took }
+            let intel = move given
+            let said = took.telling(.Intel) { mut times => intel[0].tell(hour.at_of(.Intel), hour.stretch, mut times) }
+            Done { errand: .Intel(move intel), said: .Intel(Box.new(move said)), took: move took }
         }
         .Designs(given) => {
-            let designs = unboxed(move given)
-            let said = tell_designs(mut designs, hour, mut took)
-            Done { errand: .Designs(Box.new(move designs)), said: .Designs(Box.new(move said)), took: move took }
+            let designs = move given
+            let said = tell_designs(mut designs[0], hour, mut took)
+            Done { errand: .Designs(move designs), said: .Designs(Box.new(move said)), took: move took }
         }
         .Fights(given) => {
-            let work = unboxed(move given)
-            let said: Vec<FightsSaid> = if hour.is_full { [work.tell(hour, mut took)] } else { [] }
-            Done { errand: .Fights(Box.new(move work)), said: .Fights(move said), took: move took }
+            let work = move given
+            let said: Vec<FightsSaid> = if hour.is_full { [work[0].tell(hour, mut took)] } else { [] }
+            Done { errand: .Fights(move work), said: .Fights(move said), took: move took }
         }
         .People(given) => {
-            let people = unboxed(move given)
-            let said = tell_people(mut people, hour, mut took)
-            Done { errand: .People(Box.new(move people)), said: .People(Box.new(move said)), took: move took }
+            let people = move given
+            let said = tell_people(mut people[0], hour, mut took)
+            Done { errand: .People(move people), said: .People(Box.new(move said)), took: move took }
         }
     }
 }
@@ -149,35 +151,35 @@ fn Said.hand(move said: Said, mut hour: collector.spool.Hour, mut neighbours: co
 
 /// The jobs that are back.
 struct Back {
-    world: Option<Box<WorldWork>> = .None
-    army: Option<Box<ArmyWork>> = .None
-    works: Option<Box<WorksWork>> = .None
-    air: Option<Box<AirWork>> = .None
-    government: Option<Box<GovernmentWork>> = .None
-    projects: Option<Box<ProjectsWork>> = .None
-    intel: Option<Box<collector.intel.Intel>> = .None
-    designs: Option<Box<collector.capture.sampling.Designs>> = .None
-    fights: Option<Box<FightsWork>> = .None
-    people: Option<Box<collector.capture.sampling.People>> = .None
+    world: Vec<WorldWork> = []
+    army: Vec<ArmyWork> = []
+    works: Vec<WorksWork> = []
+    air: Vec<AirWork> = []
+    government: Vec<GovernmentWork> = []
+    projects: Vec<ProjectsWork> = []
+    intel: Vec<collector.intel.Intel> = []
+    designs: Vec<collector.capture.sampling.Designs> = []
+    fights: Vec<FightsWork> = []
+    people: Vec<collector.capture.sampling.People> = []
 }
 fn Back.take(mut back: Back, move errand: Errand) {
     match move errand {
-        .World(work) => back.world = .Some(work)
-        .Army(work) => back.army = .Some(work)
-        .Works(work) => back.works = .Some(work)
-        .Air(work) => back.air = .Some(work)
-        .Government(work) => back.government = .Some(work)
-        .Projects(work) => back.projects = .Some(work)
-        .Intel(work) => back.intel = .Some(work)
-        .Designs(work) => back.designs = .Some(work)
-        .Fights(work) => back.fights = .Some(work)
-        .People(work) => back.people = .Some(work)
+        .World(work) => back.world = move work
+        .Army(work) => back.army = move work
+        .Works(work) => back.works = move work
+        .Air(work) => back.air = move work
+        .Government(work) => back.government = move work
+        .Projects(work) => back.projects = move work
+        .Intel(work) => back.intel = move work
+        .Designs(work) => back.designs = move work
+        .Fights(work) => back.fights = move work
+        .People(work) => back.people = move work
     }
 }
 /// Every job that was sent comes back, or there is no `Done` at all.
-fn given_back<T>(move one: Option<Box<T>>) -> T {
-    let .Some(work) = move one else { assert false }
-    unboxed(move work)
+fn given_back<T>(move one: Vec<T>) -> T {
+    let .Some(work) = one.try_pop() else { assert false }
+    work
 }
 
 /// The hour that is being told, for the threads that tell it. Closed in between.
@@ -185,10 +187,10 @@ const HOUR: collector.slots.Fixed<Common> = collector.slots.Fixed.at(.TellingHou
 
 /// One round of the readers' crew. Without a crew, or as long as it is kept away, this thread does all of it.
 ///
-/// Traps when a job has trapped, for the recording is over then and its parts are gone; the core keeps the words of the first trap. The same when there is no memory for ten small blocks: the parts went with them.
+/// Traps when a job has trapped, for its parts are gone and with them the reader; the core keeps the words of the first trap. The same when there is no memory for ten small blocks: the parts went with them.
 fn do_with_crew(move round: Round) -> Vec<Done> needs { collector.slots.Native, collector.workers.Crews } {
     let Round { errands, common } = move round
-    // One is there only behind a trap, in a recording that has ended.
+    // One is there only behind a trap, which has cost that hour.
     HOUR.close()
     assert HOUR.open(move common)
     let done = collector.workers.Crew.Readers.map<Errand, Done>(collector.workers.Crews.telling_part(), move errands)

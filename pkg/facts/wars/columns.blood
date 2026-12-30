@@ -2,7 +2,10 @@
 /// table does not have stops the compiler. What several datasets need is put together at the end.
 namespace facts.wars
 
-const LIFETIME_FIELDS: [facts.kit.Field; 2] = [facts.kit.CASUALTY_LIFETIMES.field("taken_a"), facts.kit.CASUALTY_LIFETIMES.field("taken_b")]
+const LIFETIME_FIELDS: [facts.kit.Field; 4] = [
+    facts.kit.CASUALTY_LIFETIMES.field("taken_a"), facts.kit.CASUALTY_LIFETIMES.field("taken_b")
+    facts.kit.CASUALTY_LIFETIMES.field("unknown_a"), facts.kit.CASUALTY_LIFETIMES.field("unknown_b")
+]
 const TOTAL_FIELDS: [facts.kit.Field; 4] = [facts.kit.CASUALTY_TOTALS.field("dealt"), facts.kit.CASUALTY_TOTALS.field("taken"), facts.kit.CASUALTY_TOTALS.field("unknown"), facts.kit.CASUALTY_TOTALS.field("partial")]
 
 const RELATION_FIELDS: [facts.kit.Field; 2] = [facts.kit.WAR_RELATIONS.field("start_hour"), facts.kit.WAR_RELATIONS.field("first_was_instigator")]
@@ -117,10 +120,9 @@ fn is_dark_at(dark: [facts.kit.DarkHours], hour: i32) -> bool { dark.any({ hours
 fn has_gap(over: facts.kit.Handover) -> bool { if over.seam is .Some(seam) { seam.handed.to_i64() + 1 < over.counted_from.to_i64() } else { true } }
 
 /// A sum with what is said about it, or why there is none.
-fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: Option<game.number.Wide>, doubt: Option<(facts.kit.Remark, str)>, missing: str) {
+fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: Option<game.number.Wide>, missing: str) {
     let .Some(units) = sum else { answer.push(column, facts.kit.Figure.missing(missing)); return }
-    let said: u16 = if doubt is .Some((remark, why)) { answer.say(remark, value.Reason.of(why)) } else { 0 }
-    answer.push_wide(column, units, said)
+    answer.push_wide(column, units, 0)
 }
 fn plus(sum: Option<game.number.Wide>, more: Option<i64>) -> Option<game.number.Wide> { if sum is .Some(own) && more is .Some(units) { .Some(own.wrapping_add(game.number.Wide.from_i64(units))) } else { .None } }
 

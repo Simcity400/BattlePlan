@@ -25,6 +25,7 @@ pub struct Gathered {
     pub dlc: Vec<Dlc>
     pub mods: Vec<Mod>
     pub language: str
+    pub lacks_playset: bool
     pub order_notes: Vec<OrderNote>
     /// The folders and archives the game must have mounted, the topmost first, and what each of them is.
     pub expected_mounts: Vec<str>
@@ -81,9 +82,16 @@ priv fn inventory_layer(mut layer: Layer, shown: bool, mut seen: Seen, mut shelf
 priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop: Option<view Stop>) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     going_on(stop)?
     let source = layer.source.clone()
-    hash_inventory(mut layer.inventory, source, mut book, stop)?
+    let refreshed = hash_inventory(mut layer.inventory, source, mut book, seen.doubted, stop)?
     layer.hashed = true
     if source is .Folder(root) {
+        for folder_at in refreshed {
+            let folder: view WalkedFolder = layer.inventory.folders[folder_at]
+            let known = seen.paths.get_cloned(folder.path) ?? []
+            known.retain { old => !(old is .Files(_)) }
+            known.push(.Files(.Some((folder.names, folder.stamps))))
+            seen.paths.insert(folder.path.clone(), known)
+        }
         for at in layer.inventory.several {
             let path = joined(root, text_of(layer.inventory.path(at))?)
             let own = layer.inventory.members[at]
@@ -100,14 +108,7 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop:
         beside.push_bytes(digest)
         descriptor = .Some((key, digest))
     }
-    let digest = layer.inventory.sum(std.hash.blake3(beside), { own =>
-        let files = own.digests()
-        if descriptor is .Some((key, digest)) {
-            if files.contains(key) { fail content.Failure.invalid("descriptor path collides with a covered layer file") }
-            files.insert(key.clone(), digest)
-        }
-        layer_hash(files)
-    })?
+    let digest = layer.inventory.sum(std.hash.blake3(beside), { own => own.layer_hash_with(descriptor.clone())? })?
     layer.installed_hash = .Some(digest)
     digest
 }
@@ -118,6 +119,112 @@ priv fn settle(mut layer: Layer, mut making: Making) -> [u8; 32] needs { content
 /// What goes along while layers are made.
 struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop> }
 
+/// Compares `prefix + "/" + tail` with `other` without allocating.
+priv fn cmp_prefixed(prefix: [u8], tail: [u8], other: [u8]) -> std.Ordering {
+    let plen = prefix.len()
+    let total = plen + 1 + tail.len()
+    let limit = std.num.min(total, other.len())
+    for at in 0..limit {
+        let byte = if at < plen { prefix[at] } else if at == plen { '/' } else { tail[at - plen - 1] }
+        if byte != other[at] { return byte.cmp(other[at]) }
+    }
+    total.cmp(other.len())
+}
+priv fn cmp_two_prefixed(p1: [u8], t1: [u8], p2: [u8], t2: [u8]) -> std.Ordering {
+    let (l1, l2) = (p1.len() + 1 + t1.len(), p2.len() + 1 + t2.len())
+    let limit = std.num.min(l1, l2)
+    for at in 0..limit {
+        let b1 = if at < p1.len() { p1[at] } else if at == p1.len() { '/' } else { t1[at - p1.len() - 1] }
+        let b2 = if at < p2.len() { p2[at] } else if at == p2.len() { '/' } else { t2[at - p2.len() - 1] }
+        if b1 != b2 { return b1.cmp(b2) }
+    }
+    l1.cmp(l2)
+}
+priv fn next_covered(inventory: Inventory, from: u64) -> u64 {
+    let at = from
+    while at < inventory.members.len() && !inventory.members[at].covered { at += 1 }
+    at
+}
+/// Streams the merged SHA-256 of `home`, prefixed `builtin` layers and `descriptors` (later source wins on equal key).
+priv fn stream_game_hash(layers: [Layer], home: u64, builtin: [(str, u64)], descriptors: [(Vec<u8>, [u8; 32])]) -> [u8; 32] {
+    let desc: Vec<(Vec<u8>, [u8; 32], u64)> = Vec.with_capacity(descriptors.len())
+    for at in 0..descriptors.len() { desc.push((descriptors[at].0.clone(), descriptors[at].1, at)) }
+    desc.sort_by { a, b => std.slice.cmp(a.0, b.0).then(a.2.cmp(b.2)) }
+    // Keep only the last entry per duplicate descriptor path.
+    let uniq_desc: Vec<(Vec<u8>, [u8; 32])> = Vec.with_capacity(desc.len())
+    for at in 0..desc.len() {
+        if at + 1 < desc.len() && desc[at].0 == desc[at + 1].0 { continue }
+        uniq_desc.push((desc[at].0.clone(), desc[at].1))
+    }
+    let home_at = next_covered(layers[home].inventory, 0)
+    let builtin_at: Vec<u64> = [next_covered(layers[pair.1].inventory, 0) for pair in builtin]
+    let desc_at: u64 = 0
+    let hash = std.crypto.Sha256.new()
+    // Source tag: 0 = home, 1..=builtin.len() = builtin[tag - 1], builtin.len() + 1 = uniq_desc.
+    let desc_tag = builtin.len() + 1
+    let buf: Vec<u8> = []
+    loop {
+        let best_tag: Option<u64> = .None
+        if home_at < layers[home].inventory.members.len() { best_tag = .Some(0) }
+        for b in 0..builtin.len() {
+            if builtin_at[b] >= layers[builtin[b].1].inventory.members.len() { continue }
+            let is_less = match best_tag {
+                .None => true
+                .Some(tag) => if tag == 0 {
+                    cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), layers[home].inventory.path(home_at)) == .Less
+                } else {
+                    let prev = tag - 1
+                    cmp_two_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), std.bytes.of_str(builtin[prev].0), layers[builtin[prev].1].inventory.path(builtin_at[prev])) == .Less
+                }
+            }
+            if is_less { best_tag = .Some(b + 1) }
+        }
+        if desc_at < uniq_desc.len() {
+            let is_less = match best_tag {
+                .None => true
+                .Some(tag) => if tag == 0 {
+                    std.slice.cmp(uniq_desc[desc_at].0, layers[home].inventory.path(home_at)) == .Less
+                } else {
+                    let prev = tag - 1
+                    cmp_prefixed(std.bytes.of_str(builtin[prev].0), layers[builtin[prev].1].inventory.path(builtin_at[prev]), uniq_desc[desc_at].0) == .Greater
+                }
+            }
+            if is_less { best_tag = .Some(desc_tag) }
+        }
+        let .Some(winner) = best_tag else { break }
+        // Advance every source equal to `winner`; later source's digest overwrites earlier.
+        let digest = [0u8; 32]
+        buf.clear()
+        if winner == 0 {
+            buf.push_bytes(layers[home].inventory.path(home_at))
+            digest = layers[home].inventory.members[home_at].digest
+            home_at = next_covered(layers[home].inventory, home_at + 1)
+        } else if winner == desc_tag {
+            buf.push_bytes(uniq_desc[desc_at].0)
+            digest = uniq_desc[desc_at].1
+            desc_at += 1
+        } else {
+            let b = winner - 1
+            buf.push_bytes(std.bytes.of_str(builtin[b].0))
+            buf.push('/')
+            buf.push_bytes(layers[builtin[b].1].inventory.path(builtin_at[b]))
+            digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+            builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
+        }
+        for b in 0..builtin.len() {
+            if builtin_at[b] < layers[builtin[b].1].inventory.members.len() && cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), buf) == .Equal {
+                digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+                builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
+            }
+        }
+        if desc_at < uniq_desc.len() && uniq_desc[desc_at].0.view_of() == buf.view_of() {
+            digest = uniq_desc[desc_at].1
+            desc_at += 1
+        }
+        push_layer_entry(mut hash, buf, digest)
+    }
+    hash.finish()
+}
 /// The digest of the game's own files: those of its folder, the layer at `home`, those of the layers that come with it, below their names, and
 /// their descriptors.
 priv fn game_hash(mut layers: Vec<Layer>, home: u64, builtin: [(str, u64)], descriptors: [(Vec<u8>, [u8; 32])]) -> [u8; 32] {
@@ -133,10 +240,7 @@ priv fn game_hash(mut layers: Vec<Layer>, home: u64, builtin: [(str, u64)], desc
     }
     let key = std.hash.blake3(beside)
     for (known, digest) in layers[home].inventory.sums { if known == key { return digest } }
-    let files = layers[home].inventory.digests()
-    for (prefix, at) in builtin { layers[at].inventory.digests().for_each { path, digest => files.insert(below_name(prefix, path), digest) } }
-    for (path, digest) in descriptors { files.insert(path.clone(), digest) }
-    let digest = layer_hash(files)
+    let digest = stream_game_hash(layers, home, builtin, descriptors)
     layers[home].inventory.sums.push((key, digest))
     layers[home].inventory.is_kept = false
     digest
@@ -228,6 +332,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let changed: Vec<ChangedLayer> = []
     let lines: Vec<str> = []
     let launcher = LauncherState { enabled_mods: [], disabled_dlcs: [] }
+    let lacks_playset = false
     let language = ""
     let places: Vec<Mounted> = []
     let changes: Vec<str> = []
@@ -238,7 +343,10 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         making.take_shelf(options.cache_dir, stack, memory)
         match GameExecutable.find(game_dir) {
             .Some(.Windows(path)) => check_hash(mut changed, "Game", "hoi4.exe", book_file(mut making.book, path)?, identity.exe_hash)
-            .Some(.Native(_)) => lines.push(NATIVE_UNPROVEN.clone())
+            .Some(.Native(path)) => {
+                let digest = (try book_file(mut making.book, path)).ok()
+                let _ = native_matches(digest, identity, mut lines)
+            }
             .None => {
                 let missing = try stamp_of(joined(game_dir, "hoi4.exe"))
                 fail named("Game", "hoi4.exe", if missing is .Err(failure) { failure.clone() } else { system(.NotFound) })
@@ -252,18 +360,23 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
             changes = game.differs(if read is .Ok((_, state)) { .Some(state.clone()) } else { .None }, places)
             // As long as the settings are the game's own, both ways of asking share what is kept.
             if changes.is_empty() && read is .Ok((bytes, _)) { stored = bytes.clone() } else { stored = std.bytes.of_str(std.text.join(game.mounts, "\n")) }
+        } else if options.is_recording && read is .Err(_) {
+            lacks_playset = true
         } else {
             let (bytes, state) = read?
             stored = bytes
             launcher = state
         }
-        language = required(parsed(joined(user_dir, "settings.txt"), players_file(user_dir, "settings.txt")?)?, "language")?
+        language = player_language(user_dir) catch { failure => if options.is_recording { "" } else { fail failure } }
         push_framed(mut stack, stored)
         making.take_shelf(options.cache_dir, stack, memory)
     }
 
     let layers: Vec<Layer> = []
     let order_notes: Vec<OrderNote> = []
+    if lacks_playset {
+        order_notes.push(OrderNote { text: "Neither the game's content lists nor dlc_load.json could be read. Game facts are unverified and scripted map modes are captured in full.", layers: .None })
+    }
     let vanilla = new_layer(.Vanilla, "vanilla", .Folder(game_dir.clone()))
     vanilla.display_name = .Some("base game")
     let _ = settle(mut vanilla, mut making)?
@@ -303,7 +416,8 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let found: Vec<(Layer, Dlc)> = []
     let order_at: u64 = 0
     let dependent: Vec<str> = []
-    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked, mut making.shelf, making.stop)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked, mut making.shelf, making.stop)? }
+    // Without either list, installed DLC are no evidence of what is enabled.
+    let installed: Vec<str> = if lacks_playset { [] } else if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked, mut making.shelf, making.stop)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked, mut making.shelf, making.stop)? }
     for (path, link) in link_rows(unasked.links) { making.seen.link(path, link) }
     let enabled: Vec<str> = []
     let order: Option<Vec<str>> = if options.running is .Some(game) { .Some(game.dlc_order(places)) } else { options.dlc_order.clone() }
@@ -482,11 +596,12 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
             let version = try scalar(document, "version")
             match version { .Ok(version) => declared_version = version.clone() ?? "", .Err(failure) => if reason is .None { reason = .Some(failure.why.clone()) } }
         }
+        if game.text.trim(display_name) == "" || display_name.contains("\0") { display_name = file.clone() }
         let hash: Option<[u8; 32]> = .None
         let mounted: Option<(str, Vec<Vec<u8>>)> = if mount_text is .Some(text) { .Some((text.clone(), [])) } else { .None }
         if std.mem.replace(mut layer, .None) is .Some(own) {
             own.id = id.clone()
-            let settled = try settle(mut own, mut making)
+            let settled = try settle_mod(mut own, options.started, mut making)
             match settled {
                 .Ok(digest) => {
                     hash = .Some(digest)
@@ -557,8 +672,28 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     making.shelf.keep(layers, making.stop)
     let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
     (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
-        Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
+        Gathered { vanilla_hash, dlc, mods, language, lacks_playset, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
 }
+priv fn settle_mod(mut layer: Layer, started: Option<u64>, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    let digest = settle(mut layer, mut making)?
+    if started is .Some(began) && layer.newer_than(began)? {
+        fail content.Failure.content("files changed after the game started, so the loaded version cannot be verified")
+    }
+    digest
+}
+
+priv fn changed_after(stamp: FileStamp, started: u64) -> bool { stamp.modified > started || stamp.changed > started }
+
+priv fn Layer.newer_than(layer: Layer, started: u64) -> bool needs { std.sys.Fs } fails { content.Failure } {
+    if layer.inventory.stamp is .Some(archive) { return changed_after(archive, started) }
+    for file in layer.inventory.members { if file.covered && file.stamp is .Some(stamp) && changed_after(stamp, started) { return true } }
+    // A removal changes the containing directory even if every remaining file
+    // is older than the game. A whole top-level folder can disappear too.
+    if changed_after(stamp_of(layer.path())?, started) { return true }
+    for folder in layer.inventory.folders { if changed_after(stamp_of(folder.path)?, started) { return true } }
+    false
+}
+
 /// Whether a DLC that nobody finds is recorded all the same, with nothing of it told: the game runs with it, or it was so when the recording was made.
 priv fn is_withheld_dlc(options: GatherOptions, recorded: Option<view Identity>, id: str) -> bool {
     if recorded is .Some(identity) { return identity.dlc.any({ one => one.id == id && one.hash == WITHHELD_HASH }) }
@@ -675,6 +810,13 @@ priv fn recorded_mods(user_dir: str, recorded: Vec<Mod>) -> Vec<Result<str, cont
         out.push(.Ok(normalize_text("mod/${if found.len() == 0 { one.id.clone() } else { found[0].0.clone() }}")?))
     }
     out
+}
+
+priv fn player_language(user_dir: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    let settings = parsed(joined(user_dir, "settings.txt"), players_file(user_dir, "settings.txt")?)?
+    let language = required(settings, "language")?
+    if game.text.trim(language) == "" || language.contains("\0") { fail content.Failure.content("settings.txt has no usable language") }
+    language
 }
 
 /// A file in the player's folder without which nobody knows what the game loads. A refusal names it.

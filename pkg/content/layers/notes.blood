@@ -15,12 +15,75 @@ pub struct Notes {
 }
 
 /// Collects notes from any thread. Close it to have them.
-pub linear struct Notebook { priv held: std.sync.Mutex<Notes> }
+pub linear struct Notebook { priv held: std.sync.Mutex<Written> }
+priv struct Written { notes: Notes, defines: DefineNotes }
 
-pub fn Notebook.new() -> Notebook { Notebook { held: std.sync.Mutex.new(Notes.new()) } }
-pub fn Notebook.add(book: Notebook, change: (mut Notes) -> ()) { book.held.with { mut notes => change(mut notes) } }
-pub fn Notebook.so_far(book: Notebook) -> Notes { book.held.with { mut notes => notes.clone() } }
-pub fn Notebook.close(move book: Notebook) -> Notes { let Notebook { held } = move book; held.into_inner() }
+pub fn Notebook.new() -> Notebook { Notebook { held: std.sync.Mutex.new(Written { notes: Notes.new(), defines: DefineNotes {} }) } }
+pub fn Notebook.add(book: Notebook, change: (mut Notes) -> ()) { book.held.with { mut own => change(mut own.notes) } }
+pub fn Notebook.so_far(book: Notebook) -> Notes {
+    let own = book.held.with { held => held.clone() }
+    own.defines.collect(mut own.notes, false)
+    own.notes
+}
+pub fn Notebook.close(move book: Notebook) -> Notes {
+    let Notebook { held } = move book
+    let own = held.into_inner()
+    own.defines.collect(mut own.notes, true)
+    own.notes
+}
+
+/// The rules are copied to other readers and outlive the read that found them.
+/// Their link collects just the defaults actually used, until this mount closes.
+@derive(Copy)
+pub struct DefineNotes { priv number: u64 = 0 }
+priv const MISSING: std.hot.BoxKey<std.BTreeSet<str>> = std.hot.box_key()
+
+pub fn Notebook.define_notes(book: Notebook) -> DefineNotes {
+    book.held.with { mut own =>
+        if own.defines.number == 0 {
+            match move std.hot.try_box_new_shared<std.BTreeSet<str>>(std.BTreeSet.new()) {
+                .Ok(number) => { own.defines.number = number }
+                .Err(_) => { let _ = own.notes.shaders.insert("The list of missing game defines is unavailable.") }
+            }
+        }
+        own.defines
+    }
+}
+priv fn DefineNotes.visit(link: DefineNotes, closes: bool, change: (mut std.BTreeSet<str>) -> ()) {
+    if link.number == 0 { return }
+    loop {
+        match move std.hot.try_box_lease(link.number, MISSING) {
+            .Claimed((lease, names)) => {
+                change(mut names)
+                if closes { std.hot.box_retire(move lease) } else { std.hot.box_restore(move lease, move names) }
+                return
+            }
+            .Busy => {
+                let flag = std.sync.WaitFlag.new()
+                let _ = flag.wait_timeout(50_000)
+                flag.close()
+            }
+            .Invalid => return
+        }
+    }
+}
+pub fn DefineNotes.missing(link: DefineNotes, section: str, name: str) {
+    link.visit(false, { mut names => let _ = names.insert("NDefines.$section.$name") })
+}
+/// The page's content notice needs just the rules, without the map's artwork notices.
+pub fn DefineNotes.warnings(link: DefineNotes) -> Vec<str> {
+    let notes = Notes.new()
+    link.collect(mut notes, false)
+    let lines: Vec<str> = []
+    notes.append_to(mut lines)
+    lines
+}
+priv fn DefineNotes.collect(link: DefineNotes, mut notes: Notes, closes: bool) {
+    link.visit(closes, { mut names => add_missing(names, mut notes) })
+}
+priv fn add_missing(names: std.BTreeSet<str>, mut notes: Notes) {
+    names.for_each { name => let _ = notes.shaders.insert("$name is missing. Using the game's built-in value.") }
+}
 
 pub fn Notes.new() -> Notes {
     Notes { uncovered: std.BTreeMap.new(), overlays: std.BTreeMap.new(), shaders: std.BTreeSet.new(), fallbacks: std.BTreeSet.new(), refused: std.BTreeSet.new() }

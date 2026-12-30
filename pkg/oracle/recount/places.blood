@@ -1,0 +1,174 @@
+/// What countries have on the map, in the air and at sea.
+namespace oracle.recount
+
+/// The row of `TerritoryTotals` that counts the whole world.
+priv const WORLD: record.file.Key = record.file.Key { high: 0, low: 0xffff_ffff }
+
+/// Counts a state (`kind` 0) or a province (1) for who owns it, who controls it, and who controls it while another country owns it.
+priv struct Land { book: Book, has_stranger: [bool; 4] }
+priv fn Land.count(mut land: Land, countries: oracle.Countries, kind: u64, owner: u32, controller: u32, points: i64) {
+    let (own, by) = (slot_of(countries, owner), slot_of(countries, controller))
+    if owner != 0 && own.is_none() { land.has_stranger[kind * 2] = true }
+    if controller != 0 && by.is_none() { land.has_stranger[kind * 2 + 1] = true }
+    let is_occupied = own.is_some() && by.is_some() && own != by
+    let holders: [Option<u32>; 3] = [own, by, if is_occupied { by } else { .None }]
+    for way in 0u64..3 {
+        if holders[way] is .Some(slot) { land.credit(one_key(slot.to_u64()), kind, way, points) }
+        if way < 2 || is_occupied { land.credit(WORLD, kind, way, points) }
+    }
+}
+priv fn Land.credit(mut land: Land, key: record.file.Key, kind: u64, way: u64, points: i64) {
+    land.book.add(key, kind * 3 + way, .Some(1))
+    if kind == 1 { land.book.add(key, 6 + way, .Some(points)) }
+}
+fn check_territory(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let land = Land { book: Book.new(9), has_stranger: [false; 4] }
+    for row in countries.rows { let _ = land.book.row(one_key(row.canonical_slot.to_u64())) }
+    let (owners, controllers) = (captured.frame.column(.States, "owner")?, captured.frame.column(.States, "controller")?)
+    for at in 0..owners.len() { land.count(countries, 0, owners.number(at).to_u32(), controllers.number(at).to_u32(), 0) }
+    let (holders, rulers, points) = (captured.frame.column(.Provinces, "owner")?, captured.frame.column(.Provinces, "controller")?, captured.frame.column(.Provinces, "victory_points")?)
+    for at in 0..holders.len() { land.count(countries, 1, holders.number(at).to_u32(), rulers.number(at).to_u32(), points.number(at)) }
+    // The world's places count whoever has them, so only its occupied ones ask who that is.
+    for column in 0u64..9 {
+        let (kind, way) = (if column < 3 { 0u64 } else { 2u64 }, column % 3)
+        let is_unknown = if way == 2 { land.has_stranger[kind] || land.has_stranger[kind + 1] } else { land.has_stranger[kind + way] }
+        if is_unknown { land.book.forget(column, if way == 2 { .None } else { .Some(WORLD) }) }
+    }
+    check(captured, .TerritoryTotals, ["owned_states", "controlled_states", "occupied_states", "owned_provinces", "controlled_provinces", "occupied_provinces", "owned_victory_points", "controlled_victory_points", "occupied_victory_points"], land.book, mut report)?
+    report.recount_leaves_out("TerritoryTotals.owned_area, controlled_area, occupied_area", "how large a province is stands in the game's map and in no recorded table, so the sums of areas are not counted again")
+}
+
+/// Whose each wing is: the slot of its owner, and of the country that flies it.
+priv fn wing_slots(captured: oracle.Captured) -> Vec<[Option<u32>; 2]> fails { record.Invalid } {
+    let countries = captured.countries()?
+    let owners = captured.frame.column(.AirWings, "owner")?
+    let flyers = captured.frame.column(.AirWings, "country_override")?
+    [[slot_of(countries, owners.number(at).to_u32()), slot_of(countries, if flyers.number(at) > 0 { flyers.number(at).to_u32() } else { owners.number(at).to_u32() })] for at in 0..owners.len()]
+}
+fn check_air_force(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let planes = captured.frame.column(.AirWings, "planes")?
+    let slots = wing_slots(captured)?
+    let book = Book.new(4)
+    for row in captured.countries()?.rows { let _ = book.row(one_key(row.canonical_slot.to_u64())) }
+    let strangers: [bool; 2] = [false, false]
+    for at in 0..slots.len() {
+        for side in 0u64..2 {
+            let .Some(slot) = slots[at][side] else {
+                strangers[side] = true
+                continue
+            }
+            book.add(one_key(slot.to_u64()), side * 2, if planes.number(at) >= 0 { .Some(planes.number(at)) } else { .None })
+            book.add(one_key(slot.to_u64()), side * 2 + 1, .Some(1))
+        }
+    }
+    for side in 0u64..2 {
+        if !strangers[side] { continue }
+        book.forget(side * 2, .None)
+        book.forget(side * 2 + 1, .None)
+    }
+    check(captured, .AirForceTotals, ["roster_planes", "roster_wings", "effective_planes", "effective_wings"], book, mut report)?
+}
+/// The planes by design. A wing whose equipment is not whole planes, or more than the wing has, tells of no design how many there are.
+fn check_air_parts(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let planes = captured.frame.column(.AirWings, "planes")?
+    let slots = wing_slots(captured)?
+    let (designs, amounts) = (captured.frame.column(.WingEquipment, "variant")?, captured.frame.column(.WingEquipment, "amount_raw")?)
+    // The equipment of a wing stands together: 64 bits of the key are the wing.
+    let held: Map<u64, Vec<(u64, i64)>> = Map.new()
+    for at in 0..designs.len() { held.push_entry(designs.keys()[at].high << 32 | designs.keys()[at].low >> 32, (designs.number(at).to_u64(), amounts.number(at))) }
+    let book = Book.new(1)
+    for at in 0..slots.len() {
+        let has = planes.number(at)
+        let own: Vec<(u64, i64)> = if held.get_view(planes.keys()[at].low) is .Some(parts) { parts.view_of().to_vec() } else { [] }
+        let (sum, is_whole) = (0i64, has >= 0)
+        for (_, amount) in own {
+            sum = sum.saturating_add(amount)
+            if amount < 0 || amount % PLANE != 0 { is_whole = false }
+        }
+        if sum > has.saturating_mul(PLANE) { is_whole = false }
+        let parts: Vec<(Option<u64>, Option<i64>)> = []
+        if !is_whole { parts.push((.None, if has >= 0 { .Some(has) } else { .None })) } else if has != sum / PLANE { parts.push((.None, .Some(has - sum / PLANE))) }
+        for (design, amount) in own { parts.push((.Some(design), if is_whole { .Some(amount / PLANE) } else { .None })) }
+        for side in 0u64..2 {
+            let .Some(slot) = slots[at][side] else {
+                report.not_recounted(.AirForceParts, "a wing belongs to a country that nobody knows")
+                return
+            }
+            for (design, count) in parts { book.add(record.file.Key { high: slot.to_u64() << 9 | side << 1 | (if design.is_some() { 1u64 } else { 0u64 }), low: design ?? 0 }, 0, count) }
+        }
+    }
+    check(captured, .AirForceParts, ["planes"], book, mut report)?
+}
+/// One plane in the game's numbers.
+priv const PLANE: i64 = 100_000
+
+/// Whose each ship is: the slot of the country that lists its task force, and of the one that commands it.
+priv fn ship_slots(captured: oracle.Captured) -> Vec<[Option<u32>; 2]> fails { record.Invalid } {
+    let countries = captured.countries()?
+    let forces = captured.frame.column(.Ships, "task_force")?
+    let (listers, leaders) = (captured.frame.column(.TaskForces, "roster_owner")?, captured.frame.column(.TaskForces, "logical_owner")?)
+    let slots: Vec<[Option<u32>; 2]> = Vec.with_capacity(forces.len())
+    for at in 0..forces.len() {
+        if listers.find(forces.number(at).to_u64()) is .Some(force) { slots.push([slot_of(countries, listers.number(force).to_u32()), slot_of(countries, leaders.number(force).to_u32())]) } else { slots.push([.None, .None]) }
+    }
+    slots
+}
+fn check_navy(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let strengths = captured.frame.column(.Ships, "strength")?
+    let models = captured.frame.loose_column(.ShipModels, "counter")?
+    let slots = ship_slots(captured)?
+    let book = Book.new(6)
+    for row in captured.countries()?.rows { let _ = book.row(one_key(row.canonical_slot.to_u64())) }
+    let strangers: [bool; 2] = [false, false]
+    for at in 0..slots.len() {
+        let strength = strengths.number(at)
+        let whole: Option<i64> = .None
+        if models.find_wide(strengths.keys()[at]) is .Some(model) {
+            let counter: Option<record.tables.domains.presentation.ShipCounterInputs> = models.nested(model)?
+            // The game takes no ship's full strength for less than this.
+            if counter is .Some(own) { whole = .Some(std.num.max(own.maximum_strength, 100)) }
+        }
+        for side in 0u64..2 {
+            let .Some(slot) = slots[at][side] else {
+                strangers[side] = true
+                continue
+            }
+            let key = one_key(slot.to_u64())
+            book.add(key, side * 3, .Some(1))
+            book.add(key, side * 3 + 1, if strength >= 0 { .Some(strength) } else { .None })
+            book.add(key, side * 3 + 2, whole)
+        }
+    }
+    for side in 0u64..2 { if strangers[side] { for column in 0u64..3 { book.forget(side * 3 + column, .None) } } }
+    check(captured, .NavyTotals, ["roster_ships", "roster_strength_raw", "roster_max_strength_raw", "logical_ships", "logical_strength_raw", "logical_max_strength_raw"], book, mut report)?
+}
+fn check_navy_classes(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let (strengths, classes) = (captured.frame.column(.Ships, "strength")?, captured.frame.column(.Ships, "class_id")?)
+    let slots = ship_slots(captured)?
+    let book = Book.new(2)
+    for at in 0..slots.len() {
+        for side in 0u64..2 {
+            let .Some(slot) = slots[at][side] else {
+                report.not_recounted(.NavyClasses, "a ship belongs to a country that nobody knows")
+                return
+            }
+            let key = side_key(slot, side, classes.number(at).to_u32())
+            book.add(key, 0, .Some(1))
+            book.add(key, 1, if strengths.number(at) >= 0 { .Some(strengths.number(at)) } else { .None })
+        }
+    }
+    check(captured, .NavyClasses, ["ships", "strength_raw"], book, mut report)?
+}
+
+/// The bombs of every kind that a country has, as many as the game shows, and those that are ready.
+fn check_nukes(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let nukes: Vec<record.tables.domains.projects.NukeRow> = captured.frame.complete()?
+    let book = Book.new(2)
+    for row in captured.countries()?.rows { let _ = book.row(one_key(row.id.to_u64())) }
+    for nuke in nukes {
+        book.add(one_key(nuke.country.to_u64()), 0, .Some(record.tables.domains.projects.NukeRow.shown(nuke.amount_raw).to_i64()))
+        book.add(one_key(nuke.country.to_u64()), 1, .Some(nuke.ready.to_i64()))
+    }
+    check(captured, .CountryNukeTotals, ["total", "ready"], book, mut report)?
+}

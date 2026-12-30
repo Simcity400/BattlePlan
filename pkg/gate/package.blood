@@ -3,9 +3,7 @@ Package {
     name: "gate"
     caps: [.Clock, .Env, .Fs, .Scheduler]
     ffi: Ffi {
-        symbols: ["gate_*"]
-        common: Link { c_sources: ["native/machine.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
-        linux: Link { include_dirs: ["native/glibc"] }
+        symbols: ["GetSystemTimes", "GetCurrentProcess", "GetProcessTimes", "GetSystemTimePreciseAsFileTime"]
     }
     deps: [
         Dep { name: "game" }

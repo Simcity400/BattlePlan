@@ -1,0 +1,58 @@
+/// Pictures that follow each other as those of the app do while a hand pulls the time line (`App.fetch_sought`, pacing.blood), for a map without a window: a screen takes one of them up with each of its beats, one more waits in the
+/// row, and whoever brings a third waits with it. Then a beat without a new picture is a dropped one, whatever this computer shows meanwhile.
+namespace parity_m2
+
+/// `up`: when the screen takes up the last picture that was handed over. `went_on`: when the picture went on behind its wait. `asked`: which hour the hand was on, and when.
+struct Paced { beat: u64, dear: f64, fixed: Option<u64>, begun: u64, up: u64 = 0, went_on: u64 = 0, asked: Vec<(i32, u64)> = [], lines: Vec<str> = ["ms\tworked\twaited\tdropped\tage\tasked\tshown"], waited: u64 = 0 }
+fn Paced.new(beats: f64, dear: f64, fixed: Option<f64>) -> Paced {
+    let fixed_: Option<u64> = if fixed is .Some(ms) { .Some((ms * 1.0e6).to_u64()) } else { .None }
+    Paced { beat: (1.0e9 / beats).to_u64(), dear, fixed: fixed_, begun: std.perf.now_ns() }
+}
+
+/// Asks for the hour under the hand before the picture, and waits for it.
+fn wait_for_hour(given: map.view.MapGiven, source: map.view.Source, hour: i32, mut view_: map.view.View, beside: Beside, mut log: Log) needs { All } fails { Broken } {
+    let (.Some(asks), .Some(made)) = (beside.asks, beside.made) else { return }
+    let begun = std.perf.now_ns()
+    let wish = map.view.AskedHour { line: source.line.id, seek: 0, hour, pace: .Jumps }
+    let (is_asked, pays): (bool, Option<bool>) = (false, .None)
+    loop {
+        if !is_asked && move view_.asks_sought(given, source, wish, log.away) is .Some(next) {
+            let _ = asks.send(move next)
+            log.away += 1
+            is_asked = true
+            pays = .None
+        }
+        if !view_.awaits_sought() { break }
+        if pays is .None { pays = .Some(view_.pays_to_wait(begun, hour, is_asked)) }
+        let room = if log.paced[0].fixed is .Some(own) { log.paced[0].to_beat(std.perf.now_ns()).saturating_sub(own) } else { view_.sought_room(begun, log.paced[0].beat, pays == .Some(true)) }
+        if room == 0 { break }
+        let .Ok(next) = move made.recv_timeout(room) else { break }
+        view_.next.receive(move next)
+        log.away -= 1
+    }
+    view_.goes_on()
+    let now = std.perf.now_ns()
+    log.paced[0].waited = now - begun
+    log.paced[0].went_on = now
+    log.paced[0].asked.push((hour, begun))
+}
+fn Paced.to_beat(paced: Paced, now: u64) -> u64 { if paced.up > now { paced.up + paced.beat - now } else { 0 } }
+
+/// The picture is ready: into the row with it, and on when there is room for the next one.
+fn Paced.show(mut paced: Paced, mut view_: map.view.View, hour: i32) needs { All } {
+    // What a slower processor would still be at.
+    let until = paced.went_on + ((std.perf.now_ns() - paced.went_on).to_f64() * paced.dear).to_u64()
+    while std.perf.now_ns() < until {}
+    let now = std.perf.now_ns()
+    view_.hands_over(map.view.HandOver { from: now, to: now, cycles: 0 })
+    let next = paced.begun + ((now - paced.begun) / paced.beat + 1) * paced.beat
+    let (is_first, due) = (paced.up == 0, paced.up + paced.beat)
+    paced.up = if is_first { next } else { std.num.max(due, next) }
+    let dropped = if is_first { 0 } else { (paced.up - due + paced.beat / 2) / paced.beat }
+    let shown = if view_.slot.shown is .Some(own) { own.hour } else { 0 }
+    let since: u64 = 0
+    for (at, when) in paced.asked { if at == shown { since = when } }
+    let age: u64 = if since == 0 { 0 } else { (paced.up - since) / 1000 }
+    paced.lines.push("${(now - paced.begun) / 1_000_000}\t${(now - paced.went_on) / 1000}\t${paced.waited / 1000}\t$dropped\t$age\t$hour\t$shown")
+    if paced.up > now + paced.beat { let _ = try std.tasks.sleep(std.time.Duration { ns: (paced.up - paced.beat - now).to_i64() }) }
+}

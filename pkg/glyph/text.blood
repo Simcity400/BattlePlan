@@ -15,8 +15,9 @@ pub const INTER: Choice = Choice { at: 0 }
 /// `Channel` hands it to another task. The owner may lend it to `par_map`, whose workers lay out and draw at once, because the
 /// lock is held to look things up and to store them, not while HarfBuzz shapes or a mask is drawn. What shall go on beside the
 /// text goes into the fork, and the owner works on: `scope { let card = fork { open_card() } let masks = text.masks(glyphs) .. }`.
+/// A task that lives as long as the owner does holds the same text by a hand of its own (`Text.again`), and closes that.
 /// The one slow part, reading the installed fonts, needs no `Text` at all: [[InstalledFonts.read]].
-pub linear struct Text { priv fused: bool, priv state: Mutex<State> }
+pub linear struct Text { priv fused: bool, priv state: Shared<Mutex<State>> }
 
 /// What a glyph's number stands for. The size counts in 64ths of a pixel.
 @derive(Copy, Eq, Hash)
@@ -30,28 +31,36 @@ priv const MOST_GLYPHS: u64 = 0x8000_0000
 priv const NO_LIMIT: u32 = 0x7f80_0000
 
 /// What the lock of a `Text` guards.
+@derive(Copy, Eq, Hash) priv struct DigitSetKey { size: u32, weight: u16, tracking: u32, first: Option<u16> }
+
 pub linear struct State {
     faces: Faces
     ids: Map<GlyphKey, u32>
     keys: Vec<GlyphKey>
     numerals: Map<NumeralKey, Numerals>
     digits: Map<DigitKey, Option<EqualDigit>>
+    digit_sets: Map<DigitSetKey, Option<[GlyphId; 10]>>
     shaped: Map<u64, Kept>
     tick: u64
 }
 
 pub fn Text.open(fonts: Fonts) -> Text needs { glyph.fill.Processor } {
-    Text { fused: glyph.fill.Processor.fuses() != 0, state: Mutex.new(State { faces: open_faces(fonts), ids: Map.new(), keys: [], numerals: Map.new(), digits: Map.new(), shaped: Map.new(), tick: 0 }) }
+    Text { fused: glyph.fill.Processor.fuses() != 0, state: Shared.new_mutex(State { faces: open_faces(fonts), ids: Map.new(), keys: [], numerals: Map.new(), digits: Map.new(), digit_sets: Map.new(), shaped: Map.new(), tick: 0 }) }
 }
 pub fn Text.close(move text: Text) needs { glyph.shape.HarfBuzz } {
     let Text { state, .. } = move text
-    let State { faces, .. } = Mutex.into_inner(move state)
+    state.release_mutex_with { move own => close_state(move own) }
+}
+priv fn close_state(move own: State) needs { glyph.shape.HarfBuzz } {
+    let State { faces, .. } = move own
     close_faces(move faces)
 }
+/// Another hand on the same fonts, shaped texts and numbers of glyphs, for a task that lays out beside the owner. It is closed like the first one, in any order.
+pub fn Text.again(text: Text) -> Text { Text { fused: text.fused, state: text.state.share() } }
 
 /// Two equal sets give the same choice.
 pub fn Text.choose(text: Text, families: Families) -> Choice {
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         let at: u64 = 0
         while at < state.faces.choices.len() && state.faces.choices[at] != families { at += 1 }
         if at == state.faces.choices.len() { state.faces.choices.push(families.clone()) }
@@ -66,68 +75,203 @@ pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_
     text.shape_composed(choice, owned, style, max_width)
 }
 priv fn Text.shape_composed(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let (first, known) = text.state.with { mut state => {
+    let (first, known, pieces) = text.state.with_mutex { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
         let known: Option<ShapedText> = if first is .None { state.compose(words, style, max_width) } else { .None }
         if known is .None { known = state.recall(words, style, max_width, first) }
-        (first, known)
+        let pieces: Vec<Piece> = if known is .None { pieces_of(mut state, words, style.weight, [], first) } else { [] }
+        (first, known, pieces)
     } }
-    if known is .Some(_) { known ?? nothing() } else { shape_new(text, words, style, max_width, first) }
+    if known is .Some(_) { known ?? nothing() } else { shape_new(text, words, style, max_width, first, pieces) }
 }
 priv fn nothing() -> ShapedText { ShapedText { glyphs: [], width: 0.0, ascent: 0.0, descent: 0.0, truncated: false } }
 
+priv fn State.inter_digit_ids(mut state: State, style: TypeStyle) -> Option<[GlyphId; 10]> needs { glyph.shape.HarfBuzz } {
+    let .Some(d0) = state.numeral(48u32, style) else { return .None }
+    let out: [GlyphId; 10] = [d0.id; 10]
+    for i in 1u32..10u32 {
+        let .Some(d) = state.numeral(48u32 + i, style) else { return .None }
+        out[i.to_u64()] = d.id
+    }
+    .Some(out)
+}
+
+/// Shapes a line and returns the cached 0..9 glyph ids for the same style under one lock when already known or in Inter tabular numerals.
+pub fn Text.shape_with_digits(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> (ShapedText, Option<[GlyphId; 10]>) needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    if glyph.shape.is_composed(words) { return text.shape_with_digits_composed(choice, words, style, max_width) }
+    let owned = glyph.shape.composed(words)
+    text.shape_with_digits_composed(choice, owned, style, max_width)
+}
+priv fn Text.shape_with_digits_composed(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> (ShapedText, Option<[GlyphId; 10]>) needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    let (first, known, pieces, dkey, digits, have_digits) = text.state.with_mutex { mut state => {
+        let first = state.faces.first(choice.at, style.family, style.weight)
+        let known: Option<ShapedText> = if first is .None { state.compose(words, style, max_width) } else { .None }
+        if known is .None { known = state.recall(words, style, max_width, first) }
+        let pieces: Vec<Piece> = if known is .None { pieces_of(mut state, words, style.weight, [], first) } else { [] }
+        let dkey = DigitSetKey { size: style.size.to_bits(), weight: style.weight, tracking: style.tracking.to_bits(), first }
+        let digits: Option<[GlyphId; 10]> = .None
+        let have_digits = false
+        if state.digit_sets.get_cloned(dkey) is .Some(cached) {
+            digits = cached
+            have_digits = true
+        } else if first is .None && style.tabular && style.tracking == 0.0 {
+            digits = state.inter_digit_ids(style)
+            let _ = state.digit_sets.insert(dkey, digits)
+            have_digits = true
+        }
+        (first, known, pieces, dkey, digits, have_digits)
+    } }
+    let shaped = if known is .Some(_) { known ?? nothing() } else { shape_new(text, words, style, max_width, first, pieces) }
+    if !have_digits {
+        let ds = text.shape(choice, "0123456789", style, .None)
+        if ds.glyphs.len() == 10 {
+            let ids: [GlyphId; 10] = [ds.glyphs[0].id; 10]
+            for i in 0..10 { ids[i] = ds.glyphs[i].id }
+            digits = .Some(ids)
+        }
+        text.state.with_mutex { mut state => { let _ = state.digit_sets.insert(dkey, digits) } }
+    }
+    (shaped, digits)
+}
+
 pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    if words.is_empty() { return 0.0 }
     if glyph.shape.is_composed(words) { return text.width_composed(choice, words, style) }
     let owned = glyph.shape.composed(words)
     text.width_composed(choice, owned, style)
 }
 priv fn Text.width_composed(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let (first, known) = text.state.with { mut state => {
+    let (first, known, pieces) = text.state.with_mutex { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
         let known: Option<f32> = if first is .None { state.numeral_width(words, style) } else { .None }
         if known is .None { known = state.recall_width(words, style, first) }
-        (first, known)
+        let pieces: Vec<Piece> = if known is .None { pieces_of(mut state, words, style.weight, [], first) } else { [] }
+        (first, known, pieces)
     } }
-    if known is .Some(width) { width } else { shape_new(text, words, style, .None, first).width }
+    if known is .Some(width) { width } else { shape_new(text, words, style, .None, first, pieces).width }
 }
 
-/// The width of the widest, 0 for none.
+/// The width of the widest, 0 for none. Batches cache and numeral lookups under a single lock.
 pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let widest: f32 = 0.0
-    for one in words { widest = widest.max(text.width(choice, one, style)) }
+    if words.is_empty() { return 0.0 }
+    let (first, widest, misses) = text.state.with_mutex { mut state => {
+        let first = state.faces.first(choice.at, style.family, style.weight)
+        let widest: f32 = 0.0
+        let misses: Vec<(u64, Vec<Piece>)> = []
+        for i in 0..words.len() {
+            let one = words[i]
+            if one.is_empty() { continue }
+            if !glyph.shape.is_composed(one) {
+                misses.push((i, []))
+                continue
+            }
+            let known: Option<f32> = if first is .None { state.numeral_width(one, style) } else { .None }
+            if known is .None { known = state.recall_width(one, style, first) }
+            if known is .Some(w) { widest = widest.max(w) } else { misses.push((i, pieces_of(mut state, one, style.weight, [], first))) }
+        }
+        (first, widest, misses)
+    } }
+    if !misses.is_empty() {
+        let seen: Map<str, f32> = Map.new()
+        for (i, pieces) in move misses {
+            let one = words[i]
+            if seen.get_cloned(one) is .Some(w) { widest = widest.max(w); continue }
+            let w = if !pieces.is_empty() { shape_new(text, one, style, .None, first, pieces).width } else { text.width(choice, one, style) }
+            let _ = seen.insert(one.clone(), w)
+            widest = widest.max(w)
+        }
+    }
     widest
+}
+
+/// Widths for each string in `words`, batching cache and numeral lookups under a single lock.
+pub fn Text.widths(text: Text, choice: Choice, words: [str], style: TypeStyle) -> Vec<f32> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    if words.is_empty() { return [] }
+    let (first, widths, misses) = text.state.with_mutex { mut state => {
+        let first = state.faces.first(choice.at, style.family, style.weight)
+        let widths = Vec.filled(words.len(), 0.0f32)
+        let misses: Vec<(u64, Vec<Piece>)> = []
+        for i in 0..words.len() {
+            let one = words[i]
+            if one.is_empty() { continue }
+            if !glyph.shape.is_composed(one) {
+                misses.push((i, []))
+                continue
+            }
+            let known: Option<f32> = if first is .None { state.numeral_width(one, style) } else { .None }
+            if known is .None { known = state.recall_width(one, style, first) }
+            if known is .Some(w) { widths[i] = w } else { misses.push((i, pieces_of(mut state, one, style.weight, [], first))) }
+        }
+        (first, widths, misses)
+    } }
+    if !misses.is_empty() {
+        let seen: Map<str, f32> = Map.new()
+        for (i, pieces) in move misses {
+            let one = words[i]
+            if seen.get_cloned(one) is .Some(w) { widths[i] = w; continue }
+            let w = if !pieces.is_empty() { shape_new(text, one, style, .None, first, pieces).width } else { text.width(choice, one, style) }
+            let _ = seen.insert(one.clone(), w)
+            widths[i] = w
+        }
+    }
+    widths
 }
 
 /// Draws a glyph. An unknown one, and one without an outline, is empty.
 pub fn Text.mask(text: Text, one: InkedGlyph) -> Mask needs { sys.maths.C, sys.maths.C64 } {
-    let (path, size) = text.state.with { mut state => {
+    let (path, size) = text.state.with_mutex { mut state => {
         let path = glyph.outline.Path.new()
         let size: f32 = 0.0
         let at = one.id.number.to_u64()
         if at < state.keys.len() {
             let key = state.keys[at]
             size = key.size.to_f32() / 64.0
-            if state.faces.font(key.face) is .Some(font) { font.outline(key.glyph, size, font.place(key.weight.to_f32()), mut path) }
+            state.faces.ensure_place(key.face, key.weight)
+            if state.faces.font(key.face) is .Some(font) { font.outline(key.glyph, size, state.faces.cached_place(key.face, key.weight), mut path) }
         }
         (path, size)
     } }
     glyph.fill.draw(path, size, one.ink, text.fused)
 }
-/// The same for many, shared over the processors, in the order asked.
-pub fn Text.masks(text: Text, glyphs: [InkedGlyph]) -> Vec<Mask> needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } { std.tasks.par_map(glyphs) { one => text.mask(one) } }
+/// The same for many, shared over the processors, in the order asked. Outlines are extracted under one lock and rasterized in parallel without lock contention.
+pub fn Text.masks(text: Text, glyphs: [InkedGlyph]) -> Vec<Mask> needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    if glyphs.is_empty() { return [] }
+    if glyphs.len() == 1 { return [text.mask(glyphs[0])] }
+    let jobs: Vec<(glyph.outline.Path, f32, Ink)> = text.state.with_mutex { mut state => {
+        let out: Vec<(glyph.outline.Path, f32, Ink)> = Vec.with_capacity(glyphs.len())
+        let limit = state.keys.len()
+        for one in glyphs {
+            let path = glyph.outline.Path.new()
+            let size: f32 = 0.0
+            let at = one.id.number.to_u64()
+            if at < limit {
+                let key = state.keys[at]
+                size = key.size.to_f32() / 64.0
+                state.faces.ensure_place(key.face, key.weight)
+                if state.faces.font(key.face) is .Some(font) { font.outline(key.glyph, size, state.faces.cached_place(key.face, key.weight), mut path) }
+            }
+            out.push((path, size, one.ink))
+        }
+        out
+    } }
+    let fused = text.fused
+    std.tasks.par_map(jobs) { job => glyph.fill.draw(job.0, job.1, job.2, fused) }
+}
 
-pub fn Text.knows(text: Text, id: GlyphId) -> bool { text.state.with { mut state => id.number.to_u64() < state.keys.len() } }
+pub fn Text.glyph_count(text: Text) -> u64 { text.state.with_mutex { mut state => state.keys.len() } }
+pub fn Text.knows(text: Text, id: GlyphId) -> bool { text.state.with_mutex { mut state => id.number.to_u64() < state.keys.len() } }
 /// What a glyph's number stands for.
-pub fn Text.key(text: Text, id: GlyphId) -> Option<GlyphKey> { text.state.with { mut state => if id.number.to_u64() < state.keys.len() { Option.Some(state.keys[id.number.to_u64()]) } else { .None } } }
+pub fn Text.key(text: Text, id: GlyphId) -> Option<GlyphKey> { text.state.with_mutex { mut state => if id.number.to_u64() < state.keys.len() { Option.Some(state.keys[id.number.to_u64()]) } else { .None } } }
 
 pub fn Text.missing_box(text: Text, id: GlyphId) -> Option<MissingBox> {
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         if id.number.to_u64() >= state.keys.len() { Option<MissingBox>.None } else {
             let key = state.keys[id.number.to_u64()]
             let face = key.face.to_u64()
             let (ascent, descent, upem) = (state.faces.faces[face].ascent, state.faces.faces[face].descent, state.faces.faces[face].upem)
             let size = key.size.to_f32() / 64.0
-            let advance: Option<f32> = if state.faces.font(key.face) is .Some(font) { font.advance_at(key.glyph, size, font.place(key.weight.to_f32())) } else { .None }
+            state.faces.ensure_place(key.face, key.weight)
+            let advance: Option<f32> = if state.faces.font(key.face) is .Some(font) { font.advance_at(key.glyph, size, state.faces.cached_place(key.face, key.weight)) } else { .None }
             let above = (ascent * size / upem).round()
             let below = (descent * size / upem).round()
             let width = ((advance ?? size * 0.5).round() - 2.0).max(1.0)
@@ -142,7 +286,7 @@ pub struct InstalledFamily { pub name: str, pub monospace: bool }
 /// Takes in what [[InstalledFonts.read]] found, which costs next to nothing. A list that is there already stays, because faces
 /// are numbered by it. A `Text` with `Fonts.BuiltIn` lists these fonts too, and still draws none of them.
 pub fn Text.take_installed(text: Text, fonts: InstalledFonts) {
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         if state.faces.installed is .None { state.faces.installed = .Some(fonts.catalogue.clone()) }
         if state.faces.cjk.len() == 0 { state.faces.cjk = fonts.cjk.clone() }
     } }
@@ -150,7 +294,7 @@ pub fn Text.take_installed(text: Text, fonts: InstalledFonts) {
 
 /// Every family a theme can name, in the order of a list to choose from. `.None` as long as nobody has read the installed fonts.
 pub fn Text.installed_families(text: Text) -> Option<Vec<InstalledFamily>> {
-    text.state.with { mut state => if state.faces.installed is .Some(catalogue) { Option.Some(catalogue.families.clone()) } else { .None } }
+    text.state.with_mutex { mut state => if state.faces.installed is .Some(catalogue) { Option.Some(catalogue.families.clone()) } else { .None } }
 }
 
 priv const ALL_FAMILIES: [TypeFamily; 5] = [.Interface, .Display, .Tables, .Diagnostics, .Figures]
@@ -172,7 +316,7 @@ pub struct FaceId { priv at: u16 }
 /// in makes a `Text` with installed fonts read them here if nobody has; ask `installed_families` first where that is too slow.
 /// `.None` for a family that is not there, and with `Fonts.BuiltIn` for one whose list was not handed in.
 pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>> needs { glyph.fonts.Folders, std.sys.Fs } {
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         if !families.built_in() { state.faces.need_installed() }
         let list: List = if families.built_in() || state.faces.installed is .None { .Theme } else { .Installed }
         let found: Vec<Option<FaceId>> = []
@@ -192,7 +336,7 @@ pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>>
 /// The installed faces that together cover Chinese, Japanese and Korean, in the order of the stand-ins. None as long as nobody has
 /// handed in the installed fonts.
 pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Fs } {
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         let found: Vec<FaceId> = []
         for at in 0..state.faces.cjk.len() { if state.faces.take(ListedFace { list: .Cjk, at }) is .Some(at) { found.push(FaceId { at }) } }
         found
@@ -204,10 +348,10 @@ pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Fs } {
 @derive(Eq)
 pub struct FaceFile { pub name: str, pub index: u32, pub size: u64, pub place: Option<glyph.fonts.Place> }
 pub fn Text.face_file(text: Text, face: FaceId) -> FaceFile {
-    text.state.with { mut state => FaceFile { name: state.faces.faces[face.at.to_u64()].name.clone(), index: state.faces.faces[face.at.to_u64()].index, size: state.faces.file(face.at).len(), place: state.faces.faces[face.at.to_u64()].place.clone() } }
+    text.state.with_mutex { mut state => FaceFile { name: state.faces.faces[face.at.to_u64()].name.clone(), index: state.faces.faces[face.at.to_u64()].index, size: state.faces.file(face.at).len(), place: state.faces.faces[face.at.to_u64()].place.clone() } }
 }
 /// Works with what the lock guards, for the folder `hint`, which reads the same files. Nobody else can lay out text meanwhile.
-pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with(work) }
+pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with_mutex { mut state => work(mut state) } }
 /// The face that draws a glyph.
 pub fn GlyphKey.face_id(key: GlyphKey) -> FaceId { FaceId { at: key.face } }
 

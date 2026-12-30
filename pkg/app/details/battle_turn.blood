@@ -27,18 +27,27 @@ fn Held.read_battle(mut h: Held, source: campaign.open.Campaign, line: u64) -> b
         h.waits = true
         if h.ticket == 0 && h.battle_asked.is_empty() { h.battle_asked = [BattleAsked { line: source.lines[line].clone(), loads: source.histories.loads(source.lines[line]), scope: game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch } }] }
     } else if h.read_for is .None {
-        if h.board.is_empty() { h.board.push(campaign.open.Board.nothing()) }
-        let scope = game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }
-        match battle_read(source, line, mut h.board[0], h.subject, h.hour, scope) {
-            .Rewritten => return true
-            .Later => h.waits = true
-            .Told(told) => {
-                h.battles[0].take_told(told)
-                h.read_for = .Some((0, h.hour))
-                h.waits = false
-                h.changes += 1
-                // Everything it says is in there now.
-                h.board = []
+        if h.ticket != 0 || !h.battle_asked.is_empty() {
+            h.waits = true
+        } else {
+            if h.board.is_empty() { h.board.push(campaign.open.Board.nothing()) }
+            let scope = game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }
+            match move sinking_link_read(source, line, mut h.board[0], h.subject, h.hour, scope) {
+                .Rewritten => return true
+                .Later => h.waits = true
+                .Told(told) => {
+                    h.battles[0].take_told(move told)
+                    h.read_for = .Some((0, h.hour))
+                    h.waits = false
+                    h.changes += 1
+                    // Everything it says is in there now.
+                    h.board = []
+                }
+                .NeedsDetail { summary, link, battle } => {
+                    h.board = []
+                    h.waits = true
+                    h.battle_asked = [BattleAsked { line: source.lines[line].clone(), loads: source.histories.loads(source.lines[line]), scope, sinking: [SinkingAsked { summary: move summary, link: move link, battle }] }]
+                }
             }
         }
     }
@@ -51,7 +60,7 @@ fn Held.read_battle(mut h: Held, source: campaign.open.Campaign, line: u64) -> b
 }
 /// A battle whose log somebody has had made already, for a page or a script: its rows lie in memory.
 priv fn Held.read_at_hand(h: Held, source: campaign.open.Campaign, line: u64) -> Option<BattleTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    if !source.has_rows(line, listed_battle_datasets(h.kind)) { return .None }
+    if !battle_at_hand(source, line, h.kind) { return .None }
     let board = campaign.open.Board.nothing()
     if logged_battle(source, line, mut board, h.kind, h.subject, h.hour, game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }) is .Told(told) { .Some(told) } else { .None }
 }
@@ -74,7 +83,7 @@ fn hours_asked(told: BattleTold, is_at_sea: bool, line: record.hour.Line) -> Vec
 fn Held.follow_battle(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, map_note: MapNote, dt: f32, now: f64, countries: (i32, u32) -> Option<CountryNamed>) -> Option<settings.details.Area> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let scale = look.scale
     let whole = pixels_of(window.rect, scale)
-    let room = draw.marks.Rect.of(given.room.x0 * scale, given.room.y0 * scale, given.room.x1 * scale, given.room.y1 * scale).rounded()
+    let room = room_pixels(given.room, scale)
     let own = BattleGiven { window, rect: whole, room, scale, cx: look.cx, is_reduced: look.is_reduced, is_clock_held: given.is_clock_held, dt, now, map_note, countries: given.countries }
     let wanted = h.battles[0].follow(own, { hour, slot => countries(hour, slot) })
     h.rect = whole

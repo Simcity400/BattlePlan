@@ -22,7 +22,7 @@ struct NavalSaid {
 }
 
 fn AirWork.tell(mut work: AirWork, hour: Common, mut took: Took) -> AirSaid needs { collector.core.Afterwards } {
-    let air = took.telling(.Air) { mut times => work.air.tell(hour.at_of(.Air), hour.stretch, work.roots, mut times) }
+    let air = took.telling(.Air) { mut times => work.air.tell(hour.at_of(.Air), hour.stretch, work.roots, hour.rests, mut times) }
     let naval = took.telling(.Naval) { mut times => tell_naval(mut work.naval, work.air, work.has_reserved_prefix, hour, mut times) }
     AirSaid { air: move air, naval: move naval }
 }

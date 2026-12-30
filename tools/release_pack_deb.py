@@ -1,6 +1,6 @@
 """Build the Linux amd64 Debian package of BattlePlan and check it against its manifest.
 
-usage: python tools/release_pack_deb.py --version SEMVER --app ELF --prebuilt-dir DIR (--dxc-archive TAR | --dxc-library SO)
+usage: python tools/release_pack_deb.py --version SEMVER --app ELF --prebuilt-dir DIR
            --maintainer "NAME <EMAIL>" --homepage URL --out NEW_DIR
            [--depends TEXT] [--commit SHA --source-date EPOCH] [--manifest JSON]
 
@@ -202,12 +202,10 @@ def pack(args):
     commit, epoch = (args.commit, args.source_date) if args.commit else rl.source_commit()
     out = rl.fresh_out(args.out)
     with rl.scratch(out) as work:
-        dxc = rl.dxc_library(Path(work) / "libdxcompiler.so", args.dxc_archive, args.dxc_library)
         licence = rl.text_input(rl.ROOT / "LICENSE")
         inputs = {
             **rl.proton_files(args.prebuilt_dir),
             **native,
-            "dxc": dxc,
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("/usr/bin/battleplan")),
             "mime": rl.stage_generated(work, "battleplan.xml", rl.mime_package()),
@@ -220,7 +218,7 @@ def pack(args):
         problems = rl.approval_problems(manifest, entries)
         if problems:
             raise rl.PackError("the staged entries are not the approved ones:\n" + "\n".join(problems))
-        linked = args.depends if args.depends is not None else shlibdeps([*native.values(), dxc])
+        linked = args.depends if args.depends is not None else shlibdeps(list(native.values()))
         depends = merged_depends(linked, manifest["depends"])
         text = control(manifest, args.version, depends, installed_kib(entries, directories_of(entries)), args.maintainer, args.homepage)
         deb = out / f"{manifest['package']}_{rl.debian_version(args.version)}_{manifest['architecture']}.deb"
@@ -241,8 +239,6 @@ def main(argv=None):
     parser.add_argument("--version", required=True)
     parser.add_argument("--app", required=True, type=Path, help=rl.APP_HELP)
     parser.add_argument("--prebuilt-dir", required=True, type=Path, help="Windows binaries from this build for Proton")
-    parser.add_argument("--dxc-archive", type=Path, help="the pinned Linux DXC release archive")
-    parser.add_argument("--dxc-library", type=Path, help="libdxcompiler.so already extracted from that archive")
     parser.add_argument("--maintainer", required=True)
     parser.add_argument("--homepage", required=True)
     parser.add_argument("--out", required=True, type=Path)

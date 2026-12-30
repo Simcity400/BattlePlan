@@ -1,0 +1,12 @@
+/// A session that begins while the hours of the one before still wait, held against one that waited for them (parity/recorder-waits.toml).
+Package {
+    name: "parity_recorder_waits"
+    entry: "parity_recorder_waits.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }, Dep { name: "uint", source: .Blood }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

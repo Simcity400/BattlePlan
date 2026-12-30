@@ -15,7 +15,6 @@
 /// `x1 hands PLANS OUT`    the cases by two tasks at once, each with its own hand on the card, for the oracle's answers. Then a window
 ///                         that is drawn in and changes its size while others load, and a card that is lost to two tasks.
 /// `x1 damaged PLANS`      saved stores of pipelines that were damaged since, none of which may reach the driver.
-/// `x1 stays`              that AMD's driver for Direct3D 12 is still loaded after its device has gone.
 /// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
 /// `x1 asks`               words that name nothing, which must come back as values.
 /// `x1 cost PLANS`         what the package costs the thread that calls it. The oracle is asked the same; cost.py compares.
@@ -72,7 +71,6 @@ priv fn kind_named(word: str) -> wgpu.CardKind fails { Unknown } {
 priv fn backend_named(word: str) -> wgpu.Backend fails { Unknown } {
     match word {
         "Vulkan" => .Vulkan
-        "Dx12" => .Dx12
         "Gl" => .Gl
         _ => fail Unknown { word: word.clone() }
     }
@@ -130,7 +128,6 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, Meter, std.tasks.
         "seen" => return seen(ask())?
         "lost" => return lost(ask())?
         "orders" => return orders(ask())?
-        "stays" => return stays(ask())?
         "asks" => return asks(ask())?
         "cost" => return cost(ask(), sheet_of(args[1])?)?
         "hands" => return hands(ask(), sheet_of(args[1])?, args[2])?
@@ -174,7 +171,7 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | cost PLANS | damaged PLANS | memory | window | broken | seen | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND | library") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | cost PLANS | damaged PLANS | memory | window | broken | seen | lost | orders | waiting LATENCY | wait | asks | formats PLANS | stale KIND | library") }
     try {
         provide { Windows, Meter, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {

@@ -109,7 +109,6 @@ priv fn tell_page(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fa
 priv fn tell_value(mut bytes: Vec<u8>, told: value.Value<value.Text>) {
     match told {
         .Known(text) => bytes.append_copy(std.bytes.of_str("=${text.text()};"))
-        .Part { value: text, reason, .. } => bytes.append_copy(std.bytes.of_str("~${text.text()} ${reason.text()};"))
         .Absent { reason, .. } => bytes.append_copy(std.bytes.of_str("-${reason.text()};"))
     }
 }
@@ -158,7 +157,7 @@ priv fn digest_of(on: record.file.Recording) -> u64 needs { Needs } fails { Fail
 priv fn make_all(mut own: campaign.open.Campaign, never: record.write.Stop) needs { Needs } fails { Failed } {
     let missing = own.missing()
     loop {
-        let piece = provide { campaign.making.NothingRead } { try campaign.open.make(own.recording, mut missing, never) }
+        let piece = provide { campaign.making.NothingRead } { try campaign.open.make_if(own.recording, mut missing, never, { bytes => sys.process.memory_fits(bytes) }) }
         match move piece {
             .Ok(.Some(made)) => { let _ = own.take(move made) }
             .Ok(.None) => return

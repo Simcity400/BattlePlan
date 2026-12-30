@@ -31,9 +31,11 @@ struct Changes {
     /// One value for all rows but these.
     filled: bool
     except: Vec<u32>
+    /// The same for all rows without exception, which said one and the same before: `changes` has only the first of them.
+    whole: bool
 }
 
-priv fn Changes.none() -> Changes { Changes { changes: [], hunks: [], alike: true, lost: [], new_texts: [], filled: false, except: [] } }
+priv fn Changes.none() -> Changes { Changes { changes: [], hunks: [], alike: true, lost: [], new_texts: [], filled: false, except: [], whole: false } }
 
 /// The rows of a batch and where they stand.
 struct Rows {
@@ -66,7 +68,7 @@ fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Tex
         if writer.kinds[column] != .Bytes && !fills(batch, column) { compare_column(writer.table.columns[column], batch.columns[column], rows, mut columns[column])? }
     }
     let live = writer.table.rows() - rows.deleted.len() + rows.new_rows.len()
-    if batch.fill is .Some(fill) { fill_column(writer.table, fill, rows, mut columns[fill.column]) }
+    if batch.fill is .Some(fill) { if is_placed && writer.is_even(fill.column, rows, live) { writer.fill_evenly(fill, mut columns[fill.column]) } else { fill_column(writer.table, fill, rows, mut columns[fill.column]) } }
     for column in 0..columns.len() { columns[column].settle(writer.table, rows, live) }
     if coverage is .Complete { writer.keep_order(rows) }
     let hour = writer.hours
@@ -75,6 +77,7 @@ fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Tex
         writer.broken = true
         writer.apply(batch, rows, columns)?
         writer.broken = false
+        writer.stays_even(batch, rows)
         prepared.is_applied = true
     }
     prepared
@@ -307,6 +310,19 @@ fn wire_of(kind: record.rows.Kind, number: i64) -> u64 {
 
 @inline
 priv fn number_len(kind: record.rows.Kind, number: i64) -> u64 { record.columnar.leaf.varint_len(wire_of(kind, number)) }
+
+/// Whether all rows say the same number in the column, and enough of them that a new one is written once for all.
+priv fn TableWriter.is_even(writer: TableWriter, column: u64, rows: Rows, live: u64) -> bool { writer.even is .Some(even) && even.column == column && rows.new_rows.is_empty() && live >= FILL_FROM }
+priv fn TableWriter.fill_evenly(writer: TableWriter, fill: Fill, mut changes: Changes) {
+    if writer.even == .Some(fill) { return }
+    changes.changes.push(Change { slot: writer.table.next(0).to_u32(), entry: THE_FILL, op: record.columnar.section.SET, by: 0, hunks: 0, hunk_count: 0 })
+    changes.filled = true
+    changes.whole = true
+}
+/// Whether that still holds behind this batch. A row that is new says a number of its own.
+priv fn TableWriter.stays_even(mut writer: TableWriter, batch: Batch, rows: Rows) {
+    if !rows.new_rows.is_empty() { writer.even = .None } else if batch.fill is .Some(fill) { writer.even = .Some(fill) } else if writer.even is .Some(even) && batch.columns[even.column].count != 0 { writer.even = .None }
+}
 
 /// Finds the rows that the batch's fill changes. They all change to one value, so `settle` writes it once where they are many.
 priv fn fill_column(table: record.columnar.table.Table, fill: Fill, rows: Rows, mut changes: Changes) {

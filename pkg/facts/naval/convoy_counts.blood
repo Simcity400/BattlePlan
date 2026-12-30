@@ -1,0 +1,88 @@
+/// The game stores one replaceable count for a month, a killer and an owner.
+/// Keep changes on the branch even after a closed month drops out of the game.
+namespace facts.naval
+
+const CONVOY_COUNT: facts.kit.Field = facts.kit.SUNK_CONVOYS.field("convoys")
+@derive(Copy, Eq, record.rows.Value)
+pub struct ConvoyReading { pub hour: i32, pub month: i32, pub pair: u64, pub holder: u64, pub part: u32, pub count: i32 }
+
+fn CountSweep.read_convoys(mut sweep: CountSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_CONVOYS)
+    let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+    let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+    let whole = past.whole || !sweep.has_convoys || past.moves(facts.kit.SUNK_CONVOYS).stood
+    sweep.has_convoys = table.complete() && links.complete() && holders.complete()
+    if !sweep.has_convoys { return }
+    let rows = if whole { table.rows() } else { past.touched(facts.kit.SUNK_CONVOYS).to_vec() }
+    if rows.is_empty() { return }
+    let ids = SlotIds.at(holders)
+    for row in rows {
+        let key = table.key(row)
+        let .Some(count) = table.small_number(CONVOY_COUNT, row) else { continue }
+        if count < 0 { continue }
+        for side in SIDES_OF_LOSS {
+            let raw = if side == .Lost { key.low.to_u32() } else { (key.low >> 32).to_u32() }
+            let .Some(slot) = facts.kit.slot_of(links, raw) else { continue }
+            let countries = ids.of(slot)
+            if countries.is_empty() { countries.push(NO_COUNTRY) }
+            for country in countries {
+                sweep.convoys.push(ConvoyReading { hour: past.hour, month: key.high.to_i32(), pair: key.low, holder: holder_of(slot, country), part: part_of(side, CONVOYS), count })
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct ConvoyTotal { hour: i32, running: i64, month: i64 }
+
+pub struct ConvoyHistory {
+    priv rows: Vec<ConvoyReading>
+    priv totals: Map<LossKey, Vec<ConvoyTotal>>
+    priv buckets: Map<(LossKey, i32, u64), i32>
+    changes: Vec<i32>
+}
+pub fn ConvoyHistory.new() -> ConvoyHistory { ConvoyHistory { rows: [], totals: Map.new(), buckets: Map.new(), changes: [] } }
+pub fn ConvoyHistory.read(mut history: ConvoyHistory, found: Option<view NavalCounts>) {
+    if found is .Some(counts) { for row in counts.convoys { history.note(row) } }
+}
+pub fn ConvoyHistory.through(history: ConvoyHistory, hour: i32) -> ConvoyHistory {
+    let kept = ConvoyHistory.new()
+    for row in history.rows {
+        if row.hour > hour { break }
+        kept.note(row)
+    }
+    kept
+}
+priv fn ConvoyHistory.note(mut history: ConvoyHistory, row: ConvoyReading) {
+    let key = LossKey { holder: row.holder, part: row.part }
+    let prior = history.buckets.replace((key, row.month, row.pair), row.count)
+    if prior == .Some(row.count) { return }
+    let change = row.count.to_i64() - (prior ?? 0).to_i64()
+    let month = game.time.month_index(row.hour)
+    let total = ConvoyTotal { hour: row.hour, running: change, month: if month == row.month { change } else { 0 } }
+    if history.totals.get_view(key) is .Some(earlier) {
+        let last = earlier[earlier.len() - 1]
+        total.running += last.running
+        if game.time.month_index(last.hour) == month { total.month += last.month }
+    }
+    history.totals.push_entry(key, total)
+    history.rows.push(row)
+    if history.changes.is_empty() || history.changes[history.changes.len() - 1] != row.hour { history.changes.push(row.hour) }
+}
+fn ConvoyHistory.count(history: ConvoyHistory, key: LossKey, hour: i32, period: Period) -> Option<i64> {
+    let .Some(totals) = history.totals.get_view(key) else { return .None }
+    let n = totals.view_of().partition_point({ total => total.hour <= hour })
+    if n == 0 { return .None }
+    let total = totals[n - 1]
+    if period == .Running { return .Some(total.running) }
+    .Some(if game.time.month_index(total.hour) == game.time.month_index(hour) { total.month } else { 0 })
+}
+pub fn ConvoyHistory.lost(history: ConvoyHistory, slot: u32, country: u32, hour: i32) -> Option<i64> {
+    history.count(LossKey { holder: holder_of(slot, country), part: part_of(.Lost, CONVOYS) }, hour, .Running)
+}
+pub fn ConvoyHistory.held(history: ConvoyHistory, hour: i32) -> record.hour.Held { hours_between(history.changes, hour) }
+
+pub fn LossesEntry.with_convoys(move entry: LossesEntry, found: Option<view NavalCounts>) -> LossesEntry {
+    entry.convoys.read(found)
+    entry
+}

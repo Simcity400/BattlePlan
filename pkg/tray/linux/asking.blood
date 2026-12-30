@@ -30,9 +30,9 @@ pub fn Silence.why(silence: Silence) -> str {
     match silence { .Absent => "it isn\u{2019}t running", .Late => "it said nothing in time", .TakenBack => "the request was taken back", .Broken(why) => why.clone() }
 }
 
-/// A request as the recorder takes it. `profile`: the folder of the settings that it is for. `generation`: only that run of the recorder may do it.
-pub fn request(command: str, profile: str, generation: Option<str>, move args: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command)), ("profile", game.json.of_text(profile))]
+/// A request as the recorder takes it. `profile` and `data`: the settings and data folders that it is for. `generation`: only that run of the recorder may do it.
+pub fn request(command: str, profile: str, data: str, generation: Option<str>, move args: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command)), ("dataFolder", game.json.of_text(data)), ("profile", game.json.of_text(profile))]
     if generation is .Some(own) { members.push(("generation", game.json.of_text(own))) }
     game.json.object(move members)
 }
@@ -52,7 +52,7 @@ fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> b
     let ender = stopper.share()
     let cancel = agent.channel.Cancel.new()
     let back = std.sync.Channel.unbounded<Back>()
-    let heard = scope {
+    let heard = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let asking = fork {
             let answer = try agent.channel.ask_cancellable(name, wire, CONNECTS, .Some(stopper), cancel) { own => { let _ = back.send(.Note(own.clone())) } }
             let _ = back.send(.Answer(answer))
@@ -62,7 +62,7 @@ fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> b
         ender.stop()
         std.tasks.Task.join_ok(move asking)
         heard
-    }
+    } }
     stopper.close()
     back.release()
     heard?

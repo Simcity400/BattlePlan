@@ -197,6 +197,23 @@ pub fn Table.set(mut table: Table, slot: u64, column: u64, value: Value) fails {
     table.columns[column].set(slot, value, table.slots)?
 }
 
+/// Every row says this number in a column of optional ones, or none of them has any.
+pub fn Table.fill(mut table: Table, column: u64, value: Option<i64>) fails { record.Invalid } {
+    if !is_optional(table.columns[column].kind) { fail table.columns[column].refuses("missing") }
+    if table.rows != table.slots {
+        // The slots between the rows stay blank.
+        let slot = table.next(0)
+        while slot != NONE {
+            table.set(slot, column, if value is .Some(number) { .Number(number) } else { .Missing })?
+            slot = table.next(slot + 1)
+        }
+        return
+    }
+    table.columns[column].numbers.fill(value ?? 0, table.slots)
+    table.columns[column].bits = if value.is_some() { table.live.clone() } else { Flags.none() }
+    table.columns[column].unrecorded = Flags.none()
+}
+
 priv fn Column.set(mut column: Column, slot: u64, value: Value, slots: u64) fails { record.Invalid } {
     match value {
         .Unrecorded => {

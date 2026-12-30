@@ -14,7 +14,7 @@ pub enum Item {
     Refused(PartRefused)
 }
 @derive(Copy, Eq)
-pub struct StrikeAt { pub hour: i32, pub strike: engine.events.NuclearStrikeSitesStrike }
+pub struct StrikeAt { pub impact_order: u64, pub hour: i32, pub strike: engine.events.NuclearStrikeSitesStrike }
 @derive(Copy, Eq)
 pub struct WarSupportChange { pub country: u32, pub before: i64, pub after: i64 }
 @derive(Copy, Eq)
@@ -304,6 +304,7 @@ priv fn item_of(event: collector.core.Event) -> Item needs { collector.memory.Ke
     let flag = words[0] >> 8 & 1 != 0
     match words[0] & 0xff {
         1 => .Strike(StrikeAt {
+            impact_order: event.number
             hour: high(words[0]).to_i32()
             strike: engine.events.NuclearStrikeSitesStrike {
                 launcher: engine.events.CountryIdentity { reference: low(words[1]), id: high(words[1]), instance: low(words[2]) }

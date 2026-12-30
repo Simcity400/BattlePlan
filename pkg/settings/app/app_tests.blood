@@ -1,5 +1,61 @@
 namespace settings.app
 
+test "a clean update restarts in one press while a downgrade or unsaved work asks first" {
+    let leaving = Leaving.Staying
+    let effects = leaving.request(.Restart, Unsaved.none())?
+    assert effects.len() == 1 && effects[0] is .Restart
+    leaving = .Staying
+    assert leaving.request(.Restart, Unsaved.none(), true)?.is_empty()
+    assert leaving is .Asking { .. }
+    leaving = .Staying
+    let pending = Unsaved.none()
+    let _ = pending.items.insert(.Theme(UnsavedTheme { name: "Dusk" }))
+    assert leaving.request(.Restart, pending)?.is_empty()
+    assert leaving is .Asking { .. }
+}
+
+test "the first check downloads once and waits for an explicit restart" {
+    let update = Update.new(.None)
+    assert update.step(.Tick(14.0))? == .None
+    let .Some(.Check { token }) = update.step(.Tick(1.0))? else { assert false; return }
+    let found = Found.AvailableWithNotes(OfferedWithNotes { version: "1.1.0", offer: .Update, notes: [] })
+    let answer = UpdateEvent.Checked(CheckedVersion { token, found })
+    let .Some(.Download { token: download }) = update.step(answer)? else { assert false; return }
+    assert (try update.step(answer)).is_err()
+    assert update.step(.Downloaded(DownloadedVersion { token: download, blocked: .None }))? == .None
+    assert (try update.step(.Tick(3600.0))).is_err()
+    assert update.state() is .Downloaded(of) && of.version == "1.1.0"
+    let .Install { token: install } = update.install()? else { assert false; return }
+    assert update.step(.Dropped(install))? is .Some(.Check { .. })
+    assert (try update.install()).is_err()
+}
+
+test "changing channel waits for the save and drops the previous answer" {
+    let app = started()
+    let first = app.step(.Update(.Check))?
+    let .Update(.Check { token }) = first[0] else { assert false; return }
+    let choices = app.settings().value().to_owned()
+    choices.channel = .Nightly
+    let writes = app.step(.Settings(choices))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    assert writes.len() == 1
+    let old = Found.Available(Offered { version: "1.0.1", offer: .Update })
+    assert (try app.step(.Update(.Checked(CheckedVersion { token, found: old })))).is_err()
+    let checks = app.step(.SettingsWrite(.Written(write.token)))?
+    assert checks.len() == 1 && checks[0] is .Update(.Check { token: fresh }) && fresh != token
+}
+
+test "an offline check retries after two minutes and a successful check waits one hour" {
+    let update = Update.new(.None)
+    let .Some(.Check { token }) = update.step(.Tick(15.0))? else { assert false; return }
+    let _ = update.step(.NotChecked(settings.campaigns.Failed { token, why: "offline" }))?
+    assert update.step(.Tick(119.0))? == .None
+    let .Some(.Check { token: next }) = update.step(.Tick(1.0))? else { assert false; return }
+    let _ = update.step(.Checked(CheckedVersion { token: next, found: .UpToDate(OfVersion { version: "1.0.0" }) }))?
+    assert update.step(.Tick(3599.0))? == .None
+    assert update.step(.Tick(1.0))? is .Some(.Check { .. })
+}
+
 priv fn started() -> App { started_in(settings.choices.Folders.none()) }
 priv fn started_in(session: settings.choices.Folders) -> App {
     let (app, _) = App.new(Start {
@@ -573,6 +629,26 @@ test "which history an opening will show is known before its recording is there"
     assert again.of(own, { branch => branch == 2 }) == .Some(2) && again.of(own, { _ => false }) is .None
 }
 
+test "a launch asking for the main branch overrides a saved older branch for an hour" {
+    let role = settings.campaigns.Role { number: 0 }
+    let own = settings.campaigns.RecordingId { text: "r" }
+    for target in [50i32, 95] {
+        let app = started()
+        let _ = app.step(event("{\"Load\":\"C:/a\"}"))?
+        app.is_there(with_histories("r", 2))?
+        let _ = app.step(.Campaign(role, .ChooseBranch(2)))?
+        let _ = app.step(.Campaign(role, .Close))?
+        let launch = Launch { hour: .Some(target), main_branch: true, ..Launch.of(settings.paths.Path.of("C:/a")) }
+        let _ = app.step(.Launch(launch))?
+        assert app.first_history(role).of(own, { branch => branch == 5 || branch == 2 }) is .None
+        app.is_there(with_histories("r", 2))?
+        let .Some(now) = app.campaigns().shown() else { assert false; return }
+        assert now.branch.id == 5
+        assert app.sample() is .Some(sample) && sample.hour() == target
+        assert app.notices().shown().is_empty()
+    }
+}
+
 test "an unrelated settings change preserves a pending folder check" {
     let (app, _) = App.new(Start {
         catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
@@ -679,4 +755,19 @@ test "a branch switch retires an in-flight fleet list and ignores both its fleet
     assert stale_take is .Err(.Stale) && app.notices().shown().len() == notices_away && app.simulator().recorded() is .None
     let live_sail = try app.simulated(.Sailed { token: tok_sail, side: 1, ally: false, result: .Ok(naval.setup.Navy { tag: "ENG", year: 1936, side: naval.setup.Side { radar: 1, ..naval.setup.Side.usual() }, admirals: [], notes: [] }) })
     assert live_sail is .Ok(_) && app.simulator().setup().sides[1].radar == 1
+}
+
+test "71: App.reframe_export keeps live projection_scale while explicit Export Refix clears it" {
+    let app = started()
+    let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
+    app.is_there(with_histories("same", 1))?
+    let .Some(token) = app.map().awaited() else { assert false; return }
+    let _ = app.step(.Map(.Page, .Created(settings.map.Answer { token })))?
+    let _ = app.step(.Map(.Page, .Changed(settings.map.Changed { token, generation: app.map().generation(), change: .ProjectionScale(.Some(607.0f32 / 1080.0f32)) })))?
+    let _ = app.step(.ExportOf(.Map))?
+    assert app.export().configuring() is .Some(opened) && opened.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+    let _ = app.reframe_export(.Refix(settings.map.Place { x: 40.0f32, z: 50.0f32, height: 150.0f32 }))?
+    assert app.export().configuring() is .Some(dragged) && dragged.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+    let _ = app.step(.Export(.Refix(settings.map.Place { x: 32.0f32, z: 32.0f32, height: 120.0f32 })))?
+    assert app.export().configuring() is .Some(explicit) && explicit.job.framed.projection_scale is .None
 }

@@ -89,6 +89,21 @@ blood = "parity_collector play GAME_FILE TRACE ROWS full 23 later 3 OUT looked"
 kind = "tests"
 what = "two calls that overlap, for every value that all threads of the collector share between a call's beginning and its end: buildings hit by bombers and by nuclear bombs, a country's turn of fuel, divisions that leave a battle, what taps find for the function around them (observe/changes, economy/fuel, combat/land, observe/events/feed)"
 
+[[case]]
+kind = "trace"
+inputs = "both days, 73bc548786: plain, `walked`, `crew` and `refused`"
+what = "8 o'clock from kept pieces (trees of modifiers, organisations, policies): 416 tables, 0 differ, no piece is unlike what a walk finds, and the crew's threads give the same. With refused tables all is as before these pieces, line by line"
+rust = "the same ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 26 later 2 OUT [walked|crew|refused]"
+
+[[case]]
+kind = "tests"
+what = "200 made-up days of twelve organisations in three countries and 160 of forty countries with their trees, each day held against a unit that has kept nothing: production/organisations, production/modifiers. Planted: a changed tree called the same, one with another value taken for the same, a country and an organisation that are gone keep their rows, 8:00 told at 9:00, copied words that differ, the designs of a new one at an old address, another name at the same place, unread details that count as known, a piece that nobody asks for stays: 10 of 10 noticed"
+
+[[case]]
+kind = "timing"
+what = "the reading at 8:00 of lines, organisations and modifiers, before and after by turns, one thread, Wine, the least of four, ms: 1939 14.7 and 7.1, the war of 1942 43.0 and 17.4; the first hour, read whole, 14.3 and 16.0, 58.2 and 63.4. The most memory of the player in the war: 3,483 and 3,489 MB. The same as pictures of the one list was dearer than reading everything (notes of gate-3)"
+
 [[allowed]]
 where = "EventFeedHistory: a decision can be taken again (allowed.tsv)"
 why = "bugs-found.md, LX7: today's app doesn't say so when the waiting time was the last in its country's list. Seen in the game on 30 June 1942, 5 o'clock. Ours has that entry; without it, and with each later number one lower, the feed is the app's at all 31 hours."

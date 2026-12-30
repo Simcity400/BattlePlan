@@ -126,14 +126,14 @@ pub fn Layers.parts<T>(layers: Layers, shelf: PartShelf, move held: Vec<Option<P
         let Part { name, value, asked: own, words: seen, notes, place, made } = move own_part
         out.push(value)
         if !is_kept { continue }
-        let (mine, words_of): (Vec<Asked>, Vec<u32>) = if shelf.later is .Some(_) { (own.clone(), seen.clone()) } else { ([], []) }
+        let mine: Vec<Asked> = if shelf.later is .Some(_) { own.clone() } else { [] }
         if !notes.is_empty() { layers.notes.add { mut all => all.merge(notes) } }
         if layers.trail is .Some(_) {
             for question in move own { asked.push(question) }
             for word in seen { words.push(word) }
         }
         if place is .Some(from) { used.push(from) } else { layers.mount.pieces.held.with { mut held => held.made.push("${shelf.name} ${display(name)}") } }
-        if move made is .Some(leaf) { if shelf.later is .Some(_) { later.push(DeferredLeaf { name, asked: mine, words: words_of, tail: leaf.bytes }) } else { fresh.push(leaf) } }
+        if move made is .Some(leaf) { if shelf.later is .Some(_) { later.push(DeferredLeaf { name, asked: mine, tail: leaf.bytes }) } else { fresh.push(leaf) } }
     }
     if is_kept { layers.pass_on(asked, words) }
     if shelf.later is .Some((path, key, after)) && !later.is_empty() { layers.mount.wait_for_words(.Parts { path: path.clone(), key, after: after.clone(), leaves: later }) }
@@ -225,13 +225,13 @@ priv fn Layers.leaf_of(layers: Layers, name: Vec<u8>, asked: [Asked], words: Vec
     std.bytes.store_u64_le_slice(mut bytes, 0, length)
     .Some(WaitingLeaf { bytes, rests: if layers.mount.recording is .Some(_) { rows } else { [] } })
 }
-/// Keeps the parts whose answers had to wait. Those of a recording come behind those that the installed game has there; an installation has made all of its own.
-fn Layers.settle_parts(layers: Layers, path: str, key: [u8; 32], after: [str], leaves: [DeferredLeaf]) needs { content.Reading } {
+/// Keeps the parts whose answers had to wait. `words`: by part those of its files, none for one that is not kept (`Mount.words_of`). Those of a recording come behind those that the installed game has there; an installation has made all of its own.
+fn Layers.settle_parts(layers: Layers, path: str, key: [u8; 32], after: [str], leaves: [DeferredLeaf], words: [Option<Vec<u32>>]) needs { content.Reading } {
     let .Some(beside) = layers.mount.beside(after) else { return }
     let .Some(before) = answers_digest(beside) else { return }
     if beside.any({ row => layers.answering().is_own(row.asked) }) { return }
     let fresh: Vec<WaitingLeaf> = []
-    for one in leaves { if layers.leaf_of(one.name, one.asked, one.words, one.tail) is .Some(leaf) { fresh.push(leaf) } }
+    for at in 0..leaves.len() { if words[at] is .Some(own) && layers.leaf_of(leaves[at].name, leaves[at].asked, own.clone(), leaves[at].tail) is .Some(leaf) { fresh.push(leaf) } }
     if fresh.is_empty() { return }
     let there = shelved(path, key, before)
     let file = content.kept.begin(there.bytes.len() + (1 << 16))

@@ -14,6 +14,11 @@ priv layer Taped: draw.text.Measure, Told {
         out
     }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { std.f32.NAN }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> {
+        let out: Vec<f32> = Vec.with_capacity(words.len())
+        widths.with { mut held => for one in words { out.push(held.lookup("${style.size.to_u64()} $one") ?? std.f32.NAN) } }
+        out
+    }
 }
 /// The number of a box stands in for its letters: whoever measures sees only the style.
 priv fn style_of(number: u64, line_height: f32) -> glyph.TypeStyle { glyph.TypeStyle { size: number.to_f32(), line_height, weight: 400, tracking: 0.0, tabular: false, family: .Interface } }

@@ -1,7 +1,7 @@
 /// The rules of columns and counters on land, without a recording.
 namespace map.counters.land
 
-priv const DEFINES: GroupDefines = GroupDefines { province_height: 100.0f32, state_height: 200.0f32, strategic_height: 300.0f32, huge_state: 50.0f32, huge_area: 80.0f32, passes: 2 }
+priv const DEFINES: GroupDefines = GroupDefines { province_height: 100.0f32, state_height: 200.0f32, strategic_height: 300.0f32, huge_state: 50.0f32, huge_area: 80.0f32, gun_offset: [-12.0f32, 3.0f32], passes: 2 }
 
 test "from which height on places are put together" {
     assert DEFINES.level_at(99.0f32) == .None && DEFINES.level_at(100.0f32) == .Province && DEFINES.level_at(299.0f32) == .State && DEFINES.level_at(300.0f32) == .Strategic
@@ -98,6 +98,22 @@ test "a column goes by the lowest level in it" {
     assert room.groups.len() == 2
 }
 
+test "only the strategic place of a railway gun is offset, even across the seam" {
+    let stands = [stand_of(8, 1, 1, 1), stand_of(9, 1, 1, 1)]
+    stands[1].gun_offset = .Some(DEFINES.gun_offset)
+    for at in 0..stands.len() { stands[at].middle = .Some([10.0f32, 0.0f32, 30.0f32]) }
+    let room = GroupRoom.new()
+    let high = [Level.Strategic, Level.Strategic]
+    room.group(stands, high, [], { _, _ => true })
+    room.settle(stands, high, [], 100.0f32)
+    assert room.groups.len() == 2 && room.groups[0].at == [10.0f32, 0.0f32, 30.0f32]
+    assert room.groups[1].at == [98.0f32, 0.0f32, 33.0f32]
+    let low = [Level.State, Level.State]
+    room.group(stands, low, [], { _, _ => true })
+    room.settle(stands, low, [], 100.0f32)
+    assert room.groups.len() == 1 && room.groups[0].at[0] == 8.5f32
+}
+
 test "a column stands in the middle of its places, also over the seam" {
     let stands = [stand_of(98, 1, 1, 1), stand_of(4, 1, 1, 1)]
     stands[1].at = [4.0f32, 2.0f32, 6.0f32]
@@ -169,6 +185,36 @@ priv fn StackRoom.stand_parted(mut room: StackRoom, parting: Parting, hour: i32)
         room.stands.push(Stand { province: own.province, kind: own.kind, at: [own.at, 0.0, 0.0], first: room.units.len().to_u32() - 1, count: 1, ..stand_of(0, 1, 1, 1) })
         room.rests.push([own.at, 0.0, 0.0])
         room.leads.push(.Division(number))
+    }
+}
+
+test "a late counter drops only confirmed losses and a late fleet takes its berth on arrival" {
+    provide { sys.maths.C } {
+        let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
+        room.stand_parted(Parting { follows: 107, first: .IsLost, second: .IsLost }, 106)
+        let fleet = map.base.Unit.TaskForce(3)
+        room.units.push(StackUnit { unit: fleet, ..blank_unit(0) })
+        room.stands.push(Stand { first: 2, is_sea: true, ..stand_of(2, 2, 2, 2) })
+        room.rests.push([2.0f32, 0.0, 0.0])
+        room.leads.push(fleet)
+        for tick in 0..4i32 {
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            room.move_along(107, mut glides, { units, mut glides =>
+                if tick == 1 {
+                    glides.note_absent(.Division(1), 107)
+                    glides.follow(fleet, 107, 5, map.base.SHIP_IN_PORT, .None, [10.0, 0.0, 0.0], .Some([13.0, 0.0, 0.0]), .None, 100.0)
+                }
+                if tick == 2 { assert units == [map.base.Unit.Division(2)]; glides.note_absent(.Division(2), 107) }
+                if tick == 3 { assert false }
+            }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+            if tick == 1 { assert room.leads[0] == .Division(2) }
+            assert room.stands[1].at[0] == (if tick == 0 { 2.0f32 } else { 13.0f32 })
+            for level in [Level.None, Level.Strategic] {
+                room.groups.group(room.stands, [level, level], room.come, { _, _ => false })
+                assert room.groups.members.len() == (if tick < 2 { 2u64 } else { 1u64 })
+                if tick >= 2 { assert room.groups.members[0] == 1 }
+            }
+        }
     }
 }
 
@@ -722,4 +768,21 @@ test "the number of an element leads back to it" {
         assert element_at(interface.window(spot.window), mut left) is .Some(element) && element.path == root.children[at].path
     }
     assert spot_of(interface, LAND_WINDOW, 99) is .None && spot_of(interface, "nothing", 0) is .None
+}
+
+test "kept HQ portraits round-trip identically" {
+    let aliases: Map<str, Vec<u32>> = Map.new()
+    aliases.insert("gfx/leaders/ger/portrait.dds", [0u32])
+    let refused: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = refused.insert("GFX_bad")
+    let ground = PortraitsGround {
+        tokens: [PictureRef { path: "gfx/leaders/GER/portrait.dds", frames: 1, name: b"GFX_portrait".to_vec() }]
+        aliases, refused, notes: ["HQ portraits: 1 character tokens"]
+    }
+    let bytes = content.kept.kept_bytes(ground)
+    let back: PortraitsGround = content.kept.kept_value(bytes)?
+    assert back == ground
+    let notes: Vec<str> = []
+    let portraits = Portraits.from_ground(move back, mut notes)
+    assert portraits.tokens.len() == 1 && portraits.aliases.get_cloned("gfx/leaders/ger/portrait.dds") == .Some([0u32]) && portraits.refused.contains("GFX_bad") && notes == ["HQ portraits: 1 character tokens"]
 }

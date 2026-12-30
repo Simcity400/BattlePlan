@@ -131,7 +131,7 @@ def answer(executable, group, tool, *args):
         print(fixture["comparison"])
     else:
         raise ValueError(tool)
-    print(json.dumps({"command": f"dev {tool}", "schemaVersion": 3, "unstable": True,
+    print(json.dumps({"command": f"dev {tool}", "schemaVersion": 4, "unstable": True,
                       "ok": True, "result": {"exitCode": 0}}))
 
 

@@ -1,0 +1,315 @@
+/// Charts out of whole steps that lie in the recording, against the same charts without them, over a load.
+namespace facts.all
+
+priv const BEGAN: i32 = 1_003
+priv const LOADED: i32 = 9_501
+priv const ENDED: i32 = 37_000
+priv const SERIES: [Dataset; 2] = [.Supply, .PoliticalPower]
+
+priv fn declared_in(mut writer: record.write.Writer, at: u64, wanted: facts.kit.Wanted) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for field in wanted.fields { columns.push((.Value(field.column), field.kind(), 2)) }
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(wanted.table), .State, columns))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+/// The game's clock with one of its counters, which shows that a run goes on from another.
+priv fn clock_in(mut writer: record.write.Writer, at: u64, counter: i64) fails { record.write.NotWritten } {
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(0), .State, [(.Alive, .Number, 2), (.Value(5), .Number, 0)]))? else { assert false; return }
+    let row = writer.runs[at].states[place.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+    writer.runs[at].states[place.to_u64()].set(row, 5, .Number(counter))?
+}
+/// How the second run comes to its first hour: it reads the last hour of the first one again, as whoever saves, quits and plays on, or it was loaded from a save of an hour that the first one went on from.
+@derive(Copy, Eq)
+priv enum Loaded { Last, Earlier }
+/// A table that no chart shows.
+priv fn noise_in(mut writer: record.write.Writer, at: u64) -> u64 fails { record.write.NotWritten } {
+    let place = writer.declare(at, record.write.table_of(.Recorded(900), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))?
+    if place is .State(table) { table.to_u64() } else { 0 }
+}
+/// Two runs. The line of history goes on in the second one from hour `LOADED` on, however that one came to it. The supply of eight countries, all but one of which have the same, and the power of all moves, a country goes and comes back, and for some hours nothing of the supply is known.
+/// `tables`: logs of steps, put behind the runs as the pass after play does. Beside it all lies what nobody can pack, so that there is room for them.
+priv fn write_runs(path: str, tables: [record.write.FoundTable]) needs { record.write.Writing } fails { record.write.NotWritten } { write_loaded(path, .Last, tables)? }
+priv fn write_loaded(path: str, by: Loaded, tables: [record.write.FoundTable]) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let dice: u64 = 1
+    let (ends, begins) = if by == .Last { (LOADED - 1, LOADED - 1) } else { (12_000i32, LOADED) }
+    for (number, first, last) in [(0u32, BEGAN, ends), (1, begins, ENDED)] {
+        let join: Option<record.file.Parent> = if number == 0 { .None } else { .Some(record.file.Parent { run: 0, hour: begins, evidence: 0 }) }
+        let at = writer.begin_run(number, record.file.RunStart { first, join, ..record.file.RunStart.nowhere() })?
+        let (supply, power, holders) = (declared_in(mut writer, at, facts.kit.wanted([facts.kit.SUPPLY_HEALTH.field("no_supply"), facts.kit.SUPPLY_HEALTH.field("strained"), facts.kit.SUPPLY_HEALTH.field("in_supply")])[0])?, declared_in(mut writer, at, facts.kit.wanted([facts.kit.COUNTRIES.field("political_power_raw")])[0])?, declared_in(mut writer, at, facts.kit.wanted([facts.kit.TAG_HOLDERS.rows()])[0])?)
+        let noise = noise_in(mut writer, at)?
+        clock_in(mut writer, at, number.to_i64())?
+        let rows: Vec<u32> = []
+        for hour in first..=last {
+            if hour == first {
+                for slot in 1..9u64 {
+                    rows.push(writer.runs[at].states[supply].born(record.file.Key { high: 0, low: slot })?)
+                    let _ = writer.runs[at].states[holders].born(record.file.Key { high: slot << 32, low: (slot << 32) | slot })?
+                    let own = writer.runs[at].states[power].born(record.file.Key { high: 0, low: slot })?
+                    writer.runs[at].states[power].set(own, facts.kit.COUNTRIES.field("political_power_raw").column, .Number(slot.to_i64()))?
+                }
+            }
+            for low in 0..4u64 {
+                dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+                let row = writer.runs[at].states[noise].born(record.file.Key { high: 0, low })?
+                writer.runs[at].states[noise].set(row, 0, .Number(dice.to_i64()))?
+            }
+            for slot in 0..8u64 {
+                let like = std.num.min(slot, 1)
+                if hour != first && hour % (7 + 90 * like.to_i32()) != 0 { continue }
+                for column in 0..3u16 { writer.runs[at].states[supply].set(rows[slot], column, .Number(((hour * (3 + column.to_i32())) % 977).to_i64() * (like.to_i64() + 1)))? }
+                writer.runs[at].states[power].set(slot.to_u32(), facts.kit.COUNTRIES.field("political_power_raw").column, .Number((hour / 11 * (slot.to_i32() + 1)).to_i64()))?
+            }
+            if hour == 20_000 {
+                let away = writer.runs[at].words.number("The table was away")
+                writer.runs[at].states[supply].stand(.Unavailable { reason: away })
+            }
+            if hour == 20_300 { writer.runs[at].states[supply].stand(.Complete) }
+            writer.end_hour(at, hour)?
+            if hour % 2_000 == 0 { writer.commit()? }
+        }
+        writer.finish_run(number, [])?
+    }
+    writer.commit()?
+    if tables.is_empty() { return }
+    let gone = writer.add_found(tables)?
+    writer.commit()?
+    if !gone.is_empty() { fail .Misused { why: "no room for ${gone.len()} logs" } }
+}
+priv fn opened(path: str) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    record.file.Recording.open_runs(path, .Today, mut unpacker)?
+}
+priv fn tables_of(path: str) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let on = opened(path) catch { why => fail .Misused { why: why.text() } }
+    defer on.close()
+    let all: Vec<record.write.FoundTable> = []
+    for run in on.runs { all.append_move(step_tables(on, run, [], record.write.Stop.new())?) }
+    all
+}
+priv fn rows_of(table: record.write.FoundTable) -> Vec<Vec<u8>> { [if table.columns[0].state(row) == .Value { table.columns[0].bytes(row).to_vec() } else { Vec<u8>.new() } for row in 0..table.keys.len()] }
+/// The same logs with one that has other cells: `cell` says what row `number` of that log holds, or nothing where it stays.
+priv fn changed(tables: [record.write.FoundTable], name: str, run: u32, cell: u64 -> Option<Vec<u8>>) -> Vec<record.write.FoundTable> fails { record.file.Refused } {
+    let all: Vec<record.write.FoundTable> = []
+    for table in tables {
+        if table.name != name || table.run != run { all.push(table.clone()); continue }
+        let cells = record.file.Plane.with_capacity(.Bytes, table.keys.len())
+        for row in 0..table.keys.len() {
+            if cell(row) is .Some(bytes) { cells.put_bytes(row, bytes)?; continue }
+            if table.columns[0].state(row) == .Value { cells.put_bytes(row, table.columns[0].bytes(row))? } else { cells.clear(row, .Absent, 0) }
+        }
+        all.push(record.write.FoundTable { columns: [move cells], ..table.clone() })
+    }
+    all
+}
+/// The cell of country 1 that says 7 throughout some hours, or where a cell of row 0 is wanted one without lines.
+priv fn sevens(from: i32, last: i32, shift: u32, across: u32) -> Vec<u8> {
+    let points = facts.kit.Points.new(from, last, .Some(shift))
+    points.keeps_rest = true
+    points.put(1 << 32, .Value(7))
+    let .Told(own) = (move points).into_whole_steps() else { return [] }
+    let cells = own.cells(across, { slot => slot.to_u64() })
+    if cells.len() != 2 { return [] }
+    // Country 1, and blocks of its own.
+    let out: Vec<u8> = [1, 0]
+    out.append_copy(cells[1].bytes)
+    out
+}
+/// The line of history through both runs, as the recording has it.
+priv fn history(on: record.file.Recording) -> record.hour.Line needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = on.container.unpacker()
+    let histories = try record.hour.Histories.of(on, mut unpacker)
+    unpacker.close()
+    let .Ok(line) = try (move histories)?.line(1, []) else { assert false; return record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 1 }, stretches: [], joins: [], gaps: [], live: false } }
+    assert [(own.run, own.first, own.last) for own in line.stretches] == [(0u32, BEGAN, LOADED - 1), (1, LOADED, ENDED)]
+    line
+}
+/// The hours around a load in steps of 16 and of 64 hours.
+priv const BEHIND_LOAD: [facts.kit.Reach; 2] = [facts.kit.Reach { across: 150, zoom: .Some((LOADED - 300, LOADED + 1_800)) }, facts.kit.Reach { across: 150, zoom: .Some((LOADED - 300, LOADED + 7_000)) }]
+/// All that the charts of both series show at several hours and reaches, in words.
+priv fn told(path: str) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.NotOpened, record.file.Refused } {
+    let on = opened(path)?
+    defer on.close()
+    let (all, line): (Vec<str>, record.hour.Line) = ([], history(on)?)
+    for dataset in SERIES {
+        for (hour, which) in [(ENDED, facts.kit.Which.All), (33_333, .All), (19_999, .All), (ENDED, .Of([1])), (19_999, .Of([2, 19]))] {
+            for reach in [facts.kit.Reach { across: 100 }, facts.kit.Reach { across: 1_500 }, facts.kit.Reach { across: 200, trailing: .Some(9_000) }, facts.kit.Reach { across: 40, zoom: .Some((5_000, 21_111)) }, BEHIND_LOAD[0], BEHIND_LOAD[1]] {
+                let out = Answers.nothing()
+                charts(on, record.hour.Kept.nothing(), [], [], LineFacts.none("not asked"), line, [LinesQuestion { dataset, reach, which: which.clone() }], [[.None, .None]], hour, mut out)?
+                put_words(out.charts[0].lines, mut all)
+            }
+        }
+    }
+    all
+}
+priv fn put_words(lines: facts.kit.Lines, mut all: Vec<str>) {
+    all.push("frame ${lines.frame.first} ${lines.frame.last} ${lines.frame.shift} ${lines.edge} ${lines.steps}")
+    for step in 0..lines.steps { let own = lines.cover(step); all.push("cover $step ${own.hours.hours} ${own.hours.recorded} ${own.hours.unrecorded} ${own.hours.gap}") }
+    for key in lines.stepped() { lines.each_step(key, { step, sum, why => all.push("$key $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.flags} ${if why == facts.kit.NO_REASON { "" } else { lines.reasons[why.to_u64()].clone() }}") }) }
+    for line in 0..lines.open.len() { for change in lines.changes(line) { all.push("${lines.open[line].key} at ${change.hour} ${match change.reading { .Value(units) => "$units", .Missing(why) => lines.reasons[why.to_u64()].clone(), _ => "" }}") } }
+}
+
+test "a chart over a load is the same out of the steps that lie in the recording as out of its hours" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        write_runs("bare", [])?
+        let tables: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("bare")? if std.slice.any(NAMES, { name => name == table.name })]
+        for name in NAMES { assert [table.run for table in tables if table.name == name] == [0u32, 1].to_vec() }
+        write_runs("stepped", tables)?
+        // Large logs have the row that others name in another block. Here every row has one of its own.
+        let apart = tables.clone()
+        for table in mut apart { table.block = 1 }
+        write_runs("apart", apart)?
+        assert told("apart")? == told("stepped")?
+        let lacking = tables_of("stepped")?
+        assert !lacking.any({ table => std.slice.any(NAMES, { name => name == table.name }) })
+        let (bare, stepped) = (told("bare")?, told("stepped")?)
+        assert bare.len() > 5_000 && bare == stepped
+        // Whichever of the two logs is lacking is made by the next pass, and the chart is right meanwhile.
+        for level in [0u64, 1] {
+            let begins = "${record.write.STEPS}${if level == 0 { "16." } else { "256." }}"
+            let half: Vec<record.write.FoundTable> = [table.clone() for table in tables if table.name.starts_with(begins)]
+            write_runs("half $level", half)?
+            assert told("half $level")? == bare
+            let rest: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("half $level")? if std.slice.any(NAMES, { name => name == table.name })]
+            assert rest.len() == 4
+            for table in rest { assert tables.any({ own => own.run == table.run && own.name == table.name && rows_of(own) == rows_of(table) && own.born == table.born }) }
+        }
+        // A wrong step is seen, so what the charts show does come out of the steps: country 1 stands at 7 through one row. In its hours the table is never away: cells that don't know the same are not taken together.
+        let (long, short) = ("finding.steps-256.land.supply", "finding.steps-16.land.supply")
+        let (stretches, row) = (LEVELS[1].stretches(run_of(1)), record.write.leaf_row(1))
+        let wrong = changed(tables, long, 1, { number => if number == LEVELS[1].number(stretches, 0, row) { .Some(sevens(LOADED, 16_383, 8, 14)) } else { .None } })?
+        write_runs("wrong", wrong)?
+        assert told("wrong")? != bare
+        // Steps of another version count for nothing.
+        for table in mut wrong { table.version = STEPS_VERSION + 1 }
+        write_runs("older", wrong)?
+        assert told("older")? == bare
+        // Country 3 has what country 2 has, and its rows say no more than that. Where the row of country 2 is damaged, or another one names itself or none, both come out of the short rows.
+        for level in [0u64, 1] {
+            let .Some(place) = tables.find_index({ table => table.run == 1 && table.name == NAMES[level] }) else { assert false; return }
+            let table: view record.write.FoundTable = tables[place]
+            let last = LEVELS[level].stretches(run_of(1))
+            let (own, other) = (table.columns[0].bytes(LEVELS[level].number(last, 1, record.write.leaf_row(2))), table.columns[0].bytes(LEVELS[level].number(last, 1, record.write.leaf_row(3))))
+            assert own.len() > 100 && other.len() < 6
+        }
+        for (at, bytes) in [(2u32, Vec<u8>.new()), (3, [3u8, 14].to_vec()), (3, [3u8, 255, 255, 127].to_vec()), (3, [3u8, 1].to_vec())] {
+            let named = changed(tables, long, 1, { number => if number == LEVELS[1].number(stretches, 0, record.write.leaf_row(at)) { .Some(bytes.clone()) } else { .None } })?
+            write_runs("named $at ${bytes}", named)?
+            assert told("named $at ${bytes}")? == bare
+        }
+        // The last hours of the first run, up to the load, come out of the log of the second, for a chart of short steps and of long ones; not when they are those of another run, and not when they are damaged.
+        let last = LEVELS[0].stretches(run_of(1))
+        let own = [LEVELS[0].number(last, last, 0), LEVELS[0].number(last, last, row)]
+        let planted = changed(tables, short, 1, { number => if number == own[1] { .Some(sevens(9_472, LOADED - 1, 4, 12)) } else { .None } })?
+        write_runs("rest", planted)?
+        assert told("rest")? != bare
+        let .Some(place) = tables.find_index({ table => table.run == 1 && table.name == short }) else { assert false; return }
+        let other = tables[place].columns[0].bytes(own[0]).to_vec()
+        assert other[0] == 0
+        other[0] = 5
+        write_runs("rest of 5", changed(planted, short, 1, { number => if number == own[0] { .Some(other.clone()) } else { .None } })?)?
+        assert told("rest of 5")? == bare
+        write_runs("rest gone", changed(tables, short, 1, { number => if number == own[1] { .Some(Vec<u8>.new()) } else { .None } })?)?
+        assert told("rest gone")? == bare
+        // A long row that is damaged, and one that is empty: the hours come out of the short ones, which here say 7 for some of them, and out of the recorded hours only where those are lacking too.
+        let short_stretches = LEVELS[0].stretches(run_of(1))
+        for (name, bytes, gone) in [("damaged", Vec<u8>.new(), row), ("nobody", [9u8, 9, 9].to_vec(), 0u64)] {
+            let lost = changed(tables, long, 1, { number => if number == LEVELS[1].number(stretches, 0, gone) { .Some(bytes.clone()) } else { .None } })?
+            write_runs(name, lost)?
+            assert told(name)? == bare
+            write_runs("$name short", changed(lost, short, 1, { number => if number == LEVELS[0].number(short_stretches, 1, row) { .Some(sevens(12_288, 16_383, 4, 12)) } else { .None } })?)?
+            assert told("$name short")? != bare
+            write_runs("$name both", changed(lost, short, 1, { number => if number == LEVELS[0].number(short_stretches, 1, gone) { .Some(bytes.clone()) } else { .None } })?)?
+            assert told("$name both")? == bare
+        }
+    }
+}
+priv const NAMES: [str; 4] = ["finding.steps-16.land.supply", "finding.steps-256.land.supply", "finding.steps-16.politics.political-power", "finding.steps-256.politics.political-power"]
+priv fn run_of(number: u32) -> record.file.RunDirectory {
+    let (first, last) = if number == 0 { (BEGAN, LOADED - 1) } else { (LOADED - 1, ENDED) }
+    let run = record.file.RunDirectory.starting(number, record.file.RunStart { first, ..record.file.RunStart.nowhere() })
+    run.through = last
+    run
+}
+test "the chart of one country unpacks no other, and that of all has every one" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        write_runs("bare", [])?
+        let supply: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("bare")? if table.name == NAMES[0] || table.name == NAMES[1]]
+        write_runs("stepped", supply)?
+        let on = opened("stepped")?
+        defer on.close()
+        for which in [facts.kit.Which.Of([2]), .Of([19]), .All] {
+            let question = LinesQuestion { dataset: .Supply, reach: facts.kit.Reach { across: 100 }, which: which.clone() }
+            let .Some(logs) = step_logs(on, question, Way.of(question.over_time())) else { assert false; return }
+            // Two stretches of long steps, and short ones to the end of the second run.
+            let shelf = read_steps(on, [StepWish { logs: logs.forms.clone(), rows: logs.rows.clone(), shift: 8, run: 1, first: LOADED.to_i64(), until: ENDED.to_i64() + 1, begins: true }])?
+            let held: Vec<u64> = [cell.row for cell in shelf.cells]
+            held.sort_u64()
+            held.dedup()
+            assert held == (match which { .Of(slots) => if slots[0] == 2 { [0u64, record.write.leaf_row(2)].to_vec() } else { [0u64].to_vec() }, _ => [0u64, record.write.leaf_row(1), record.write.leaf_row(2), record.write.leaf_row(3), record.write.leaf_row(4), record.write.leaf_row(5), record.write.leaf_row(6), record.write.leaf_row(7), record.write.leaf_row(8)].to_vec() })
+            let own: Vec<(u16, i64)> = [(cell.form, cell.from) for cell in shelf.cells if cell.row == 0]
+            // From hour 9,501 on: 256 hours a step in three stretches up to 36,864, and one stretch of short steps behind them, of which nobody reads another.
+            assert own.len() >= 4 && !shelf.blocks.any({ block => block.step_shift() == 4 && block.until <= 36_864 })
+        }
+    }
+}
+/// Whether countries 3 to 8, whose rows name that of country 2, have every block of these logs that it has, and no block is there twice.
+priv fn is_whole(shelf: StepShelf, forms: Vec<u16>) -> bool {
+    for at in 1..shelf.cells.len() { if !(shelf.cells[at - 1] < shelf.cells[at]) { return false } }
+    let cells: Vec<(u16, i64, u64)> = [(own.form, own.from, own.row) for own in shelf.cells if forms.contains(own.form)]
+    let named = [(cell.0, cell.1) for cell in cells if cell.2 == record.write.leaf_row(2)]
+    if named.is_empty() || shelf.cells.len() != shelf.blocks.len() { return false }
+    for slot in 3..9u32 { if [(cell.0, cell.1) for cell in cells if cell.2 == record.write.leaf_row(slot)] != named { return false } }
+    named == [(cell.0, cell.1) for cell in cells if cell.2 == 0]
+}
+test "each country that has the lines of another has every block of it that a chart wants, once" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        write_runs("bare", [])?
+        let supply: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("bare")? if table.name == NAMES[0] || table.name == NAMES[1]]
+        for table in mut supply { table.block = 1 }
+        write_runs("apart", supply)?
+        let on = opened("apart")?
+        defer on.close()
+        let all = LinesQuestion { dataset: .Supply, reach: facts.kit.Reach { across: 100 }, which: .All }
+        let .Some(logs) = step_logs(on, all, Way.of(all.over_time())) else { assert false; return }
+        let whole = StepWish { logs: logs.forms.clone(), rows: .None, shift: 8, run: 1, first: LOADED.to_i64(), until: ENDED.to_i64() + 1, begins: true }
+        // Short steps and long ones, from the load on and from later hours, over few hours and many.
+        for shift in [4u32, 8] {
+            for from in 0..7i64 {
+                for to in from + 1..=7 {
+                    let wish = StepWish { shift, first: if from == 0 { whole.first } else { from * 4_096 + 8_192 + 256 }, until: if to == 7 { whole.until } else { to * 4_096 + 8_192 - 256 }, begins: from == 0, ..whole.clone() }
+                    if wish.until - wish.first < 1_024 { continue }
+                    let shelf = read_steps(on, [wish])?
+                    assert is_whole(shelf, if shift == 4 { logs.forms[0].clone() } else { [logs.forms[0][0], logs.forms[1][0]].to_vec() })
+                }
+            }
+        }
+        // One chart shows some short steps of a country, and another beside it the long ones of all, which are damaged: the short ones in their place are those of all its hours, and none is there twice.
+        let stretches = LEVELS[1].stretches(run_of(1))
+        write_runs("damaged", changed(supply, NAMES[1], 1, { number => if number == LEVELS[1].number(stretches, 0, 0) { .Some([9u8, 9, 9].to_vec()) } else { .None } })?)?
+        let damaged = opened("damaged")?
+        defer damaged.close()
+        let some = StepWish { rows: .Some([0u64, record.write.leaf_row(2)].to_vec()), shift: 4, first: 10_240, until: 11_264, begins: false, ..whole.clone() }
+        let shelf = read_steps(damaged, [some.clone(), whole.clone()])?
+        for hour in [whole.first, 12_288] { let (places, _) = shelf.next(whole, hour); assert is_whole(shelf, logs.forms[0]) && places.len() == 9 }
+        let one = StepWish { rows: .Some([0u64, record.write.leaf_row(3)].to_vec()), ..whole.clone() }
+        // The first reading took of row 0 only the hours of the one chart. The other asks for more of the same row.
+        let beside = read_steps(damaged, [some, one.clone()])?
+        for hour in [whole.first, 11_264, 12_288] { let (places, _) = beside.next(one, hour); assert places.len() == 2 }
+    }
+}
+test "a chart over a load of an earlier save is the same out of steps as out of hours" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        write_loaded("bare", .Earlier, [])?
+        let tables: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("bare")? if std.slice.any(NAMES, { name => name == table.name })]
+        write_loaded("stepped", .Earlier, tables)?
+        for table in mut tables { table.block = 1 }
+        write_loaded("apart", .Earlier, tables)?
+        let bare = told("bare")?
+        assert told("stepped")? == bare && told("apart")? == bare
+    }
+}

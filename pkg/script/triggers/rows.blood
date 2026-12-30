@@ -38,6 +38,145 @@ pub struct CountryFactoriesRow {
     pub civilian_levels: i32
 }
 
+/// The columns of Projects that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProjectRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub local_id: u32
+    pub definition_id: u32
+    pub completed: u8
+    @record.rows.Row(nested: true) pub runtime: record.rows.Recorded<record.tables.domains.projects.ProjectRuntime>
+}
+
+/// The columns of CountryCounterInputs that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub pride_of_the_fleet: u64
+    pub owned_state_count: i32
+    pub controlled_state_count: i32
+    @record.rows.Row(nested: true) pub owned_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub controlled_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub core_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub army_leaders: record.rows.Recorded<Option<Vec<u64>>>
+    @record.rows.Row(nested: true) pub navy_leaders: record.rows.Recorded<Option<Vec<u64>>>
+    @record.rows.Row(nested: true) pub mio_policies: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub neighbors: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub co_belligerents: record.rows.Recorded<Option<Vec<u32>>>
+}
+
+/// The columns of OrdersGroups that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OrdersGroupRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub country: u32
+    pub is_army_group: u8
+    pub theatre: u64
+    pub theatre_ordinal: Option<u32>
+}
+
+/// The columns of OrdersGroupPlans that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OrdersGroupPlanRow {
+    @record.rows.Row(key_shift: 0) pub group: u64
+    pub primary_orders: Vec<u32>
+}
+
+/// The columns of ArmyOrders that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyOrderRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub order_type: i32
+    pub active: u8
+    pub path: Vec<u32>
+}
+
+/// The columns of ArmyOrderPlans that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyOrderPlanRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub successors: Vec<u32>
+}
+
+/// The columns of DivisionTemplateIcons that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionTemplateIconRow {
+    @record.rows.Row(key_shift: 0) pub template: u64
+    @record.rows.Row(nested: true) pub subunits: Vec<record.tables.base.TemplateSubunit>
+    pub country: i32
+    pub model_unreadable: u8
+}
+
+/// The columns of Characters that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CharacterRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub country: u32
+    pub name_token_id: i32
+    pub name: Vec<u8>
+    pub token: Vec<u8>
+    pub template_present: u8
+    pub template_tag: u32
+    pub template_file: Vec<u8>
+    pub template_line: i32
+    pub template_generated: u8
+    pub gender: u32
+}
+
+/// The columns of AdvisorRoles that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AdvisorRoleRow {
+    @record.rows.Row(key_shift: 32) pub character: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub idea: Vec<u8>
+    pub slot: Vec<u8>
+    @record.rows.Row(nested: true) pub modifier_cache: record.rows.Recorded<Option<record.tables.domains.intelligence.AdvisorModifierCache>>
+    @record.rows.Row(nested: true) pub tooltip_keys: record.rows.Recorded<Option<Vec<Vec<u8>>>>
+}
+
+/// The columns of ResearchModifiers that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ResearchModifierRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 32) pub index: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub kind: u8
+    pub raw: i64
+    pub count: u32
+}
+
+/// The columns of CountryResources that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryResourceRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub produced: i64
+    pub adjustment: i64
+    pub used: i64
+}
+
+/// The columns of SliceReads that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct SliceReadRow {
+    @record.rows.Row(key_shift: 32) pub table: u32
+    @record.rows.Row(key_shift: 0) pub owner: u32
+    pub sample_hour: i32
+}
+
 /// Rows are sorted by key. A table that is not whole has the rows that were read.
 @derive(Eq, Default)
 pub struct Rows {
@@ -67,7 +206,7 @@ pub struct Rows {
     pub completed_focuses: Vec<record.tables.domains.politics.CompletedFocusRow>
     pub research_technologies: Research
     pub technology_definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow>
-    pub projects: Vec<record.tables.domains.projects.ProjectRow>
+    pub projects: Vec<ProjectRow>
     pub political_parties: Vec<record.tables.domains.politics.PoliticalPartyRow>
     pub party_leaders: Vec<record.tables.domains.politics.PartyLeaderRow>
     pub politics: Vec<record.tables.domains.politics.PoliticsRow>
@@ -76,17 +215,17 @@ pub struct Rows {
     pub state_dynamic_modifiers: Vec<record.tables.domains.politics.StateDynamicModifierRow>
     pub state_buildings: Vec<record.tables.domains.economy.BuildingRow>
     pub province_buildings: Vec<record.tables.domains.economy.BuildingRow>
-    pub country_counter_inputs: Vec<record.tables.domains.presentation.CountryCounterInputRow>
+    pub country_counter_inputs: Vec<CountryCounterInputRow>
     pub land_theatres: Vec<record.tables.domains.land.LandTheatreRow>
-    pub orders_groups: Vec<record.tables.domains.land.OrdersGroupRow>
-    pub orders_group_plans: Vec<record.tables.domains.land.OrdersGroupPlanRow>
-    pub army_orders: Vec<record.tables.domains.land.ArmyOrderRow>
-    pub army_order_plans: Vec<record.tables.domains.land.ArmyOrderPlanRow>
+    pub orders_groups: Vec<OrdersGroupRow>
+    pub orders_group_plans: Vec<OrdersGroupPlanRow>
+    pub army_orders: Vec<ArmyOrderRow>
+    pub army_order_plans: Vec<ArmyOrderPlanRow>
     pub invasion_preparations: Vec<record.tables.domains.land.InvasionPreparationRow>
     pub script_variables: Vec<record.tables.domains.politics.ScriptVariablesRow>
     pub script_variable_names: Vec<record.tables.domains.politics.ScriptVariableNameRow>
     pub script_variable_values: Vec<record.tables.domains.politics.ScriptVariableValueRow>
-    pub characters: Vec<record.tables.domains.intelligence.CharacterRow>
+    pub characters: Vec<CharacterRow>
     pub country_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
     pub country_retired_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
     pub unit_leaders: Vec<record.tables.domains.intelligence.UnitLeaderRow>
@@ -98,12 +237,12 @@ pub struct Rows {
     pub advisor_tokens: Vec<record.tables.domains.intelligence.AdvisorTokenRow>
     pub faction_advisors: Vec<record.tables.domains.intelligence.FactionAdvisorRow>
     pub hired_advisors: Vec<record.tables.domains.intelligence.HiredAdvisorRow>
-    pub advisor_roles: Vec<record.tables.domains.intelligence.AdvisorRoleRow>
+    pub advisor_roles: Vec<AdvisorRoleRow>
     pub active_ideas: Vec<record.tables.domains.politics.ActiveIdeaRow>
     pub relation_opinions: Vec<record.tables.domains.politics.RelationOpinionRow>
     pub country_factories: Vec<CountryFactoriesRow>
     pub division_templates: Vec<record.tables.base.DivisionTemplateRow>
-    pub division_template_icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow>
+    pub division_template_icons: Vec<DivisionTemplateIconRow>
     pub state_cores: Vec<record.tables.domains.politics.StateCoreRow>
     pub nukes: Vec<record.tables.domains.projects.NukeRow>
     pub scientists: Vec<record.tables.domains.intelligence.ScientistRow>
@@ -121,15 +260,15 @@ pub struct Rows {
     pub raid_country_inputs: Vec<record.tables.domains.projects.RaidCountryInputRow>
     pub human_controllers: Vec<record.tables.domains.world.HumanControllerRow>
     pub players: Vec<record.tables.domains.world.PlayerRow>
-    pub research_modifiers: Vec<record.tables.domains.politics.ResearchModifierRow>
+    pub research_modifiers: Vec<ResearchModifierRow>
     pub capitulation: Vec<record.tables.domains.politics.CapitulationRow>
     pub war_overview_countries: Vec<record.tables.domains.wars.WarOverviewCountryRow>
     pub country_game_score_inputs: Vec<record.tables.domains.wars.CountryGameScoreInputRow>
     pub focus: Vec<record.tables.domains.politics.FocusRow>
     pub resource_definitions: Vec<record.tables.domains.economy.ResourceDefinitionRow>
-    pub country_resources: Vec<record.tables.domains.economy.CountryResourceRow>
+    pub country_resources: Vec<CountryResourceRow>
     pub country_building_resources: Vec<record.tables.domains.economy.CountryBuildingResourceRow>
-    pub slice_reads: Vec<record.tables.domains.politics.SliceReadRow>
+    pub slice_reads: Vec<SliceReadRow>
     pub state_base_resources: Vec<record.tables.domains.economy.StateBaseResourceRow>
     pub state_resource_inputs: Vec<record.tables.domains.economy.StateResourceInputRow>
     pub state_resources: Vec<record.tables.domains.economy.StateResourceRow>
@@ -273,7 +412,7 @@ fn every_part(table: record.tables.Table) -> record.hour.Part {
 fn columns_mask(table: record.tables.Table, columns: [u16]) -> u64 {
     let mask: u64 = 0
     match table {
-        .Provinces | .CountryFactories => for at in 0..columns.len() { mask = mask | (1u64 << at) }
+        .Provinces | .CountryFactories | .Projects | .CountryCounterInputs | .OrdersGroups | .OrdersGroupPlans | .ArmyOrders | .ArmyOrderPlans | .DivisionTemplateIcons | .Characters | .AdvisorRoles | .ResearchModifiers | .CountryResources | .SliceReads => for at in 0..columns.len() { mask = mask | (1u64 << at) }
         _ => for column in columns { mask = mask | (1u64 << column.to_u64()) }
     }
     mask
@@ -284,6 +423,18 @@ fn part_of_table(table: record.tables.Table) -> record.hour.Part {
     match table {
         .Provinces => record.hour.Part { table, columns: [0, 1, 2, 3, 10] }
         .CountryFactories => record.hour.Part { table, columns: [0, 11, 22] }
+        .Projects => record.hour.Part { table, columns: [0, 3, 14] }
+        .CountryCounterInputs => record.hour.Part { table, columns: [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] }
+        .OrdersGroups => record.hour.Part { table, columns: [0, 1, 3, 4] }
+        .OrdersGroupPlans => record.hour.Part { table, columns: [4] }
+        .ArmyOrders => record.hour.Part { table, columns: [1, 2, 4] }
+        .ArmyOrderPlans => record.hour.Part { table, columns: [13] }
+        .DivisionTemplateIcons => record.hour.Part { table, columns: [6, 7, 12] }
+        .Characters => record.hour.Part { table, columns: [0, 1, 4, 5, 6, 7, 8, 9, 10, 11] }
+        .AdvisorRoles => record.hour.Part { table, columns: [2, 3, 4, 5] }
+        .ResearchModifiers => record.hour.Part { table, columns: [1, 2, 4], only: .Some(record.hour.KeyPattern { bits: record.file.Key { high: 0, low: 0xffff_ffffu64 << 32 }, same: record.file.Key { high: 0, low: std.u32.MAX.to_u64() << 32 } }) }
+        .CountryResources => record.hour.Part { table, columns: [0, 1, 3] }
+        .SliceReads => record.hour.Part { table, columns: [0], only: .Some(record.hour.KeyPattern { bits: record.file.Key { high: 0, low: 0xffff_ffffu64 << 32 }, same: record.file.Key { high: 0, low: record.tables.Table.StateResourceInputs.id().to_u32().to_u64() << 32 } }) }
         .Countries => record.hour.Part { table, columns: [0, 1] }
         .PoliticalParties => record.hour.Part { table, columns: [1, 2, 3, 4, 5, 6] }
         .ResearchTechnologies => record.hour.Part { table, columns: [0] }
@@ -410,7 +561,7 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
     match held.table {
         .CountryLinks => { rows.country_links = held.rows(hour)? }
         .Countries => { rows.countries = held.rows(hour)? }
-        .Provinces => { let whole: Vec<record.tables.domains.world.ProvinceRow> = held.rows(hour)?; rows.provinces = [ProvinceRow { id: row.id, state: row.state, owner: row.owner, controller: row.controller, victory_points: row.victory_points, controller_area: row.controller_area } for row in whole] }
+        .Provinces => { rows.provinces = held.rows_of_columns(hour, part_of_table(.Provinces).columns)? }
         .States => { rows.states = held.rows(hour)? }
         .LexicalTokens => { let whole: Vec<record.tables.domains.politics.LexicalTokenRow> = held.rows(hour)?; rows.lexical_tokens = Tokens.of(whole) }
         .FactionMembers => { rows.faction_members = held.rows(hour)? }
@@ -421,7 +572,7 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .CompletedFocuses => { rows.completed_focuses = held.rows(hour)? }
         .ResearchTechnologies => { let whole: Vec<record.tables.domains.politics.ResearchTechnologyRow> = held.rows(hour)?; rows.research_technologies = Research.of(whole) }
         .TechnologyDefinitions => { rows.technology_definitions = held.rows(hour)? }
-        .Projects => { rows.projects = held.rows(hour)? }
+        .Projects => { rows.projects = held.rows_of_columns(hour, part_of_table(.Projects).columns)? }
         .PoliticalParties => { rows.political_parties = held.rows(hour)? }
         .PartyLeaders => { rows.party_leaders = held.rows(hour)? }
         .Politics => { rows.politics = held.rows(hour)? }
@@ -430,17 +581,17 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .StateDynamicModifiers => { rows.state_dynamic_modifiers = held.rows(hour)? }
         .StateBuildings => { rows.state_buildings = held.rows(hour)? }
         .ProvinceBuildings => { rows.province_buildings = held.rows(hour)? }
-        .CountryCounterInputs => { rows.country_counter_inputs = held.rows(hour)? }
+        .CountryCounterInputs => { rows.country_counter_inputs = held.rows_of_columns(hour, part_of_table(.CountryCounterInputs).columns)? }
         .LandTheatres => { rows.land_theatres = held.rows(hour)? }
-        .OrdersGroups => { rows.orders_groups = held.rows(hour)? }
-        .OrdersGroupPlans => { rows.orders_group_plans = held.rows(hour)? }
-        .ArmyOrders => { rows.army_orders = held.rows(hour)? }
-        .ArmyOrderPlans => { rows.army_order_plans = held.rows(hour)? }
+        .OrdersGroups => { rows.orders_groups = held.rows_of_columns(hour, part_of_table(.OrdersGroups).columns)? }
+        .OrdersGroupPlans => { rows.orders_group_plans = held.rows_of_columns(hour, part_of_table(.OrdersGroupPlans).columns)? }
+        .ArmyOrders => { rows.army_orders = held.rows_of_columns(hour, part_of_table(.ArmyOrders).columns)? }
+        .ArmyOrderPlans => { rows.army_order_plans = held.rows_of_columns(hour, part_of_table(.ArmyOrderPlans).columns)? }
         .InvasionPreparations => { rows.invasion_preparations = held.rows(hour)? }
         .ScriptVariables => { rows.script_variables = held.rows(hour)? }
         .ScriptVariableNames => { rows.script_variable_names = held.rows(hour)? }
         .ScriptVariableValues => { rows.script_variable_values = held.rows(hour)? }
-        .Characters => { rows.characters = held.rows(hour)? }
+        .Characters => { rows.characters = held.rows_of_columns(hour, part_of_table(.Characters).columns)? }
         .CountryCharacters => { rows.country_characters = held.rows(hour)? }
         .CountryRetiredCharacters => { rows.country_retired_characters = held.rows(hour)? }
         .UnitLeaders => { rows.unit_leaders = held.rows(hour)? }
@@ -452,12 +603,12 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .AdvisorTokens => { rows.advisor_tokens = held.rows(hour)? }
         .FactionAdvisors => { rows.faction_advisors = held.rows(hour)? }
         .HiredAdvisors => { rows.hired_advisors = held.rows(hour)? }
-        .AdvisorRoles => { rows.advisor_roles = held.rows(hour)? }
+        .AdvisorRoles => { rows.advisor_roles = held.rows_of_columns(hour, part_of_table(.AdvisorRoles).columns)? }
         .ActiveIdeas => { rows.active_ideas = held.rows(hour)? }
         .RelationOpinions => { rows.relation_opinions = held.rows(hour)? }
-        .CountryFactories => { let whole: Vec<record.tables.domains.economy.CountryFactoriesRow> = held.rows(hour)?; rows.country_factories = [CountryFactoriesRow { country: row.country, military_levels: row.military_levels, naval_levels: row.naval_levels, civilian_levels: row.civilian_levels } for row in whole] }
+        .CountryFactories => { rows.country_factories = held.rows_of_columns(hour, part_of_table(.CountryFactories).columns)? }
         .DivisionTemplates => { rows.division_templates = held.rows(hour)? }
-        .DivisionTemplateIcons => { rows.division_template_icons = held.rows(hour)? }
+        .DivisionTemplateIcons => { rows.division_template_icons = held.rows_of_columns(hour, part_of_table(.DivisionTemplateIcons).columns)? }
         .StateCores => { rows.state_cores = held.rows(hour)? }
         .Nukes => { rows.nukes = held.rows(hour)? }
         .Scientists => { rows.scientists = held.rows(hour)? }
@@ -475,15 +626,15 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .RaidCountryInputs => { rows.raid_country_inputs = held.rows(hour)? }
         .HumanControllers => { rows.human_controllers = held.rows(hour)? }
         .Players => { rows.players = held.rows(hour)? }
-        .ResearchModifiers => { rows.research_modifiers = held.rows(hour)? }
+        .ResearchModifiers => { rows.research_modifiers = held.rows_of_columns(hour, part_of_table(.ResearchModifiers).columns)? }
         .Capitulation => { rows.capitulation = held.rows(hour)? }
         .WarOverviewCountries => { rows.war_overview_countries = held.rows(hour)? }
         .CountryGameScoreInputs => { rows.country_game_score_inputs = held.rows(hour)? }
         .Focus => { rows.focus = held.rows(hour)? }
         .ResourceDefinitions => { rows.resource_definitions = held.rows(hour)? }
-        .CountryResources => { rows.country_resources = held.rows(hour)? }
+        .CountryResources => { rows.country_resources = held.rows_of_columns(hour, part_of_table(.CountryResources).columns)? }
         .CountryBuildingResources => { rows.country_building_resources = held.rows(hour)? }
-        .SliceReads => { rows.slice_reads = held.rows(hour)? }
+        .SliceReads => { rows.slice_reads = held.rows_of_columns(hour, part_of_table(.SliceReads).columns)? }
         .StateBaseResources => { rows.state_base_resources = held.rows(hour)? }
         .StateResourceInputs => { rows.state_resource_inputs = held.rows(hour)? }
         .StateResources => { rows.state_resources = held.rows(hour)? }

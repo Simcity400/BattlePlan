@@ -26,7 +26,7 @@ pub fn Snow.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> ne
 
 pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
-    let cells = SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow)?
+    let cells = SnowCells.held(basis)?
     let entries: Vec<u32> = []
     for at in 0..cells.provinces.len() {
         let (province, counts) = (cells.provinces[at], cells.counts[at])
@@ -61,7 +61,8 @@ pub fn Snow.release(part: Snow) needs { wgpu.Gpu } {
 }
 
 /// Which provinces lie in which cell, the southern row first.
-struct SnowCells {
+@derive(Eq, content.kept.Keep)
+pub struct SnowCells {
     grid: [u32; 2]
     largest: u32
     offsets: Vec<u32>
@@ -71,22 +72,57 @@ struct SnowCells {
     permanent: Vec<u8>
 }
 
-fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> SnowCells fails { content.Failure } {
+/// How many cell rows one thread takes at a time when building snow cells.
+priv const SNOW_BAND: u64 = 32
+
+priv struct SnowBand {
+    offsets: Vec<u32>
+    provinces: Vec<u32>
+    counts: Vec<u32>
+    permanent: Vec<u8>
+    largest: u32
+}
+
+/// What an earlier opening has kept, or made now.
+pub fn SnowCells.held(basis: map.world.Basis) -> SnowCells needs { content.Reading } fails { content.Failure } {
+    basis.layers().recorded_only().kept_after("snow", "1", ["provinces", "terrain-marks"], { _ => try SnowCells.of_by(basis.provinces, basis.bitmaps.permanent_snow, SNOW_BAND) })?
+}
+pub fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> SnowCells fails { content.Failure } {
+    let (width, height, grid) = snow_grid(provinces, permanent)?
+    let band = snow_band(provinces.picture, permanent.packed(), width, height, grid[0].to_u64(), 0, grid[1].to_u64())
+    finish_snow(provinces, grid, width, height, [band])
+}
+/// Builds snow cells in parallel across row bands; the result is identical for any band height.
+fn SnowCells.of_by(provinces: content.map.MapData, permanent: map.base.BitMask, band_rows: u64) -> SnowCells needs { std.tasks.Tasks } fails { content.Failure } {
+    let (width, height, grid) = snow_grid(provinces, permanent)?
+    let rows = grid[1].to_u64()
+    let step = std.num.max(band_rows, 1)
+    let white: [u8] = permanent.packed()
+    let ranges: Vec<(u64, u64)> = []
+    let z: u64 = 0
+    while z < rows {
+        let stop = std.num.min(z + step, rows)
+        ranges.push((z, stop))
+        z = stop
+    }
+    let bands = std.tasks.par_map_dynamic(ranges, 1) { range => snow_band(provinces.picture, white, width, height, grid[0].to_u64(), range.0, range.1) }
+    finish_snow(provinces, grid, width, height, bands)
+}
+priv fn snow_grid(provinces: content.map.MapData, permanent: map.base.BitMask) -> (u64, u64, [u32; 2]) fails { content.Failure } {
     let (width, height) = (provinces.width.to_u64(), provinces.height.to_u64())
     if width == 0 || height == 0 || width * height != provinces.picture.count() { fail content.Failure.invalid("province image dimensions differ from its pixels") }
     if permanent.len() != provinces.picture.count() { fail content.Failure.invalid("the perm_snow mask holds ${permanent.len()} flags for ${provinces.picture.count()} province pixels") }
+    (width, height, [provinces.width / SNOW_CELL, provinces.height / SNOW_CELL])
+}
+priv fn snow_band(picture: content.map.raster.ProvincePicture, white: [u8], width: u64, height: u64, cols: u64, from_z: u64, to_z: u64) -> SnowBand {
     let side = SNOW_CELL.to_u64()
-    let grid: [u32; 2] = [provinces.width / SNOW_CELL, provinces.height / SNOW_CELL]
-    let count = grid[0].to_u64() * grid[1].to_u64()
-    let out = SnowCells { grid, largest: 0, offsets: Vec.with_capacity(count + 1), provinces: Vec.with_capacity(count * 2), counts: Vec.with_capacity(count * 2), permanent: Vec.with_capacity(count) }
-    out.offsets.push(0)
-    // The rows of the cells that are looked at, the northern one first.
+    let cells = (to_z - from_z) * cols
+    let out = SnowBand { offsets: Vec.with_capacity(cells), provinces: Vec.with_capacity(cells * 2), counts: Vec.with_capacity(cells * 2), permanent: Vec.with_capacity(cells), largest: 0 }
     let ids: Vec<u32> = []
-    let white: [u8] = permanent.packed()
-    for z in 0..grid[1].to_u64() {
+    for z in from_z..to_z {
         let north = height - (z + 1) * side
-        provinces.picture.lines(north, side, mut ids)
-        for x in 0..grid[0].to_u64() {
+        picture.lines(north, side, mut ids)
+        for x in 0..cols {
             let first = (side - 1) * width + x * side
             let lit = north * width + first
             let one = ids[first]
@@ -97,13 +133,30 @@ fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> 
                 out.provinces.push(one)
                 out.counts.push(16 - always | 16u32 << 8)
                 out.permanent.push(always.to_u8())
+                out.largest = std.num.max(out.largest, one)
             } else {
                 out.add_mixed(ids, white, first, lit, width)
             }
             out.offsets.push(out.provinces.len().to_u32())
         }
     }
-    for id in out.provinces { out.largest = std.num.max(out.largest, id) }
+    out
+}
+priv fn finish_snow(provinces: content.map.MapData, grid: [u32; 2], width: u64, height: u64, bands: Vec<SnowBand>) -> SnowCells {
+    let side = SNOW_CELL.to_u64()
+    let count = grid[0].to_u64() * grid[1].to_u64()
+    let total_entries: u64 = 0
+    for band in bands { total_entries += band.provinces.len() }
+    let out = SnowCells { grid, largest: 0, offsets: Vec.with_capacity(count + 1), provinces: Vec.with_capacity(total_entries), counts: Vec.with_capacity(total_entries), permanent: Vec.with_capacity(count) }
+    out.offsets.push(0)
+    for band in bands {
+        let base = out.provinces.len().to_u32()
+        for off in band.offsets { out.offsets.push(base + off) }
+        out.provinces.append_copy(band.provinces)
+        out.counts.append_copy(band.counts)
+        out.permanent.append_copy(band.permanent)
+        out.largest = std.num.max(out.largest, band.largest)
+    }
     // Pixels that no cell covers count for the greatest number all the same.
     if width % side != 0 || height % side != 0 { out.largest = std.num.max(out.largest, provinces.picture.largest()) }
     provinces.definitions.for_each { id, _ => out.largest = std.num.max(out.largest, id) }
@@ -120,7 +173,7 @@ fn four_of(bits: [u8], at: u64) -> u32 {
 
 /// A cell with several provinces, in the order in which its pixels bring them: from the south up, and from the west in each row. Its south-western pixel is
 /// `first` in `ids` and `lit` in `white`.
-priv fn SnowCells.add_mixed(mut cells: SnowCells, ids: [u32], white: [u8], first: u64, lit: u64, width: u64) {
+priv fn SnowBand.add_mixed(mut cells: SnowBand, ids: [u32], white: [u8], first: u64, lit: u64, width: u64) {
     let start = cells.provinces.len()
     let always: u8 = 0
     for up in 0u64..4 {
@@ -135,6 +188,7 @@ priv fn SnowCells.add_mixed(mut cells: SnowCells, ids: [u32], white: [u8], first
             if at < cells.provinces.len() { cells.counts[at] += own } else {
                 cells.provinces.push(id)
                 cells.counts.push(own)
+                cells.largest = std.num.max(cells.largest, id)
             }
         }
     }

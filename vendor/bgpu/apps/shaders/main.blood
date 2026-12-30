@@ -108,13 +108,6 @@ priv fn written(m: bnaga.Module, info: bnaga.ModuleInfo) -> str {
             continue
         }
         let _ = bgpu_core.ShaderInterface.new(m, info)
-        for model in [bnaga.hlsl.ShaderModel.V5_1, .V6_6] {
-            let how = bnaga.hlsl.PipelineOptions { entry_point: .Some(entry.clone()), multisampled: false }
-            match move try { bnaga.hlsl.write(m, info, bnaga.hlsl.Options { shader_model: model }, how, .None)? } {
-                .Ok(x) => { out.push(" hlsl${x.text.len()}") }
-                .Err(e) => { out.push(" hlsl:${e.text()}") }
-            }
-        }
         match move try { bnaga.spv.write(m, info, bnaga.spv.Options { minor: 6, flags: bnaga.spv.FORCE_POINT_SIZE | bnaga.spv.LABEL_VARYINGS }, .Some(entry.clone()))? } {
             .Ok(x) => { out.push(" spv${x.len()}") }
             .Err(e) => { out.push(" spv:${e.text()}") }

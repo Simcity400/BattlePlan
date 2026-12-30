@@ -44,6 +44,8 @@ pub struct Ribbon {
     pub kind: content.settings.map_display.PlanKind
     /// Whether it belongs to the air map mode and shows in no other.
     pub is_air: bool
+    pub is_general: bool = false
+    pub borrowed: Option<map.reads.BorrowedHQ> = .None
     pub size: f32
     pub lift: Lift
     pub color: [f32; 4]

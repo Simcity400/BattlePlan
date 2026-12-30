@@ -76,6 +76,9 @@ priv fn JournalWriter.append(mut writer: JournalWriter, kind: u8, body: [u8], re
     writer.used = true
 }
 
+/// Has on the disk what was written so far.
+pub fn JournalWriter.sync(writer: JournalWriter) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.sync(writer.file, .Ordered) catch { error => fail .File(error) } }
+
 /// Ends the segment and begins the next, and returns the ended one: it is on the disk only once its file is synced. Nothing when
 /// the segment holds no record.
 pub fn JournalWriter.next_segment(mut writer: JournalWriter) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Failed } {

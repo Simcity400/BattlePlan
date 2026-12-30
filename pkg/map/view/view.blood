@@ -39,11 +39,6 @@ pub linear struct View {
     /// One, or none while the view is away. Those that wait have another quality than the pipelines that are there.
     targets: Vec<Targets>
     next_targets: Vec<Targets>
-    /// The smaller pictures for a map that moves on a slow card, one or none. While they are in use the whole ones lie here.
-    small: Vec<Targets>
-    moving: MovingQuality = MovingQuality {}
-    /// What was sent last, for `moving` to ask after.
-    last_sent: Option<wgpu.Sent> = .None
     targets_taken: u64 = 0
     /// The pipelines, and those of another quality that wait for their targets.
     passes: PassSet
@@ -58,6 +53,8 @@ pub linear struct View {
     next: NextLane
     /// Whether its owner has the next hour of a play worked out beside the pictures: `asks_next` behind each, and `next.receive`. And whether time has played and the hour on which it stopped is still to come.
     pub is_served_ahead: bool = false
+    /// Whether somebody works beside these pictures or soon will: then none of them works out what passed hours write (`View.pass_texts`).
+    pub has_lane: bool = false
     catches_up: bool = false
     sought: Sought = Sought {}
     taken: Taken = Taken {}
@@ -72,11 +69,15 @@ pub linear struct View {
     left: Vec<FiguresLeft> = []
     /// Whether something glides on behind this picture.
     glides_run: bool = false
-    /// What the camera sees. One, once there was a picture.
+    /// What the camera sees. One, once there was a picture. And how that goes on from picture to picture.
     sight: Vec<Sight> = []
+    way: GroundWay = GroundWay {}
     now: Option<PictureNow> = .None
     /// What the last picture was asked for. One, or none when the next one has to be drawn in any case.
     asked: Vec<ViewAsked> = []
+    /// Something has come that the last picture lacked, as models and pipelines do with nearly every hour of a drag: the next one is drawn whatever it is asked for. What the last one was asked for still counts, for the hour of the
+    /// next one is begun with it (`asks_sought`).
+    is_due_anew: bool = false
     /// The options that the picture shows, and those that it still has to wait for. One each, or none.
     on_screen: Vec<map.layers.run.MapOptions> = []
     coming: Vec<Coming> = []
@@ -123,11 +124,11 @@ pub linear struct View {
     is_held: bool = false
     /// Whether `draw` has written down what `go` found out. Until then the picture on the card is an old one, or half of one.
     is_drawn: bool = false
-    /// Whether all passes are new because the quality is another one, and no picture was sent with them yet: what they show stood on the screen before.
-    is_made_anew: bool = false
     told_counts: ViewCounted = ViewCounted {}
     /// For whoever measures: `begin` before `go` and before `draw`, and `join` behind it.
     pub laps: sys.marks.Laps = sys.marks.Laps.none()
+    /// For measures: where the card's own times of each part of a picture go (`Mark`). None while somebody plays.
+    pub clock: Option<CardClock> = .None
 }
 
 /// What decides about a picture, worked out once by `go`.
@@ -151,8 +152,6 @@ struct PictureNow {
     rail_alpha: f32
     shows_radar: bool
     names: map.names.RegionNames
-    /// Whether what the camera newly comes near may come with the next pictures (`View.comes_later`).
-    later: bool
     /// Whether it shows another hour than the picture before.
     is_step: bool
 }
@@ -196,12 +195,12 @@ pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, ca
                     fail fault
                 }
                 .Ok(tiles) => {
-                    let speeds = try GameSpeeds.read(given.world.basis().rules)
+                    let speeds = try GameSpeeds.read(given.world.basis().drawing_rules())
                     let steps = first.steps.clone()
                     let held = Vec.new_linear<Targets>()
                     held.push_linear(move targets)
                     let view_ = View {
-                        slot: HourSlot.new(history), next: NextLane.new(), camera, shape, targets: move held, next_targets: Vec.new_linear<Targets>(), small: Vec.new_linear<Targets>(), passes: move first, next_passes: Vec.new_linear<PassSet>()
+                        slot: HourSlot.new(history), next: NextLane.new(), camera, shape, targets: move held, next_targets: Vec.new_linear<Targets>(), passes: move first, next_passes: Vec.new_linear<PassSet>()
                         figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing(), passed: PassedHours.new(), texts: map.names.FloatingTexts.new(), glides: map.reads.routes.Glides.new(), scripts: ScriptsHeld.new()
                         speeds: if speeds is .Ok(own) { .Some(own) } else { .None }, no_speeds: if speeds is .Err(failure) { failure.why.clone() } else { "" }, lamps: [tiles], ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
                         pieces: Vec.new_linear<wgpu.Piece>(), work: Vec.new_linear<wgpu.CommandBuffer>(), work_room: Vec.new_linear<wgpu.CommandBuffer>()
@@ -220,7 +219,7 @@ fn View.open_models(mut view_: View, given: MapGiven, card: wgpu.Card, steps: [m
     let opening = map.ground.Opening { card, passes: given.passes, shaders: given.shaders, basis: given.world.basis(), quality: view_.passes.quality }
     for at in 0..FIGURE_KINDS {
         let kind = FigureKind.of(at)
-        if kind is .Units | .Aircraft || std.slice.any(steps, { own => own == kind.step() }) { let _ = view_.figures.open_models(given.world, opening, kind, std.u64.MAX) }
+        if kind is .Units | .Aircraft || std.slice.any(steps, { own => own == kind.step() }) { view_.figures.open_models(given.world, opening, kind) }
     }
 }
 /// Hands the shader files that came with the passes on to the models, which look their pipelines up by them.
@@ -231,7 +230,7 @@ fn View.learn_shaders(mut view_: View) {
 
 /// Gives everything back, whatever is still under way on the card. What was written down and not sent goes back to `ring`.
 pub fn View.close(move view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
-    let View { targets, next_targets, small, passes, next_passes, figures, lamps, constants, ahead, ahead_room, pieces, work, work_room, .. } = move view_
+    let View { targets, next_targets, passes, next_passes, figures, lamps, constants, ahead, ahead_room, pieces, work, work_room, .. } = move view_
     pieces.drain_with { move piece => ring.give_back(move piece) }
     work.drain_with { move commands => commands.discard() }
     work_room.drain_with { move commands => commands.discard() }
@@ -244,7 +243,6 @@ pub fn View.close(move view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
     next_passes.drain_with { move own => own.release() }
     targets.drain_with { move own => own.release() }
     next_targets.drain_with { move own => own.release() }
-    small.drain_with { move own => own.release() }
 }
 fn AheadList.discard(move list: AheadList) needs { wgpu.Gpu } {
     let AheadList { commands, .. } = move list
@@ -294,13 +292,13 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
     let asked = if before.is_empty() { asked } else { ViewTurn { options: before[0], ..asked } }
     view_.drop_unsent(mut ring)
     view_.is_drawn = false
-    view_.fit_world(card, asked)
     let size = view_.shape.size
     if view_.sight.is_empty() || !view_.sight[0].is_of(asked.camera, size) { view_.sight = [Sight.of(asked.camera, size)] }
     view_.camera = asked.camera
+    view_.way.follow(view_.sight[0].seen, if asked.target is .Some(place) { place.on(asked.camera.map, asked.camera.defines).visible_ground(size, SEEN_MARGIN) } else { .None })
+    view_.way.climb(asked.camera.height)
     let (times, shows) = (Times.of(asked, view_.before), Shows.of(asked))
-    let flat = is_flat(asked.camera, given.world.basis().limits, shows) && !view_.figures.rail_fade.shows() && !view_.figures.train_fade.shows() && view_.figures.are_quiet(view_.passes.lines, shows)
-    let later = view_.comes_later(asked.pace) && !view_.is_made_anew
+    let flat = is_flat(asked.camera, given.world.basis().limits, shows) && !view_.figures.rail_fade.shows() && view_.figures.are_quiet(view_.passes.lines, shows)
     let changed = view_.own.follow(asked.options, asked.marked)
     if changed && !view_.coming.is_empty() {
         view_.own.newest += 1
@@ -308,6 +306,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
         view_.coming[0].reads.include_visible(view_.own.reads)
     }
     let is_asked_anew = changed || view_.has_own_news(given, source, asked)
+    view_.slot.layers.begin_picture()
     view_.turn_slot(given, source, asked, if flat { .Front } else { .Every })?
     view_.laps.lap(.Hour)
     // While the memory does not have the hour that was asked for, all of the picture is that of the one before; and while time plays that of the one that was worked out for it. What glides goes on to the end of that hour.
@@ -322,16 +321,18 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
     let has_ring = view_.hour.outline(turn.marked)
     let news = view_.hour.marked.follow(turn.marked)
     // Those of another mode are never left lying: whatever is still to come, they are laid anew with the colours.
-    if !view_.slot.lacks_ground && (step.is_other || is_asked_anew || news.air || news.fleets || news.units || view_.hour.has_late_stripes && !are_stripes_late) { view_.hour.lay_stripes(read) }
+    if !view_.slot.lacks_ground && (step.is_other || is_asked_anew || news.air || news.fleets || news.units || news.radar || view_.hour.has_late_stripes && !are_stripes_late) { view_.hour.lay_stripes(read) }
     view_.hour.has_late_stripes = view_.slot.lacks_ground || are_stripes_late
-    take_ground(given, view_.slot, view_.hour, turn.options.mode, step, times, has_ring, later, is_asked_anew, mut view_.passes, mut view_.taken)
+    // They fade in and out by the height of the eye (`FiguresShown.fade`, below).
+    let are_rails_due = turn.camera.height < turn.camera.defines.railway_cutoff || view_.figures.rail_fade.shows()
+    take_ground(given, view_.slot, view_.hour, turn.options.mode, step, times, has_ring, are_rails_due, is_asked_anew, mut view_.passes, mut view_.taken)
     view_.laps.lap(.Ground)
     let (light, light_moves) = view_.light_of_hour(turn, step, times, shows)
     view_.now = .Some(PictureNow {
         times, moved, shows, light, light_moves, interface: turn.interface, casts: false, receives: false, shadows: .None, is_halved: false, rail_alpha: 0.0f32, shows_radar: turn.radar
-        names: region_names(given.world, turn), later, is_step: step.is_other
+        names: region_names(given.world, turn), is_step: step.is_other
     })
-    view_.figures.fade(turn.camera, times, awaits(given.world, .Trains), later && view_.passes.lines.awaits_rails())
+    view_.figures.fade(turn.camera, times)
     if view_.now is .Some(now) { view_.now = .Some(PictureNow { rail_alpha: view_.figures.rail_fade.alpha, ..now }) }
     view_.figures.begin()
     view_.figures.reports = turn.options.report
@@ -382,78 +383,69 @@ fn View.plays(view_: View, turn: ViewTurn) -> Option<Plays> {
     if turn.pace.jumps() { return .Some(Plays { speed: 0.0, position, is_held: turn.is_held, is_sought: !turn.is_held }) }
     if turn.pace is .Stands && (view_.catches_up || turn.is_held) { .Some(Plays { speed: 0.0, position, is_held: turn.is_held }) } else { .None }
 }
-/// The hour that the next picture will show, for whoever works beside the pictures (`NextHour.work`), or at rest the shown one, once. Behind each picture; `away`: how many are under way.
+/// The hour that the next picture will show, for whoever works beside the pictures (`NextHour.work`), or at rest the shown one, for more of the map. Behind each picture; `away`: how many are under way.
 pub fn View.asks_next(mut view_: View, given: MapGiven, source: Source, away: u64) -> Option<NextHour> {
     if view_.asked.len() != 1 || view_.sight.is_empty() || !view_.goes_ahead() { return .None }
     let options: view map.layers.run.MapOptions = view_.on_screen[0]
     let .Some((_, pace)) = view_.before else { return .None }
     let was: view ViewAsked = view_.asked[0]
     let speed = if pace is .Runs(own) { own } else { 0.0 }
-    let is_warm = pace is .Stands && !view_.catches_up
-    if !is_warm && !(pace is .Runs(_) | .Stands | .Jumps) { return .None }
+    let rests = pace is .Stands && !view_.catches_up
+    if !rests && !(pace is .Runs(_) | .Stands | .Jumps) { return .None }
     let plays = Plays { speed, position: was.hour.to_f64() + was.fraction.to_f64(), is_sought: pace.jumps() }
     let camera = view_.heights_of(was.camera, was.target)
-    let ask = HourAsk { options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held, plays: .Some(plays), jumps: view_.sought.hour is .Some(_) }
-    view_.next.asks(view_.slot, source, ask, is_warm, away)
+    let ask = HourAsk {
+        options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays: .Some(plays), jumps: view_.sought.hour is .Some(_)
+        is_aided: view_.is_served_ahead, coming: view_.way.coming()
+    }
+    view_.next.asks(view_.slot, source, ask, rests, away)
 }
 /// The hour to which somebody has gone, begun BEFORE the picture that is asked for it, with what the last one was asked for: so it may be there for that very picture. None where nobody has gone anywhere, where it is under way
 /// already, and where the next picture has to say first what it needs.
-pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, hour: i32, seek: u64, pace: Pace, away: u64) -> Option<NextHour> {
-    if !view_.is_served_ahead || view_.asked.len() != 1 || view_.asked[0].recording != source.held.history.stamp || view_.sight.is_empty() || !view_.goes_ahead() || !view_.sought.is_led(AskedHour { line: source.line.id, seek, hour, pace }) { return .None }
+pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: AskedHour, away: u64) -> Option<NextHour> {
+    if !view_.is_served_ahead || view_.asked.len() != 1 || view_.asked[0].recording != source.held.history.stamp || view_.sight.is_empty() || !view_.goes_ahead() || !view_.sought.is_led(wish) { return .None }
     let was: view ViewAsked = view_.asked[0]
     let ask = HourAsk {
-        options: view_.on_screen[0], camera: view_.heights_of(was.camera, was.target), ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held
-        plays: .Some(Plays { speed: 0.0, position: hour.to_f64(), is_sought: true }), jumps: true
+        options: view_.on_screen[0], camera: view_.heights_of(was.camera, was.target), ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred()
+        plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, is_aided: true, coming: view_.way.coming()
     }
     view_.next.drop_foreseen()
     view_.next.asks(view_.slot, source, ask, false, away)
 }
 /// Whether the hour to which somebody has gone is being worked out by now.
 pub fn View.awaits_sought(view_: View) -> bool { view_.next.sought != 0 }
+/// How many nanoseconds the picture that was begun at `begun` may still wait for it; 0: it goes on without. Ask again whenever something else has come. `beat`: of the screen, 0 where nobody waits for it; `pays`: `pays_to_wait`.
+pub fn View.sought_room(view_: View, begun: u64, beat: u64, pays: bool) -> u64 { if view_.awaits_sought() { view_.next.wait.room(std.perf.now_ns(), begun, beat, pays) } else { 0 } }
+/// Whether the hour under the hand will be there while the picture may still wait for it. `is_begun`: this very picture has asked for it.
+pub fn View.pays_to_wait(view_: View, begun: u64, hour: i32, is_begun: bool) -> bool {
+    let is_left = !is_begun && !(view_.next.asked is .Some(last) && last.at.hour == hour)
+    view_.awaits_sought() && view_.next.wait.pays(std.perf.now_ns(), begun, is_left)
+}
+/// Behind the wait, also where there was none.
+pub fn View.goes_on(mut view_: View) { view_.next.wait.goes_on(std.perf.now_ns()) }
+/// The picture that has gone on went to the card.
+pub fn View.hands_over(mut view_: View, sent: HandOver) { view_.next.wait.hands_over(sent) }
 /// Whether this picture is about to leave its hour for good, so that nobody asks for more of it: the one that was sought is being worked out, and the memory has it. A hand that holds the time line rests on any hour.
 pub fn View.leaves_hour(view_: View) -> bool { view_.is_served_ahead && view_.slot.is_behind && view_.sought.outlasts && view_.sought.hour is .Some(_) && !view_.next.lacks }
 /// Whether the last picture was a step of a hand that holds the time line, which goes on from there at once.
 pub fn View.is_passed_by(view_: View) -> bool { view_.is_dragged && view_.sought.is_pulled }
 /// Whether an hour may be worked out ahead: with the options that are on the screen. While others are still to come (`Coming`) a playing map goes on with these, or it would stand until the columns of a new mode have been read. At rest
-/// nothing is made warm for options that are about to go.
+/// nothing is made for options that are about to go.
 fn View.goes_ahead(view_: View) -> bool { view_.on_screen.len() == 1 && (view_.coming.is_empty() || !view_.rests()) }
 /// Whether nobody waits for another hour: time neither plays nor is it dragged, and the hour on which it stopped is there.
 fn View.rests(view_: View) -> bool { !(view_.before is .Some((_, pace)) && !(pace is .Stands)) && !view_.catches_up }
 /// The heights by which layers are chosen. What fades out is still there.
 priv fn View.heights_of(view_: View, camera: map.base.Camera, target: Option<map.base.Placement>) -> map.layers.run.Heights {
-    map.layers.run.Heights { height: camera.height, target: if target is .Some(place) { .Some(place.height) } else { .None }, keeps_rails: view_.figures.rail_fade.shows() || view_.figures.train_fade.shows(), keeps_names: view_.names_fade is .Some(fade) && fade.far > 0.0f32 }
+    let there: Option<f32> = if target is .Some(place) { .Some(place.height) } else { .None }
+    map.layers.run.Heights { height: camera.height, target: if view_.is_served_ahead { view_.way.goes_to(there) } else { there }, keeps_rails: view_.figures.rail_fade.shows(), keeps_names: view_.names_fade is .Some(fade) && fade.far > 0.0f32 }
 }
 
-/// Whether a picture may go without what the camera newly comes near, until it is there: not the first one, nor one of a film. Behind another quality nothing on the card is tied yet, so the first picture of that one
-/// waits for all that stood on the screen before.
+/// A running view can request missing hour columns from the reader. Films and the first frame wait.
 priv fn View.comes_later(view_: View, pace: Pace) -> bool { view_.shown is .Some(_) && !(pace is .Film { .. }) }
 
 /// Whether something is still to come that a picture has gone without: then the next one is due at once.
 fn View.waits(view_: View) -> bool { view_.waits_with(view_.slot) }
-fn View.waits_with(view_: View, slot: HourSlot) -> bool { !view_.coming.is_empty() || view_.sought.outlasts || view_.is_small() || slot.waits() || view_.passes.lines.fills() || view_.figures.models.is_behind }
-
-/// Whether the world is drawn smaller than it is asked for. The first picture at rest ends that, so somebody has to ask for one.
-pub fn View.is_small(view_: View) -> bool { !view_.targets.is_empty() && view_.targets[0].shape.part != WHOLE }
-/// The smaller pictures that a map which moves wants and does not have, for whoever opens targets beside the pictures (`Targets.open`, `View.give_targets`). Until they are there it goes on with the whole ones.
-pub fn View.wants_small(view_: View) -> Option<ViewShape> {
-    let .Some(part) = view_.moving.wanted() else { return .None }
-    if view_.targets.is_empty() || view_.targets[0].shape.part == part || !view_.small.is_empty() && view_.small[0].shape.part == part { return .None }
-    .Some(ViewShape { part, ..view_.shape })
-}
-/// Chooses the size in which this picture draws the world.
-priv fn View.fit_world(mut view_: View, card: wgpu.Card, asked: ViewTurn) needs { wgpu.Gpu } {
-    // A film and a picture that somebody waits for are always whole.
-    let part = if asked.pace is .Film { .. } { WHOLE } else {
-        let moves = asked.pace is .Runs(_) | .Jumps || asked.camera != view_.camera
-        let last = view_.last_sent
-        view_.moving.begin(std.perf.now_ns(), moves, { => last is .Some(sent) && (try card.done(sent)).ok() == .Some(false) })
-    }
-    if view_.targets[0].shape.part == part || view_.small.is_empty() { return }
-    // One smaller size stays until the pictures of the other are there.
-    if part != WHOLE && (view_.is_small() || view_.small[0].shape.part != part) { return }
-    view_.drop_ahead()
-    view_.targets[0].exchange(mut view_.small[0])
-}
+fn View.waits_with(view_: View, slot: HourSlot) -> bool { !view_.coming.is_empty() || view_.sought.outlasts || slot.waits() || view_.is_served_ahead && view_.next.texts.owes() || view_.passes.lines.fills() }
 
 /// Whether the picture that is there is the one that is asked for: nothing is another one, and nothing would have moved by now.
 priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
@@ -474,7 +466,7 @@ fn scripts_stamp(held: ScriptsHeld) -> (u64, u64) { (held.version, held.offers.v
 
 /// The same whatever has come of the still map since.
 priv fn View.is_asked_like(view_: View, source: Source, turn: ViewTurn) -> bool {
-    if view_.asked.len() != 1 { return false }
+    if view_.asked.len() != 1 || view_.is_due_anew { return false }
     let asked: view ViewAsked = view_.asked[0]
     asked.line == source.line.id && asked.recording == source.held.history.stamp && asked.past == past_of(source, turn.hour) && asked.scripts == scripts_stamp(view_.scripts) && asked.size == view_.shape.size && asked.interface == turn.interface && asked.radar == turn.radar && asked.leave_out == turn.leave_out && asked.target == turn.target && asked.options == turn.options
 }
@@ -497,6 +489,7 @@ priv fn past_of(source: Source, hour: i32) -> [u64; 3] {
 
 priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
     if !view_.is_asked_alike(given, source, turn) {
+        view_.is_due_anew = false
         view_.asked = [ViewAsked {
             hour: turn.hour, fraction: turn.fraction, line: source.line.id, recording: source.held.history.stamp, past: past_of(source, turn.hour), scripts: scripts_stamp(view_.scripts), world: given.world.version(), parts: map.layers.run.PartsSeen.of(given.world)
             camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target, person: turn.person
@@ -508,9 +501,6 @@ priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: 
     view_.asked[0].camera = turn.camera
     view_.asked[0].person = turn.person
 }
-
-/// Whether a part of the still map is still being read.
-priv fn awaits(world: map.world.World, step: map.world.Step) -> bool { !world.parts.holds(step) && world.parts.faults[step.index()] is .None }
 
 fn viewer_of(slot: HourSlot) -> Option<view map.reads.Viewer> from { slot } { if slot.out(.Viewer) is .Some(out) { .Some(out.viewer[0]) } else { .None } }
 
@@ -537,7 +527,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
     let plays = view_.plays(turn)
     let ask = HourAsk {
         options: turn.options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), scripts: view_.scripts.given(given, at), scripts_version: view_.scripts.version_at(given, at), campaign: view_.scripts.campaign(given), raid_offers: .Some(view_.scripts.offers)
-        later, jumps: turn.pace.jumps(), is_served: view_.asks_held, plays, state: given.state
+        later, jumps: turn.pace.jumps(), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays, state: given.state, is_aided: view_.is_served_ahead && !turn.is_held
     }
     view_.slot.turn_on(mut view_.next, source, turn.hour, ask, part)?
 }
@@ -545,7 +535,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
 /// How the hour that the slot shows now follows the one that the view showed.
 priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times: Times) -> HourStep {
     let .Some(now) = view_.slot.shown else { return HourStep { is_other: true, goes_on: false, time: times.ambient } }
-    view_.went = went(view_.shown, now, times.jumps, source.line)
+    view_.went = went(view_.shown, now, times.begins_anew(view_.shown, now), source.line)
     HourStep { is_other: view_.shown != .Some(now), goes_on: view_.went != .Anew, time: times.ambient }
 }
 
@@ -574,12 +564,12 @@ priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, step: HourStep, time
 }
 
 /// Hands on what lies flat on the ground: borders, railways, snow and the fog of war.
-priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, step: HourStep, times: Times, has_ring: bool, later: bool, is_asked_anew: bool, mut passes: PassSet, mut taken: Taken) needs { std.tasks.Tasks } {
+priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, step: HourStep, times: Times, has_ring: bool, are_rails_due: bool, is_asked_anew: bool, mut passes: PassSet, mut taken: Taken) needs { std.tasks.Tasks } {
     let (political, fills, rails) = (taken.is_new(slot, .Political), taken.is_new(slot, .ModeFills), taken.is_new(slot, .Rails))
     if political || fills || rails || has_ring || passes.lines.fills() {
         let classes: Option<view map.lines.BorderClasses> = if slot.out(.Political) is .Some(out) && mode.is(.Default) { .Some(out.political[0].classes) } else if slot.out(.ModeFills) is .Some(other) { .Some(other.mode_fills[0].classes) } else { .None }
         let strips: Option<view map.lines.RailStrips> = if slot.out(.Rails) is .Some(out) { .Some(out.rails[0].strips) } else { .None }
-        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { classes, classes_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails), later })
+        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { classes, classes_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails), are_rails_due })
     }
     let snow = taken.is_new(slot, .Snow)
     for own in mut passes.snow {
@@ -592,7 +582,7 @@ priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.
 }
 
 /// Whether nobody needs the layer from this height, or it is still to come: not that it has nothing to show.
-priv fn is_away(slot: HourSlot, layer: map.layers.run.Layer) -> bool { if slot.layers.slot(layer) is .Some(own) { own.is_coming() } else { true } }
+fn is_away(slot: HourSlot, layer: map.layers.run.Layer) -> bool { if slot.layers.slot(layer) is .Some(own) { own.is_coming() } else { true } }
 
 /// The colours of the ground: those of the plain map or of a mode, or none.
 fn painting_of(slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, has_gradient: bool) -> view map.modes.Painting from { slot, hour } {
@@ -612,55 +602,89 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
         for own in mut view_.passes.bands { own.take(view_.hour.ribbons(view_.slot), given.world.parts.arrows[0]) }
         if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(given.world.parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
     }
-    if step.is_other {
-        // From afar nobody sees texts, so hours that are passed over there are not even looked at.
-        let has_texts = !is_away(view_.slot, .MapText)
-        if has_texts && view_.slot.shown is .Some(now) && passes_over(view_.shown, now, view_.went, times.jumps) && view_.shown is .Some(last) {
-            view_.laps.lap(.Beside)
-            let camera = map.layers.run.Heights { height: turn.camera.height, target: .None }
-            let ask = HourAsk { options: turn.options, camera, ground: view_.sight[0].ground, world: given.world }
-            // Whoever has worked the hour out beside the pictures has those on the way to it, too.
-            let came = view_.slot.passed.find_index({ run => run.from_ == last.hour && run.until == now.hour })
-            let run: PassedRun = if came is .Some(at) { view_.slot.passed.swap_remove(at) catch { std.NotFound {} => PassedRun { from_: 0, until: 0, told: [] } } } else { view_.passed.work(source, ask, last.hour, now.hour) }
-            view_.passed.tell(run, given.world, view_.sight[0], mut view_.texts, mut view_.figures.table, times.ambient)
-            view_.laps.lap(.Passed)
-        }
-    }
+    if step.is_other { view_.texts.begin_picture() }
+    let due = view_.pass_texts(given.world, source, turn, step, times)
     // Strikes before the texts of the same hour (scene.rs, `present_hours`): a jump forgets what burned before, and what comes down with a text burns behind that.
     view_.figures.take_strikes(given.world, view_.slot, step, mut view_.taken)
-    if step.is_other { view_.take_texts(given, source, turn, step, times) }
-    view_.figures.take(given.world, view_.slot, step, raids, mut view_.taken)
+    if due is .Some(shown) { view_.take_texts(given, source, turn, step, times, shown) }
+}
+/// Tells what the hours write that no picture has shown, those that have come of them, each as the picture saw it that went on with it. When that is all of them, so that the texts of the shown hour are next, it answers from where those are seen. What is
+/// missing the lane works out (`PassedTexts`), and a later picture tells it. Only for a film, and for somebody who reads this very picture, it is worked out here.
+fn View.pass_texts(mut view_: View, world: map.world.World, source: Source, turn: ViewTurn, step: HourStep, times: Times) -> Option<SeenHours> needs { ViewWork } {
+    let (is_near, begins, jumps) = (!is_away(view_.slot, .MapText), !view_.had_texts, step.is_other && (times.jumps || !step.goes_on))
+    if step.is_other { view_.had_texts = is_near }
+    let hour = if view_.slot.shown is .Some(now) { now.hour } else { turn.hour }
+    let alone: Option<SeenHours> = if step.is_other { .Some(SeenHours { of: Stretch { from_: hour, until: hour }, eye: .None, begins }) } else { .None }
+    if view_.slot.shown is .None { return alone }
+    // A jump passes no hour.
+    if jumps || (view_.next.texts.told ?? std.i32.MAX) > hour {
+        view_.next.texts.begin_at(hour, jumps)
+        return alone
+    }
+    // Another country looks at the same hour.
+    if hour == view_.next.texts.reached && !view_.next.texts.owes() { return alone }
+    view_.next.texts.go_on(hour, is_near, begins)
+    if !view_.next.texts.owes() { return .None }
+    view_.next.texts.follow(source.line.id, turn.options)
+    view_.laps.lap(.Beside)
+    // From afar the shown hour has no layer of its own for them.
+    let until = if is_near { hour - 1 } else { hour }
+    if turn.is_held || turn.pace is .Film { .. } || !view_.has_lane && !view_.is_served_ahead {
+        let camera = map.layers.run.Heights { height: turn.camera.height, target: .None }
+        let ask = HourAsk { options: turn.options, camera, ground: view_.sight[0].ground, world }
+        for of in view_.next.texts.missing(until, true) { view_.next.texts.keep(view_.passed.work(source, ask, of)) }
+    }
+    while view_.next.texts.take(until) is .Some(part) { view_.passed.tell(part, world, view_.sight[0].admission, mut view_.texts, mut view_.figures.table, times.ambient) }
+    view_.laps.lap(.Passed)
+    if is_near && view_.next.texts.take_shown() is .Some(shown) { return .Some(shown) }
+    view_.next.texts.keep_eye(view_.sight[0].admission)
+    .None
 }
 
-/// Hands the texts of the hour on. What comes down with them burns on the table's figures.
-priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times) {
+/// Hands the texts of the hour on, as they are seen from where the picture looked that went to it. What comes down with them burns on the table's figures.
+priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, seen: SeenHours) {
+    if seen.begins { view_.texts.look_away() }
     if given.world.parts.letters.is_empty() || given.world.parts.sprites.is_empty() { return }
-    let moment = try map.hour.Moment.of(source.line, turn.hour)
-    let at = if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour: turn.hour } }
+    let at = texts_at(view_.slot, source, turn)
     let basis = given.world.basis()
-    let sight: view Sight = view_.sight[0]
-    // A camera that has just come down knows nothing of the hours between: that is no break in the recording, so the texts begin with this hour as behind a jump.
-    let jumped = !step.goes_on || !view_.had_texts
-    view_.had_texts = !is_away(view_.slot, .MapText)
+    let here: view map.base.Admission = view_.sight[0].admission
+    let jumped = step.is_other && !step.goes_on
     let impacts: Vec<map.models.Impact> = std.mem.replace(mut view_.passed.impacts, [])
     impacts.clear()
     // What is told of an hour is told once, and only that hour's own.
     let is_of_hour = view_.slot.layers.slot(.MapText) is .Some(own) && own.stands_at(view_.slot.hour(source.held.history))
     if view_.slot.out(.MapText) is .Some(out) && is_of_hour {
-        let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped }, { province => sight.shows(basis, province) }, mut impacts)
+        let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped }, { province => sees(seen.eye, here, basis, province) }, mut impacts)
     } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, jumped, refused.why) } else if view_.had_texts { let _ = view_.texts.miss(at, jumped, "The recording is still being read") }
     if !given.world.parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(given.world.parts.table[0], impacts, times.ambient) }
     view_.passed.impacts = impacts
 }
 
+/// Of which hour the shown texts are. The hand may be ahead of it: whoever took its hour would hold those that are told next for a way back, and let nothing rise that came before them.
+fn texts_at(slot: HourSlot, source: Source, turn: ViewTurn) -> record.file.RunHour {
+    let hour = if slot.shown is .Some(now) { now.hour } else { turn.hour }
+    let moment = try map.hour.Moment.of(source.line, hour)
+    if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour } }
+}
+
 /// Moves everything that stands on the ground, and what glides. Near the ground most of that is left to whoever draws, who has another thread for it (`LentPicture`); of a far picture the table has moved already.
 priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows, flat: bool) needs { ViewWork } {
-    let speeds: [f32; 2] = if given.world.parts.figures.is_empty() { [0.0f32, 0.0f32] } else { given.world.parts.figures[0].defines.speeds }
+    let (speeds, turn_speed): ([f32; 2], f32) = if given.world.parts.figures.is_empty() { ([0.0f32; 2], 0.0f32) } else {
+        let rules = given.world.parts.figures[0].defines
+        (rules.speeds, rules.turn_speed)
+    }
     if step.is_other && !step.goes_on { view_.glides.clear() }
     // Who stood where his hour has him goes on from there, behind a drag and behind a jump. Who glides already goes on gliding, also when playing begins again.
     let starts = times.film_starts || (!times.jumps && view_.glides.is_still())
     let head = view_.glide_head.take(turn, times.glided)
-    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, still: times.jumps, starts })
+    let icons: Option<map.reads.routes.IconGlide> = if given.world.parts.land_counters.is_empty() { .None } else {
+        let eye = turn.camera.eye()
+        let lead = turn.camera.center[1] - eye[2]
+        .Some(map.reads.routes.IconGlide.of(eye[1] * eye[1] + lead * lead, times.glided, given.world.parts.land_counters[0].defines.snap_distance))
+    }
+    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, turn_speed, icons, still: times.jumps, starts })
+    // Here and not with the rest beside the ground: it takes 40 us of this thread, and there 200 of the one for which the picture waits.
+    view_.figures.take(given.world, view_.slot, step)
     let follows = step.is_other || starts || view_.figures.has_new_ways
     view_.figures.stand_bridges(given.world, shows, mut view_.passes.lines)
     if flat {

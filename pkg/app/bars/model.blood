@@ -89,14 +89,16 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     model.part_name = names.0
     model.place_name = names.1
     let pages = state.pages()
-    for at in 0..pages.document().pages.len() {
-        let own_page = pages.document().pages[at]
+    // Bound first and lent: read straight from what a function lends, every page of the user with all its layouts was copied for each of them.
+    let document: view settings.pages.PagesDocument = pages.document()
+    for at in 0..document.pages.len() {
+        let own_page: view settings.pages.Page = document.pages[at]
         let count: u64 = if pages.placements_of(own_page.id) is .Some(placements) { placements.len() } else { 0 }
         let is_renaming = if pages.task() is .Renaming { page: renamed, .. } { renamed == own_page.id } else { false }
         model.pages.push(PageRow { id: own_page.id.clone(), sign: sign_of(.Sidebar(settings.choices.page_icon(own_page.id)), own, page_icon(own_page.id)), label: pages.label(own_page).to_owned(), count, is_unsaved: is_unsaved(state, own_page), is_renaming })
     }
     // Also without a campaign: the page that will be there is marked behind the welcome.
-    if page is .Analytics { model.current = pages.document().pages.find_index { one => one.id == pages.shown() } }
+    if page is .Analytics { model.current = document.pages.find_index { one => one.id == pages.shown() } }
     let notices = notice_lines(state)
     if !notices.is_empty() {
         model.notice_count = notices.len()
@@ -158,8 +160,9 @@ fn place_names(state: settings.app.App) -> (str, str) {
         .Settings(section) => (SETTINGS, section_label(section))
         .Analytics => {
             let pages = state.pages()
-            for page in pages.document().pages { if page.id == pages.shown() { return (ANALYTICS, pages.label(page).to_owned()) } }
-            ("", "")
+            let document: view settings.pages.PagesDocument = pages.document()
+            let .Some(at) = document.pages.find_index { one => one.id == pages.shown() } else { return ("", "") }
+            (ANALYTICS, pages.label(document.pages[at]).to_owned())
         }
     }
 }

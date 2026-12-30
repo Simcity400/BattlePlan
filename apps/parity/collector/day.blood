@@ -21,6 +21,17 @@ struct Day {
     last_look: u32
     /// The hour, counted from 1 and 0 for none, that is read and told and never handed over; whether every hour asks for a table before its time; and how many are done.
     loses: u64
+    /// The hours of `CUTS` go by without being recorded, in this way.
+    cuts: Option<Cut>
+    /// Every hour goes that way, and not only those of `CUTS` (loads.blood).
+    cuts_each: bool
+    /// What was heard for an hour that wasn't recorded, and comes again with the next one.
+    kept_events: Vec<collector.core.Event>
+    /// `Carried.last` of capture.blood.
+    numbers: collector.spool.LastNumbers
+    /// Nothing stands from the hour before: that one was lost.
+    is_anew: bool
+    world: u64
     owes: bool
     done: u64
     stretches: u64
@@ -37,7 +48,18 @@ struct Day {
     /// Whether the caches are emptied before each hour (`cold`).
     is_cold: bool
     told_in: u64
+    /// By the table what all hours so far have taken behind the gate and beside it.
+    taken: Vec<(u64, u64)>
 }
+/// How an hour is lost: the game went on in the middle of it (`collector.core.reading_is_over` says false), the frame found no memory, or a trap. `Unsaid`: the first as it was until 27 December, when nobody told the reader. He settles, and what he has let go of comes again.
+/// `Whole` loses none: the hour is recorded, and the next one is read whole all the same. The trace has a country's memory as today's app read it last, so a whole reading in the middle of the day differs from today's recording for that alone; against this one the others show what the loss costs.
+@derive(Copy, Eq)
+enum Cut { Torn, NoRoom, Trap, Unsaid, Whole }
+fn Cut.named(word: str) -> Option<Cut> {
+    match word { "torn" => .Some(.Torn), "no-room" => .Some(.NoRoom), "trap" => .Some(.Trap), "unsaid" => .Some(.Unsaid), "read-whole" => .Some(.Whole), _ => .None }
+}
+/// Counted from 1: two of them one behind the other, and one with a midnight behind it.
+priv const CUTS: [u64; 5] = [3, 7, 8, 13, 17]
 /// What `collector.combat.log` tells when one of its hooks couldn't read what the game wrote.
 priv const LOG_LOST: u64 = 0x42
 fn push_lost(mut text: str, hour: i32, lines: [Line], events: [collector.core.Event]) {
@@ -50,7 +72,7 @@ fn push_lost(mut text: str, hour: i32, lines: [Line], events: [collector.core.Ev
 priv const CONFIG: str = "{\"session_id\":1,\"output_dir\":\"\",\"replay_dir\":\"\",\"session_start\":[],\"ready_event\":\"\",\"detach_event\":\"\",\"done_event\":\"\",\"idle_event\":\"\",\"cancel_file\":\"\"}"
 
 /// A recording that begins in an empty folder, as today's did on that day.
-fn Day.new(mode: record.file.CaptureMode, first: i32, loses: u64, owes: bool, has_crew: bool) -> Day fails { Failure } {
+fn Day.new(mode: record.file.CaptureMode, first: i32, loses: u64, cuts: Option<Cut>, owes: bool, has_crew: bool) -> Day fails { Failure } {
     let config: collector.core.Config = std.json.decode(CONFIG) catch { std.json.Bad { .. } => fail Failure { text: "the collector no longer takes this collector.json" } }
     let last = collector.spool.LastNumbers {
         feed: .None, feed_counts: record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }, market: .None, air_losses: .None, bombing: .None, strikes: .None, naval_results: .None, completions: .None
@@ -59,13 +81,14 @@ fn Day.new(mode: record.file.CaptureMode, first: i32, loses: u64, owes: bool, ha
     let parts = collector.capture.sampling.Parts.new(mode, config, last) catch { engine.memory.Refused { why } => fail Failure { text: why.clone() } }
     Day {
         parts: move parts, telling: collector.capture.extended.Telling.new(mode), again: collector.spool.Again.new(), owed: collector.capture.sampling.Owed.nothing(), asks: .None, costs: collector.capture.sampling.Costs.new(), looks: collector.observe.changes.looks.Looks.new(), looked: (0, 0), standing: collector.capture.sampling.Standing.all(), has_asked: false
-        stretch: collector.projection.Stretch.from_hour(1, first), mode, last_look: 0, loses, owes, done: 0, stretches: 1, rebuilt: 0, passed: 0, has_crew, helped_reading: 0, helped_telling: 0, is_looked_at: false, is_cold: false, told_in: 0
+        stretch: collector.projection.Stretch.from_hour(1, first), mode, last_look: 0, loses, cuts, cuts_each: false, kept_events: [], numbers: last, is_anew: false, world: 1, owes, done: 0, stretches: 1, rebuilt: 0, passed: 0, has_crew, helped_reading: 0, helped_telling: 0, is_looked_at: false, is_cold: false, told_in: 0, taken: Vec.filled(record.tables.TABLE_COUNT, (0u64, 0u64))
     }
 }
 
 /// `.None` when the hour is given up, and `Told.Lost` when it was read and is never handed over: then nothing stands, and a new stretch begins with the next. `has_round`: the game went over all opinions. `is_looked`: also what the watches have heard, and which reads touch bytes that nobody has read.
 fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, is_first: bool, has_round: bool, is_looked: bool, mut text: str) -> Option<Told> needs { Outside, engine.memory.Game } {
     if !collector.memory.prepare_texts() { return .None }
+    let heard = events.clone()
     let clock = day.costs.reading(.Sampling) { mut times => times.timed(.Clock) { mut _times => engine.world.GameState.read_clock() } }
     let .Some(now) = move clock else { return .None }
     if now.hour != number { return .None }
@@ -78,7 +101,7 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
     day.standing.check_numbers()
     let counters = day.costs.reading(.Sampling) { mut times => times.timed(.Clock) { mut _times => engine.army.SaveAllocationCounters.read_counters(game) } }
     let clock = std.time.Timer.start()
-    day.looks.look(game, 1, has_round, false)
+    day.looks.look(game, day.world, has_round, false, collector.core.reading_now())
     let took = clock.elapsed_ns()
     if !is_first { day.looked = (day.looked.0 + took, std.num.max(day.looked.1, took)) }
     collector.intel.before_look()
@@ -90,7 +113,7 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
     let head = collector.spool.Head { campaign: now.campaign_id.clone(), hour: number, load_signal: now.play_session_started_at, world: 1, lost_before: 0, qpc: 0, stretch: day.stretches }
     if day.owes { if early_table(day.done) is .Some(table) { day.owed.add(table) } }
     let given = collector.capture.sampling.HourGiven { clock: move now, counters, closing: collector.core.reading_now(), events: move events, owed: day.owed, no_portraits }
-    let at = collector.projection.At { game, world: 1, hour: number, look, is_forced: is_first }
+    let at = collector.projection.At { game, world: day.world, hour: number, look, is_forced: is_first }
     let helped = collector.workers.Crew.Readers.report().helped
     if day.is_cold { Ground.cold() }
     if day.is_looked_at && !is_first { Ground.phase(READS) }
@@ -101,6 +124,8 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
     Ground.shut(0)
     push_reads(mut text, number)
     let .Some(done) = move read else { return .None }
+    day.is_anew = day.cuts.is_some() && (day.cuts_each || CUTS.any({ hour => hour == day.done + 1 }))
+    if day.is_anew && day.cuts == .Some(.Torn) { return day.goes_without(.Torn, heard) }
     let hour = collector.spool.Hour.new(move head, day.mode)
     if day.has_crew {
         // As the DLL tells while a thread of the game waits: the crew has its whole width.
@@ -119,6 +144,10 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
     day.rebuilt = log.rebuilt
     day.done += 1
     day.owed = collector.capture.sampling.Owed.nothing()
+    if day.is_anew && day.cuts is .Some(how) && how != .Whole {
+        if how == .Unsaid { day.parts.settled() }
+        return day.goes_without(how, heard)
+    }
     if day.done == day.loses {
         // As `Reader.forget` in capture.blood, after a frame that failed.
         day.parts.forget(false)
@@ -127,6 +156,7 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
         return .Some(.Lost)
     }
     day.asks = day.again.asks(hour)
+    day.numbers = day.parts.last_numbers()
     let settling = std.time.Timer.start()
     day.parts.settled()
     text.push("F $number ${settling.elapsed_ns() / 1000}\n")
@@ -134,8 +164,65 @@ fn Day.read(mut day: Day, number: i32, move events: Vec<collector.core.Event>, i
     let passed = status.ordinary.pass_ns + status.midnight.pass_ns + status.whole.pass_ns
     let (upkeep, list) = day.parts.list()
     text.push("Q $number ${(passed - day.passed) / 1000} ${upkeep / 1000} ${list.lines} ${list.compared} ${list.differed} ${list.gone} ${list.entries} ${list.chunks_made} ${list.doubted} ${list.bytes}\n")
+    day.parts.each_picture() { _, mut picture =>
+        let cost = picture.cost()
+        if cost.walked + cost.copied != 0 { text.push("v $number ${cost.compared} ${cost.walked} ${cost.copied} ${picture.name()}\n") }
+    }
     day.passed = passed
+    day.push_taken(mut text, number, status)
+    if day.is_anew {
+        day.parts.forget(false)
+        day.telling.forget()
+        day.stretches += 1
+    }
     .Some(.Whole(move hour))
+}
+/// The hour isn't recorded. What `collector.capture.read` and the core do then.
+priv fn Day.goes_without(mut day: Day, how: Cut, heard: [collector.core.Event]) -> Option<Told> needs { Outside, engine.memory.Game } {
+    if how == .Torn { day.done += 1 }
+    day.stretches += 1
+    day.owed = collector.capture.sampling.Owed.nothing()
+    day.telling.forget()
+    if how == .Trap {
+        // `begin_anew` in capture.blood. The events have gone with the hour.
+        collector.raw.Comparing.closes_all()
+        day.looks = collector.observe.changes.looks.Looks.new()
+        collector.divisions.CENSUS.close()
+        collector.characters.portraits.forget_changes()
+        collector.observe.events.feed.close()
+        if (try collector.observe.events.feed.open()).is_err() || !collector.economy.peace.mend() { return .None }
+        let config = (try std.json.decode<collector.core.Config>(CONFIG)).ok()?
+        let made = try collector.capture.sampling.Parts.new(day.mode, config, day.numbers)
+        day.parts = (move made).ok()?
+        day.telling = collector.capture.extended.Telling.new(day.mode)
+        return .Some(.Lost)
+    }
+    day.kept_events = heard.to_vec()
+    day.parts.forget(false)
+    if how != .NoRoom {
+        // The world counts as another one, and what was heard belongs to the one before.
+        day.parts.forget(true)
+        day.world += 1
+        Ground.world(day.world)
+    }
+    .Some(.Lost)
+}
+/// What the tables have taken in this hour, of those that took more than a few looks at the clock.
+priv fn Day.push_taken(mut day: Day, mut text: str, hour: i32, status: collector.capture.sampling.ReadingStatus) {
+    for i in 0..record.tables.TABLE_COUNT {
+        let .Some(table) = record.tables.Table.of(i.to_u16()) else { continue }
+        let name = table.name()
+        let (gate, beside): (u64, u64) = (0, 0)
+        for cost in [status.ordinary.tables.map.get_cloned(name), status.midnight.tables.map.get_cloned(name), status.whole.tables.map.get_cloned(name)] {
+            if cost is .Some(taken) {
+                gate += taken.gate_ns
+                beside += taken.beside_ns
+            }
+        }
+        let before = day.taken[i]
+        if gate - before.0 + beside - before.1 >= 20_000 { text.push("P $hour $name ${(gate - before.0) / 1000} ${(beside - before.1) / 1000}\n") }
+        day.taken[i] = (gate, beside)
+    }
 }
 enum Told { Whole(collector.spool.Hour), Lost }
 /// The tables that aren't due at every hour, one after the other.

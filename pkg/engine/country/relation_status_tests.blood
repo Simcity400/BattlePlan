@@ -201,6 +201,33 @@ test "a later walk reads only what the hook has marked, until something else has
     assert same.len() == 4 && other_token.len() == 5
 }
 
+test "whoever has the opinions of the last walk is given only those of the countries that hold others now" {
+    let made = Relations.new(3)
+    let opinion = RelationStatus.OPINION.offset
+    let baseline = RelationStatusBaseline.new()
+    let token = (1u64, 1u64)
+    made.world.made.put_i32(made.status(2, 2) + opinion, 5)
+    made.world.made.put_i32(made.status(3, 1) + opinion, 7)
+    let ids: Vec<u32> = [1, 2, 3]
+    baseline.leaves_same(true)
+    let (_, first) = observed_opinions(made.world.made, mut baseline, token, [])
+    assert first == [(2, 2, 5), (3, 1, 7)] && baseline.same().len() == 0
+    assert observed_opinions(made.world.made, mut baseline, token, []) == (.Rows(0), []) && baseline.same() == ids
+    // One mark tells of what is as it was, the other of something else.
+    made.world.made.put_i32(made.status(3, 1) + opinion, -4)
+    let marks = [RelationStatusBaselineMark { status: made.status(2, 2), diplomacy: made.diplomacy(2) }, RelationStatusBaselineMark { status: made.status(3, 1), diplomacy: made.diplomacy(3) }]
+    let (_, other) = observed_opinions(made.world.made, mut baseline, token, marks)
+    assert other == [(3, 1, -4)] && baseline.same() == ids[..2]
+    // An opinion that ends leaves no row, and its country isn't among those that are the same.
+    made.world.made.put_i32(made.status(3, 1) + opinion, 0)
+    let (_, ended) = observed_opinions(made.world.made, mut baseline, token, [marks[1]])
+    assert ended.is_empty() && baseline.same() == ids[..2]
+    // What was left out is still known.
+    baseline.leaves_same(false)
+    let (_, all) = observed_opinions(made.world.made, mut baseline, token, [])
+    assert all == [(2, 2, 5)] && baseline.same().len() == 0
+}
+
 test "marks take their place among the opinions that are known" {
     let baseline = RelationStatusBaseline.new()
     let identity = OwnerIdentity { country: 0, id: 100, diplomacy: 0, matrix: engine.memory.List { data: 0, count: 5 } }

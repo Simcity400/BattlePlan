@@ -250,9 +250,13 @@ pub fn Camera.project_map_icon_with(camera: Camera, matrix: [[f32; 4]; 4], world
     let (step, half) = (width.to_f32(), (width / 2).to_f32())
     let x = world[0]
     while (camera.center[0] - x).abs() > half && step > 0.0f32 { x += if camera.center[0] - x < 0.0f32 { -step } else { step } }
-    let w = x * matrix[0][3] + world[1] * matrix[1][3] + world[2] * matrix[2][3] + matrix[3][3]
-    if w.is_nan() || w <= camera.lens().near * 0.5f32 { return .None }
-    .Some(project_map_icon_matrix(matrix, [x, world[1], world[2]], extent))
+    let wrapped = [x, world[1], world[2]]
+    // ProjectWorldPointToViewport uses signed w even on the far side of the eye.
+    let w = icon_clip(matrix, wrapped, 3)
+    if w == 0.0f32 || !w.is_finite() { return .None }
+    let icon = project_map_icon_matrix(matrix, wrapped, extent)
+    if !icon.position[0].is_finite() || !icon.position[1].is_finite() || !icon.depth.is_finite() { return .None }
+    .Some(icon)
 }
 
 /// The sum of the game's own code, which begins with the height.
@@ -362,7 +366,7 @@ pub fn Camera.pan(mut camera: Camera, from_: [f32; 2], to: [f32; 2], viewport: [
     camera.clamp_center(viewport)
 }
 
-/// The camera a map opens with: as high as it may stand while the ground it sees fits the map from south to north.
+/// Fit the world's height between the edges of a compact map.
 pub fn Camera.opening(map: MapSize, defines: MapDefines, viewport: [u32; 2], east: Option<f32>) -> Camera needs { sys.maths.C } {
     let center: [f32; 2] = [east ?? map.x() * 0.5f32, map.y() * 0.5f32]
     let stands = Camera { center, height: defines.heights[1], map, defines, pose: .Map }

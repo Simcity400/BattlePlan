@@ -1,0 +1,207 @@
+/// Looks that are worked out while a run is written: one part for every so many hours, a row each in a log of the run. Nothing waits for the end of a campaign so, and what is left behind the
+/// last part is worked out when the recording is opened, as of a run that has grown.
+namespace record.looks
+
+/// The form of that log. Its name begins as those of the findings do (`record.write.FINDING`), so that a compaction leaves its long rows alone.
+pub const PARTS_NAME: str = "finding.map-looks"
+/// The hours of a part. All rows are looked through for each, so short ones cost more an hour; the rest is worked out by whoever opens the recording, so long ones cost him more.
+pub const PART_HOURS: i32 = 2_160
+
+/// The part behind the last one, from hour `first` to the last hour of the run in `on`. Nothing where something of it can't be told: whoever opens the recording says why.
+pub fn part_from(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: record.write.Stop) -> Option<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let looks = work_out_from(on, run, first, rules, stop)?
+    if looks.is_whole() { .Some(looks.encode(rules)) } else { .None }
+}
+
+/// How many parts a run has by now, and the hour behind the last one. Nothing where they can't be read or are of another version: then no more are added.
+pub fn parts_until(container: record.file.Container, directory: record.file.RunDirectory) -> Option<(u64, i32)> needs { record.file.Reading, std.tasks.Tasks } {
+    let rows = part_rows(container, directory, std.i32.MIN)?
+    if rows.is_empty() { return .Some((0, directory.first)) }
+    let c = record.file.Cursor.over(rows[rows.len() - 1])
+    let told = try hours_told(mut c, directory)
+    if told is .Ok(.Some((_, _, through))) { .Some((rows.len(), through.saturating_add(1))) } else { .None }
+}
+
+/// Whether all hours of a run have their looks in parts, for whichever settings of the game: then nobody has to make them after play.
+pub fn are_in_parts(container: record.file.Container, directory: record.file.RunDirectory) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    if parts_until(container, directory) is .Some((count, next)) { count > 0 && next.to_i64() > directory.through.to_i64() } else { false }
+}
+
+/// What finishing the tail of a run's split looks came to.
+pub enum PartsTail {
+    /// Existing parts matched `rules` and the uncovered tail was computed to append as one block.
+    Finished(record.write.TailPart)
+    /// Existing parts matched `rules` but the tail could not be computed whole.
+    Incomplete
+    /// No usable parts matched `rules`; the whole run needs looks.
+    NeedAll
+}
+
+/// Works out only the uncovered tail hours behind existing `finding.map-looks` parts of a finished run,
+/// returning the single tail block to append while keeping every existing part untouched on disk.
+pub fn finish_parts(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> PartsTail needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished { return .NeedAll }
+    let .Some(rows) = part_rows(on.container, directory, std.i32.MIN) else { return .NeedAll }
+    if rows.is_empty() { return .NeedAll }
+    let next = directory.first
+    for row in rows {
+        let c = record.file.Cursor.over(row)
+        let .Ok(.Some((own, begins, ends))) = try hours_told(mut c, directory) else { return .NeedAll }
+        if own != rules || begins != next { return .NeedAll }
+        next = ends.saturating_add(1)
+    }
+    if next > directory.through { return .NeedAll }
+    let .Some(tail) = part_from(on, run, next, rules, stop)? else { return .Incomplete }
+    .Finished(record.write.TailPart { run: directory.run, name: PARTS_NAME.clone(), version: VERSION.to_u32(), hour: directory.through, bytes: tail })
+}
+
+/// The bytes of all parts of a run that ended, before they are packed.
+fn parts_bytes(on: record.file.Recording, run: u64) -> u64 {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished { return 0 }
+    let .Some(form) = on.container.root.forms.find_index({ form => form.derived && form.name == PARTS_NAME }) else { return 0 }
+    let .Some(table) = directory.table(.Form(form.to_u16())) else { return 0 }
+    let bytes: u64 = 0
+    for block in table.log_blocks { bytes += block.section.extent.raw.to_u64() }
+    bytes
+}
+
+/// The last hour that the parts of a run tell of. None when there are none that can be used with these settings. Only the last of them is unpacked.
+fn parts_end(on: record.file.Recording, run: u64, rules: Rules) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let form = on.container.root.forms.find_index({ form => form.derived && form.name == PARTS_NAME })?
+    let blocks = directory.table(.Form(form.to_u16()))?.log_blocks.view_of()
+    if blocks.is_empty() { return .None }
+    let rows = part_rows(on.container, directory, blocks[blocks.len() - 1].last)?
+    if rows.is_empty() { return .None }
+    let c = record.file.Cursor.over(rows[rows.len() - 1])
+    let .Ok(.Some((own, _, through))) = try hours_told(mut c, directory) else { return .None }
+    if own == rules { .Some(through) } else { .None }
+}
+
+/// The rows of the log that tell of hour `from` or a later one, and maybe some before them. None where the run has no such log yet.
+priv fn part_rows(container: record.file.Container, directory: record.file.RunDirectory, from: i32) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(form) = container.root.forms.find_index({ form => form.derived && form.name == PARTS_NAME }) else { return .Some([]) }
+    if container.root.forms[form].version.to_u64() != VERSION { return .None }
+    let .Some(table) = directory.table(.Form(form.to_u16())) else { return .Some([]) }
+    // A part is written behind its last hour.
+    record.write.parts_since(container, table, from)
+}
+
+/// The version, the settings and the hours that stand before the looks. Nothing for another version.
+priv fn hours_told(mut c: record.file.Cursor, directory: record.file.RunDirectory) -> Option<(Rules, i32, i32)> fails { record.file.Refused } {
+    if c.varint()? != VERSION { return .None }
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..6u64 { numbers[at] = c.zigzag()? }
+    let (first, through) = (c.zigzag()?, c.zigzag()?)
+    if first > through || first < std.i32.MIN.to_i64() || through > std.i32.MAX.to_i64() { fail wrong("have hours that make no sense") }
+    if first < directory.first.to_i64() || through > directory.through.to_i64() { return .None }
+    .Some((Rules.of(numbers), first.to_i32(), through.to_i32()))
+}
+
+/// The parts of a run that ended which hold the hours from `first` to `through`, one behind the other, as long as they are made with these settings. None when there are none, or when something
+/// about them is wrong: they can always be worked out. Behind the last part there are hours without one.
+fn parts_of(on: record.file.Recording, run: u64, rules: Rules, first: i32, through: i32) -> Vec<Looks> needs { record.file.Reading, std.tasks.Tasks } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished { return [] }
+    let parts: Vec<Looks> = []
+    let next = directory.first
+    for row in part_rows(on.container, directory, first) ?? [] {
+        let c = record.file.Cursor.over(row)
+        let .Ok(.Some((_, begins, ends))) = try hours_told(mut c, directory) else { return [] }
+        if ends < first { next = ends.saturating_add(1); continue }
+        if begins > through { break }
+        let read = try read_part(row, directory, rules)
+        let .Ok(.Some(part)) = move read else { return [] }
+        if parts.is_empty() { if part.first > first { return [] } } else if part.first != next { return [] }
+        next = part.through.saturating_add(1)
+        parts.push(move part)
+    }
+    parts
+}
+
+priv fn read_part(raw: [u8], directory: record.file.RunDirectory, rules: Rules) -> Option<Looks> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let told = hours_told(mut c, directory)?
+    let .Some((own, first, through)) = told else { return .None }
+    if own != rules { return .None }
+    let looks = Looks { run: directory.run, first, through, traces: [], unread: [[], [], [], [], []] }
+    for look in LOOKS {
+        let rows = if directory.table(.Recorded(look.table().id())) is .Some(table) { table.rows() } else { 0 }
+        let trace = c.blob()?
+        looks.traces.push(read_trace(trace, first, through, rows, true)?)
+    }
+    c.finish(WHAT)?
+    .Some(looks)
+}
+
+/// Looks that follow each other without a gap as one, as if they had been worked out so. `rows`: how many each table has by now.
+fn joined(move given: Vec<Looks>, rows: [u64; 5]) -> Looks fails { record.file.Refused } {
+    let parts = move given
+    let count = parts.len()
+    let all = Looks { run: parts[0].run, first: parts[0].first, through: parts[count - 1].through, traces: [], unread: [] }
+    for look in 0..LOOKS.len() {
+        let unread: Vec<Unread> = []
+        for part in parts { for hours in part.unread[look] { unread.push(Unread { first: hours.first, last: hours.last, why: hours.why.clone() }) } }
+        all.unread.push(move unread)
+        let traces: Vec<record.file.Trace> = []
+        for part in mut parts { traces.push(std.mem.replace(mut part.traces[look], record.file.Trace.over(0, 0))) }
+        all.traces.push(joined_traces(traces, LOOKS[look].kind(), all.first, all.through, rows[look])?)
+    }
+    all
+}
+
+/// Where the reading of a part stands, and the number that each of its cells has in the whole.
+priv struct PartAt { run: u64, change: u64, cells: Vec<Option<u32>> }
+
+priv fn joined_traces(parts: [record.file.Trace], kind: record.file.ColumnKind, first: i32, through: i32, rows: u64) -> record.file.Trace fails { record.file.Refused } {
+    let trace = record.file.Trace.over(first, through)
+    trace.kind = kind
+    let at: Vec<PartAt> = [PartAt { run: 0, change: 0, cells: [Option<u32>.None for _ in 0..part.cells.len()] } for part in parts]
+    let count = std.num.max(rows, parts[parts.len() - 1].start.len())
+    for row in 0..count {
+        let cell = cell_in(mut trace, parts[0], mut at[0], start_in(parts[0], row))?
+        trace.start.push(cell)
+    }
+    trace.open()
+    for row in 0..count {
+        let now = trace.start[row]
+        for part in 0..parts.len() {
+            let own: view record.file.Trace = parts[part]
+            if part > 0 {
+                let begins = cell_in(mut trace, own, mut at[part], start_in(own, row))?
+                if begins != now { trace.put(row, own.first, begins); now = begins }
+            }
+            while at[part].run < own.runs.len() && own.runs[at[part].run].row.to_u64() == row {
+                for _ in 0..own.runs[at[part].run].changes {
+                    let change = own.changes()[at[part].change]
+                    at[part].change += 1
+                    let cell = cell_in(mut trace, own, mut at[part], (change & 0xffff_ffff).to_u32())?
+                    if cell != now { trace.put(row, own.first + (change >> 32).to_i32(), cell); now = cell }
+                }
+                at[part].run += 1
+            }
+        }
+    }
+    trace
+}
+/// The cell of a row in the first hour of a part. One that came later wasn't there.
+priv fn start_in(part: record.file.Trace, row: u64) -> u32 { if row < part.start.len() { part.start[row] } else { 0 } }
+/// The number that a cell of a part has in the whole. Those get theirs in the order in which the rows name them. Number 0 is that of nothing in both.
+priv fn cell_in(mut whole: record.file.Trace, part: record.file.Trace, mut at: PartAt, cell: u32) -> u32 fails { record.file.Refused } {
+    if cell == 0 { return 0 }
+    let place = cell.to_u64()
+    if at.cells[place] is .Some(known) { return known }
+    let state = part.cells.states[place]
+    let own = if state != .Value { whole.cells.empty(state, part.cells.numbers[place]) } else if part.kind == .Bytes { whole.cells.text(part.cells.bytes(place))? } else { whole.cells.value(part.cells.numbers[place]) }
+    at.cells[place] = .Some(own)
+    own
+}
+
+/// How many rows the table of each look has in a run.
+fn rows_of_looks(directory: record.file.RunDirectory) -> [u64; 5] {
+    let rows: [u64; 5] = [0; 5]
+    for look in 0..LOOKS.len() { if directory.table(.Recorded(LOOKS[look].table().id())) is .Some(table) { rows[look] = table.rows() } }
+    rows
+}

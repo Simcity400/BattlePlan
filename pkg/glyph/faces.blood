@@ -15,6 +15,8 @@ pub struct Face {
     descent: f32
     has_weights: bool
     covers_ascii: bool
+    covers_ui_punct: bool
+    tables: glyph.outline.FontIndex
 }
 
 /// Lists of faces, each with numbers of its own.
@@ -47,6 +49,8 @@ pub linear struct Faces {
     choices: Vec<Families>
     picked: Map<Pick, Option<u16>>
     shapers: Map<Weighted, glyph.shape.Shaper>
+    axis_places: Map<Weighted, Vec<i16>>
+    empty_place: Vec<i16>
 }
 
 priv fn open_faces(fonts: Fonts) -> Faces {
@@ -72,6 +76,8 @@ priv fn open_faces(fonts: Fonts) -> Faces {
         choices: [Families {}]
         picked: Map.new()
         shapers: Map.new()
+        axis_places: Map.new()
+        empty_place: []
     }
 }
 priv fn close_faces(move f: Faces) needs { glyph.shape.HarfBuzz } {
@@ -82,17 +88,37 @@ priv fn close_faces(move f: Faces) needs { glyph.shape.HarfBuzz } {
 
 /// What a face says of itself, without its file.
 priv fn read_face(file: [u8], index: u32, name: str) -> Option<Face> {
-    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return .None }
+    let tables = glyph.outline.FontIndex.read(file, index) catch { glyph.outline.Broken {} => return .None }
+    let font = tables.in_file(file)
     let (ascent, descent) = font.line()
     let covers_ascii = true
     for c in 0x20..0x7fu32 { if !font.covers(c) { covers_ascii = false } }
-    .Some(Face { name: name.clone(), index, file: [], map: .None, place: .None, upem: font.units_per_em.to_f32(), ascent, descent, has_weights: font.has_weights(), covers_ascii })
+    let covers_ui_punct = covers_ascii
+    if covers_ui_punct {
+        for c in [0x00b7u32, 0x00d7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026] {
+            if !font.covers(c) { covers_ui_punct = false; break }
+        }
+    }
+    .Some(Face { name: name.clone(), index, file: [], map: .None, place: .None, upem: font.units_per_em.to_f32(), ascent, descent, has_weights: font.has_weights(), covers_ascii, covers_ui_punct, tables })
 }
 
 pub fn Faces.file(f: Faces, face: u16) -> [u8] from { f } {
     if f.faces[face.to_u64()].map is .Some(at) { f.maps[at].view_of() } else { f.faces[face.to_u64()].file }
 }
-pub fn Faces.font(f: Faces, face: u16) -> Option<glyph.outline.Font> from { f } { (try glyph.outline.Font.read(f.file(face), f.faces[face.to_u64()].index)).ok() }
+pub fn Faces.font(f: Faces, face: u16) -> Option<glyph.outline.Font> from { f } {
+    .Some(f.faces[face.to_u64()].tables.in_file(f.file(face)))
+}
+pub fn Faces.ensure_place(mut f: Faces, face: u16, weight: u16) {
+    if !f.faces[face.to_u64()].has_weights { return }
+    let key = Weighted { face, weight }
+    if f.axis_places.get_view(key) is .Some(_) { return }
+    let place: Vec<i16> = if f.font(face) is .Some(font) { font.place(weight.to_f32()) } else { [] }
+    let _ = f.axis_places.insert(key, move place)
+}
+pub fn Faces.cached_place(f: Faces, face: u16, weight: u16) -> [i16] from { f } {
+    if !f.faces[face.to_u64()].has_weights { return f.empty_place.view_of() }
+    if f.axis_places.get_view(Weighted { face, weight }) is .Some(place) { place.view_of() } else { f.empty_place.view_of() }
+}
 
 priv fn is_selector(c: u32) -> bool { (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe_0100 && c <= 0xe_01ef) }
 
@@ -261,7 +287,8 @@ pub fn Faces.shaper(mut f: Faces, face: u16, weight: u16) -> glyph.shape.Shaper 
     let index = f.faces[face.to_u64()].index
     let key = Weighted { face, weight: if varies { weight } else { 0 } }
     if f.shapers.get_cloned(key) is .Some(known) { return known }
-    let shaper = glyph.shape.Shaper.open(f.file(face), index, if varies { Option.Some(weight) } else { .None })
+    if varies { f.ensure_place(face, weight) }
+    let shaper = glyph.shape.Shaper.open_with(f.file(face), index, f.font(face), f.cached_place(face, weight))
     let _ = f.shapers.insert(key, shaper)
     shaper
 }

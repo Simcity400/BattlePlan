@@ -44,6 +44,35 @@ priv fn expect_tree_table(pointer: u64, table: exe.Rva, why: str) needs { engine
     if found != site(table, NO_TREE)? { return refused(why)? }
 }
 
+/// Calls `emit` for every tree of a battle's two sides.
+pub fn NavalModifierTrees.enumerate_sides(game_state: u64, combat: engine.ship.NavalCombatDetailsRow, emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    emit_sides(game_state, combat, emit)?
+}
+/// Calls `emit` for every tree of one ship whose sources lie in `sources[0..sources.len()]`.
+pub fn NavalModifierTrees.enumerate_ship(combat: u64, member: engine.ship.NavalCombatantRow, context: engine.ship.ContextRow, sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) fails { engine.memory.Refused, E } {
+    for at in 0..sources.len() {
+        let source = sources[at]
+        if source.accumulator == 0 { continue }
+        let links = game.values.naval_modifier_trees.ShipLinks {
+            reference: source.reference, ship: member.ship, task_force: context.task_force, country: context.country
+            commander: context.commander, ship_class: context.ship_class, subunit: context.subunit
+        }
+        let .Some(owner) = game.values.naval_modifier_trees.ship_owner(source.scope, source.index, source.selector, links) else { continue }
+        if at > std.u16.MAX.to_u64() { return refused("naval source ordinal overflow")? }
+        let receiver: u64 = match owner.kind {
+            .Country => source.accumulator.wrapping_sub(NavalModifierTrees.COUNTRY_TREE.offset)
+            .Commander => source.accumulator.wrapping_sub(COMMANDER_TREE.offset)
+            _ => 0
+        }
+        emit(NavalModifierTreesRequest {
+            accumulator: source.accumulator, receiver, kind: owner.kind.number(), owner: owner.id, sub: owner.part, combat
+            side: member.side, battle_slot: member.battle_slot, ordinal: at.to_u16(), scope: source.scope
+        })?
+    }
+}
+/// Whether a plane belongs to a carrier that is in the battle.
+pub fn NavalModifierTrees.is_linked_plane(plane: engine.ship.NavalAirDetailsRow) -> bool { is_linked(plane) }
+
 /// Calls `emit` for every tree that the battles of an hour show. The rows are those of `engine.ship`'s walk over the
 /// battles: `members` in the order of `combats`, and the planes and sources that they name.
 pub fn NavalModifierTrees.enumerate(game_state: u64, combats: [engine.ship.NavalCombatDetailsRow], members: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow], sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {

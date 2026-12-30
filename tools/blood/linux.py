@@ -414,13 +414,18 @@ def main(arguments):
         print("\n".join([*lines, *(f"{kind}: {kinds.count(kind)}" for kind in ("ends", "falls", "bare", "stays"))]))
         return 1 if lines else 0
     print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program, {kinds.count('stays')} constants that may be a place in the Windows game alone (`linux left`)", file=sys.stderr, flush=True)
-    import witness
-    files = second(blood.TREE, found, known)
-    readers = witness.Readers(engine.parent, (found, rows, known))
-    files[Path("pkg/exe/linux/readers.blood")] = witness.pack(list(readers.columns()), readers).encode("ascii")
-    write(files, OUT)
+    generate(blood.TREE, found, rows, known)
     blood.TREE = OUT
     return blood.build(rest) if command == "build" else blood.compiler(command, rest)
+
+
+def generate(tree, found, rows, known):
+    """Write the native recorder and collector workspace for either compiler."""
+    import witness
+    files = second(tree, found, known)
+    readers = witness.Readers(tree / "pkg", (found, rows, known))
+    files[Path("pkg/exe/linux/readers.blood")] = witness.pack(list(readers.columns()), readers).encode("ascii")
+    write(files, OUT)
 
 
 if __name__ == "__main__":

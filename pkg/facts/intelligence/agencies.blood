@@ -7,6 +7,7 @@ const AGENCY_CREATED: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("c
 const AGENCY_OWN_NAME: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("name")
 const DEFENSE_RAW: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("defense_raw")
 const ACTIVE_COUNT: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("active_count")
+const COMPLETED_OPERATIONS: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("completed_operations")
 /// The recorder's name for it is older than what is known of it: the most operatives that the agency screen shows.
 const MOST_COUNT: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("unknown_f0")
 const WORK_PROGRESS: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_progress_raw")
@@ -22,7 +23,8 @@ const HELD_LEVEL: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("level
 const HELD_STATUS: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status")
 const WORDS: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
 
-const AGENCY_FIELDS: [facts.kit.Field; 16] = [
+const AGENCY_FIELDS: [facts.kit.Field; 17] = [
+    COMPLETED_OPERATIONS
     AGENCY_CREATED, AGENCY_OWN_NAME, DEFENSE_RAW, ACTIVE_COUNT, MOST_COUNT, WORK_PROGRESS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL, WORK_STATUS, WORK_TIME, WORK_FACTORY_USE, WORK_FACTORIES, WORK_SHARED
     HELD_LEVEL, HELD_STATUS
 ]
@@ -48,7 +50,8 @@ pub const AGENCY_WORK_LEVEL: u64 = 4
 pub const AGENCY_WORK_DONE: u64 = 5
 pub const AGENCY_WORK_COST: u64 = 6
 pub const AGENCY_WORK_LEFT: u64 = 7
-const AGENCY_DECIMALS: [u8; 8] = [0, 0, 0, 5, 0, 5, 0, 0]
+pub const AGENCY_OPERATIONS: u64 = 8
+const AGENCY_DECIMALS: [u8; 9] = [0, 0, 0, 5, 0, 5, 0, 0, 0]
 /// The texts of a row; one colour and one picture, the country's flag, go with them. The status is empty for a created agency.
 pub const AGENCY_COUNTRY: u64 = 0
 pub const AGENCY_TAG: u64 = 1
@@ -170,6 +173,7 @@ priv fn push_agency(levels: facts.kit.TableAt, table: facts.kit.TableAt, pace: P
     answer.push(AGENCY_ACTIVE, figure_or(number_i32(table, ACTIVE_COUNT, row), ACTIVE_NOT_RECORDED))
     answer.push(AGENCY_MOST, figure_or(number_i32(table, MOST_COUNT, row), MOST_NOT_RECORDED))
     answer.push(AGENCY_DEFENSE, figure_or(defense, DEFENSE_NOT_RECORDED))
+    answer.push(AGENCY_OPERATIONS, figure_or(table.number(COMPLETED_OPERATIONS, row), "The operation history was not recorded"))
     answer.ids.push(.Number(slot.to_u64()))
     let named: facts.kit.NameId = if has_agency(table, row) { given_name(table.bytes(AGENCY_OWN_NAME, row), mut answer) } else { .Nothing }
     answer.ids.push(named)
@@ -388,9 +392,8 @@ pub fn is_created(answer: facts.kit.Answer, row: u64) -> bool { answer.ids[row *
 
 pub fn agencies_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
-        name: "intelligence.agencies", version: 4, choices: "", title: "Intelligence agencies", needs_content: true
+        name: "intelligence.agencies", version: 5, choices: "", title: "Intelligence agencies", needs_content: true
         key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created"
-        missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing; its days left are not recorded in recordings made before its daily rate's operands were read, and naming the operand or define that is missing"
         columns: [
             facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
             facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
@@ -410,6 +413,7 @@ pub fn agencies_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "upgrade-progress", label: "Upgrade Progress", kind: .Figure, decimals: 5, meaning: "Days of progress on the upgrade in progress, the recorded upgrade_progress_raw; the game fills its bar with the whole days of this over the cost; not applicable or not recorded as upgrade is" }
             facts.all.Column { key: "upgrade-cost", label: "Upgrade Cost", kind: .Figure, meaning: "Days the upgrade in progress needs, as the game computes it: NOperatives.AGENCY_UPGRADE_DAYS from the recorded defines times one plus the holder's recorded agency_upgrade_time modifier, truncated to whole days; not applicable or not recorded as upgrade is, or naming the missing define or modifier" }
             facts.all.Column { key: "upgrade-days-left", label: "Upgrade Days Left", kind: .Figure, meaning: "Whole days left on the upgrade in progress, as the game's agency screen works them out: the cost less the progress, over the daily rate, truncated; the daily rate is one plus NFactions.FACTION_INTELLIGENCE_SHARING_BONUS from the recorded defines for each of the holder's faction upgrade slots held by a member, counted only while another member's agency holds this upgrade at a higher level, times the share of the factories the upgrade needs that it has: the holder's projects' available civilian factories over its civilian_factory_use modifier rounded to whole factories, at most one; not applicable when the rate is zero, which the game shows as blocked, or as upgrade is; not recorded as upgrade or cost is, or naming the operand the recording predates or could not read" }
+            facts.all.Column { key: "completed-operations", label: "Completed Operations", kind: .Figure, meaning: "The country's saved operation counts summed over operation types and targets" }
         ]
     }
 }
@@ -474,7 +478,6 @@ pub fn definitions_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "intelligence.agency-upgrade-definitions", version: 1, choices: "", title: "Agency upgrade definitions", needs_content: true
         key: "branch/upgrade: the game keys of the branch and the upgrade, one row for every upgrade common/intelligence_agency_upgrades of the recorded mod stack defines, in its branch's file order"
-        missing: "Refused, naming why, when the recording's content definitions are unavailable or its agency upgrade definitions cannot be read"
         columns: [
             facts.all.Column { key: "branch", label: "Branch Key", kind: .Text, meaning: "The branch's game key" }
             facts.all.Column { key: "branch-name", label: "Branch", kind: .Text, meaning: "The branch's name, its key looked up in the recording's localisation; the key itself when the localisation has no entry for it" }

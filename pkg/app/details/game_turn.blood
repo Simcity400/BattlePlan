@@ -23,7 +23,8 @@ fn Held.follow_game(mut h: Held, window: settings.details.Window, given: Given, 
 }
 
 /// The older windows of the same kind, the topmost last. A window of the game that appears takes the place of all of them: one of each kind is open, and the next one stands where it stood.
-fn older_of_kind(details: settings.details.Details, window: settings.details.Window) -> Vec<settings.details.DetailId> { [own.id for own in details.windows() if own.shown == window.shown && own.endpoint == window.endpoint && own.id.number < window.id.number] }
+fn older_of_kind(details: settings.details.Details, window: settings.details.Window) -> Vec<settings.details.DetailId> { [own.id for own in details.windows() if is_older(own, window)] }
+priv fn is_older(own: settings.details.Window, window: settings.details.Window) -> bool { own.shown == window.shown && own.endpoint == window.endpoint && own.id.number < window.id.number }
 /// Gives the app's window the size of the game's in it, at its own place or, as long as nobody has seen it, at that of the window that it comes instead of. Answers the scale at which it is to be
 /// written there.
 fn Held.fit_game(mut h: Held, window: settings.details.Window, details: settings.details.Details, density: f32, mut wishes: Vec<app.bars.Wish>) {

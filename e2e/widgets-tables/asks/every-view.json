@@ -25,11 +25,14 @@
     "sheets = [{'id': f'sweep-{size}-{at + 1}', 'size': size, 'widgets': [[one_.id, one_.view] for one_ in widgets]} for size, groups in (('least', parsed(compact(least))), ('normal', parsed(compact(usual)))) for at, widgets in enumerate(groups)]"]},
   {"fresh": "profile"},
   {"pages": "$({**{f'sweep-least-{at + 1}': widgets for at, widgets in enumerate(least)}, **{f'sweep-normal-{at + 1}': widgets for at, widgets in enumerate(usual)}})"},
-  [["session", "start", "sweep", "--size", "1920x4000", "--scale", "1.1111112", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
-  [["app", "open", "$(campaign)", "--hour", "24", "--timeout", "180"]],
-  {"for": "hour", "in": [24, 48], "do": [
-    [["app", "playback", "--seek", "$(hour)", "--timeout", "120"]],
-    {"for": "sheet", "in": "$(sheets)", "do": [
+  {"check": ["home = run"]},
+  {"for": "round_", "in": "$([[hour_, sheet_] for hour_ in (24, 48) for sheet_ in sheets])", "lanes": 6, "joins": ["seen"],
+   "first": [
+    [["session", "start", "sweep-$(lane)", "--size", "1920x4000", "--scale", "1.1111112", "--idle", "60", "--from-profile", "--data", "$(home)/profile"]],
+    [["app", "open", "$(campaign)", "--hour", "24", "--timeout", "180"]]],
+   "do": [
+      {"check": ["hour = round_[0]", "sheet = round_[1]"]},
+      [["app", "playback", "--seek", "$(hour)", "--timeout", "120"]],
       [["app", "show", "page:$(sheet.id)", "--timeout", "60"]],
       [["app", "wait", "--pictured", "--timeout", "60"]],
       {"check": ["now = None"]},
@@ -47,7 +50,7 @@
         [["app", "widget", "$(sheet.id)/$(placed[0])", "--expand", "--values", "--timeout", "60"],
           "it.pictured is True and it.expanded is True",
           "seen = {**seen, f'{placed[1]} expanded {hour}': said([it], it['values'])}"],
-        [["app", "widget", "$(sheet.id)/$(placed[0])", "--restore", "--timeout", "60"], "it.expanded is False"]]}]}]},
+        [["app", "widget", "$(sheet.id)/$(placed[0])", "--restore", "--timeout", "60"], "it.expanded is False"]]}]},
   {"check": [
     "len(seen) == len(views) * 3 * 2",
     "[name for name, told in seen.items() if told['body'] in ('absent', 'loading', 'loading-labelled', 'waiting', 'held', 'failed-retry', None)] == []"]},

@@ -160,18 +160,48 @@ priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: N
 fn Plane.replay_key_numbers<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [KeyRun], hours: [i32], marks: Marks, law: NumberLaw, mut watcher: W) fails { Refused } {
     let values = rest
     if !watcher.hears() && !marks.marked && law.steps != .SinceLast && plane.add_up(values, runs, hours.len(), law) { return }
-    let from: u64 = 0
+    let states = if marks.marked { marks.states(hours.len()) } else { [] }
+    let (from, room): (u64, Vec<i64>) = (0, [])
+    // Rows that nobody wants mostly lie side by side, so what is written of them is passed over in one go: from this change on.
+    let (unread, unread_runs): (u64, u64) = (0, 0)
     for run in runs {
-        if law.steps != .SinceLast && watcher.passes(run.row) {
-            values.skip_varints(marks.carried(from, from + run.changes))?
-        } else if marks.marked || law.steps == .SinceLast {
-            plane.replay_marked_key(mut values, run, hours[from..from + run.changes], marks, from, law, mut watcher)?
-        } else {
-            plane.replay_plain_key(mut values, run, hours[from..from + run.changes], law, mut watcher)?
+        let to = from + run.changes
+        let own = hours[from..to]
+        if watcher.passes(run.row) {
+            // A run whose numbers grow with the hours begins anew with each row.
+            if law.steps == .SinceLast { unread_runs += if marks.marked { first_values(states.view_of()[from..to]) } else { 1 } }
+            from = to
+            continue
         }
-        from += run.changes
+        if from > unread { values.skip_varints(if law.steps == .SinceLast { unread_runs } else { marks.carried(unread, from) })? }
+        unread = to
+        unread_runs = 0
+        if law.steps == .SinceLast {
+            plane.replay_marked_key(mut values, run, own, states.view_of()[if marks.marked { from } else { 0 }..if marks.marked { to } else { 0 }], law, mut watcher)?
+        } else if marks.marked && !are_values(states.view_of()[from..to]) {
+            plane.replay_marked_key(mut values, run, own, states.view_of()[from..to], law, mut watcher)?
+        } else {
+            plane.replay_plain_key(mut values, run, own, law, mut room, mut watcher)?
+        }
+        from = to
     }
+    if from > unread { values.skip_varints(if law.steps == .SinceLast { unread_runs } else { marks.carried(unread, from) })? }
     values.finish("a key-major change chunk")?
+}
+
+/// How many numbers are written of a key whose values grow by as much as the hours do: of values that follow one another the first, and each missing cell's reason.
+fn first_values(states: [State]) -> u64 {
+    let (count, follows) = (0u64, false)
+    for state in states {
+        if state == .Missing || (state == .Value && !follows) { count += 1 }
+        follows = state == .Value
+    }
+    count
+}
+priv fn are_values(states: [State]) -> bool {
+    let others: u64 = 0
+    for state in states { others += if state == .Value { 0 } else { 1 } }
+    others == 0
 }
 
 /// Moves each key by the sum of its due steps, for whoever asks for nothing in between. False, and nothing done, when a number cannot be
@@ -202,18 +232,27 @@ priv fn Plane.add_up(mut plane: Plane, rest: Cursor, runs: [KeyRun], changes: u6
     true
 }
 
-/// Replays a key whose changes are all values: their steps add up.
-priv fn Plane.replay_plain_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], law: NumberLaw, mut watcher: W) fails { Refused } {
+/// Replays a key whose changes are all values: their steps add up. `room` serves one key after the other.
+priv fn Plane.replay_plain_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], law: NumberLaw, mut room: Vec<i64>, mut watcher: W) fails { Refused } {
     let step: i64 = 0
-    let moved: i64 = 0
-    let before = plane.number_before(run.row)
-    for at in 0..run.due {
+    let now = plane.number_before(run.row)
+    let before = now
+    room.clear()
+    for _ in 0..run.due {
         let number = values.zigzag()?
         step = if law.steps == .Twice { step.wrapping_add(number) } else { number }
-        moved = moved.wrapping_add(law.unscale(step)?)
-        watcher.number(run.row, hours[at], before.wrapping_add(moved))
+        now = now.wrapping_add(law.unscale(step)?)
+        room.push(now)
     }
-    if run.due > 0 { plane.step_number(run.row, moved) }
+    if run.due > 0 {
+        if watcher.hears() {
+            // Of those up to that hour the last one is all that it needs.
+            let lasts = watcher.lasts_until()
+            let first = hours[..run.due].partition_point({ hour => hour <= lasts }).saturating_sub(1)
+            watcher.numbers(run.row, hours[first..run.due], room.view_of()[first..])
+        }
+        plane.step_number(run.row, now.wrapping_sub(before))
+    }
     values.skip_varints(run.changes - run.due)?
 }
 
@@ -224,11 +263,11 @@ fn NumberLaw.unscale(law: NumberLaw, step: i64) -> i64 fails { Refused } {
 }
 
 /// Replays a key change by change, because some leave no value or some values are not written.
-/// A cell without a value ends the running differences.
-priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], marks: Marks, from: u64, law: NumberLaw, mut watcher: W) fails { Refused } {
+/// A cell without a value ends the running differences. `states` is empty where all are values.
+priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], states: [State], law: NumberLaw, mut watcher: W) fails { Refused } {
     let step: i64 = 0
     let last: Option<i32> = .None
-    if !marks.marked && law.steps == .SinceLast && law.scale == 1 {
+    if (states.is_empty() || are_values(states)) && law.steps == .SinceLast && law.scale == 1 {
         // Only the first step is written.
         let first = values.zigzag()?
         if run.due == 0 { return }
@@ -238,7 +277,7 @@ priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor
         return
     }
     for at in 0..run.changes {
-        let state = marks.state(from + at)
+        let state: State = if states.is_empty() { .Value } else { states[at] }
         let due = at < run.due
         if state != .Value {
             let reason = if state == .Missing { values.zigzag()? } else { 0 }

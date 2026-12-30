@@ -45,7 +45,7 @@ priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: m
     assert back is .Ok(_)
     let tables = try reads_of(view_)
     let design = try design_of("design:17")
-    let files = DesignFiles.read(layers, given.content)
+    let files = DesignFiles.read(layers, given.content.defines)
     let portraits = Portraits.new()
     let window = EquipmentWindow.new()
     let source = Told { icon: "GFX_x", wanted: [] }

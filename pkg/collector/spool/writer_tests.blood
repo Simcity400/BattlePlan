@@ -36,6 +36,7 @@ fn hand_campaign(mut writer: Writer, head: Head, since: Option<i32>) -> bool nee
     row.id = std.bytes.of_str("a campaign")
     let told: collector.projection.Told<record.tables.domains.world.CampaignRow> = if since is .Some(on) { .Same { on } } else { .Whole([row]) }
     hour.tell(.Campaign, move told, { move rows => .Campaign(rows) })
+    hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Campaign)] = 1
     hand(mut writer, move hour, [])
 }
 /// Whether the run that is being written holds that campaign.
@@ -109,6 +110,34 @@ test "hours that follow each other are one segment of the spool and one run of t
         // A second call answers what the first one did, and writes nothing.
         let bytes = writer.spool_bytes()
         assert writer.finish([], [], [], 5, 1) && writer.spool_bytes() == bytes
+    }
+}
+
+/// Tells how long each file was that somebody had brought to the disk.
+priv layer Synced(lengths: std.sync.Channel<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(file: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        let _ = lengths.send(std.sys.Fs.size(file)?)
+        std.sys.Fs.sync(file, how)?
+    }
+    ..
+}
+priv layer Later(by: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + by }
+    ..
+}
+test "the hours that wait for the recorder are on the disk within five seconds, for the journal alone has them" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        for i in 0..3i32 { assert hand_clock(mut writer, a_head(FIRST + i, 1))? }
+        let lengths = std.sync.Channel.unbounded<u64>()
+        provide { Synced(lengths), Later(record.spool.SYNC_EVERY_NS) } { let _ = writer.turn() }
+        let synced: Vec<u64> = []
+        while lengths.try_recv() is .Ok(length) { synced.push(length) }
+        lengths.release()
+        let folder = std.path.join(ROOT, CAMPAIGN)
+        let whole = [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in ["columnar.0.1.h4j", record.spool.segment_name(0)]]
+        assert synced == whole
     }
 }
 
@@ -213,6 +242,64 @@ test "a disk that goes on refusing is asked at every hour, and the first one tha
     }
 }
 
+/// Only the journal is unavailable. The spool, directory listing and disk probe still work.
+priv layer JournalLocked: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(".h4j") { fail std.sys.IoError { kind: .Other { code: 5 }, path: path.clone() } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+test "a locked journal leaves the spool running and one gap until the first writable hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        let pending_bytes: u64 = 0
+        provide { JournalLocked } {
+            for i in 0..8i32 {
+                let since: Option<i32> = if i == 0 { .None } else { .Some(FIRST + i - 1) }
+                assert !hand_campaign(mut writer, a_head(FIRST + i, 1), since)?
+                assert knows_campaign(writer) && !writer.take_news().begins_anew
+                assert writer.campaigns[0].book.facts.len() == 1 && writer.campaigns[0].book.waiting.len() == 2
+                let held = writer.campaigns[0].book.waiting[0].len() + writer.campaigns[0].book.waiting[1].len()
+                if i == 0 { pending_bytes = held }
+                assert held == pending_bytes
+            }
+        }
+        assert writer.lost == 8 && writer.campaigns[0].book.report.lost_hours == 8
+        assert writer.campaigns[0].book.waiting.len() == 2
+        let .Gap(gap) = record.spool.SpoolRecord.decode(writer.campaigns[0].book.waiting[1])? else { assert false; return }
+        assert gap.branch == 1 && gap.first_hour == FIRST && gap.last_hour == FIRST + 7 && gap.reason.contains("opening the journal")
+        // The renewed run carries this table from the last blocked hour. Only the clock is read at the first writable one.
+        assert hand_clock(mut writer, a_head(FIRST + 8, 1))? && knows_campaign(writer)
+        assert writer.campaigns[0].book.waiting.is_empty()
+        assert writer.campaigns[0].run.told_at(.Campaign) == .Some(FIRST + 7)
+        assert hand_campaign(mut writer, a_head(FIRST + 9, 1), .Some(FIRST + 7))? && knows_campaign(writer)
+        assert writer.finish([], [], [], 8, 1)
+        assert spool_words(CAMPAIGN) == ["0: session branch 1 0! 1 2 3 4 5 6 7", "1: session branch 1 8! 9 detach 9"]
+        let report = writer.campaigns[0].book.report.clone()
+        assert report.hours == 2 && report.runs == 1 && report.lost_hours == 8 && report.finished
+        let capture = writer.campaigns[0].book.last_capture ?? std.u32.MAX
+        assert journal_words(CAMPAIGN, capture)? == "begin controls 2 | run 1/8 from 8 hour 80 hour 90 controls 1 finished"
+        let columns: Vec<u64> = []
+        for id in 0..record.tables.TABLE_COUNT {
+            let table: record.tables.Table = std.arena.Ordinal.of(id)
+            columns.push(table.columns().len())
+        }
+        let at = std.arena.Ordinal.index(record.tables.Table.Campaign)
+        let journal = record.journal.Journal.open(std.path.join(ROOT, CAMPAIGN), capture, true)
+        defer journal.close()
+        while journal.record()? is .Some(entry) {
+            if entry is .Hour { manifest, .. } {
+                let read = record.columnar.section.Manifest.read(manifest, columns)?
+                assert read.was_read(at) == (read.hour == FIRST + 9)
+                if read.hour == FIRST + 8 { assert read.samples.contains(record.columnar.section.Sample { table: at, hour: .Some(FIRST + 7) }) }
+            }
+            journal.advance()
+        }
+    }
+}
+
 test "tables that can't be taken over are named at once, also in an hour that the disk refuses" {
     provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let writer = a_writer()?
@@ -290,6 +377,29 @@ test "a world that was loaded and thrown away takes nothing along that the next 
     }
 }
 
+test "two loads back to the same hour leave three distinct branches after both stops" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        for world in 1..4u64 {
+            let head = a_head(FIRST, world)
+            head.world = world
+            head.load_signal = 4 + world.to_i64()
+            head.qpc += world
+            assert hand_clock(mut writer, head)?
+        }
+        for _ in 0..2 {
+            assert writer.finish([], [], [], 0, 3)
+            let report = writer.campaigns[0].book.report.clone()
+            assert report.finished && report.hours == 3 && report.runs == 3 && report.lost_hours == 0
+            for branch in 1..4u64 {
+                let .Some(hours) = writer.campaigns[0].tracker.recorded_hours(branch) else { assert false; return }
+                assert hours.len() == 1 && hours[0] == FIRST
+            }
+        }
+    }
+}
+
 test "the same campaign loaded twice, and the first time only its clock was read" {
     provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let writer = a_writer()?
@@ -348,6 +458,55 @@ test "a campaign that was left has its segment ended, and commands without an ho
     }
 }
 
+test "of all campaigns only the one that is played has its tables here, and one that is taken up again is told whole" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        for turn in 0u64..4 {
+            let head = a_head(FIRST + turn.to_i32(), turn + 1)
+            head.world = turn + 1
+            if turn % 2 == 1 { head.campaign = std.bytes.of_str(OTHER) }
+            assert hand_campaign(mut writer, head, .None)?
+            for at in 0..writer.campaigns.len() { assert writer.campaigns[at].run.last().is_some() == (at == turn % 2) }
+        }
+        assert writer.campaigns.len() == 2 && knows_campaign(writer) == false && writer.lost == 0
+        assert writer.finish([], [], [], 0, 4)
+        assert journal_words(CAMPAIGN, 0)? == "begin controls 1 | run 1/${record.columnar.section.RUN_START} from 0 hour 0 controls 1 | run 2/${record.columnar.section.RUN_BRANCH} from 2 hour 20 finished"
+    }
+}
+
+test "a refused clock-only detour names the missing campaign and lets the player go on with the first" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        writer.history.refuse(OTHER, "incompatible history", true)
+        let old = std.path.join(REPLAYS, "$OTHER.battleplan")
+        std.sys.Fs.make_dir_all(REPLAYS)?
+        std.sys.Fs.write(old, b"previous recording")?
+        assert hand_clock(mut writer, a_head(FIRST, 1))?
+        let back = a_head(FIRST + 1, 2)
+        back.world = 3
+        back.load_signal = 7
+        back.lost_before = 2
+        back.lost = [lost_in(2, FIRST + 40, FIRST + 41)]
+        let .Some(parked) = Hour.park(an_hour(back)?) else { assert false; return }
+        let given: Option<Taken> = .Some(Taken { head: back, hour: parked, near: [other_world(2)], verification: .None })
+        assert writer.place(mut given).goes_on && writer.write_placed().is_written
+        let news = writer.take_news()
+        assert news.refused.is_none() && news.lines.any({ line => line.contains(OTHER) && line.contains("incompatible history") })
+        assert writer.lost == 2 && writer.unknown == 0 && !writer.is_called_off
+        for delta in 2i32..4 {
+            let next = a_head(FIRST + delta, 2)
+            next.world = 3
+            next.load_signal = 7
+            assert hand_clock(mut writer, next)?
+        }
+        assert writer.finish([], [], [], 2, 3)
+        assert spool_words(CAMPAIGN) == ["0: session branch 1 0!", "1: session branch 2 1! 2 3 detach 3"]
+        assert spool_words(OTHER).is_empty() && std.sys.Fs.read(old)? == b"previous recording".to_vec()
+    }
+}
+
 test "a campaign that can't be gone on with leaves no trace in the one that was played before it" {
     provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let writer = a_writer()?
@@ -401,6 +560,20 @@ test "a campaign that can't be begun ends the recording or costs its hours, and 
     }
 }
 
+test "the clock of the next save cannot claim a world that already has an owner" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        assert hand_clock(mut writer, a_head(FIRST, 1))?
+        let queue = Queue.new(collector.core.Identity { session: 11, process_start: 9 })
+        queue.name_world(other_world(1))
+        assert writer.finish([], queue.last_worlds(), [lost_in(1, FIRST + 1, FIRST + 1)], 1, 1)
+        assert writer.lost == 1 && writer.unknown == 0 && writer.campaigns.len() == 1
+        assert spool_words(CAMPAIGN) == ["0: session branch 1 0! gap 1..1 ($OVERFLOW) detach 0"]
+        assert spool_words(OTHER).is_empty()
+    }
+}
+
 test "the first hour behind a blocked folder stands on the hours that could not be written" {
     provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let writer = a_writer()?
@@ -418,6 +591,32 @@ test "the first hour behind a blocked folder stands on the hours that could not 
         assert hand_campaign(mut writer, a_head(FIRST + 7, 1), .Some(FIRST + 6))? && knows_campaign(writer)
         assert writer.lost == 6 && writer.unknown == 0 && writer.finish([], [], [], 6, 1)
         assert spool_words(CAMPAIGN) == ["0: session branch 1 gap 0..5 ($NOT_WRITTEN) 6! 7 detach 7"]
+    }
+}
+
+test "a folder freed at stop takes the only hour as a dated gap exactly once" {
+    for foreign in [false, true] {
+        provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+            let writer = a_writer()?
+            defer writer.close()
+            std.sys.Fs.make_dir_all(ROOT)?
+            let folder = std.path.join(ROOT, CAMPAIGN)
+            std.sys.Fs.write(folder, [])?
+            assert !hand_clock(mut writer, a_head(FIRST, 1))?
+            std.sys.Fs.remove(folder)?
+            let file = std.path.join(folder, "spool.0000.h4s")
+            if foreign {
+                std.sys.Fs.make_dir_all(folder)?
+                std.sys.Fs.write(file, b"previous session")?
+            }
+            for _ in 0u64..2 {
+                assert writer.finish([], [], [], 1, 1) == !foreign
+                assert writer.lost == 1 && writer.unknown == 0
+                if foreign {
+                    assert std.sys.Fs.list(folder)?.len() == 1 && std.sys.Fs.read(file)? == b"previous session".to_vec()
+                } else { assert spool_words(CAMPAIGN) == ["0: session branch 1 gap 0..0 ($NOT_WRITTEN)"] }
+            }
+        }
     }
 }
 

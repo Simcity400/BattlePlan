@@ -22,7 +22,7 @@ priv fn picture_example(mut own: ControlsView, given: ControlsGiven, pointer: Ma
     let steps: u32 = 0
     let answer = own.pointer(given, art, pointer)
     if answer.wish is .Some(wish) { steps += wish.notches.unsigned_abs() }
-    if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some(.Some((11, 9))) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
+    if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some((11, 9)) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
     let is_fresh = own.present(given, now, mut walk)
     let below = own.paint(.BelowWindow, 5, 0, given.stack, art, mut batch)
     // M19's open window lies here.

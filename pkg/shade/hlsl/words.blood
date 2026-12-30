@@ -1,0 +1,300 @@
+/// The text of a shader as words, numbers and marks.
+namespace shade.hlsl
+
+/// What the reader does not know, by name and with the place in the file it came from.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+/// Every word once, by a number.
+struct Names {
+    bytes: Vec<u8> = []
+    /// Where each begins; the last one ends at the end.
+    starts: Vec<u32> = []
+    slots: Vec<u32> = []
+}
+
+/// Words that mean something to the reader, by the numbers that they always have.
+const WORDS: [str; 50] = [
+    "define", "undef", "ifdef", "ifndef", "if", "elif", "else", "endif", "line", "defined", "pragma", "error", "include", "warning"
+    "struct", "cbuffer", "static", "const", "in", "out", "inout", "uniform", "register", "return", "for", "while", "do", "switch", "break", "continue", "discard"
+    "true", "false", "void", "main", "SamplerState", "Texture2D", "TextureCube", "Sample", "SampleLevel", "SampleBias", "extern", "precise", "row_major", "column_major", "case", "default", "sampler", "float4", "Load"
+]
+const W_DEFINE: u32 = 1
+const W_UNDEF: u32 = 2
+const W_IFDEF: u32 = 3
+const W_IFNDEF: u32 = 4
+const W_IF: u32 = 5
+const W_ELIF: u32 = 6
+const W_ELSE: u32 = 7
+const W_ENDIF: u32 = 8
+const W_LINE: u32 = 9
+const W_DEFINED: u32 = 10
+const W_PRAGMA: u32 = 11
+const W_WARNING: u32 = 14
+const W_STRUCT: u32 = 15
+const W_CBUFFER: u32 = 16
+const W_STATIC: u32 = 17
+const W_CONST: u32 = 18
+const W_IN: u32 = 19
+const W_OUT: u32 = 20
+const W_INOUT: u32 = 21
+const W_REGISTER: u32 = 23
+const W_RETURN: u32 = 24
+const W_FOR: u32 = 25
+const W_BREAK: u32 = 29
+const W_DISCARD: u32 = 31
+const W_TRUE: u32 = 32
+const W_FALSE: u32 = 33
+const W_VOID: u32 = 34
+const W_MAIN: u32 = 35
+const W_SAMPLER_STATE: u32 = 36
+const W_TEXTURE_2D: u32 = 37
+const W_TEXTURE_CUBE: u32 = 38
+const W_SAMPLE: u32 = 39
+const W_SAMPLE_LEVEL: u32 = 40
+const W_SAMPLE_BIAS: u32 = 41
+const W_FLOAT4: u32 = 49
+const W_LOAD: u32 = 50
+
+fn Names.new() -> Names {
+    let names = Names { slots: Vec.filled(2048, 0u32) }
+    for word in WORDS { let _ = names.number(std.bytes.of_str(word)) }
+    names
+}
+
+fn Names.count(names: Names) -> u32 { names.starts.len().to_u32() }
+
+priv fn Names.span(names: Names, id: u32) -> [u8] from { names } {
+    let at = id.to_u64()
+    let end = if at < names.starts.len() { names.starts[at].to_u64() } else { names.bytes.len() }
+    names.bytes.view_of()[names.starts[at - 1].to_u64()..end]
+}
+fn Names.text(names: Names, id: u32) -> str { if id == 0 { "" } else { std.text.from_utf8_lossy(names.span(id)) } }
+
+fn Names.number(mut names: Names, word: [u8]) -> u32 {
+    if names.starts.len() * 2 >= names.slots.len() { names.grow() }
+    let mask = names.slots.len() - 1
+    let slot = hash_of(word) & mask
+    while names.slots[slot] != 0 {
+        if names.span(names.slots[slot]) == word { return names.slots[slot] }
+        slot = (slot + 1) & mask
+    }
+    names.starts.push(names.bytes.len().to_u32())
+    names.bytes.push_bytes(word)
+    names.slots[slot] = names.starts.len().to_u32()
+    names.starts.len().to_u32()
+}
+
+priv fn hash_of(word: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in word { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0000_0100_0000_01b3) }
+    hash ^ hash >> 29
+}
+
+fn Names.grow(mut names: Names) {
+    names.slots = Vec.filled(names.slots.len() * 2, 0u32)
+    let mask = names.slots.len() - 1
+    for id in 1..=names.count() {
+        let slot = hash_of(names.span(id)) & mask
+        while names.slots[slot] != 0 { slot = (slot + 1) & mask }
+        names.slots[slot] = id
+    }
+}
+
+@derive(Copy, Eq)
+enum Kind {
+    Word
+    Whole
+    Real
+    Mark
+    Quoted
+    End
+}
+
+@derive(Copy)
+struct Token {
+    kind: Kind
+    /// The number of a word, the code of a mark, or how a number is written: 0, or the letter behind it.
+    code: u32 = 0
+    /// The bits of a number: of a real one those of an `f64`, or of an `f32` when an `f` stands behind it.
+    bits: u64 = 0
+    /// The line of the text, counted from 0.
+    line: u32
+    /// Nothing but blanks stands before it on its line.
+    is_first: bool = false
+    is_spaced: bool = false
+    /// A macro's own name inside what it stands for: it stays a word.
+    is_done: bool = false
+    /// The word that a number would be as it is written, where its value doesn't tell: `0x10`.
+    spelled: u32 = 0
+}
+
+/// Marks of more than one letter are their letters' codes one after the other.
+fn pair_code(a: u8, b: u8) -> u32 { a.to_u32() * 256 + b.to_u32() }
+const M_EQUAL: u32 = 0x3d3d
+const M_UNEQUAL: u32 = 0x213d
+const M_AT_MOST: u32 = 0x3c3d
+const M_AT_LEAST: u32 = 0x3e3d
+const M_AND: u32 = 0x2626
+const M_OR: u32 = 0x7c7c
+const M_RIGHT_SHIFT: u32 = 0x3e3e
+const M_MORE: u32 = 0x2b2b
+const M_LESS: u32 = 0x2d2d
+const M_ADD: u32 = 0x2b3d
+const M_SUBTRACT: u32 = 0x2d3d
+const M_MULTIPLY: u32 = 0x2a3d
+const M_DIVIDE: u32 = 0x2f3d
+const M_REST: u32 = 0x253d
+const M_PASTE: u32 = 0x2323
+
+priv struct Cursor {
+    text: Vec<u8>
+    at: u64 = 0
+    line: u32 = 0
+}
+
+priv fn Cursor.peek(cursor: Cursor, more: u64) -> u8 { if cursor.at + more < cursor.text.len() { cursor.text[cursor.at + more] } else { 0 } }
+
+priv fn starts_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// All words, numbers and marks of a text. What is none of them becomes a mark that nobody asks for.
+fn tokens_of(text: Vec<u8>, mut names: Names) -> Vec<Token> fails { Refused } {
+    let out: Vec<Token> = Vec.with_capacity(text.len() / 4)
+    let cursor = Cursor { text: text.clone() }
+    let (is_first, is_spaced) = (true, false)
+    while cursor.at < cursor.text.len() {
+        let c = cursor.peek(0)
+        if c == '\n' || c == '\r' {
+            cursor.at += if c == '\r' && cursor.peek(1) == '\n' { 2 } else { 1 }
+            cursor.line += 1
+            is_first = true
+            continue
+        }
+        if c == ' ' || c == '\t' || c == 0x0b || c == 0x0c {
+            cursor.at += 1
+            is_spaced = true
+            continue
+        }
+        if c == '\\' && (cursor.peek(1) == '\n' || cursor.peek(1) == '\r') {
+            cursor.at += if cursor.peek(1) == '\r' && cursor.peek(2) == '\n' { 3 } else { 2 }
+            cursor.line += 1
+            is_spaced = true
+            continue
+        }
+        if c == '/' && cursor.peek(1) == '/' {
+            while cursor.at < cursor.text.len() && cursor.peek(0) != '\n' && cursor.peek(0) != '\r' { cursor.at += 1 }
+            continue
+        }
+        if c == '/' && cursor.peek(1) == '*' {
+            cursor.pass_comment()?
+            is_spaced = true
+            continue
+        }
+        let token = cursor.token(mut names)?
+        out.push(Token { is_first, is_spaced, ..token })
+        is_first = false
+        is_spaced = false
+    }
+    out
+}
+
+priv fn Cursor.pass_comment(mut cursor: Cursor) fails { Refused } {
+    let begun = cursor.line
+    cursor.at += 2
+    while !(cursor.peek(0) == '*' && cursor.peek(1) == '/') {
+        if cursor.at >= cursor.text.len() { fail Refused { why: "line ${begun + 1}: a comment has no end" } }
+        if cursor.peek(0) == '\n' { cursor.line += 1 }
+        cursor.at += 1
+    }
+    cursor.at += 2
+}
+
+priv fn Cursor.token(mut cursor: Cursor, mut names: Names) -> Token fails { Refused } {
+    let (c, next, line, from) = (cursor.peek(0), cursor.peek(1), cursor.line, cursor.at)
+    if starts_word(c) {
+        while starts_word(cursor.peek(0)) || is_digit(cursor.peek(0)) { cursor.at += 1 }
+        return Token { kind: .Word, code: names.number(cursor.text.view_of()[from..cursor.at]), line }
+    }
+    if is_digit(c) || c == '.' && is_digit(next) { return cursor.number(mut names)? }
+    if c == '"' {
+        cursor.at += 1
+        while cursor.at < cursor.text.len() && cursor.peek(0) != '"' && cursor.peek(0) != '\n' { cursor.at += 1 }
+        let code = names.number(cursor.text.view_of()[from + 1..cursor.at])
+        cursor.at += 1
+        return Token { kind: .Quoted, code, line }
+    }
+    let is_doubled = c == next && (c == '&' || c == '|' || c == '+' || c == '-' || c == '#' || c == '<' || c == '>' || c == ':')
+    let is_assigned = next == '=' && (c == '=' || c == '!' || c == '<' || c == '>' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^')
+    if is_doubled || is_assigned {
+        cursor.at += 2
+        return Token { kind: .Mark, code: pair_code(c, next), line }
+    }
+    cursor.at += 1
+    Token { kind: .Mark, code: c.to_u32(), line }
+}
+
+fn Cursor.number(mut cursor: Cursor, mut names: Names) -> Token fails { Refused } {
+    let (from, line) = (cursor.at, cursor.line)
+    if cursor.peek(0) == '0' && (cursor.peek(1) == 'x' || cursor.peek(1) == 'X') {
+        cursor.at += 2
+        let value: u64 = 0
+        loop {
+            let c = cursor.peek(0)
+            let digit = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { break }
+            if value >> 60 != 0 { fail Refused { why: "line ${line + 1}: a number is too large" } }
+            value = value * 16 + digit.to_u64()
+            cursor.at += 1
+        }
+        let spelled = names.number(cursor.text.view_of()[from..cursor.at])
+        return Token { spelled, ..cursor.whole(value, line)? }
+    }
+    while is_digit(cursor.peek(0)) { cursor.at += 1 }
+    let is_real = false
+    if cursor.peek(0) == '.' {
+        is_real = true
+        cursor.at += 1
+        while is_digit(cursor.peek(0)) { cursor.at += 1 }
+    }
+    let more: u64 = if cursor.peek(1) == '+' || cursor.peek(1) == '-' { 2 } else { 1 }
+    if (cursor.peek(0) == 'e' || cursor.peek(0) == 'E') && is_digit(cursor.peek(more)) {
+        is_real = true
+        cursor.at += more
+        while is_digit(cursor.peek(0)) { cursor.at += 1 }
+    }
+    let digits = cursor.text.view_of()[from..cursor.at]
+    let c = cursor.peek(0)
+    if !is_real && !(c == 'f' || c == 'F' || c == 'h' || c == 'H') {
+        if digits.len() > 1 && digits[0] == '0' { fail Refused { why: "line ${line + 1}: a whole number that begins with 0" } }
+        let value: u64 = 0
+        for digit in digits {
+            if value > 100_000_000_000 { fail Refused { why: "line ${line + 1}: a number is too large" } }
+            value = value * 10 + (digit - '0').to_u64()
+        }
+        return cursor.whole(value, line)?
+    }
+    let words = std.text.from_utf8_lossy(digits)
+    if words.ends_with(".") { words.push("0") }
+    if words.starts_with(".") { words = "0$words" }
+    if c == 'f' || c == 'F' || c == 'h' || c == 'H' {
+        cursor.at += 1
+        cursor.ends_number(line)?
+        let .Ok(value) = (try std.num.parse_f32(words)) else { fail Refused { why: "line ${line + 1}: the number $words" } }
+        return Token { kind: .Real, code: 'f', bits: value.to_bits().to_u64(), line }
+    }
+    cursor.ends_number(line)?
+    let .Ok(value) = (try std.num.parse_f64(words)) else { fail Refused { why: "line ${line + 1}: the number $words" } }
+    Token { kind: .Real, bits: value.to_bits(), line }
+}
+
+fn Cursor.whole(mut cursor: Cursor, value: u64, line: u32) -> Token fails { Refused } {
+    let is_unsigned = cursor.peek(0) == 'u' || cursor.peek(0) == 'U'
+    if is_unsigned { cursor.at += 1 }
+    cursor.ends_number(line)?
+    Token { kind: .Whole, code: if is_unsigned { 'u' } else { 0 }, bits: value, line }
+}
+
+priv fn Cursor.ends_number(cursor: Cursor, line: u32) fails { Refused } {
+    let c = cursor.peek(0)
+    if starts_word(c) || is_digit(c) { fail Refused { why: "line ${line + 1}: a number with other letters behind it" } }
+}

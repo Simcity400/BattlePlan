@@ -1,0 +1,1340 @@
+[reasons.update]
+why = "The update arrows use the shared icon sheet with rounded ends."
+evidence = "Lead, decisions.md:423 and parity/X2.toml, update button. See app/pages/update.blood:64."
+
+[reasons.brand]
+why = "The original RGBA brand tile avoids the reference's lossy premultiply and unpremultiply round trip."
+evidence = "Lead, 29-sweep-faults-4.md:4. Source image comparison in sweep-faults-3.md at 18:23, app/turn/brand.blood:8 and app-runtime/src/shell.rs:4078."
+
+[[group]]
+look = "dark@1"
+cases = [
+    "air-region/history",
+    "air-region/spain",
+    "cameras/map-settings",
+    "cards-icons/resources",
+    "cards-icons/straits",
+    "cards-province/occupied",
+    "cards-province/sea",
+    "designer-air/bomber",
+    "designer-air/seaplane",
+    "designer-behaviour/draft",
+    "designer-division/armour",
+    "designer-division/headquarters",
+    "designer-division/infantry",
+    "designer-division/symbols",
+    "designer-land/tank",
+    "designer-land/tank-teams",
+    "designer-land/upgrades",
+    "designer-naval/slots",
+    "event-popups/country",
+    "event-popups/news",
+    "export/page",
+    "land-combat/civil-war",
+    "land-combat/others",
+    "map-controls/day-night",
+    "map-controls/find",
+    "map-controls/find-flight",
+    "map-controls/minimap",
+    "map-controls/modes",
+    "map-moving/playing",
+    "map-moving/technical-overlay",
+    "map-switches/near",
+    "naval-combat/adriatic",
+    "naval-region/biscay",
+    "naval-simulator/advanced",
+    "naval-simulator/conditions",
+    "naval-simulator/encounter",
+    "naval-simulator/hours",
+    "naval-simulator/menus",
+    "naval-simulator/narrow",
+    "naval-simulator/panels",
+    "naval-simulator/recorded",
+    "naval-simulator/search",
+    "naval-simulator/start",
+    "pages/add-widgets",
+    "pages/built-in",
+    "pages/edit-layout",
+    "pages/page-actions",
+    "raids/land",
+    "settings/about",
+    "settings/key-bindings",
+    "settings/looks",
+    "settings/map",
+    "settings/theme-editor",
+    "shell/country-picker",
+    "shell/date-picker",
+    "shell/narrow",
+    "shell/sidebar",
+    "shell/top-bar",
+    "state/own",
+    "widgets-bars/air",
+    "widgets-bars/diplomacy",
+    "widgets-bars/economy",
+    "widgets-bars/intelligence",
+    "widgets-bars/land",
+    "widgets-bars/naval",
+    "widgets-bars/players",
+    "widgets-bars/politics",
+    "widgets-bars/production",
+    "widgets-bars/research",
+    "widgets-bars/views",
+    "widgets-bars/wars-1",
+    "widgets-bars/wars-2",
+    "widgets-bars/world",
+    "widgets-charts/air",
+    "widgets-charts/diplomacy",
+    "widgets-charts/economy",
+    "widgets-charts/intelligence",
+    "widgets-charts/land",
+    "widgets-charts/naval",
+    "widgets-charts/players",
+    "widgets-charts/politics",
+    "widgets-charts/production",
+    "widgets-charts/research",
+    "widgets-charts/views",
+    "widgets-charts/wars",
+    "widgets-charts/world",
+    "widgets-menus/drills",
+    "widgets-menus/header-hovers",
+    "widgets-menus/icons",
+    "widgets-menus/menus",
+    "widgets-shares/air",
+    "widgets-shares/diplomacy",
+    "widgets-shares/economy",
+    "widgets-shares/intelligence",
+    "widgets-shares/naval",
+    "widgets-shares/politics",
+    "widgets-shares/production-1",
+    "widgets-shares/production-2",
+    "widgets-shares/production-3",
+    "widgets-shares/wars",
+    "widgets-shares/world",
+    "widgets-tables/air",
+    "widgets-tables/diplomacy",
+    "widgets-tables/economy",
+    "widgets-tables/intelligence",
+    "widgets-tables/land-1",
+    "widgets-tables/land-2",
+    "widgets-tables/naval",
+    "widgets-tables/players",
+    "widgets-tables/politics",
+    "widgets-tables/production-1",
+    "widgets-tables/production-2",
+    "widgets-tables/research",
+    "widgets-tables/views",
+    "widgets-tables/wars",
+    "widgets-tables/world",
+    "windows-battles/land",
+    "windows-battles/naval",
+    "windows-facts/commander",
+    "windows-facts/others",
+]
+
+[[group.part]]
+name = "brand"
+box = [19, 12, 41, 34]
+ours = "12694c9ba63324f617254a86857f90f6e370ffa86d6ac6db8146cd67ac99569a"
+reference = "08055f5980234f8f4f7689193c6b10414beebbb091b10b267dc8ced7ae7c6fe3"
+
+[[group.part]]
+name = "update"
+box = [179, 920, 192, 934]
+ours = "f6fa0abdedf44a2170d51fd40f1265cc3d2e6a8441a08671b3cdc50d029cd559"
+reference = "14ab94bae6ad22e10bd892be7f6338e2bf505bf1ae5818410bd969c68149e7e4"
+
+[[group]]
+look = "light@1.5"
+cases = [
+    "air-region/spain",
+    "cameras/map-settings",
+    "cards-icons/straits",
+    "cards-province/occupied",
+    "designer-air/bomber",
+    "designer-behaviour/draft",
+    "designer-division/infantry",
+    "designer-land/tank",
+    "designer-naval/slots",
+    "event-popups/news",
+    "export/page",
+    "land-combat/civil-war",
+    "map-controls/modes",
+    "map-moving/technical-overlay",
+    "naval-combat/adriatic",
+    "naval-region/biscay",
+    "pages/built-in",
+    "shell/top-bar",
+    "state/own",
+    "widgets-bars/views",
+    "widgets-charts/views",
+    "widgets-menus/menus",
+    "widgets-shares/wars",
+    "widgets-tables/views",
+    "windows-battles/naval",
+    "windows-facts/others",
+]
+
+[[group.part]]
+name = "brand"
+box = [28, 18, 61, 51]
+ours = "db4410b5df9d9e76226627a6cb632fcfd86e5ddde592addf7d771230a05494a7"
+reference = "46b95c239b89c8d6d6f81bf4c6d82d6227e8b8b7652d144c5667f59a0fb05e4d"
+
+[[group.part]]
+name = "update"
+box = [269, 1380, 287, 1402]
+ours = "08f3ca8b31aedc2c92f64277226ccb578fb0d9fb36f451b912625807f7f56a19"
+reference = "04dfc1c77ccf6ae1f50d00b50a21172c93995b1f94bee5c09e1be45614cb8c84"
+
+[reasons.plain]
+why = "Show the recorded number without a lower-bound marker. The text and its layout change together."
+evidence = "Owner, decisions.md:648 and lead, 29-sweep-faults-4.md item 2. A44 labels and numbers match after removing the reference's bound. Equipment loss parts lose the units suffix marker and reflow. Land charts lose the markers at the zero ticks and total."
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-shares/production-1"]
+[[group.part]]
+name = "plain"
+shot = "12-construction-spending-mosaic-later.png"
+box = [292, 238, 1459, 935]
+ours = "b3c57bb36b05537aeb833bcd835704af3cb74697c33f28203a0d6c01b4efd514"
+reference = "79d682a3d24bddaeb127cd385b7f5e9c45dc72ab02ef823db0048b15e877dcb5"
+[[group.part]]
+name = "plain"
+shot = "15-construction-spending-parts-later.png"
+box = [791, 471, 1090, 935]
+ours = "715ce1a0df6ac9925c75485f57deb89d36a2633ad0bbf3a19c755ffb0ad74c14"
+reference = "97ac68d4c444edcc7f675d468bd468f9de50a156512f5bc956daa50305463953"
+[[group.part]]
+name = "plain"
+shot = "18-construction-spending-ring-later.png"
+box = [384, 328, 1339, 823]
+ours = "74ea8342902dfa275d1b4da29cb0f30e33abb6ad7687af00832fcc995755e3e6"
+reference = "a7ce5d81c01285dc2986b02916e4d24ff5c35733b6d0592acd7b5855457b98d7"
+[[group.part]]
+name = "plain"
+shot = "21-dockyard-spending-mosaic-later.png"
+box = [281, 218, 1459, 935]
+ours = "66738df290cc50be4279ae6881a072e9d6ff940d8d97deeb21d989fe4db9c9fe"
+reference = "735c5b9d736ceb1c8ddc1eac865b23d51eac113c530d6cd9fdd311636ad2d94e"
+[[group.part]]
+name = "plain"
+shot = "24-dockyard-spending-parts-later.png"
+box = [710, 489, 1254, 935]
+ours = "d2f0ec9a56b3d37238bfacf7a4159ce7566c6c49c64025abfab96690780f15f1"
+reference = "54e424ffae8e5ed71a0107c09da6ce12284d55c7476aaacb2f2c910cc1313a77"
+[[group.part]]
+name = "plain"
+shot = "27-dockyard-spending-ring-later.png"
+box = [371, 207, 1317, 739]
+ours = "a396eec2c953b8c2a716f1292272410828e8271e4c653caf86661c40428b67ca"
+reference = "f1d282ac659c10317b1ac8a5d206e50108f696402603f4a2cf3f80571d2c8eca"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-shares/production-2"]
+[[group.part]]
+name = "plain"
+shot = "06-equipment-losses-parts-later.png"
+box = [562, 260, 1143, 935]
+ours = "d0a18eba5001d30ba3d42335f59bf4b94dc9eeec4b3db183d26ab590f42c5a36"
+reference = "8f7aee73ec1a3ecfcbb6603ff86ab5a03d84c82d45c0a3a7fc51833750b17390"
+[[group.part]]
+name = "plain"
+shot = "12-equipment-produced-ring-later.png"
+box = [313, 224, 1326, 881]
+ours = "bcb4e13311c612adcd561cdd2c66eb0d951240f30979a7c06bc65367e4c86bd8"
+reference = "276926081a9f6adeb093083861fd2508bdf284a4969a4ec71bd13728907572e0"
+[[group.part]]
+name = "plain"
+shot = "15-military-factory-spending-mosaic-later.png"
+box = [292, 238, 1459, 935]
+ours = "6529b0ee069b263bd52f42507490754de042caa16b5f10060b6de0830b28cbdb"
+reference = "5537610b39a620ea19c3fa352fa6df80aaf3b2217030f76b490645036219a6bd"
+[[group.part]]
+name = "plain"
+shot = "18-military-factory-spending-parts-later.png"
+box = [951, 330, 1090, 935]
+ours = "3458955dabaf2e941adf7d488364ae357cf71bd6e0048e05c2fbac0564ecdc80"
+reference = "25232eba744072b3764a32d6d98cc8a939c6697a6c69e0f67ccf6a6487809855"
+[[group.part]]
+name = "plain"
+shot = "21-military-factory-spending-ring-later.png"
+box = [279, 213, 1339, 827]
+ours = "54dbac26ea4ca0ef76d2af5ddc91fea8cedffef0e894ba430e661e104f1205fd"
+reference = "fa450395744d88e527b57fe45ba9991ec0c60d34ea72b9933a5870fa2b307db1"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "plain"
+shot = "21-generals-default-later.png"
+box = [1205, 193, 1316, 904]
+ours = "3ea26ad8a887a6c896102a25d743a0d667f054e0ff31352c336009965be154ac"
+reference = "e28ad307c14d9a57121f5cb39dfb1aec0fd79c8e9efeb516a34c8283e3234894"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/politics"]
+[[group.part]]
+name = "plain"
+shot = "01-command-power-spending-default-tile.png"
+box = [377, 188, 604, 307]
+ours = "830a81569e2914b1c992d1272466519130dc3e5a898cc5de7de701d67fb605dd"
+reference = "1010c6b36e98a6c443f70780a46d4088e401e45d1205cf2799244198be37b3d1"
+[[group.part]]
+name = "plain"
+shot = "02-command-power-spending-default-expanded.png"
+box = [461, 207, 1455, 933]
+ours = "a001736a6fcd3d3eb560b0a1363475a3931598b89f1add10be7c1e2c6780d565"
+reference = "c739060d8aa923e4009914cf5233223bb7a884c5b0f08d61f2083a391eb899ce"
+[[group.part]]
+name = "plain"
+shot = "03-command-power-spending-default-later.png"
+box = [544, 207, 1455, 933]
+ours = "81585ce7dfe12a2118735b2baa3cc3a963b8784c85c354c647d392866495d87f"
+reference = "027b732c10c8fee20107dad89c376016b29c5f36e2d03995ebc35a194252f21e"
+[[group.part]]
+name = "plain"
+shot = "22-political-power-spending-default-tile.png"
+box = [470, 193, 605, 395]
+ours = "6c17002b1eff7d2aae885fe316c8ee44160f91385879a58aab955893b88bb626"
+reference = "940804145db078bcd8dfcf7cba77e3b2ee1597072d7af097f9b2e69020b1539a"
+[[group.part]]
+name = "plain"
+shot = "23-political-power-spending-default-expanded.png"
+box = [625, 192, 1456, 935]
+ours = "dbfed609a18d5a04d5fd1ab5a293e4c5414a31728cf7df421d47207944fdcc7d"
+reference = "3532c65f5a56dcc343d41478eeff6ad967a91095a627ebeb1e833d69f554d3ed"
+[[group.part]]
+name = "plain"
+shot = "24-political-power-spending-default-later.png"
+box = [625, 192, 1456, 935]
+ours = "ffcffa45f0629be009783910060f75b116526990247e75d4ececeedd34daf78d"
+reference = "ab9a0c7da6a44aba61d0218f6888ef5e3837ab8ad2fd8be54523b360cdf9ea75"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "plain"
+shot = "12-equipment-produced-country-later.png"
+box = [493, 198, 1423, 889]
+ours = "8214aa8ca2bcb821398380924f7e32f9e04e25bb31fb188798ce0364280a2f9e"
+reference = "1344714cac96b81305cb9901a735135e2c244325710b69d6c129a14e27ba0519"
+[[group.part]]
+name = "plain"
+shot = "24-production-lines-default-later.png"
+box = [945, 198, 982, 613]
+ours = "8ceb74a6cd6863e426de8769c4c0b79eb02369a27ce10b03e96aa907344cf371"
+reference = "1c96874f652e2e9bd6afa54a64610186c2cbd52248bfd24b77355449e4993798"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-charts/land"]
+[[group.part]]
+name = "plain"
+shot = "01-army-losses-by-month-default-tile.png"
+box = [492, 348, 573, 395]
+ours = "580e2f339a0f74dbc86bed32e4628e56cd5da93fca1ffeeac3cf82380830d236"
+reference = "d14735bb520fe48c1e7c3f20d853a830862606364aa749f777570ffe6906f9b1"
+[[group.part]]
+name = "plain"
+shot = "02-army-losses-by-month-default-expanded.png"
+box = [1085, 880, 1417, 935]
+ours = "c48ae2744f2edbe3e429db26eafeff9935b4e9f9763b0229e213bd605762ec4a"
+reference = "896be75ec7e912a130ebdcd02fd76992c5efe83454f45b1b27b78af5e5b02571"
+[[group.part]]
+name = "plain"
+shot = "03-army-losses-by-month-default-later.png"
+box = [854, 880, 1417, 935]
+ours = "ffca462337fd1201f194cab546e50b023e96a8ea147b8a667386a47688733cbc"
+reference = "681179d12a19cc4f47a82330188427e61325b112943f390556333baac7b753da"
+[[group.part]]
+name = "plain"
+shot = "04-army-losses-by-month-equipment-tile.png"
+box = [496, 348, 591, 395]
+ours = "a4b20ff274d000ef11518f59f112b8c0369e16592338e0a7b60f31c732515fd1"
+reference = "f061114dd41a7feb4f8bf1a1e823a84b896e805133e66281bc86a922108a6da0"
+[[group.part]]
+name = "plain"
+shot = "05-army-losses-by-month-equipment-expanded.png"
+box = [1089, 880, 1442, 935]
+ours = "575102ed3d92420ca6387982836f02344638f3d64c20fa50ed7a1637222ba7ef"
+reference = "84d6a57875886a2bd0d6cf0ffc508ccaf52c920c88a3e43f94bed988d57e3869"
+[[group.part]]
+name = "plain"
+shot = "06-army-losses-by-month-equipment-later.png"
+box = [855, 880, 1442, 935]
+ours = "0d784037c10c580661108629d932e22445312915bdbfce44d1e413d64050ee48"
+reference = "aec30169e488807d302b00a7674825d7945f79923ad1f56d09e221354662c5f0"
+
+[reasons.reading]
+why = "Read the controls in screen order and expose the loaded saves on the timeline. The group depths differ."
+evidence = "Lead, decisions.md:671. See app/bars/spoken.blood, app/bars/line.blood and sweep-faults-4.md."
+
+[reasons.reading-plain]
+why = "The same screen order, group depths and loaded saves, with the lower-bound suffix removed and the text reflowed."
+evidence = "Owner and lead, decisions.md:648,671. Each shot has an exact plain-number picture entry above."
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/economy"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-fuel-branches-bars-tile.nodes.json" = ["4af22784aed449f1249ac8f9cb4b9555f78dd8477cb6c9b6375fe129b2a6d957", "4974fa88df1b66c632cbc4dd84b01fccf4f9d96f81d1b445bdce34a1cbdc963e"]
+"02-fuel-branches-bars-expanded.nodes.json" = ["01dcbd4e1c636a5aba1b3fd5781a9b4940e7a92fb39eccda144bf8b3a9295b6e", "4034fce32c55f5c96f654cda0c19baadbafca8bb8867e4862ff774d133b27c43"]
+"03-fuel-branches-bars-later.nodes.json" = ["211d6ccebad61138e67d921e8c255ab80471ce8f89969232c009a6814cbb6fd0", "0b548cefa5818c247dd9be08a464f27658d9792fd5ebe38fff6f2ce70d69026b"]
+"04-fuel-day-tile.nodes.json" = ["cc8f0b9385fc9c5b9f72aa05752357acb39d05061e99704193219a8b1b436489", "399894dac9118087cb5f0cf2c0cae1dcbcd64aa1c39c445d49e25480b34f169b"]
+"05-fuel-day-expanded.nodes.json" = ["db6da517e6fba57ec7893d14fe9cd29b9ad3a195985f7db001238b59852670e5", "54349e039cae7f339a81b60138110693a3a81004b6ce13a803debad7c56e875d"]
+"06-fuel-day-later.nodes.json" = ["b31fc93dacf461f70b1c15b35f77f3a34c510dc81a5cd4d6388556f2c4421e80", "6db38fb63ee8400ef668a580462ae8edd116cfa73e7afb2781d3365132e16275"]
+"07-lend-lease-balance-default-tile.nodes.json" = ["7081264abeb8031762478e0ebf3f3c29e642c91014b140107df55dff9c54e409", "ea4c655a775449d739fb032d156c14319a022cd42ece0c6444091d87ab0c8435"]
+"08-lend-lease-balance-default-expanded.nodes.json" = ["9a6af25b3c2c67614e7ee81125315733c13ef722a4f1df9d6a49b8a71e816768", "e98d376ade90482dd0d3c23c8dbed817a847d05861c6fa96796b3173e26e5309"]
+"09-lend-lease-balance-default-later.nodes.json" = ["22748d8c0266cd58e07b2d38b12c91a8b15163bbe02a21e0cf7c4dcb025735c4", "69b51cfe71a031a1ebbc52b651dcb3fad0ecb5aaf3e2593dd4701744c8f1ad89"]
+"10-production-licences-default-tile.nodes.json" = ["c8caccb16ca07e302cd755bea92081c7a8111973bead91cda6ef38f35d952a0d", "61fa1168d2bf0ff4b00b0e9daf585140cbd5c383ea1e5e72308ad24ebfa8c2ee"]
+"11-production-licences-default-expanded.nodes.json" = ["523ffcc863fb2d2861c8ee2b640648e7ee2f8e300c7ec69d07c479ba2c0c42c3", "fe943388b40438f3687adde0ef2f1b41cf718178be847e60f4e6e7788055941c"]
+"12-production-licences-default-later.nodes.json" = ["c61082edc0f70966d75b97026b6151b93409ae48584ce8f6e954e632689f0a15", "5a1d43cfa745aa69171939940f472b96785a63b16e0fd40b1d9421acb8dd684e"]
+"13-resource-balance-bars-tile.nodes.json" = ["3357299955133d4c631a4a0ee1baff4c2ad3d368b665234cd34571ea86331535", "1e4a7d8c92c8073a396c19158305428e3b9b46b1882b1292d53b1559ddcbddee"]
+"14-resource-balance-bars-expanded.nodes.json" = ["03d35fa72afefbf9c4ff63f5b68d97b183fcd061fd480757d6d1a68fb54912f9", "b31b4413e9fe9682b710820cc3f642d291b04bda8f3bafd3ad5ce0b19c147935"]
+"16-trade-flows-flow-tile.nodes.json" = ["90f6b89f385c7d12bb3515f22504ffbb69dc07ea2eb15d7a30c6b019c139ec0f", "11b7260469c5bc583511eff5c7c8bd2ff94dbd6a50426e922846d17851bd6486"]
+"17-trade-flows-flow-expanded.nodes.json" = ["c38bfca52a957bb6fb1f9ec91d6e029281fff6c3ab688ceeef6c8bcc173bbf2a", "91eb755c86c504373e76581a43189942f04f9756e727fab6b06b42e59687605a"]
+"18-trade-flows-flow-later.nodes.json" = ["fa22263c38bcb371f9328e4589663cbb3c81689f8cc5f89fc055f9f63144bb73", "c47a717582f816f866c95c4d0fc31636ac7c8e3eee6838de2fccbb4916f46005"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/wars-1"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-casualties-between-opponents-tile.nodes.json" = ["1f9920ea2b0d651331e96af6aa3da77767ab443147cd827f3c8ec40b55c8b85f", "837c8c374d26d150b6bc710ad1e1323b41b8a08066cc71fc24edc2f4c42e734b"]
+"02-casualties-between-opponents-expanded.nodes.json" = ["2ec70cac6db45857116b2f4ba0199a0a36703f7767eb7f6ddf8d955b26ef79c1", "8646b1d22506a2ceac4bf2ec40845682a6f2f5f818535fc141628ad9e2bcb0de"]
+"03-casualties-between-opponents-later.nodes.json" = ["4653fada852971a904c5168123c501f0975e3d48a06b33e465239bb588fd83a9", "1c799ee7e831de18e9fec7d420a9dedc3a7f461e8271ba6cffcecb96a1d74418"]
+"04-casualties-butterfly-tile.nodes.json" = ["3908002e5716473463cfcba0ed93dd539ab7569e28133bddafd2d6594fef333b", "ae038d94ad7e4ae5d25a66ecf013deed2def8bdb275c9a4ae8f8ecda8a2bd203"]
+"05-casualties-butterfly-expanded.nodes.json" = ["3080df40fb29a0c059147fb3d610bf140052854a376bf35d693d3286ade27a3a", "7e2bb3f6875ef5faee44c363895ffddaf04f5efcd9bff0e76c4e5a85fa66fe2c"]
+"06-casualties-butterfly-later.nodes.json" = ["bb1682539b45a733f6336bb83814b2d343beebf775f8ad876af42cf7bff94c74", "a2515731fc74e4006f1b4452cc4b95e15fd7afa9297ea72424684e5cda2fb4d5"]
+"07-casualties-race-tile.nodes.json" = ["45f6031e3d377b09be88e9821c7891714d27cd848fdcab7cc38e30f63b3ea92a", "edbf3475c379481ca0daf01231cd92ae9bcbca06db9b5f957b38a522ccca56a4"]
+"08-casualties-race-expanded.nodes.json" = ["6df064b20e7bffb289587a443892c584bd4998532a109ab0ddc15907d9e6bb0c", "f41bfea653a83121f075f6952df89a6a4506d68d61af2c4086784a93326b9f9c"]
+"09-casualties-race-later.nodes.json" = ["9d501868b7392179b34ff6e998f546b9de71037edd7413618eb667d862d922e6", "bb9fa82ce2edb9bc5b5d32d54d3fadeb2dd8fdff6ceab04d74ed35e7c1485b08"]
+"10-faction-pooled-strength-doctrine-tile.nodes.json" = ["2c403cc1c66664bf016d017354453206393d4e8b7194ec5148fccf9bbf7567fb", "b3524d9ae1a05ffa2454baf580867b3ba7af792ba5b0907844a20fb9cfb6827d"]
+"11-faction-pooled-strength-doctrine-expanded.nodes.json" = ["842af9f6ff0017e9eed4da799c28e89c00082278a1af690080d21ca48db36ceb", "67d248dcf976968afe52c4aa8a22e79ac44a3b408e4cc28895991c98080b7487"]
+"12-faction-pooled-strength-doctrine-later.nodes.json" = ["ec5441d0f85abc5a30dc62164c1f272cacc3a430a4bc0bd13c9a747ff84ff071", "7d38c3703055ae78b62a18ab6206afe580e3d2577e583651f9a1fa27d1843eff"]
+"13-faction-pooled-strength-manpower-tile.nodes.json" = ["ad4cc6910e3dc28ca4325c54ecc14a7b467b1bb16a55fadfab6f16290c1f453e", "618bae0c74079c4ed0cb5f4db15ea6f008691bcafa9783832a8dfeb52e26788c"]
+"14-faction-pooled-strength-manpower-expanded.nodes.json" = ["d174a85b1d5fc9605965d099c3e151784d1f7b7cde6c2b5c2fe727aaa1335def", "2b1f8f3354a946810ab6b8a39674c99848ba83ed0d62b7d166e8431c64038120"]
+"15-faction-pooled-strength-manpower-later.nodes.json" = ["6e2af0a572d5115fbe5e57d5d19eb2fa95f962884ebd43c009aa6e8aba54158d", "72bd05d8063bc4b74744b8d582a6e026fee39f662ed12b1d74ca0e361308ea88"]
+"16-faction-pooled-strength-research-tile.nodes.json" = ["c3e954a0402aaede18d1147a2022f2c87f126051509e1c0b8ad664050f9bce60", "120334b976c743184611a4f935f878eee384d29c12b6e660f67340d311d4c72b"]
+"17-faction-pooled-strength-research-expanded.nodes.json" = ["4f18c33f3c80a5f794d0327669bffc44dc1d418063d038d3b20201e719b47363", "92f3404f91bd7bfac5d24e011c35a2ec637dcb2fdaa2d483412ac95b769dc3f8"]
+"18-faction-pooled-strength-research-later.nodes.json" = ["366f08233e683be11c2c93add7d986212dcf457cfc43bd92cce3a6397934b7c4", "d350019f0a9bbb0f4fff53b9e11e4b0399836277262636850007c95702e20444"]
+"19-faction-pooled-strength-resources-tile.nodes.json" = ["a4d08f0baa97fd65d6bb32b321803b14d2b57bafbf013ef2733ffc349ac8be69", "6a04213109e62962407ba30774fbb7c0ca91b428da2e160be02e87285f962e69"]
+"20-faction-pooled-strength-resources-expanded.nodes.json" = ["3bc22946fe9330a254a66937a50fb2d0da228a5b65e91c2b02ee82d2ac49d113", "36ee0d4c51f4705b292733452a67316eedb7301b4299d4ab8c160a004ac63085"]
+"21-faction-pooled-strength-resources-later.nodes.json" = ["d520ce6e04d51a799f4488c9d60d998cb3b949f414803f64efdfb0b3bf3ec98a", "ef19575f0bca761717f5ed083bafb564d602b7556042859e4e4d8bd0f16a6546"]
+"22-faction-strength-race-tile.nodes.json" = ["bbe8d743c6fc637385e2d869201cc1ff89063337b44b1d6c96e2deaff37c58fa", "18c2508e520e8b46bfacb59013e05500402dacfae21711f2ee165e3000e28756"]
+"23-faction-strength-race-expanded.nodes.json" = ["344401314bef124cfc266b71b48030a4c7f22dce1e87e64b8cad4f2ba212f684", "55eb8e8b668ade618a31d5fc0b94542122a82b9286f0b13ef975544320f58daa"]
+"24-faction-strength-race-later.nodes.json" = ["b344ce4a64f5657d3a3f7b9a1d0b5c316bc29a6ee2d0aa48dfc1812a551ab1ab", "90382f56a4a367a4f5b9dccdbb2ea0ee5556ddb2eb775a0a1110b5660991d434"]
+"25-faction-upgrades-default-tile.nodes.json" = ["9995747705246eb8473dbffc27318eff6382c72042b81653f7b6febb860e7cb1", "86b51456116b1796a2cea931b1c68b935925e656d5d865f6e1cc94760158d16d"]
+"26-faction-upgrades-default-expanded.nodes.json" = ["63e3299bb68d05d16a914caa11ddc148128c511f5a6c81d67488f9fcaacdd99f", "101f28300877b00172f6f4edce157c0c08e69c1429c706090ea25fd76d911c79"]
+"27-faction-upgrades-default-later.nodes.json" = ["e3d9ac8a253072a8084fbb5f4d7e2c5d25eeddd8423a1ff8338de7be29e2c65f", "89de936994caed8187440ff8a5fda678f7f768a21d808091546071fc2ae82973"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/world"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-air-force-size-mix-tile.nodes.json" = ["9a12ed9ef86842f17f8cb6f57a0345e72056981e9fe9d321ac3034c628aafe72", "3803cc9e39d80b41d487624f0951fbac3b1d82bc86047157dc5b6ccd337f8fd0"]
+"02-air-force-size-mix-expanded.nodes.json" = ["2da5a753a86f4af9158a9a4b03ad0309de97a5554395664e7b71522590cfb747", "60fb66a045b4aff46adbe5c0fafba62dadda1577963d6e52b0972b3bd5844bf4"]
+"03-air-force-size-mix-later.nodes.json" = ["064111c737ab48edc5db2dff88367dab5cab74147c36405b7200ca941819a842", "57f3d65da5828fe35df752321f63baed46d5af0643047757b825d1d7e8e754c9"]
+"04-air-force-size-race-tile.nodes.json" = ["f9bfb0e86c35af542925e678aeeaee0b1d027aa94372108b7ade325f3dbc5f7d", "11d8c056e92a69d075240bdeec5de24b4649b6cb990f5b954eb795a9a3cec738"]
+"05-air-force-size-race-expanded.nodes.json" = ["42f7403838abbf029e00214a9abdad3293c212089bfaa0b326a3c136b8413e00", "24cc6a669dc6b0b56b6b2c5f62b6225bd7d7c97ee217c813ded96be3e638e961"]
+"06-air-force-size-race-later.nodes.json" = ["be9b7c10e875fdb2335648b7015bd73df86ca99876af3f892c2cb0b12d42ce5f", "a42a363d8b579f6c5caa3e1360bafa8ec423e9bbef8c9091761c4c0a52976fd0"]
+"07-game-score-race-tile.nodes.json" = ["5b41161e27ebcfebd820526c5e6799419dd26d4c5e1ab224cc22f8e670f7c183", "91d7344e3ed49846d68ae2d4824ab1bfb0d65a0d1645cb5a7bfd92cc3b3a6448"]
+"08-game-score-race-expanded.nodes.json" = ["e012b23a23c5c747fb93f9d9a98a100db8a5b8ad3ad19b8276e47b56bdbc80c4", "7c851aa37e17d50a1c0a14f7dc8a3b8c61af476f7a12c178cc001d0e476aa0b8"]
+"09-game-score-race-later.nodes.json" = ["af61f15e387b630de063274f5d904296334bcbf99a07253e78799af9e67c147e", "e76af9eeb4f42f1598ca6754cd76c70d85f701e8d5c8b897c07be156ccb596fe"]
+"10-navy-size-mix-tile.nodes.json" = ["dc8769049079c52f84d0c39ce92d5317e8ec11cb15f3e9133fe4113f9cd5e037", "24e967bc0af3195ba056b66748ebaa911244429e7a9841733968b86aef97174a"]
+"11-navy-size-mix-expanded.nodes.json" = ["41f5ee55e75591a218d10cde5994bd29353d66f2c30cccbac081d8e24dc8a793", "bad372a26c4fa20ee87f7e6263e48e28c8b02dd543df6bc1ccd0acaba9b8a8fd"]
+"12-navy-size-mix-later.nodes.json" = ["438252f44ffa06dd940e541897cb79a43bea346ec1567349c7b601311593534d", "3a83d2f0c7a039048f90ea91578b3daa625490b983114479914716c454ca4081"]
+"13-navy-size-race-tile.nodes.json" = ["4d0cdb5a33e87109beb56942ad295121f706925b44b42d6ef39a0c2615759a91", "1ae0ca2b32c384453a96676cc80dd7831f0fe8d2341ab719b96e149e1f5e440a"]
+"14-navy-size-race-expanded.nodes.json" = ["5ad37bb5a47e8750b2a764f00603a5d66b810b06c41b937ae315f84378f5558e", "6028e4b05c6635ea79f5d5098ff342f3b214256da170ace9b9e3ab771b3b00eb"]
+"15-navy-size-race-later.nodes.json" = ["ca979bd5b6802f1b2cffcf5b0add709ac591a640e408a0fb20afa862bb148373", "9e247c88ad8950649916b9aa58adcd56fc1b82bccf179d77e4cda5eebf2c3818"]
+"16-nuclear-arsenal-mix-tile.nodes.json" = ["6ce3d63291cbe0e49a2a94f6de044f1a61b01245e36dcb50acf3f7bc40e17f29", "c4388ed9551331e39a9a6acf1659489f82ddc9f7813b20527ed88c5e60417211"]
+"17-nuclear-arsenal-mix-expanded.nodes.json" = ["da5f880b1c2fc9c650211197cd7070f303959a1346e1d35b6049ba8ea57de6c8", "17000f0d6e3ef3a69f34ac95dc56e938620fca52d906ac825d05ed2b75519a31"]
+"18-nuclear-arsenal-mix-later.nodes.json" = ["0ac1050e3364bd6c69b037a5910daee5d990dd59944ee0f4df934d043ced05b6", "b1c17d23db627837315bbd3d45cc23edc6b59e7cdeeddbf2d35e2d7b8e63aba9"]
+"19-nuclear-arsenal-race-tile.nodes.json" = ["f664416facf5fe25412482cfe22d17e09558c22121dacaa0f00d6f99325b4a48", "9072a4d1476a1e4c1e67cd2f6d53a1683894fdfe5e8bbc19098bad8b1875ff8a"]
+"20-nuclear-arsenal-race-expanded.nodes.json" = ["bf67b9a4d9ba5e235c71c306ecf58a8deaf8754bc71cf1e95a141d04a06a97f4", "5ba76cad12d2ac976021fdb430d7865781c188db97d5df33938077382e548a0b"]
+"21-nuclear-arsenal-race-later.nodes.json" = ["66a61bb7a7a2933c6824834b9010612a3209d61054c390746c9355cb5773d024", "acc951a2571159275ce695bdc09d0885ffc08939e37f4d91806653d2227a8d33"]
+"22-territory-race-tile.nodes.json" = ["695a07d9ab20c392212834d8ea5449c2aec0aa0fb527e4b20515be9420ee755d", "9ecc82b099f39d623438fc4845ee54283475fee1f25cea9bcc21e588a9521f89"]
+"23-territory-race-expanded.nodes.json" = ["a8a16cc4c67bdac546c458c427782b2ac5afc1a55a390870d6960ed334c4b49d", "f518676d37a2dd8315f309636b6492681234ca98969a9ea5fab6207a2eb2be84"]
+"24-territory-race-later.nodes.json" = ["502cbf40a99e7ad914e0812833be9405dc5519d5532d973ac68187879f9fc32d", "d556ca3576cd803d8225e5a6a72fd86ea3c9e61c00863d5f31830013a2ee1f72"]
+"25-world-tension-race-tile.nodes.json" = ["394df20000e2f20641e0827ff9ce16ec02a8947d4b8595645f2fe4f6e1b59210", "8eaa9d50a8c494ed2eca10978f16e73a96c154b6b32cd9e37a3be20a3e12959f"]
+"26-world-tension-race-expanded.nodes.json" = ["fa90067b420b026a001888c04e25786df8317c7eb97d578a915c91b67397438c", "f815c388f4de567d300894a76c807c42bd10693885418646288f9f9f1bec0c02"]
+"27-world-tension-race-later.nodes.json" = ["afe9248f9217cf94e0dd186fb47a6e335541ab47b3245767b2c6b322f651a3a6", "f70ab680679d3b9d6f12cf00babe1f9828c84f0e07575011de13f904ca6d88cf"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-charts/wars"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-faction-strength-lines-tile.nodes.json" = ["d6be64a661b8090043caa207f2ae0e9a365e0bf215686418071961868424b4fd", "71662542a0331a2dd418960ee53dc746698c63400dd17b4329bf0b3eb1874668"]
+"02-faction-strength-lines-expanded.nodes.json" = ["084894733c41db9284615f5a2d6eaef1e3ef3d634cd08f5d984218bfb36f2948", "fa96ec1cf7132d5e5842ede951cfb0b58a274e6a700237124beabc5a132652e8"]
+"03-faction-strength-lines-later.nodes.json" = ["fc6f2833ce1d3663487886202177c9728187e31296f737b2aeac415893e24490", "3be8b3d12fa5c52a9e92a082f318bfcef03747fd1549c2cd7ee67e43ce540fb3"]
+"04-factions-default-tile.nodes.json" = ["1a97a669d06af0b6891944eb426d87273c57029108c9f83fa7cccc7494573c0f", "e65755b9682835fbd3faee28f15e468aeafecd2b960b01fc8ebef38b1af84329"]
+"05-factions-default-expanded.nodes.json" = ["6147d46bb97798a5f326abd6187fa64761c963452d253962d47a25a876446139", "e8cfb7ca7aceddb2ff96fc20862c111efbdfb72b5ff613293a79126275d97af8"]
+"06-factions-default-later.nodes.json" = ["3acadf6eb319479f0c30d63facc157e21d2e2a7e1efa1fdce76e05ca6382f3bd", "fcd5792dc15e4fcebd17e025d1bad1c72100c02e2e2711a99f6eb841edd1a203"]
+"07-occupation-reserve-manpower-breakdown-tile.nodes.json" = ["637e950acb69859d3dea36411b737582fc05fa24914faa3d75e012569242d79e", "86d78645b26c0c1315eabe5629b37524b62d1fc09d8c8a0550df68df833e16d7"]
+"08-occupation-reserve-manpower-breakdown-expanded.nodes.json" = ["5ebf5c4397fecdc33482a84fd1f981c6ddf814f76648eeecbdcb1f060ffeef83", "ebc888a8d4d80744c76dcf75d90696ff6d7d4985521f89aeb7cd9057e2720b3e"]
+"09-occupation-reserve-manpower-breakdown-later.nodes.json" = ["ea94e72ba47937aa841882527baec81749896ac995a6cea29143103026dfb2d0", "6bf9049edaf8f0c25f2a7d7e847dd14db6512dc0ed135caf9f6eb789ea32ab17"]
+"10-occupation-trend-lines-tile.nodes.json" = ["d972ead871544591536017f71c2e57c30b36cbb8ec79048726f9305cd4613ff0", "2348809b52a998147c0e446c7ac22e7ef35c588cc9173d1eed986cfc0dffccda"]
+"11-occupation-trend-lines-expanded.nodes.json" = ["0dd7282a706d880ebd9fb99b5b0f72b7802ccaae00157429c73dc395aa1a7f44", "3ea793e6a424060be3d7ed630887535bf975b11d169b3000bef8927df8d0e113"]
+"12-occupation-trend-lines-later.nodes.json" = ["00c193dc88ce0d0a0a754d801006d5004062e21aa221ebc56156fe105bd64460", "aadc65251bbf505460e6458b18a1236ba3bc891e6ae910a7065868ab676da06a"]
+"13-occupation-trend-mix-tile.nodes.json" = ["335cbbe35cab938cee37f8dc51b5ba0b8e1d9f5a140bf792aad307da64a1ff91", "eceaf4847e2fa0174a76ff499fedba0e672ce5c956925237b19398f87f6f627b"]
+"14-occupation-trend-mix-expanded.nodes.json" = ["ff9afdb9f5044bc276d98df827524d6f57a4c01f94657c6c678354efae8fe08f", "0315ab4512d11217c5a4215da2b8eb774c54b6609672ab706f7fd05967f58f11"]
+"15-occupation-trend-mix-later.nodes.json" = ["5ba9dcd8f33b7f961251ae893897fd0649998ed134fe53843e86b8eb8c0b3f8c", "774b5d583764642e9c43171bc9a005153375c5ebd1f4232da2ac12bd90592023"]
+"16-wars-countries-tile.nodes.json" = ["13ae5a9df06860ba8164cd3c8e93b12dfd227db889bab9fdc417005004f3b4ef", "e1d736d13a15d5983d21d39a85411294c2521593298d27bc17c05d800084ec28"]
+"17-wars-countries-expanded.nodes.json" = ["e109e54b0c59c16c3f5b6de9c602011e805d5a64048deaf7e0d070482a4825e9", "42e48c91027840e190d3205989b85117cb0e8b6b0c2eea92cb9f84bd0a180b9e"]
+"18-wars-countries-later.nodes.json" = ["2c89220a6d847210ca75c200efea7ada88ab9b69d8d1ada36fa94bc20f66f806", "ad27e601a0ff37d94c9f005fb440cbf8c9a941fc467d484ffbbfe8943b67bcd3"]
+"19-wars-gantt-tile.nodes.json" = ["a8f5cbd2392c9772dc5b4b416fcc0d80ce7cb2e2b4c8199e859f9bf87f77d16f", "dfce8ffc571ae6051177f1cb3f3c3ebfd53703786120f531d5713747b4ee0fb3"]
+"20-wars-gantt-expanded.nodes.json" = ["f92ceeec5704227cb3534448ea04c17e129c879a81a4ccfa7a2dd96ebe830e26", "7ba55012237b44aaf4b06998398ea1c67a2b78083baa5df553629725f768149c"]
+"21-wars-gantt-later.nodes.json" = ["0e46cee73930cd5b8b551eb5a037831e781c1eab27f894a2e27ca4d69ac67830", "0a7effdbb54b0d6d2a05873c7400f73f519a3217d4cbbf838a88d69eff33da43"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-charts/world"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-air-force-size-lines-tile.nodes.json" = ["650e66098ffe8ac8e1af9c263a85347fa2986e65d94daad46337d3847e64df1c", "041fb7fa21a5486893defee23fc96f7cd1a622dfb19ff18e06e4963c3ea53911"]
+"02-air-force-size-lines-expanded.nodes.json" = ["a0541937fc628c08cbcbb617b61ef864d852c721f7fb0df6918f8380654320cd", "e737e2c6ba1d0f6224cbba5574cd34d6a00686a4143151a4b44be3c5f5176804"]
+"03-air-force-size-lines-later.nodes.json" = ["ab3701e069e6e8709bfe32d390c12f6b3f0008c5bd3d6f2f00b68a628bec873f", "299d1f9980f12464ab801e2880c446c039b17018d5f8263dc797ada8f5b384ab"]
+"04-game-score-lines-tile.nodes.json" = ["aa1bedd98f01e40cc846bf1c716fe5258c4578eab5e75b3449463a8d340881ba", "7adf0c009758d1ddee975d384a3ce8bad9e49269b25dcf03e4fd02f8e7fde539"]
+"05-game-score-lines-expanded.nodes.json" = ["f49d56cf497549c03df82bf34e5c9168146ddcf9860d6c1876608bf891e24e12", "a1c8c58e591dc2774435b0c5e3a9c46bb4550ec08d52f175953a1a1cd9b87212"]
+"06-game-score-lines-later.nodes.json" = ["c33657e0b37b15f170d837374f9070e8875a7668cfbefe9d092e660077891966", "3f8654035af0828314299e08e77c14bf9b2ccc1b6b8984ab40c5636f2938eeef"]
+"07-navy-size-lines-tile.nodes.json" = ["c3c80a4545586f1f1f5d6b3c3fe273628fe0db52a1d11c574caed0c308d4207c", "583360a193b19f3d6667116d989b400d97cc43979a89db4e6fe747bc1d98f4a4"]
+"08-navy-size-lines-expanded.nodes.json" = ["b59ad2d5df050b4229ba31f9e6e57b770950ed9a9afdfc0064bb194636ed74ec", "6bb61a97af729d85e6dab4667d83b589306dcb81314918d8f66eb627f5c9dc74"]
+"09-navy-size-lines-later.nodes.json" = ["cdd278c957505aa0a1c7830407931a5c127d1d54ff1764c33dfb8f17a89686fc", "f93f9e48cbf2d177e455628685d3199746793e0f772c27dffb7aa140e9b531ad"]
+"10-nuclear-arsenal-lines-tile.nodes.json" = ["8724e6d84e2b1ec908acdd5dfca23745ebbbd1d0247683baafa0bb0da1e4102e", "8091b0ef4acdbe965335853bd8b3469829a7b545ff99904a50713fb58026e8f5"]
+"11-nuclear-arsenal-lines-expanded.nodes.json" = ["a33d2f57bcc90cfdaf1980eaff11196f5f5152f60d5c36c6782842ddd86eed55", "e52ae92729f6b65970221c36d972e9af16caeee23264b880edc897c86d03c1d1"]
+"12-nuclear-arsenal-lines-later.nodes.json" = ["060412f1b1ca9b0c5bfe2778e82067ba7eb991c38908dd6e3004d78f04d063ec", "3598d25c9f23c050e44ae5e69f8f9c35856bd24240d5eb32d208a8fc6290fe12"]
+"13-political-power-country-tile.nodes.json" = ["840053dc5fbbc404b907b95758082b7f8fdd23cb13432f02c413e5078617d8d6", "5d0d3c7bfc81f969952ae964c5e342f6e3c6dc77b7bda1ca35dac25671f9fa3e"]
+"14-political-power-country-expanded.nodes.json" = ["9e0ea7a3f7d064c36d6caf987730c7acb4d835a5e0ff973b959d1b7b40c3a7fa", "adfd48384f4c1cfc56ac86af0c15b6a32a1d81404a77445b0ec147a5de256cd8"]
+"15-political-power-country-later.nodes.json" = ["148ce1f137aa5b8be7d84f24a08db4a1f2a8020c9e0d71fd2f326cd9e9536ec4", "f1ece582925b4b8c2563ef92eb4f3d143c64aedd23f25e5f3a3c17a08afdd3fe"]
+"16-political-power-default-tile.nodes.json" = ["7e810012d2167f430029479b9820c9ee4ff4e6c75ad6fdbe4e338e224704dc43", "c451a11bde9dfb68fadde17fb471e9595295a1813655eaac58c3df1972a4120b"]
+"17-political-power-default-expanded.nodes.json" = ["3891cd2389c4cb79388afb625aef03d21f62096736ac71bd8f450b44c4faa2fc", "f40bc5de73427af0786b36c44069ac44e045d941fcbad72ab757030114d6d7e1"]
+"18-political-power-default-later.nodes.json" = ["d88d9ba03cfed602dfc51260d3525a887a6a8d29602f119b6ba3c2585808daf0", "a859985b99055f08532acbe6c01cdb34fc33c3d5644fce1ed1a00929894b03de"]
+"19-territory-lines-tile.nodes.json" = ["ef27e6056a826924537df2bdfba3cf58b20ca582ca559c31e9f1f2a1e4e7b6dc", "a55a81135cf290272843ee4cc916927f59365b3744287d8a07f782e8da98305e"]
+"20-territory-lines-expanded.nodes.json" = ["64c92bd51809160453ec14c461e9d1c2255fab24ed0762036b1210f70bb0f76d", "932bfe0e90f7b378610f779f4fdb94b4e345829aa051af633ca819391adbc5d8"]
+"21-territory-lines-later.nodes.json" = ["f3de1facc26942f31fe381d3854056dd00984d06c8fe6e58b66969058cf006b8", "32e6251cc7a620ac055b4d57707df72faaa4888a9fcb3ca77657993bd6a7817a"]
+"22-world-tension-lines-tile.nodes.json" = ["f322e168b8e03f024dea4c2e18f9c41801564d6a3a84428cf3e5386cb8388f2b", "1cd6a74d72ef0c778d8270284d4151a749588168af84ddc4e6b6a05a96e38803"]
+"23-world-tension-lines-expanded.nodes.json" = ["944f3cf6b6ffb58d5e00bd22ddd3b2ae2d06fc05f0c15d51500a2ed2cc9073a0", "65bb3e3f4ae6a9c49f3940c5a5341bd45b891eaf591f829b40b39b3be8bca689"]
+"24-world-tension-lines-later.nodes.json" = ["14222efddd9f926ed9efa74a38f37b17730567bec20548c24b6433d769f75298", "9ed237283e38d71cd1643188249f4b00ce7705ac1817ad028ab0df13755b32ba"]
+"25-world-tension-tension-tile.nodes.json" = ["bf10b3501530c2eee718e44d1fcb4784c079898b05a5d0e4274f3630d81dbea4", "75e7534c35f78a375cff69346617c9ec6abc48c76f2181adde4b86152c914d68"]
+"26-world-tension-tension-expanded.nodes.json" = ["664da5516836a617b667da18e8dd911566e6f2d3e6dd6ca4efcd6d75d8656324", "e14251fe170650cca8b05653770c5562d9af2f901aa567e5e615388376a09372"]
+"27-world-tension-tension-later.nodes.json" = ["7df98f7dba904e47545502281fe93d77a6a198ae3ee41967c8e10620e0d097a9", "59f63308227ce7dd829cdb246ca2315504d9483d0174af602feae62b84f0540d"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-shares/production-1"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-air-equipment-losses-mosaic-tile.nodes.json" = ["f7aa8eb5373f8f9954bfdabbf89e009a97b7380f23398ea97fe839f94daf9d9b", "341e3ab3d018e3fa3ca0dd7499f47c913f4316dac8e7692eda7ab1adf4a89a67"]
+"02-air-equipment-losses-mosaic-expanded.nodes.json" = ["f9071729a4b46779749734a39cf50a997810461ffa7d1ef0693872ea2579d50d", "3e4a394b81f16b91e23abefc913cddd032d7321351caf8bcc1b10c9b8a267abf"]
+"03-air-equipment-losses-mosaic-later.nodes.json" = ["af0bb0ade9e5d177b778e216699ddd2c6da09d04955a70493f162ef00794ca79", "01925802805a8150875d3c82e4d8aeaae06eebba51d64e9fb23604a058160f8c"]
+"04-air-equipment-losses-parts-tile.nodes.json" = ["071e0b2d0e7aa1706722883f1e3479813653c35cba9424439a15b282594e71af", "6d62ef12e63066db53ff261ba3a9858dc93823979efe7d26d1f5634f4f3b8db4"]
+"05-air-equipment-losses-parts-expanded.nodes.json" = ["8f53dd6aa7e0ebf814ca90dc9050e79c1ee10038dbe51305cc27d74c41fff662", "b0b094261be71e45d0b7e958d3be216984147f0c691ca5cacb277dc77e6169e2"]
+"06-air-equipment-losses-parts-later.nodes.json" = ["35a49538eba30df15f069be4fd6385a351a5fd35502fe7797975f213971a9612", "585037aa2ab88d11ee6acf248da6d6806b38cc30f2e90c3530a9db05b3043ad0"]
+"07-air-equipment-losses-ring-tile.nodes.json" = ["232712b7dc99e2f356250269b500b195fea3d7a11485e9b5f15a7d89e941c692", "d5c671113e430b406abc8377ea45beff3aa9319137f6cc1011b4c7da3efc1959"]
+"08-air-equipment-losses-ring-expanded.nodes.json" = ["96e99c35ef1e45b53dde03807c1387501b4d35e3758db2ab5242f9d14f888b15", "692318f93ddb9114bd9de65e329182ad964b565af2865984b1236987113464cb"]
+"09-air-equipment-losses-ring-later.nodes.json" = ["7f61a535f7cc2792bcdd0571c5db878f5305b39b4c8f309c1fd0627430481e9a", "fdbe7c74d4e7356abf6bd8e5c4861f2f5604932eb0c378929ac421fd4753db11"]
+"10-construction-spending-mosaic-tile.nodes.json" = ["d5cd67b9e3941e286579173c33400f027cf5b60ec4ac04d38b454302b578dfc7", "e2f782d627b60b1986ae611a11c9e6521ba2ac29042b7474505eaeb99ceabe67"]
+"11-construction-spending-mosaic-expanded.nodes.json" = ["58b494d7c357ae074b13755e67e18811548fdf559ecfa36ff26bcb65bb87345c", "f4bbdf1508abf18b299fefe50303f9e0a7d86e9c8215566bf3a026f3b8ee32c2"]
+"13-construction-spending-parts-tile.nodes.json" = ["270376a1fc70d1e268ce84a52ebf92076ad5b69c244812e4d90bb52b7e04030e", "ff29c997aa5df656d9097fd03cf951a07db50af7500424ada9541ff113f31bb3"]
+"14-construction-spending-parts-expanded.nodes.json" = ["c800f1dc91d9d49470b0a19a356198f4d2f1043e17f8edbc34fb02c50ac2bd19", "44af9ebc0fc1caaff4fc14c00d54f8a0abf8b89647fdc90fa1a5b03666584920"]
+"16-construction-spending-ring-tile.nodes.json" = ["e8ed0143c81702041c54ab4692af888043de072721129483a8238b182346c007", "deb8ff19fb0b83496f841f087b0a9329e7d9b6c3500e3877693314b3e302616b"]
+"17-construction-spending-ring-expanded.nodes.json" = ["0a5fe2b891d361c7a7faac384983fd61983720272e02e6f2121bad673fd4123b", "14260203a36127874c974b328e464d833af941daf4917d10d83ffdefe6c883c4"]
+"19-dockyard-spending-mosaic-tile.nodes.json" = ["26024d00c3ce0d6c4fe643a1e797d3b99b3cddcad02bc115cb755d3394ad0e2b", "426e0c4e4d20747a64f989855ce2d4c1ec069bfe82e5eda5a01ed4b5918b0748"]
+"20-dockyard-spending-mosaic-expanded.nodes.json" = ["eca6ac480e06355487d4d7e77fedcddb01ed86c15c58e1f8a548de5397f31a5e", "970e6aae82b2805ec11e3d0dfdac98ee6fb00e6be5c79e9f984e6ea2fdc5cd31"]
+"22-dockyard-spending-parts-tile.nodes.json" = ["def624c9b0b6b810b4bd780d02b1dcc3c09e684041d2333f1d3ba862fbea2fd9", "b53484727b96e2a8a4cc61eb20e327453924a0d03261987dccf280767f52d2d9"]
+"23-dockyard-spending-parts-expanded.nodes.json" = ["c11a05f7088a7bdb60cc942d79d775c9c243be5b415a2a83814256c9f482e649", "0bf974ab66b2adc36f93c0b283a310b90f337cfedd1d3d10cc453848cd1603ef"]
+"25-dockyard-spending-ring-tile.nodes.json" = ["75da051d4b2ec4e76f2995ba7330d16332c0c34f46e6f0dfc5acb54d28dc11af", "da82d0ccbe84c4ee369df68ff0a6e6ae2de6eeffb4baff39f7312adfc5bd0bf8"]
+"26-dockyard-spending-ring-expanded.nodes.json" = ["6aa5b12f6b8e7f0e893e30d0a9183bf84a24160676c7487ddebfdaab4716fb13", "756ecd1063a2790a47d585b912b3152e942430e3e93d7b572bc6b41340cd4e15"]
+[[group.part]]
+name = "reading-plain"
+[group.part.nodes]
+"12-construction-spending-mosaic-later.nodes.json" = ["5d490176817c9025e3fa9de448de2b5f55e03d2e563931f08866ba7bf92d3047", "130ae5cf57b3fd3b36cc9a91b02d6f143745f2e7ab142109ea67bcbe90165f1c"]
+"15-construction-spending-parts-later.nodes.json" = ["4d43c2cd55bc12f77b3b2a66fcff55770e5b2d2aa151e9485f8a3c9ccfcb7298", "5e27d9906d3493411a072d51f22663b92a0c2e0c7bb9b0e94f1c6741d39dd563"]
+"18-construction-spending-ring-later.nodes.json" = ["8bf8f8333a812af435aba75783172c33a79d040d15afee3df8ed856aa60a0a2b", "b367f79754010061ef2713ef50128684d9381a962a38fb19412349218e145790"]
+"21-dockyard-spending-mosaic-later.nodes.json" = ["3db4e27b73ce86d3e334838c684eb7ef1c159293d263c5a829be136532e480ea", "4c767f6cd9566e3150ec09fe752bc53c805b7062557509468e24a0871a8236a7"]
+"24-dockyard-spending-parts-later.nodes.json" = ["f71ed81b5084b8312cb190b259f488879e9563fb7b13bd6ecaf61d03e9e0247d", "1ce1ae8e6fdae5b952e48b872960a7a793f3843457d88273008be1734aef268c"]
+"27-dockyard-spending-ring-later.nodes.json" = ["b4b05c17f7b4449e17c633082e092877c0d1da2304d0fc6534303fff8c96d152", "647c7212aaf78b7a8b71c763b52a18e63945c093610c32bf4dd74218b1087760"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-shares/production-2"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-equipment-losses-mosaic-tile.nodes.json" = ["7839b254841ce555d9399adabb8f12701a03281b81ad8f63524163f9a8479478", "a35da56c0531cd59d19164427e58fa35f037805c6af96fb78d5709b58e0439f7"]
+"02-equipment-losses-mosaic-expanded.nodes.json" = ["369bcad62a1848940a93219959175c34ff8e77432e9181b8c1cf2901c20f9996", "e8eeddb01f2d967a4a6093e839a871726532058f5f1bfc4877d6b7d8a64adddd"]
+"03-equipment-losses-mosaic-later.nodes.json" = ["b871f707fb6208692488c1b3c9f5fc87eb4e422405fad5960e2f0f7ce142d81d", "327500340cec473613e58580624da115ff141c6190dcbd3cb76594991a11e5ef"]
+"04-equipment-losses-parts-tile.nodes.json" = ["f307921e2cb048ce8bea7ed3dc61d9e226e5e20425f7c0d0c7a727e781398121", "bf2eedec4b47884e055330930f00d345a0def49e3db83830ad16ba5c313caad7"]
+"05-equipment-losses-parts-expanded.nodes.json" = ["50aa2502f36f44aea14f143a214708480405da411da47f14048eaecf39e78e13", "36793e628afdadb6810e3f7457ab0b3925aacf88610fef62f717d2a071753931"]
+"07-equipment-losses-ring-tile.nodes.json" = ["3f924e1648d35e55af2597c0cfce64a6795eff564d33330c17ba91daf5522ee4", "fcd5a55baaaa01ae08109455caaaac8de4aad98a23080e0caf19a255604b641d"]
+"08-equipment-losses-ring-expanded.nodes.json" = ["67de0c217d850f87c48bf653a816f0636d70ee9fa7548c36b1e6b8838aa7d128", "71ef91c3c3685c775342087b6e5ec80544d9c2616944c7b02b824701acc4ac5a"]
+"09-equipment-losses-ring-later.nodes.json" = ["c73ceeb1c1c34daf6a3aaee91de8235629af2a8aa37d48c1f25d87a7c0200dd4", "e9108089efa669c763a343985f9a96a1b20bfd38477119a6c6af660d4d19b2ab"]
+"10-equipment-produced-ring-tile.nodes.json" = ["b3a431d1779d993089ec7c67ec0db5e2edaa83633c0717b24970f317d0d3d788", "d2ff9446d96fce2e8f424eea52117a31f1894c347c98e527b63b3f161812f166"]
+"11-equipment-produced-ring-expanded.nodes.json" = ["30545924136219bca83b7710f395242591196b855984b69ed807faa8dc19a063", "24738782409ae8eb427d2f2325923fdd3a6990b5b2207e2e23b9830dae36d43e"]
+"13-military-factory-spending-mosaic-tile.nodes.json" = ["fab220d9ca50df7ef553636c4f5a85a3e668b8d91dd7997f70a56ea23d63bbfe", "67fb25e265bd0deafdc322258b0a4b8fa32e92bcc0e1995b01be8255e48b8603"]
+"14-military-factory-spending-mosaic-expanded.nodes.json" = ["4d337f1d84e68b3f7285256439a0bed4889f7b8ca607e413f3c11825c186a58c", "b92c5096f3aa6ff0e1569771da628b08bce97a395ae258ca8169ccd429ab1af4"]
+"16-military-factory-spending-parts-tile.nodes.json" = ["81eab9d3a38ce83ff5ce47c1bccc2d0bc85d357b1a5f2ee7b7aa7f3403f5ebd1", "d9c15da05b493ebebd8e8c0a17e3834f82b7f1aa2e9cbcee4d5e491f690c9a72"]
+"17-military-factory-spending-parts-expanded.nodes.json" = ["36f12a6604cce6af13c1199660e60eb031b40bc100045ebc6c838d1b9fbdb452", "77cdb505a5900cfb3c6ad480fa0a16359e03465b551e0f9fe6088cab0bdcb8a1"]
+"19-military-factory-spending-ring-tile.nodes.json" = ["e5b9e0aeed56723df39d027a2108ed0774686c7dec6350c0765a31e96c05d2e1", "f4d38585402cade9fdf251de4980bc69c1e56a6a726db0c9df9ae873012eaf61"]
+"20-military-factory-spending-ring-expanded.nodes.json" = ["875e6c4b743c406606882d1efe6187b33db2fa8fcd7b7a5c80a7bb8059ea4d6b", "62940070917c39595dce7f0e825a84b26c685a00320299b72d04f2d8a9db0994"]
+"22-naval-equipment-losses-mosaic-tile.nodes.json" = ["dd6f8acc3ec723316bd62070df57c37eec491a3f4da2a6a2620b3b76f46b8ba0", "1966ffbcdf8666bdabc744101e368014e95def781115cd27544b0abc0abcefbc"]
+"23-naval-equipment-losses-mosaic-expanded.nodes.json" = ["62053167621c6a25b54d9363dfc4829502960c8e1a204f70a1714fef035de87b", "6d663201343bbeb479f215617eee1ee3cdd7e88811c0e5679d1a3e0051d3aaa1"]
+"24-naval-equipment-losses-mosaic-later.nodes.json" = ["4cb8b57082b02f1459fccb812bc02346586440258befa8485732e16474eaddbc", "9cf8388048363b19c7c32e627c4d1ccc1c110065edfd4c7c150838681e82b2fb"]
+"25-naval-equipment-losses-parts-tile.nodes.json" = ["f42466533c1bed68cb6c93e485f94b72a4c0a6435a68ed39c635f249d8242b35", "534c171cc6671e7edd086c2ad749d6676edd22fbaf9baf1583c41b6c5ce83d47"]
+"26-naval-equipment-losses-parts-expanded.nodes.json" = ["add91ac9d5058ecfaaa3ab23acf0bc5b38b2ffe3dc174390f0735b380d4576d9", "6a78deda4b9d871449b764e4ceccf3976c791704bdd104561094e58f5905e71d"]
+"27-naval-equipment-losses-parts-later.nodes.json" = ["1aab0e58f17414cf9444bd86f9faf346351bcb2474b6828549d33b1cba82eefb", "4a3f71dc258d888ec720e2a800fa26038764ba70a29185b89a8d7acf611cacdc"]
+[[group.part]]
+name = "reading-plain"
+[group.part.nodes]
+"06-equipment-losses-parts-later.nodes.json" = ["182b965a1626e44e31d546a41ff94c6abe7ae84b161fa1115ab0c11d65c90e01", "fd05920b026e256491ddb7c764dcf3d580fb5d134db05b1381b42b4fb089bd30"]
+"12-equipment-produced-ring-later.nodes.json" = ["e006c7acb0a0c89f97b99f448c5b209f1daf741c87eac4424c060562f794d113", "a2e8fbeee718b0a116ed1dc848aa4a05c94ad9f3a4b8a0ab617db6ba7997b261"]
+"15-military-factory-spending-mosaic-later.nodes.json" = ["bbfea559f48a28422e521b0eeae544772aa87d22154d5f7b176d71fcbf0a68fe", "079da3cb1dcd6c11530add62a78b4275755c943b7d9d530e241d728889338f06"]
+"18-military-factory-spending-parts-later.nodes.json" = ["e444bb35e81e06fc4c5e8f7fcec559d88bcbc3a8dc6b8f2c9c3999f5b70b6f00", "4165294ab5d3d904f51af086e2d9c89c4dc7cfafc84e71778193d5f5e62420ab"]
+"21-military-factory-spending-ring-later.nodes.json" = ["fe6673737e6a60d30cf805ded99b8b72d965e0c1e96bc68b8a336e6c71f7fd0b", "0d78fd97f3864aa988010b101b69e3e8da30617f89adb0cd785ada7b7a105db5"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"04-division-equipment-equipment-tile.nodes.json" = ["5679ea5e5d733737d280f1a4ec921fa72b4ffc7dc8ceddd65737f3911c5af7cf", "1c6fbe5396b951b63f161198a10419959ae795a4dab0505e66dd8a0083aa61d6"]
+"05-division-equipment-equipment-expanded.nodes.json" = ["60aa3db9b62dae815e294c179f56e94ce1a1323be3ba510b5b206343113c2ee5", "c9451a245b7f8a0bc32e78ca4dfbd014f3afa25979654ac17059cf91cebf5942"]
+"06-division-equipment-equipment-later.nodes.json" = ["2e76ca6cfd4cc4299064774d93a34e29584ad0f970f5fdb14fdf9bcbd95f7b5f", "c646082e2e5d6b0abd94738b5c38e6b09c12edb08355e465fe06246e6747206c"]
+"07-division-equipment-template-tile.nodes.json" = ["95015b0f2d0593c16d37d5e13e08e1815e6bf78effa3774d9ffdfce0aab9c542", "46140a83ff8f4d6475bc6afaeb5a07531b441f850ba142953cc4a07e921858a7"]
+"08-division-equipment-template-expanded.nodes.json" = ["633267b05df24cfe0f3d3553d0a9e3394f3e02b7c1a1b5afcdf57595cdf19490", "23338823f4ae181e8f893a08904ed39e0c7fe99cad7f4571c26a86d8bee657ac"]
+"09-division-equipment-template-later.nodes.json" = ["e556f4871a001d027e3db01bfd20b7f69b2bb9d94639cd3eee1ef462b11817c1", "f6e17c1a9b4c84913829d6365a1e6f8bddc41f7bda83f55e63794a3e706e0426"]
+"10-division-log-default-tile.nodes.json" = ["98902affd50850f63cfcb1a6b2c76a0c7344b4f95fdd267f7be3c15c7ff89077", "ef4b1dcf0b089f5d35f3d27587992b40cfc73d3497ea1bd28e5bbbb174ccf380"]
+"11-division-log-default-expanded.nodes.json" = ["cf5429932a4e61d415769603e9f45220a88b8da64f12874ec14c8f0bc1911bf8", "6b00a7db6acea80890e3f3fc3ea6c584cd0ef5a32e8e84d9707384c3264a6bc4"]
+"12-division-log-default-later.nodes.json" = ["a199be3ed49ad75fa0dca4bf1ebd99a0bfbbcb5667255ae5bfed22d231060ab7", "2a82f9931a4ff5a706e01a78c010f10745632980133758b7f3548e3dc47e4c47"]
+"13-division-service-record-default-tile.nodes.json" = ["e68a1b9bf75e5da4dc95e8dbe4a1d5175d30924540c46f8236b1c333efd3b90f", "59f4bf9a4d47c5a3405293f12015c3019cccbfd8c3f68611e20a98ad14058780"]
+"14-division-service-record-default-expanded.nodes.json" = ["ffbfc4e5be8ce6959a19d66992467d053dba01789ff544908485ce20b463eae9", "7d4538aad93d9492557bc0b30ce2ced8b94ee6545aa79b72bc86f82613d79360"]
+"15-division-service-record-default-later.nodes.json" = ["ef81865aa6d5d7791abfabca65734a052b2b5823d8869e6ac8b387b1e6433e79", "1f1277631db79c3a54628342102d641a203688b41a066f4675e5559d7e9b7c51"]
+"19-generals-default-tile.nodes.json" = ["c18c0a77344b5126fc7c09fa522b8691a9cf8aae39fc2417f8f6785c449d56ac", "dc0cbe33da0a9b2ea76d0e0459b2c8c3674d7f3c55877e18a9dbb581224dbc9e"]
+"20-generals-default-expanded.nodes.json" = ["1c072d04f9353f4196bd364706e3e216b43ddf7f4bd0c1d495c4c7dbd05355a4", "f3454efd6a48723556bdaa1e849d95615e895268952e157fd3668cd69b052391"]
+"22-land-battles-default-tile.nodes.json" = ["0fb0d3818523c8126c4ee1c2b66e83b6a191e8e2db40cf2fd24944da36b88996", "346bb36258b4f1807f30f31fc17c3821e6677855d363de73a9fd24bdd318817c"]
+"23-land-battles-default-expanded.nodes.json" = ["959d0b27a80ce810d8a4b2f2d3aa75a5477e684e949219615d92192d05fbc997", "3159828b7c942d72564ed664f5169fd6796c1bc56d833016f32d99112e7fd66e"]
+"25-most-decorated-divisions-default-tile.nodes.json" = ["2e1cfebf5f322b4898c66ba0862c15e87536d0b82a0843bcc4d42eb134f13789", "39ee1c4f4215d2cacd904aac22e4fe10b8c722f2bcb849aaf85ff1f7b86505c2"]
+"26-most-decorated-divisions-default-expanded.nodes.json" = ["2d8aa65aadfd07883b8cdff7ebca6ab70df5a4f49499541afdbae86b88a5fce0", "18b01252304205f29b03f27a1d06db00f36cf603e8af3036cb8f5e59b12cd327"]
+"27-most-decorated-divisions-default-later.nodes.json" = ["93c2e227eeb706d9184a4bc0f532f66474d62d0f3e6fda13f9198c07d0fad435", "b932212e816ee8ea2f3dcfe2d668cbab585f8c30f7e57ea24cd95301e03106df"]
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/politics"]
+[[group.part]]
+name = "reading-plain"
+[group.part.nodes]
+"01-command-power-spending-default-tile.nodes.json" = ["d18e785939937cc1256dab00cce91ba5821d21fbf31b5aceeeb979eb93d01fca", "530ec42ca3a3fa7f63c5775022015a16f07340d37602f6dcac237587b06ac744"]
+"02-command-power-spending-default-expanded.nodes.json" = ["d7e5ce8265ea6769d067f543ce81fc66aa5bf74b5db25518905a58f7fc3623f5", "bbb06754e58d98db99a359e1e7115d07ed1dd164e406df7dd93a803c65eeecaf"]
+"03-command-power-spending-default-later.nodes.json" = ["9bcccccd93dcce654b8663b7d8e6f30edabc1c0d4f64e75a680735ec8b7ef42a", "d210a4f50ba6aabe724dc71bf78ece87feb3eda4a6c9510ae1bbc852cc4a61b8"]
+"22-political-power-spending-default-tile.nodes.json" = ["43eadb37d97fb4dfc48626015d708d74e54282271556ab2c2d408d6eab78bf39", "92e8e5dbf10ee88593828588f6022e72573c1449b1097c54c48f965912fc9b65"]
+"23-political-power-spending-default-expanded.nodes.json" = ["2eb651ea9cce2d8c44e624dba4ede5941fbb1a0907cec1049b0352a3c6c45111", "1a8c72f1f926bb8b0ca63e9e6d545d5690305ac89dc1072641752f3f5c4ad794"]
+"24-political-power-spending-default-later.nodes.json" = ["859f14d8e4e67afdd2c889a71f93d2512091948d8b7f50f2c6a7c9dc38c27110", "9b4f4c769f478e01c996da0169e4c5efeace502f9699a928ee69c357c036349f"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"04-decisions-default-tile.nodes.json" = ["fe07e99a6f5601cf0162d4c2e2663cb169d5a1fb20f0e210f763fce5ca83d419", "d463278622e066a42447f44a1c30aa1b2eb7f360ca441a53ada09f26ba620169"]
+"05-decisions-default-expanded.nodes.json" = ["fecf651343f2ca311aed9ae5b9364243c15b0f176339815e085bdd91385173ed", "aed6d3868e03b2bdfa79ed32b1c1c4238bc2b47f543035cf90164d860b1a3b50"]
+"06-decisions-default-later.nodes.json" = ["60f2f3df085609264d4fb90e43f4b2e409d4cba3bb70cf4e000c84652c98a78c", "b0123749ebfa068db006a4880eaf74fe7caa3d773f6d82076577485c4262042d"]
+"07-event-choices-default-tile.nodes.json" = ["1ddf5e07398abd88a601a6d4122a87c20553d5f7b1281753d40d0387a89db180", "5796a49860b5222a72fa78ec3b672051b7ca4357488c2c7934fc297b55709148"]
+"08-event-choices-default-expanded.nodes.json" = ["d2858d201f3bb7de0847a48b1b44b77151cf492a67dedf8721096e38e46cc53d", "f22aff28cd8e55e83f2242bac05d440210014809b366fc244af9d2c1a63b3674"]
+"09-event-choices-default-later.nodes.json" = ["533cda308a19d16b7b6d4c2b6f9702b29038087004f57461b2e11a24cca850a5", "d9d78db40f0d67b102e3b3f68caf3ef6feed95fadafd39dc48ab1d3889e79611"]
+"10-event-feed-cards-tile.nodes.json" = ["d31b9c809862617bd81cb87425820b7b7aec97579d065f94f7843b28fe2f456e", "6fb9f2f3dff42b073350e6d8f836976567844d1ff7ca1f6477441183c045f101"]
+"11-event-feed-cards-expanded.nodes.json" = ["2f7e6db65243cb289e6130bf8e1ae9e20baf1ed86b71b6885500041fd775f153", "7ad5954970fc59e75dc4b3e0a8e4d15d348a49e2cd45d7ec0ccf07650f1a3ace"]
+"12-event-feed-cards-later.nodes.json" = ["df1769ab6e4f77185ec5b76c842dc3e0104e2d4d966bfeecb6d270b8b9e113f0", "75f5f9e1e00a735b59d2885805f3e63ab56cf3115bea281b3ae56544a5b28789"]
+"13-event-feed-default-tile.nodes.json" = ["920a5542dc498cbd0ccc37c94f11c6e074fc6a4ed82da577cc5cfcf4f4cf908c", "00c5529b667707cc0b75223d3391daf8ecf7a0e66ba8171fd44608d7865f288c"]
+"14-event-feed-default-expanded.nodes.json" = ["7525cb9f14ba6b607aedbe6c4f985031e1926ef184da9ce3918ad68b31d7f53e", "51acda11620c2fb7f55f0a66b6c283efb769205d727c1a1fb60b14d1eed91f7e"]
+"15-event-feed-default-later.nodes.json" = ["0aacab04949a4e1601aaf667da811fd7bb022f120eb2e034f41040b69333aed7", "65ff912060beed9fd2c94f687ea8acaf4a2e23f2240a99fb8d88d7d989c515ed"]
+"16-governments-in-exile-default-tile.nodes.json" = ["82b51d8912f174534a2bedc44adda1da05397a02bed7b574ae789dea1fb71aa6", "508eec94960453c5b43d4b5913414deb2fd57f3078923e3b257023bf08f78732"]
+"17-governments-in-exile-default-expanded.nodes.json" = ["8a583a0c4427d2424e2b8d7bdd2d26ab7bc3eed410be385182148e9201d7321b", "0eaf3ae061e69b1d6cef2505ff14865f67ec3e997654d4d6e3be634e639e2619"]
+"18-governments-in-exile-default-later.nodes.json" = ["7ffa92849ea5f22f083647631b932375a74dabc3c90417511aeb3ded2032d0bd", "6d1af55d9eca1379cf31f03480c93cb09df2dd1f5fb5ff63f157f95bcf1f4039"]
+"19-next-elections-default-tile.nodes.json" = ["67170af0819b6a54ed05dc6bbf22a30a65d4077533025dc54ead2bcccfd0d805", "64cdafb1cd73c8992e21654a1b0c5a9e0c65e9ff5c2320af5cf2867e643066ef"]
+"20-next-elections-default-expanded.nodes.json" = ["7756e6d5e5ad79dc9843568343810a0dc1aa961ef29ed3c7429189dce020d519", "0ac1bcd49f20516b1463b874a5fce07df7a8a3f8705404f44f08d5ab1177201e"]
+"21-next-elections-default-later.nodes.json" = ["71722b7baf12711b807c1f28fef90b7c0ac40c2aafa872bd7f36ab89b6ee7d21", "14d7f1f36cd695e667ad684b14db98e4c9695d7448c91ab2198349ec4296a269"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"01-construction-log-default-tile.nodes.json" = ["03a3ee539904e5735e27c2e52be1bd0db0bf08556d117cad3c93937e40c0eed5", "106d906c68f23df16144c37ace4397bc70b414ba107e5edbea328d3a7b98b84f"]
+"02-construction-log-default-expanded.nodes.json" = ["92b5973914a8a10f832a424d6d420e5e41fbb4890947a50b525b38b70eaac8cc", "7a4e707614b07d6a6b43de79c45f1e3b5c0a8ab9b7a4e3479a0afeb82be98db7"]
+"03-construction-log-default-later.nodes.json" = ["6ad25672bddfb00a8ee9f33bb0fb6fb5d4d931a2790d8b4cc096fca5d9250c21", "bf12b33cfb8d74bc0b5072bd03f1ffc052986d29b9d93659827f822e79f8cf49"]
+"04-design-comparison-default-tile.nodes.json" = ["12d459482a45b0b1e9f39a7856e059c28dae05a2495b79d77639a2ae3be82138", "f5607da77690748b33c0824c67ee9469b45b8a79613df4aac42906f50f9ef8e1"]
+"06-design-comparison-default-later.nodes.json" = ["5f722690ef2b2b70dccaa655f68f1d1a73e6d569c550d1a2b525e99b77c3931a", "17e38dfc959509955ac8f5abcc503e58a0f02f518826c35e6e7904700358c10a"]
+"07-equipment-designs-default-tile.nodes.json" = ["b6e86701697af528b6ace9088de6675e30a896db06e50452e3701a7daf151abb", "81fae97d13a926928ca355f81f130d86866cab10f699f262cf5367bb697deabc"]
+"08-equipment-designs-default-expanded.nodes.json" = ["a12256579fda4158ab71fba7e5685ea2ee2ae71dcfc67396b83a8aa039d4af2d", "758384e0f772e673c3d5114e77d8ecdc8e9c4bea16a36bf79df8fe7e5b987001"]
+"09-equipment-designs-default-later.nodes.json" = ["6ef147d5a9e0a1820d3c9a4d0ddf2a5cfbb6855cda299e37c6c27845529f9331", "27c09f595a519754a8734137170ff1522db8fb1ad815737e6fb81bae61e9c05e"]
+"10-equipment-produced-country-tile.nodes.json" = ["e7118d077830121974416221f81c658b2c7de95b43e4d7cd0c37695c8556404f", "f01eef0219e54c6a6d79d5f5698748565dcf108b906b65ff367d539a4ed0e707"]
+"11-equipment-produced-country-expanded.nodes.json" = ["5a56499a1e6aa5e1175c4a06a9891321ae0ab162e3c62eb5c41e6b1ad0cf4389", "d2d86e945dd4e4aa2de084edba2f8a93b93dc508423044a32463b62e4041c75e"]
+"13-equipment-produced-table-tile.nodes.json" = ["8b058bccc0b5c503bcb6a78ec0b80f1d21c77bcc06bfa0789ffd5034e9ef3c1f", "9510f932805a73b77a6978f17d0efd0d0f9e6ce1f8f0c3d30b874b212d0c012b"]
+"14-equipment-produced-table-expanded.nodes.json" = ["2a925e50bb76ee25a9ecef4b20eac9ddd624634c8508e3047708cb02dc4f4074", "082a83198ec794a2ffebad514bcfcac4f44fb683c343a94ffdf3907a9d29390a"]
+"16-equipment-stockpile-bars-tile.nodes.json" = ["a9bbda832fe197bba0bd46bb86781d47891c6edb2c18c4b86abf49176bcc1294", "b1582c0ea4698866839df52d9a3c34065f4e094183b1176ee5f2a2d833055308"]
+"17-equipment-stockpile-bars-expanded.nodes.json" = ["5b38982cc167cbaf93dd735893c44a0e3e03fa6decc458293ea2fb90bd54b704", "d1789ed5adde6cd503a8237536c4c8f07613e2eb1da1345c8829ef0fd2ee650e"]
+"18-equipment-stockpile-bars-later.nodes.json" = ["40fa4ff36875241702ee95a97f179f64a7a5f112612941b16d4e3e07033a2ba7", "26fcc6d7a401b53130c065c1469a88bcbdd4461fed63c1e19d83f399a6f1d77e"]
+"19-industrial-organisations-default-tile.nodes.json" = ["fe9fc0e1b6631a1b5b921d77fe9cc0887922c52c3a710dd9a34c7a4b09b6126c", "91b684aabe645971ae8e977e7c677b02d4fe4b54f075a67144fcb624869b3ec6"]
+"22-production-lines-default-tile.nodes.json" = ["2cafa9cd4b5cadcfe2a946c22659bcae55ae6b784daae8d4ba357a771289e376", "109a196052cb522edbb1353772de041f714ab54202e050232009cf0960e3353b"]
+"23-production-lines-default-expanded.nodes.json" = ["c28a70613974fc81f725711925dd2378965269c89bea5b21db6d62289f620317", "3da52d6ef4664c51747d6d0b9239eec725c1bd35f8c5bd53ac3cbb34172a8aab"]
+"25-ship-designs-default-tile.nodes.json" = ["11213f54e31bb30cfec85bcf7d26e640dabf8304d6fa03243d5fa3b2070caa07", "16703f9b627f400ff053c83961f4697f8c5f8ab03764cd2fe0ed68280effd06e"]
+"26-ship-designs-default-expanded.nodes.json" = ["e4d4663ee371b095532e1a52986c60ced80e29e369e9ecb975223caf9ae5cb36", "b30a729e7b6784961701993c72971d40e45412433bd7d9bcf073675913893831"]
+"27-ship-designs-default-later.nodes.json" = ["049b06e4d78a0fed65e39a9dc951d520f113b50adcceec4be54a240962af71af", "5e33cbb6774864f69db3118940e76039e4280d1f575e6b7df9224ea1376cedc5"]
+[[group.part]]
+name = "reading-plain"
+[group.part.nodes]
+"12-equipment-produced-country-later.nodes.json" = ["029927919a31ff8f57442590e004db7809703ee96a98671f91301ffaad1b7ddd", "5b8a18ce5ee34f2eaac01946664fae3658b2341f677469c5c4c35ff7f4114953"]
+"24-production-lines-default-later.nodes.json" = ["f47592749f551bbe4b19d25692656198c0fe8ddaf8764d2792af0169c4409aca", "7b22246c49e9997e8e621d5ee6b78dfe0d3afde528973f41eed4a93f9f89a21b"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-charts/land"]
+[[group.part]]
+name = "reading-plain"
+[group.part.nodes]
+"01-army-losses-by-month-default-tile.nodes.json" = ["6ff6956e06c679b8660f3e08b2bbc6c25f38f7062361c0c4a8681c1fd015a90d", "c850d3949e0ce4366f32b93842900e9a0015233c344065172a73e84c7a3d87bf"]
+"02-army-losses-by-month-default-expanded.nodes.json" = ["0aeee8e4c0e42229f9e6119c430d024e79f2353ec43e41f411827973225680a4", "9c12951cdb9e6d7769cd54a614b03721c393fa3585b717a1a78f5e59624c1049"]
+"03-army-losses-by-month-default-later.nodes.json" = ["21bd981157b208916547fe560b0bf3b241507382e7b1c23533b9f9bbfe7a2b32", "f0f6814024d3f1565a9bcfd753b4fa0ce07827e8cb5bdd1c3b6c80c78aedfef6"]
+"04-army-losses-by-month-equipment-tile.nodes.json" = ["d94a2e492610422b1263a5f4047054710a84578387bf8a8764a7658710261d13", "7911e7a0d89e936dcec33253773bb7bf01a8e6179a6e150789c90d0399d8b187"]
+"05-army-losses-by-month-equipment-expanded.nodes.json" = ["b22e620bbc35a7acb2140234d64f1d07b6680b3e1eba59d0fec6cb1a284866a4", "e27e45bf16e0cd081e8717491cfd70208b379b49fe9a5bf9e388810da89d4ba2"]
+"06-army-losses-by-month-equipment-later.nodes.json" = ["2aacb4795b0301d22da353081c547aaa6be9526707931a17e941ee843a010bc0", "47f6e3c96477918ed7be50e8db3e1c2daa4f47890322207165038141f56ca0d8"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"07-army-size-breakdown-tile.nodes.json" = ["70786384fe4af0948d597d248e3781e695e707914f9ffe75641fa8f5fb308c6e", "8628bc9754d1e4059544f2d613dcb455372ea83c2bf2b747d20617b4958293ec"]
+"08-army-size-breakdown-expanded.nodes.json" = ["5b3c3289d35a342550eebaffb1fb919adc0e0fbdf5d1857dc044bb2a14dfc233", "f12236c4f9cb2ff4ea96071a7478d27e795fc2fb6ffe018f1890fb06f2450fa3"]
+"09-army-size-breakdown-later.nodes.json" = ["87a481f3041c34c5c21d2efde6ec6d3ad0f37a30288df0b6af1a3fb8e0840d48", "86562bd9a0decd17edf17d668c7486ec74d7b0fd369fb7aabaef7197f704668a"]
+"10-experience-default-tile.nodes.json" = ["c84ac09f8f64ab853ee8248f163a87cf0bb0b973dddc2180c13631fe1c28038b", "6dcb88695a851eb720aed9ee6c649f53ab73af3223077fad71d9669777a4d18d"]
+"11-experience-default-expanded.nodes.json" = ["e379757154b7c7398d1297f817d834e909c46ad5a48489844a2d7890ad702b30", "afd8ec5c5d1494c8c414eb341f554a34ad6bac70436c3d20f5e1d29af5f9e60f"]
+"12-experience-default-later.nodes.json" = ["f9a8c3e5b4a947485d45061e1afe41bb7a8c276da308af9b5520ca9e9ea7e33b", "632f37d39a3f024838637602d076aa31af66a8d2bc6a18f815e14ecbc9e4095c"]
+"13-general-career-timeline-tile.nodes.json" = ["d0c5247f7a75d6b39a16c31124f788d5cf7bd70aa4a9c4dad9e972443385248a", "c6f0fbb0df9194033664086364f7cdf428315b5f4735db84f885a56d039005ef"]
+"14-general-career-timeline-expanded.nodes.json" = ["efe5d3f44a26babb7a5af2c715901e11ea5c49cdfe518a8d78e934a0f087bb36", "4f671cd5a8c119ad766043c35f0d5be1f1edae2ac195339eb6dc03253160e1ac"]
+"15-general-career-timeline-later.nodes.json" = ["b2ae4c0e3e251474baef52443400240f8f0a698ec78355a0f2d774a49c9d3481", "8f732084ebfd77dc20f39596ab0a024c52ed93d06131b469fee1d413adb392ae"]
+"16-supply-health-default-tile.nodes.json" = ["3df2f178b9f36b23cdd68793cfedbb67d926e0d3bfc1249b423412f42b0efbd2", "21385374e704d019a70e637849eec61b95fb66d92a7fdb9ec170591ea1564e5b"]
+"17-supply-health-default-expanded.nodes.json" = ["38e839b55a6cced21b3d7a5e3276bdfb9ba41599af7730b2f6c9c90f82f15ff2", "6bbc16cfed316cbdbe3941d7bd4d89313f138e858eadc716378c3e289dfd7c2d"]
+"18-supply-health-default-later.nodes.json" = ["67b5344bfdd1c6dbdef49cb42fcdb47d57e0b628d967035b005feb271d2a4c4e", "01acaab8c8ad5b335ceb9c59d1ca98fecc74adb87b4fa030938bfef335a2385a"]
+
+[reasons.ranked]
+why = "Rank and display plain production counts. Count the 81 producing countries in the footer. The narrower values and new rank numbers move the bars."
+evidence = "Owner, decisions.md:648. Rust widget-models table/order.rs:720 and table/facts.rs:446 withhold every rank on seeing one bound. 30 rows and amounts checked in sweep-faults-4.md. Lead, 30 December 08:33 and 09:12. Only the count changes from 44."
+
+[reasons.battles]
+why = "Count every battle a country joined and keep a single row across a load. The visible battles and scrollbar change with the list."
+evidence = "Lead, parity/datasets.toml:75,98. Nationalist Spain at long8 hour 60820000. The log recovers four results for Spain, bringing 703 to 707. Amiens, Loire, Normandy and Loire precede Picardy in order of discovery. Lead, 30 December 08:21 and 09:12."
+
+[reasons.captions]
+why = "Keep the game’s own punctuation and the division average reliability label."
+evidence = "Game screens pictures3/run01/division.png and run03/division.png, panels-3.md:116,341 and bugs-found.md:258. See 929bc34456 and map/windows/division/figures.blood:141."
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/armour"]
+[[group.part]]
+name = "captions"
+shot = "01-design.png"
+box = [915, 280, 1311, 484]
+ours = "b1b2833ad7403ecc7789eb6be124f9ff2af409a850b54a552b009701caca9bb3"
+reference = "075071793f4e365dd4c2fa22f2f214fd2d09ffbc2dcdbbd556f5dbea2058642b"
+[[group.part]]
+name = "captions"
+shot = "02-draft.png"
+box = [915, 280, 1311, 484]
+ours = "b1b2833ad7403ecc7789eb6be124f9ff2af409a850b54a552b009701caca9bb3"
+reference = "075071793f4e365dd4c2fa22f2f214fd2d09ffbc2dcdbbd556f5dbea2058642b"
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "captions"
+shot = "01-design.png"
+box = [915, 280, 1311, 484]
+ours = "9e485d22c244bdcae832dd0ec76129dde314afe52bbb0bf2475a3f5a42b248ef"
+reference = "c4c7152fc88ac48eeef01c09ec7e686f1f6074ad4162f9f4137a8b4a48e9f166"
+[[group.part]]
+name = "captions"
+shot = "02-stat-hovered.png"
+box = [915, 280, 1311, 484]
+ours = "710038cef476c8f75ccac8bbdf3b8b9691cbcefb4bd9558f63efc73a160edf2e"
+reference = "8d99758cb8426bb75b87f4b6d0b6643224a863764735611efee7812e25d4afc7"
+[[group.part]]
+name = "captions"
+shot = "03-battalion-hovered.png"
+box = [915, 280, 1311, 484]
+ours = "9e485d22c244bdcae832dd0ec76129dde314afe52bbb0bf2475a3f5a42b248ef"
+reference = "c4c7152fc88ac48eeef01c09ec7e686f1f6074ad4162f9f4137a8b4a48e9f166"
+[[group.part]]
+name = "captions"
+shot = "04-name-groups.png"
+box = [915, 280, 1311, 484]
+ours = "9e485d22c244bdcae832dd0ec76129dde314afe52bbb0bf2475a3f5a42b248ef"
+reference = "c4c7152fc88ac48eeef01c09ec7e686f1f6074ad4162f9f4137a8b4a48e9f166"
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/symbols"]
+[[group.part]]
+name = "captions"
+shot = "01-symbols.png"
+box = [915, 280, 1311, 484]
+ours = "9e485d22c244bdcae832dd0ec76129dde314afe52bbb0bf2475a3f5a42b248ef"
+reference = "c4c7152fc88ac48eeef01c09ec7e686f1f6074ad4162f9f4137a8b4a48e9f166"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "battles"
+shot = "24-land-battles-default-later.png"
+box = [239, 194, 1195, 199]
+ours = "6fba14d688760a0d11d88c16da1bf3cd6272a5da7aae7306657f8ec42091e481"
+reference = "c84bc82abda4c776a856d0a82935570e08b089c40c4b971684250fddf97e4ebc"
+[[group.part]]
+name = "battles"
+shot = "24-land-battles-default-later.png"
+box = [231, 199, 1481, 933]
+ours = "cd729e495f34bf28fbf43fa9573ae05dc28bc9f1d8f7b42c34e71f3886d42617"
+reference = "b49597211f5074e9048dde5fbba085edc9bb571b68d9cdbc549646ea86908082"
+[[group.part]]
+name = "battles"
+[group.part.nodes]
+"24-land-battles-default-later.nodes.json" = ["ecb76f37a6f26f117c84655f29938e46987f123e7f5a35468c9957732c376d3c", "5ce627e6ede31b8dfd6830f3e39c2f973a50f82786a48215c4f2da33a66c7f7e"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "ranked"
+shot = "15-equipment-produced-table-later.png"
+box = [235, 191, 1463, 935]
+ours = "710bf95d105def7449c03e2cc616222a62a74e7681da90268bf20fcba2b78fef"
+reference = "d32043ea7abe6948c9afd18a3e13b52d7fb44a8860cd65ddf4a572030d7be95a"
+[[group.part]]
+name = "ranked"
+[group.part.nodes]
+"15-equipment-produced-table-later.nodes.json" = ["fcab703ccf2ba12d0bcba9533180ace6ae4ac18137ce2e18010407632d7491c0", "9a00a45082cc3024c145c6abe51bf4629b438b2ac042b05b914982d3088a14f6"]
+
+[reasons.designer-read]
+why = "Read the disabled Save caption and price, game stat labels, the focused dialog, text as labels and the scrolling list as a scroll view, with controls in screen order."
+evidence = "Lead, decisions.md:671,675 and lead-astra.md:8063. See designs.toml:116, panels-3.md:116,341, app/details/games/regions.blood:60,91 and sweep-faults-4.md."
+
+[reasons.art]
+why = "The reference rounds premultiplied colour on its round trip. These icon samples change by one step in one to three colour channels."
+evidence = "Lead, decisions.md:675 and lead-astra.md:8063, 22:04. 28 individual samples over 7 pictures. Lead, 30 December 09:27, 15 more individual samples over 2 resource pictures. Their other controls agree after the reading decision at decisions.md:671."
+
+[reasons.quiet]
+why = "Show plain casualty counts and join consecutive quiet years. This reflows the table."
+evidence = "Owner, decisions.md:648. Native-land army_casualties.rs:68 and widget-data value.rs:336 require exact zeros. See views/land/losses.blood:78,244 and sweep-faults-4.md. Measured Navy zero shown where Rust suppresses the bound. Lead, decisions.md:675, 22:04."
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/armour"]
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"01-design.nodes.json" = ["f4077a68b4d075cb9804757c2a0d56fc29bddddf3f8adf046cd640202d26d050", "835df04f04112b2f77c23b37b3ced70e51433aefb1fa413db632e0f48bf5fbaf"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"01-design.nodes.json" = ["94253b00845d6022c7122983a4575c8996b304b6f04fdf2e4c9af2754900b755", "eab9352b97230d6e19d0671a45f02f08134584319fc89fdfbd555561c023275b"]
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"03-battalion-hovered.nodes.json" = ["f4d99f6cc8f3bef01c7321cdf7f7a5fde981920d2e90f4819eb73f561f3bc9f6", "af62c3068fc0078c7954160fc1a11f79daaeebe3518059bffa2e05a4e6f0b39e"]
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"04-name-groups.nodes.json" = ["aefa61de6d942dda4e0558aebec3abf177babece5c319cc843170728de0b3b33", "5781d181ce03b3e87c52cf0a8b5520762ad6e96c1a99a4f508f175e147423127"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/symbols"]
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"01-symbols.nodes.json" = ["197c3bb73b328728d43f33fe3c432b812edba259818456eb3a9e42ad0831c67f", "8feb1e6518d82140aa772febd9708b29c7af948a9e8402dc0d18b89ff28a2c62"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/economy"]
+[[group.part]]
+name = "art"
+shot = "15-resource-balance-bars-later.png"
+box = [277, 211, 278, 212]
+ours = "75780948324b45026de81b2c3268090b13ae8c774ef814a3d546ec97494f5c76"
+reference = "724e44b3b3b5e0a9ef4764cd3f981ae04a5f3083116a6e8b4a18fc97267f0b86"
+[[group.part]]
+name = "art"
+shot = "15-resource-balance-bars-later.png"
+box = [277, 213, 278, 214]
+ours = "eaaa8a75e9e2ea3f669f047d1ed80d0b8fad312fb2670dbfe960bc170a2d98dd"
+reference = "f71f1f2a4614cf06d29416472f16e0cacf53a203f4ea070734270f1b395864cb"
+[[group.part]]
+name = "art"
+shot = "15-resource-balance-bars-later.png"
+box = [277, 214, 278, 215]
+ours = "65e565161ac123a4dba9cd8e9f37e3aaae90d168503ec0890f315e9c60fabc2e"
+reference = "cb92b95913e3a873d2329e38d75578693e2e18835979436111d756de3daf5fbc"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"15-resource-balance-bars-later.nodes.json" = ["8ec10be4773d4b85110cc8cf65c81ba9c2c0db4715cf956abf3390eb024422a3", "abc606bbd45ca211701d5c86d39e400c30b15e833e09d8ee00cc83f2c6047fd2"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "quiet"
+shot = "01-army-casualties-default-tile.png"
+box = [238, 169, 630, 396]
+ours = "9be531d0a28e5a77361ec443d695567850d23de498fe8a8d110b218c2ca4bc87"
+reference = "6d34cbad4cf0d17f8bb8f4eced980e315c1b680dfec0a57d0328225309bcb55d"
+[[group.part]]
+name = "quiet"
+[group.part.nodes]
+"01-army-casualties-default-tile.nodes.json" = ["6f475ae216de6512032e841769097c498f129bd0f012f86a80922e4387cb2cb8", "74d79342f49357a3701ef8a70580a7df534758e1098368af8e5d37b0a989b34e"]
+[[group.part]]
+name = "quiet"
+shot = "02-army-casualties-default-expanded.png"
+box = [264, 169, 1440, 529]
+ours = "0192695a3c2644eba8d8e9e63f1bd3c9052e20795fb96ed9638ccfbbf3b45278"
+reference = "7b2a5cd05d080355516f652292ebd7e737141c6ac904f6d7a9352c2951b372ee"
+[[group.part]]
+name = "quiet"
+[group.part.nodes]
+"02-army-casualties-default-expanded.nodes.json" = ["06932a4112e03e393f5d84a84144ca950fac21eaec782c8f22a7fd4ad02d2ffd", "7d9cb01f796eb13ecf35ec990a1405a85d1ef94e91e3d4f748272380aa5239f2"]
+[[group.part]]
+name = "quiet"
+shot = "03-army-casualties-default-later.png"
+box = [240, 168, 1465, 581]
+ours = "642abadd4e1a51796069fb1197e1b5f06d14ec82d0cf38303c71384329ffec21"
+reference = "2fae370522dd2ebd7f34511be84785d6b90e01b0c89ed68bbfd97b6bf286b007"
+[[group.part]]
+name = "quiet"
+[group.part.nodes]
+"03-army-casualties-default-later.nodes.json" = ["becdc8f778d5ec96df5ad4639514d36b11fa428fa6b80977522ba3e5356dcf1a", "3846a0289e4433792bfc4bbba305e8fb869d1debd78d25b932cb6997f6a551b6"]
+[[group.part]]
+name = "art"
+shot = "16-division-template-default-tile.png"
+box = [243, 194, 244, 195]
+ours = "75f785911dc4d3f01660dd47bda0242fae3001d7d37b943019178efa0b7924e5"
+reference = "be121894c6f6b7443e1073cd82111028d16b07b48fd183f41925f7a42e73cd6a"
+[[group.part]]
+name = "art"
+shot = "16-division-template-default-tile.png"
+box = [250, 194, 251, 195]
+ours = "dd5a881b4e58abf18b2663cc0692ad757afce61a89d92d49f1b7a458d67eea92"
+reference = "355f2d98b0845f046cc1b089f130972f211217c8abf22faf95fcd10c5d21a948"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"16-division-template-default-tile.nodes.json" = ["75d26aa7207490d9b75df17f128d05591ff597589fba3518feb116c276ebb97d", "8f61d836bdba77cba2c870c851beba3b8e78f70dbd6ce2bc5920fbf14b21be5a"]
+[[group.part]]
+name = "art"
+shot = "17-division-template-default-expanded.png"
+box = [297, 321, 298, 322]
+ours = "8a59e79fa7d9757a75cb608004620cf768d47026a454e76ec6647291a243b85c"
+reference = "c32e9bc88757f977fcf538d9f132625bfb2775395e300ba1c0a2080b60b5e85e"
+[[group.part]]
+name = "art"
+shot = "17-division-template-default-expanded.png"
+box = [297, 327, 298, 328]
+ours = "b46fe7fda0b0a1cd785a93c796860ed90585afbf93fc163b14e1b6f01f9ab211"
+reference = "22d6e2f380e5d7838b3075f677d89db3ce5027c379bdba268933e0a9d4753600"
+[[group.part]]
+name = "art"
+shot = "17-division-template-default-expanded.png"
+box = [303, 530, 304, 531]
+ours = "e724bd00b6a089213929949f1c9db5861d10c453ec4e80c5eb37788893b03547"
+reference = "701df76c28638f43c2a6424645bfde65ee1fba298d91b9ed4536c9a6dade352b"
+[[group.part]]
+name = "art"
+shot = "17-division-template-default-expanded.png"
+box = [303, 550, 304, 551]
+ours = "6df80e26aa6e9933e90373effc66aced5cb57ba64c21424b812a36f8a285c05a"
+reference = "a807c661abc0bb32ce9d0aeb190e44015009c6603a9f3b0667a515b6205e1fc1"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"17-division-template-default-expanded.nodes.json" = ["7678b830ab6f7473e5a827f1c83ff8045a904802be937d772bd8641aacfd9f41", "0a605082449f1f90ed7fabcdd13e238050a685a6b128afe4c515f02e096a8da4"]
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [297, 374, 298, 375]
+ours = "8a59e79fa7d9757a75cb608004620cf768d47026a454e76ec6647291a243b85c"
+reference = "c32e9bc88757f977fcf538d9f132625bfb2775395e300ba1c0a2080b60b5e85e"
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [297, 380, 298, 381]
+ours = "b46fe7fda0b0a1cd785a93c796860ed90585afbf93fc163b14e1b6f01f9ab211"
+reference = "22d6e2f380e5d7838b3075f677d89db3ce5027c379bdba268933e0a9d4753600"
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [297, 390, 298, 391]
+ours = "0ad091d1672ca0c82064e73b41fcf27a5220ae6ff6672068ab85e614785d7be7"
+reference = "eb41e24b5b792bc05b490529efb5382982c1cbc2f80a02c38bddf65b2b549033"
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [303, 477, 304, 478]
+ours = "e724bd00b6a089213929949f1c9db5861d10c453ec4e80c5eb37788893b03547"
+reference = "701df76c28638f43c2a6424645bfde65ee1fba298d91b9ed4536c9a6dade352b"
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [303, 497, 304, 498]
+ours = "6df80e26aa6e9933e90373effc66aced5cb57ba64c21424b812a36f8a285c05a"
+reference = "a807c661abc0bb32ce9d0aeb190e44015009c6603a9f3b0667a515b6205e1fc1"
+[[group.part]]
+name = "art"
+shot = "18-division-template-default-later.png"
+box = [303, 498, 304, 499]
+ours = "cb65b7b0e4591dddb999426196747cb841769d310f0e87b0d32eee16bb9b22e3"
+reference = "bc3325dd4977d34ea284fcefb20be1704c71e0e0e94287e682e92687227261a2"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"18-division-template-default-later.nodes.json" = ["8f100c3ce72b55d84141c68ed9c380c8b31cc5f76bd5afbfb3f655422660b904", "e60b0b6e978be84b199322a4890f467d54938228d32220a99336266243069d2a"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "art"
+shot = "05-design-comparison-default-expanded.png"
+box = [443, 182, 444, 183]
+ours = "341e3ad266da7f85c8ac93444f9776702502a1bb9c3869c921d8c7052e6207f8"
+reference = "15dfb680b7a06d985381697254c613c1fae87137960f8a3d9f52d271bc08dc03"
+[[group.part]]
+name = "art"
+shot = "05-design-comparison-default-expanded.png"
+box = [443, 184, 444, 185]
+ours = "04b1dd02558013128e2f96164da6c844f97ec1dcd7c7489fc903e7e7298bd083"
+reference = "6b9c96248b481a0e6177d7bc4b6597b6d851584f560d5b74a8b74c1a2300d837"
+[[group.part]]
+name = "art"
+shot = "05-design-comparison-default-expanded.png"
+box = [443, 191, 444, 192]
+ours = "9ef42871e15de03182078c26ed71eeeeb08e4308f15ce44838719a65986f842a"
+reference = "88ec4a0c6e17590dc4ed6b7c7117a52727cc512295cc05c738b86e4557e25b47"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"05-design-comparison-default-expanded.nodes.json" = ["52a18e24b8013f93cc91482b584fa825df234aeacdbc1d86717bf2dbeb9d7797", "06e77a59d355a977c3c04d889e49c3d54436af5ff762fb3e7480be43abb99636"]
+[[group.part]]
+name = "art"
+shot = "20-industrial-organisations-default-expanded.png"
+box = [244, 384, 245, 385]
+ours = "a3b2e4f163af362ddade7a3b158ab9b843d7b18b97c71cba36a71c5d4dc12fd9"
+reference = "1ffd4f4b2960ef1e11cd90038c6e95e1e622caf1c92d70a3c376d0475eb2674c"
+[[group.part]]
+name = "art"
+shot = "20-industrial-organisations-default-expanded.png"
+box = [244, 386, 245, 387]
+ours = "5ed2de783dbeb827c988da39980948d7e11be352078fb13176aaa4219daa678c"
+reference = "b798399776a27742ac06ab137c66bf2c8fa4bf79036de5cca86aebe2b90f1336"
+[[group.part]]
+name = "art"
+shot = "20-industrial-organisations-default-expanded.png"
+box = [244, 388, 245, 389]
+ours = "0a661ce0ca6c967b3498eb1d1d7d69d6faf80afc3cd365b88f68ca09433eefab"
+reference = "c55624f45842396d9a897afec261f1f54e724498d184435af3495924ae5bcc20"
+[[group.part]]
+name = "art"
+shot = "20-industrial-organisations-default-expanded.png"
+box = [244, 395, 245, 396]
+ours = "65fcf0db71db2831d65d0071e3ac3baa2d7b965f81cecf50b2597842c581a024"
+reference = "bcc7058d287e47a48be8428af9c5b0902c2504803d21fd6ddd576200761aef1b"
+[[group.part]]
+name = "art"
+shot = "20-industrial-organisations-default-expanded.png"
+box = [244, 400, 245, 401]
+ours = "abf085a918bdf9579b49df3a543cd7bd41eacf06604478817d72f5de34338b0e"
+reference = "cb3060eac78730ed9b34cbe0391654a77acd85724d8c95fe47b1f73304848eb2"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"20-industrial-organisations-default-expanded.nodes.json" = ["980b0e317e4545093ccfb4b6f5f1d0c7e844fcb1610af9b084a8457be26174a8", "5c31ca92ac4e346ac8ec31e6b18c1a24bbdc93f3ce8c61d06735848ac6741f9e"]
+[[group.part]]
+name = "art"
+shot = "21-industrial-organisations-default-later.png"
+box = [244, 384, 245, 385]
+ours = "a3b2e4f163af362ddade7a3b158ab9b843d7b18b97c71cba36a71c5d4dc12fd9"
+reference = "1ffd4f4b2960ef1e11cd90038c6e95e1e622caf1c92d70a3c376d0475eb2674c"
+[[group.part]]
+name = "art"
+shot = "21-industrial-organisations-default-later.png"
+box = [244, 386, 245, 387]
+ours = "5ed2de783dbeb827c988da39980948d7e11be352078fb13176aaa4219daa678c"
+reference = "b798399776a27742ac06ab137c66bf2c8fa4bf79036de5cca86aebe2b90f1336"
+[[group.part]]
+name = "art"
+shot = "21-industrial-organisations-default-later.png"
+box = [244, 388, 245, 389]
+ours = "0a661ce0ca6c967b3498eb1d1d7d69d6faf80afc3cd365b88f68ca09433eefab"
+reference = "c55624f45842396d9a897afec261f1f54e724498d184435af3495924ae5bcc20"
+[[group.part]]
+name = "art"
+shot = "21-industrial-organisations-default-later.png"
+box = [244, 395, 245, 396]
+ours = "65fcf0db71db2831d65d0071e3ac3baa2d7b965f81cecf50b2597842c581a024"
+reference = "bcc7058d287e47a48be8428af9c5b0902c2504803d21fd6ddd576200761aef1b"
+[[group.part]]
+name = "art"
+shot = "21-industrial-organisations-default-later.png"
+box = [244, 400, 245, 401]
+ours = "abf085a918bdf9579b49df3a543cd7bd41eacf06604478817d72f5de34338b0e"
+reference = "cb3060eac78730ed9b34cbe0391654a77acd85724d8c95fe47b1f73304848eb2"
+[[group.part]]
+name = "art"
+[group.part.nodes]
+"21-industrial-organisations-default-later.nodes.json" = ["a79b404ab4ba6e1e54cb6916a8011ac2f405aa2243b0ac5cb9475a0b7086b571", "905c82662bf3a933d5df6a7812d203ca4b28ab064c5c97fbb63a030d1d4ebceb"]
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "captions"
+shot = "01-design.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"01-design.nodes.json" = ["d8ee45b5d288e5a09fe66c47057846864cf526173611418b078a3932866483ee", "ca57b5355df63d6a225bd4b5a1845a442171cef54f45eb6083e4fe66838e3834"]
+[[group.part]]
+name = "captions"
+shot = "02-stat-hovered.png"
+box = [1373, 419, 1967, 726]
+ours = "34ec6476c3d43fc7ca380d0ce4fe73dc0c179ccf8a68a4982d4c8ea6b89b53b2"
+reference = "afc9b0cc6d48fea3e9b177eb2172ebd911baba5fd93663b217417b869836c9a2"
+[[group.part]]
+name = "captions"
+shot = "03-battalion-hovered.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"03-battalion-hovered.nodes.json" = ["6b0e59661c59a94d1c10fb6f6e8b27cddc11bbf86030ed1e2ae4c6b7ac6c45ea", "39e2d4bc8ce25ae7acdf10afd4ae7bbbb014a4e2e9f0fb72ddf0f814acc3318d"]
+[[group.part]]
+name = "captions"
+shot = "04-name-groups.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"04-name-groups.nodes.json" = ["00dcfc5f4d19f7fc332fc40e5a3aa7951ded59f4993b81c442c1c3e0a9c43ff3", "cf09df84f77e179f34a8be2fda78e6485cbf82c4db1038ecd4fdf9637b62b915"]
+
+[reasons.designer-tip]
+why = "Read the visible tooltip to its full extent, including the part outside the designer window. These three readings also follow designer-read for labels and focus."
+evidence = "Lead, 2026-12-30 at 02:46, lead-astra.md:9219. Soft Attack reaches x=1659.2 and x=1658.9, Duplicate y=960.6. The reference clips the spoken boxes at x=1546.7 and y=951.1. All three tooltips fit on screen."
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-stat-hovered.nodes.json" = ["d782e0df223502c9a78547514ba95baf88b9cfc3b8daaeacbada35318116efab", "f738e9648e8bae9db339d2a4adba9a651703ae6f0221bd83fa74965f32fee5fe"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-stat-hovered.nodes.json" = ["bc474771117d912a05f86e365c0535c37c83eb5887831ba9957fa84383222934", "0d402fb6ea735fc3b3f6cfb4db9ebc61e90384005e1fccf0a9b9249b2f9ee17d"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/armour"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-draft.nodes.json" = ["ab5a779cbae60ef5a203e669727cc74a0bd8f4b556ba6416ea3d0a19e1970168", "b98213647d3d06da48bd5cba523d6b5f89addc9fae23d57b8fd177e8a640e6fb"]
+
+[reasons.schema-4]
+why = "The app identifies replies as schema 4 after the change to plain reading values. The pinned Rust app identifies them as schema 3."
+evidence = "6f4238aebf. Lead approval on 30 December at 08:59 for the 609 outer reply versions in these 16 runs."
+
+[[group]]
+look = "dark@1"
+cases = [
+    "designer-division/armour",
+    "designer-division/infantry",
+    "designer-division/symbols",
+    "widgets-bars/economy",
+    "widgets-bars/wars-1",
+    "widgets-bars/world",
+    "widgets-charts/land",
+    "widgets-charts/wars",
+    "widgets-charts/world",
+    "widgets-shares/production-1",
+    "widgets-shares/production-2",
+    "widgets-tables/land-1",
+    "widgets-tables/politics",
+    "widgets-tables/production-1",
+]
+[[group.part]]
+name = "schema-4"
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry", "naval-combat/adriatic"]
+[[group.part]]
+name = "schema-4"
+
+[reasons.win-rate]
+why = "Show the percentage of resolved battles won. A commander with no wins or losses has a blank cell."
+evidence = "368cce9464. Lead, 30 December 09:12. Same 24 pairs of won and lost in Rust, 44 and 45. All 18 percentages checked and six empty."
+
+[reasons.convoy-link]
+why = "The Convoy design now opens the Equipment Designer. Its arrow appears beside the design."
+evidence = "ef2ddbd3ec, widget/table/lines.blood:222. Lead, 30 December 09:12. Both pictures change at the same 19 pixels and their spoken sequences agree with 44."
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "win-rate"
+shot = "21-generals-default-later.png"
+box = [1374, 192, 1465, 842]
+ours = "7ad99f573c73d6c18951a3c32e2cab3d36b81a4e7ae5fd87169054a216f6017b"
+reference = "52cdd552b41d7a9ff7cb6af77e9ac5b5bdbb213dcaea8c3a6a94051e24fcf6fb"
+[[group.part]]
+name = "win-rate"
+[group.part.nodes]
+"21-generals-default-later.nodes.json" = ["51dedddd1e7f8958305e08da60d41303dea873dc68c31095a129b5eb75e90482", "84cc237134471ffbc4fc5303c7ab4f7ff107922e557bf35cf5f76956fdeba0b2"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "convoy-link"
+shot = "26-ship-designs-default-expanded.png"
+box = [887, 810, 892, 817]
+ours = "ad37b427939c5c54751d6999e728e32cbea0978cdfe31bbd6d6de33f026b1c68"
+reference = "9247ed7d97f0ff28a1ee451db56d60d5b6498aa017a10e489fdfa711eef03f63"
+[[group.part]]
+name = "convoy-link"
+shot = "27-ship-designs-default-later.png"
+box = [887, 810, 892, 817]
+ours = "ad37b427939c5c54751d6999e728e32cbea0978cdfe31bbd6d6de33f026b1c68"
+reference = "9247ed7d97f0ff28a1ee451db56d60d5b6498aa017a10e489fdfa711eef03f63"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/economy"]
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 248, 241, 249]
+ours = "cdb277144a38eb3e29d31b5aa686fcf76c29893bfa9bd11fbb1771504b177963"
+reference = "792d6c593dc0e96ded11f22fc373110144bad4616b99ae79679294790bd83529"
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 283, 241, 284]
+ours = "c5bf83b818b9de55bf86a6dc388c91ef646929820c0d166f5bbd0fb1e56fa63a"
+reference = "fd20ea071856e35bf4e6d186eb6b8ed12209e42169091f0ad7a2f6d896085e6d"
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 286, 241, 287]
+ours = "6a0b527d44670abac5886c7c887ae11b820d6e682d181392eea2932afb37df13"
+reference = "3cf1977782358cf091e78e721fb9e23b857aebf303f170c1cb66d4dd7cf88f32"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 171, 246, 172]
+ours = "e8ece79a1471b1af0fe1509c633db3db421f4d1f9333fc26b19dd17820115617"
+reference = "48e3605a756d5a64efb1f494b3356782a744e5d707d34b76ec6e5fbea29f44b1"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 172, 246, 173]
+ours = "304269f73665de88797e7967149d6421495e44b294294f96dc0d4797b50cc171"
+reference = "9220a9979d55ad0b02fe3259df2727df63278f2e5d2d0fa2eb52cace7315f8c8"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 173, 246, 174]
+ours = "129173541e3927e95bb8a753585a97914559feddaebb12fd925edc2754d2568f"
+reference = "a71ecd3a348d1eec65910268759689048faad49fb8654d445acd33c5fb7718c9"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [247, 185, 248, 186]
+ours = "e77d9ce6e6454597c3511c366cf3b91961e4d776327ea96baa4c6c611f32d577"
+reference = "284c0898b97ca7d8a4f173646cfd76670b070d8b0293aa7f400ca114e632ee05"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 186, 343, 187]
+ours = "bd1652dab4f3cb95af2018e9de62a25e8ad7a9609979ccd89ca437fdd9d5baf8"
+reference = "4c348d6cf95a9b76c1c10f74bccb4ced8a82f67f72a777eb265bfe3cb3f1ed6e"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [247, 187, 248, 188]
+ours = "c6634c2ba08e63730b0d93ba55d07514dd9c10a83ad5588e5540fe2dfa57ab9d"
+reference = "714bd4a81a6fe0a8f5861152abd513dd28d28eba9bcd0b39e6cadbd069a8670a"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 187, 343, 188]
+ours = "1fd53b9eeaa905f9072312397164a69590d092757719d24afb886fd3cc8825b1"
+reference = "4ce139e0f14e16a851ff7ea78890f549ff5cbef77214a71133c251279e98bf08"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 188, 343, 189]
+ours = "5b676c8c359657ed2eb0cc7c7ff081a2bc396e1a92d350f5d959823bc6264ef7"
+reference = "a90b9ee28647cfc52224789b46ea7ddfb485d51dfbae92201bebf9b9c3942887"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 189, 343, 190]
+ours = "5ef0778e3c70d0fa2c80a42143cc278197c90c485774cfa16db70546e1155582"
+reference = "1616aa033e5fc4b5db44911d778408387d2b183d0d5f6814112c2c9e7b8718ea"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 190, 343, 191]
+ours = "1e0fbcf2284d552b002bd0c294f9732405e83282b8ce674d6537e16a698566da"
+reference = "708f77a363a5d6d7102baeeec2ecad3636cc32a11ee24f4648594a2e2b4d2839"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 194, 343, 195]
+ours = "c5bf83b818b9de55bf86a6dc388c91ef646929820c0d166f5bbd0fb1e56fa63a"
+reference = "fd20ea071856e35bf4e6d186eb6b8ed12209e42169091f0ad7a2f6d896085e6d"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 197, 343, 198]
+ours = "6a0b527d44670abac5886c7c887ae11b820d6e682d181392eea2932afb37df13"
+reference = "3cf1977782358cf091e78e721fb9e23b857aebf303f170c1cb66d4dd7cf88f32"

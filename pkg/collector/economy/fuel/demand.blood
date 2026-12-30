@@ -39,7 +39,6 @@ fn Asked.capture(game: u64, mut withheld: collector.memory.Withheld) -> Asked ne
     let parts = shares(reader.count(), if is_helped { 8 } else { 1 })
     if is_helped {
         let errands: Vec<Errand> = [Errand { game, part } for part in parts]
-        // One that trapped has ended the recording, and this capture is given up.
         if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { asked.add(move one, mut withheld) } }
         else { asked.why = .Some("fuel demand workers unavailable") }
         return asked

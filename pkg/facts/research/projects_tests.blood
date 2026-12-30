@@ -112,7 +112,7 @@ test "projects show how far they are, who leads them and when they ended" {
     provide { facts.intelligence.Game(60) } {
         let names = project_names(tables, answer, [0, 1, 2, 3])
         assert [facts.intelligence.told(name) for name in names.texts[PROJECT_STATE]] == [PROJECTS_NOT_READ, "Running", "Completed", "Completed"]
-        assert [facts.intelligence.told(name) for name in names.texts[PROJECT_NAME]] == ["", "The sp_bomb", "~The no_such", PROJECT_UNNAMED]
+        assert [facts.intelligence.told(name) for name in names.texts[PROJECT_NAME]] == ["", "The sp_bomb", "The no_such", PROJECT_UNNAMED]
         assert [facts.intelligence.told(name) for name in names.texts[PROJECT_SCIENTIST]] == ["", "The Heisenberg", "The Heisenberg", UNKNOWN_PROGRAM_REF] && facts.intelligence.told(names.texts[PROJECT_SPECIALIZATION][1]) == "The nuclear"
         assert names.arts[0][1] is .Some(art) && art.handle == "sprite/1/0/GFX_sp_bomb" && names.arts[1][1] is .None
     }

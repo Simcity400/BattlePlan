@@ -160,15 +160,15 @@ fn told_by_store(store: record.columnar.store.Store, table: u64) -> Vec<str> {
     let lines: Vec<str> = []
     let slot = store.rows(table).next(0)
     while slot != record.columnar.table.NONE {
-        let key = file_key(store.rows(table).key(slot))
+        let key = store.rows(table).key(slot)
         let line = std.bytes.Bytes.new()
-        line.push_str("${key.high} ${key.low}")
+        line.push_str("${key.high_u64()} ${key.low_u64()}")
         for column in 0..store.tables[table].shape.kinds.len() {
             line.push_str(match store.rows(table).value(slot, column) {
                 .Unrecorded => " ?"
                 .Missing => " -"
                 .Number(number) => " $number"
-                .Text(id) => " '${std.text.from_utf8_lossy(store.strings.get(id) ?? b"")}'"
+                .Text(id) => " '${told_bytes(store.strings.get(id) ?? b"")}'"
                 .List(bytes) => " ${told_bytes(bytes)}"
             })
         }
@@ -196,31 +196,34 @@ priv fn told_bytes(bytes: [u8]) -> str {
 
 /// What the recording says of the same table at an hour.
 fn told_by_file(container: record.file.Container, directory: record.file.RunDirectory, table: u64, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<str> needs { record.file.Reading } fails { record.file.Refused } {
-    let declared = made_recorded()[table].declared.table
+    table_in_file(container, directory, made_recorded()[table].declared.table, kinds_of(table), hour, mut unpacker)?
+}
+
+/// The rows present at this hour for a state table, or born in this hour for a log.
+priv fn table_in_file(container: record.file.Container, directory: record.file.RunDirectory, declared: record.file.TableId, kinds: [record.rows.Kind], hour: i32, mut unpacker: record.file.Unpacker) -> Vec<str> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(at) = directory.tables.find_index({ held => held.table == declared }) else { return [] }
     let held = directory.tables[at]
-    let sections = container.sections([block.section.extent for block in held.key_blocks], mut unpacker)
-    let keys = sections.keys(held.key_blocks)?
-    let alive = cells_at(container, directory, at, .Alive, hour, mut unpacker)?
-    let is_part = held.standing_at(hour) is .Truncated { .. }
-    let read = if is_part { cells_at(container, directory, at, .Read, hour, mut unpacker)? } else { record.file.Plane.with_capacity(.Number, 0) }
-    let planes: Vec<record.file.Plane> = []
-    let kinds = kinds_of(table)
-    for column in 0..kinds.len() { planes.push(cells_at(container, directory, at, .Value(column.to_u16()), hour, mut unpacker)?) }
     let lines: Vec<str> = []
-    for row in 0..alive.len() {
-        if alive.state(row) != .Value { continue }
-        let line = std.bytes.Bytes.new()
-        line.push_str("${keys[row].high} ${keys[row].low}")
-        for column in 0..planes.len() {
-            line.push_str(match planes[column].state(row) {
-                .Unrecorded | .Absent => " ?"
-                .Missing => " -"
-                .Value => if planes[column].kind == .Number { " ${planes[column].numbers[row]}" } else if kinds[column] == .Bytes { " '${std.text.from_utf8_lossy(planes[column].bytes(row))}'" } else { " ${told_bytes(planes[column].bytes(row))}" }
-            })
+    if held.shape == .Log {
+        for block in held.log_blocks {
+            let rows = container.log_rows(held, block, mut unpacker)?
+            for row in 0..rows.keys.len() {
+                if rows.born[row] == hour { lines.push(told_row(rows.keys[row], rows.columns, kinds, row, false)) }
+            }
         }
-        if is_part && read.state(row) == .Value && read.numbers[row] == 1 { line.push_str(" read") }
-        lines.push(line.to_str() ?? "")
+    } else {
+        let sections = container.sections([block.section.extent for block in held.key_blocks], mut unpacker)
+        let keys = sections.keys(held.key_blocks)?
+        let alive = cells_at(container, directory, at, .Alive, hour, mut unpacker)?
+        let is_part = held.standing_at(hour) is .Truncated { .. }
+        let read = if is_part { cells_at(container, directory, at, .Read, hour, mut unpacker)? } else { record.file.Plane.with_capacity(.Number, 0) }
+        let planes: Vec<record.file.Plane> = []
+        for column in 0..kinds.len() { planes.push(cells_at(container, directory, at, .Value(column.to_u16()), hour, mut unpacker)?) }
+        for row in 0..alive.len() {
+            if alive.state(row) != .Value { continue }
+            let seen = is_part && read.state(row) == .Value && read.numbers[row] == 1
+            lines.push(told_row(keys[row], planes, kinds, row, seen))
+        }
     }
     lines.sort()
     let words = container.lexicon(directory, mut unpacker)?
@@ -230,4 +233,51 @@ fn told_by_file(container: record.file.Container, directory: record.file.RunDire
         .Unavailable { reason } | .NotRecorded { reason } | .Withheld { reason } => words[reason.to_u64()].clone()
     })
     lines
+}
+
+priv fn told_row(key: record.file.Key, planes: [record.file.Plane], kinds: [record.rows.Kind], row: u64, seen: bool) -> str {
+    assert planes.len() == kinds.len()
+    let line = std.bytes.Bytes.new()
+    line.push_str("${key.high} ${key.low}")
+    for column in 0..planes.len() {
+        line.push_str(match planes[column].state(row) {
+            .Unrecorded => " ?"
+            .Absent => " absent"
+            .Missing => " -"
+            .Value => if planes[column].kind == .Number { " ${planes[column].numbers[row]}" } else if kinds[column] == .Bytes { " '${told_bytes(planes[column].bytes(row))}'" } else { " ${told_bytes(planes[column].bytes(row))}" }
+        })
+    }
+    if seen { line.push_str(" read") }
+    line.to_str() ?? ""
+}
+
+/// The state of a recorder that has nothing to say, as an app reads it that opens the recording.
+const CALLER: [u8; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// Scenes may skip hours. Write the chosen tables as a one-hour run and
+/// compare every reopened key, value and standing with its source in memory.
+pub fn check_snapshot(mut store: record.columnar.store.Store, branch: u64, hour: i32, chosen: [record.tables.Table], all: [Recorded]) needs { record.write.Writing } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    let tables = [table.id().to_u64() for table in chosen]
+    assert !tables.is_empty()
+    for table in tables { store.thaw(table) }
+    let expected = [told_by_store(store, table) for table in tables]
+    let path = "snapshot"
+    std.sys.Fs.write(path, [])?
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    let writer = HourWriter.create(move fd, record.write.LIVE_RULES, RECORDING, [all[table].clone() for table in tables])?
+    defer writer.close()
+    writer.begin_run(0, branch, record.file.RunStart { first: hour, branch: .Some(branch), ..record.file.RunStart.nowhere() })?
+    writer.hour(mut store, hour)?
+    writer.finish_run(CALLER)?
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    assert directory.first == hour && directory.through == hour
+    for at in 0..tables.len() {
+        let table = tables[at]
+        let actual = table_in_file(container, directory, all[table].declared.table, store.tables[table].shape.kinds, hour, mut unpacker)?
+        if actual != expected[at] { fail record.write.NotWritten.Misused { why: "${chosen[at].name()} differs after reopening hour $hour" } }
+    }
 }

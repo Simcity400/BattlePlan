@@ -60,6 +60,8 @@ fn Folders.paths(folders: Folders) -> Vec<str> {
 
 /// What every part rests on: the words of the game's program, and which layers are withheld. Made when the files are opened.
 struct Grounds {
+    /// The mount remembers rules first read after the parts have been handed on.
+    defaults: Option<content.layers.DefineNotes> = .None
     /// Why nothing of the content can be told, in the Rust app's words.
     refused: Option<str>
     /// The same for texts.
@@ -100,6 +102,8 @@ fn state_of_province(lands: Lands) -> view std.BTreeMap<u32, Result<u32, str>> f
 fn advisors_in(politics: Politics) -> view content.names.characters.Characters from { politics } { politics.advisors }
 fn refusals_in(events: content.events.on_actions.AceEvents) -> view Vec<str> from { events } { events.refusals }
 fn air_orders_in(keys: Keys) -> Result<view std.BTreeMap<str, u32>, str> from { keys } { if lent_ok(keys.air_orders) is .Some(own) { .Ok(own) } else { .Err(if keys.air_orders is .Err(why) { why.clone() } else { "" }) } }
+fn events_in(own: EventsPiece) -> view std.BTreeMap<str, HeldEvent> from { own } { own.events }
+fn hidden_in(own: EventsPiece) -> Result<view content.events.HiddenIndex, str> from { own } { if lent_ok(own.hidden) is .Some(index) { .Ok(index) } else { .Err(if own.hidden is .Err(why) { why.clone() } else { "" }) } }
 struct Sprites {
     set: content.graphics.gfx.SpriteSet
     /// Textures that an unproven layer may have changed, and why nobody can tell.
@@ -132,8 +136,9 @@ struct Scripts {
     texts: script.texts.Content
 }
 /// An event that somebody asked for.
-/// `is_hidden`: whether the player never sees it, which the index of the files knows also of an event that cannot be read whole.
-struct HeldEvent { event: Result<content.events.Event, str>, is_hidden: Result<bool, str> }
+struct HeldEvent { event: Result<content.events.Event, str> }
+/// The hidden-event index from headers alone, plus only the full events that somebody asked to read.
+struct EventsPiece { hidden: Result<content.events.HiddenIndex, str>, events: std.BTreeMap<str, HeldEvent> }
 
 /// What was read of one part. The large ones lie in a box, because a `match` copies what a case holds.
 enum Piece {
@@ -152,7 +157,7 @@ enum Piece {
     Ideas(Box<Politics>)
     IdeaTags(Box<content.politics.ideas.IdeaTags>)
     Characters(Box<content.names.characters.StaticCharacters>)
-    Events(Box<std.BTreeMap<str, HeldEvent>>)
+    Events(Box<EventsPiece>)
     AceEvents(Box<content.events.on_actions.AceEvents>)
     Decisions(Box<content.politics.decisions.Database>)
     Focuses(Box<content.focus.StaticFocuses>)
@@ -215,6 +220,11 @@ fn Parts.put(mut parts: Parts, move one: HeldPart) {
         .None => parts.held.push_linear(move one)
     }
 }
+/// Lets go of all others.
+fn Parts.keep(mut parts: Parts, wanted: [facts.kit.ContentPart]) {
+    let Parts { held } = std.mem.replace(mut parts, Parts.none())
+    for one in move held { if std.slice.any(wanted, { part => part == one.part }) { parts.put(move one) } else { one.close() } }
+}
 fn Parts.share(parts: Parts) -> Parts {
     let held: Vec<HeldPart> = Vec.new_linear()
     for one in parts.held { held.push_linear(HeldPart { part: one.part, piece: one.piece.share() }) }
@@ -243,7 +253,13 @@ fn Parts.take(mut parts: Parts, move news: Parts) {
 /// Which of two states of a part has everything: ours, the other, or neither, then what both have together.
 priv enum Grown { Mine, Theirs, Both(Piece) }
 priv fn Piece.grown_with(mine: Piece, theirs: Piece) -> Grown {
-    if mine is .Events(own) && theirs is .Events(other) { return match move grown_map(own.view(), other.view()) { .Mine => .Mine, .Theirs => .Theirs, .Both(all) => .Both(.Events(Box.new(all))) } }
+    if mine is .Events(own) && theirs is .Events(other) {
+        return match move grown_map(events_in(own.view()), events_in(other.view())) {
+            .Mine => .Mine
+            .Theirs => .Theirs
+            .Both(all) => .Both(.Events(Box.new(EventsPiece { hidden: other.view().hidden.clone(), events: all })))
+        }
+    }
     if mine is .Windows(own) && theirs is .Windows(other) { return match move grown_map(own.view(), other.view()) { .Mine => .Mine, .Theirs => .Theirs, .Both(all) => .Both(.Windows(Box.new(all))) } }
     if mine is .StaticModifiers(own) && theirs is .StaticModifiers(other) { return match move grown_map(own.view(), other.view()) { .Mine => .Mine, .Theirs => .Theirs, .Both(all) => .Both(.StaticModifiers(Box.new(all))) } }
     if mine is .Pictures(own) && theirs is .Pictures(other) { return grown_pictures(own.view(), other.view()) }

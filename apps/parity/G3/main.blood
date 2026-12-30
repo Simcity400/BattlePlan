@@ -14,7 +14,7 @@ priv fn Films.count(films: Films) -> u64 { films.pictures.len() / (films.size[0]
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.start.Foreign, value.missing.Met.Gathering, app.start.Own } {
         let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
-        provide { std.sys.Env.Fixed(variables.clone()), app.agent.Taken(variables), shade.Com, app.film.encoder.Media } {
+        provide { std.sys.Env.Fixed(variables.clone()), app.agent.Taken(variables), app.film.encoder.Media } {
             if words.len() > 0 && words[words.len() - 1] == app.film.encoder.WORKER_WORD { return app.film.encoder.serve() }
             if words.len() > 0 && (words[0] == "render" || words[0] == "export") { return provide { map.world.PartReader.Own } { provide { app.film.Filming("0.0.0") } { app.agent.cli(words, "0.0.0") } } }
             write_films(words)

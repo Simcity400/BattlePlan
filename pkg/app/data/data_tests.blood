@@ -1,6 +1,50 @@
 namespace app.data
 
-test "recording commands and the app agree on the first and last marks of a reopened recording" {
+test "recording commands and the app report several beginnings without calling them damage" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("session-starts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "starts.battleplan")
+        let first = publish.made.FIRST
+        let starts = [
+            publish.made.Stretch { branch: 1, first, count: 2, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: first + 2, count: 2, load: 0, players: 1 }
+        ]
+        let segment = publish.made.a_segment(1, starts)?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        assert publish.made.count_right_hours(path)? == 4
+        let expected = "Session 1 of the game names 2 branches as its beginning. All of them are shown."
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        assert own.damage() is .None
+        let about = own.about(campaign.open.ToldByContent {})
+        assert about.notices.any({ note => note is .History(info) && info.detail == expected })
+        assert !about.notices.any({ note => note is .Damaged(_) })
+        // A command names the history by its last run. The second spool branch became run 1.
+        let .Some(recent) = own.main_line() else { assert false; return }
+        let branch = own.lines[recent.index].branch.id
+        assert branch == 1
+        let readings = OpenRecordings.new()
+        defer readings.close()
+        for name in ["recording info", "recording branches", "data read", "data read"] {
+            let .Some(command) = agent.registry.find(name) else { assert false; return }
+            let args: Vec<(str, std.json.Value)> = [("recording", game.json.of_text(path))]
+            if name == "data read" {
+                args.push(("dataset", game.json.of_text("players.clock")))
+                args.push(("hour", game.json.of_text("${first + 2}")))
+                args.push(("branch", game.json.of_u64(branch)))
+            }
+            let request = agent.request.Request.new(command, game.json.object(move args))
+            let reply = if name == "data read" { run(request, app.agent.Asker { readings: .Some(readings) }) } else { recording_details(request) }
+            assert reply.result is .Ok(_)
+            let warnings = [warning.message.clone() for warning in reply.warnings if warning.code == "recording.history"]
+            assert warnings == [expected.clone()]
+            assert !reply.warnings.any({ note => note.code == "recording.damaged" })
+        }
+    }
+}
+
+test "late readings reopen with the same data and a plain date" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
         let folder = std.r#test.TempDir.with_prefix("hour-marks")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -17,20 +61,15 @@ test "recording commands and the app agree on the first and last marks of a reop
         let about = own.about(campaign.open.ToldByContent {})
         let branch = about.branches[0]
         let line = app.bars.Line.of_history(settings.campaigns.Role { number: 0 }, branch, branch.extent)
-        assert branch.doubts.len() == 2 && line.said(first.to_f64()).contains("too new") && line.said((first + 3).to_f64()).contains("may not agree")
-        // The losses widget reads the player rows to find out whose losses the game logs.
-        let losses = facts.all.Questions.of([.MenLostMonths])
-        assert own.hour_note(0, first, losses) is .Some((_, why)) && why.contains("too new") && why.contains("players")
-        assert own.hour_note(0, first + 1, losses) is .None
-        assert own.hour_note(0, first + 3, losses) is .Some((_, why)) && why.contains("may not agree")
+        assert branch.doubts.len() == 2 && line.said(first.to_f64()) == value.date.format_date_time(first) && line.said((first + 3).to_f64()) == value.date.format_date_time(first + 3)
         for name in ["recording info", "recording branches"] {
             let .Some(command) = agent.registry.find(name) else { assert false; return }
             let reply = recording_details(agent.request.Request.new(command, game.json.object([("recording", game.json.of_text(path))])))
-            assert reply.warnings.any({ note => note.code == "recording.uncertainHours" && note.message.contains("1 hour") && note.message.contains("2 hours") })
+            assert !reply.warnings.any({ note => note.code == "recording.uncertainHours" })
             let .Ok(result) = reply.result else { assert false; return }
             if name == "recording branches" {
                 let json = sys.json.text(result)
-                assert json.contains("uncertainHours") && json.contains("too new") && json.contains("may not agree") && json.contains("${first + 2}")
+                assert !json.contains("uncertainHours") && !json.contains("too new") && !json.contains("may not agree")
             }
         }
     }
@@ -43,9 +82,9 @@ priv fn warned(path: str, dataset: str, from_: i32, to: i32, more: [(str, std.js
     for (key, own) in more { args.push((key.clone(), own.clone())) }
     let reply = run(agent.request.Request.new(command, game.json.object(move args)), app.agent.Asker {})
     if reply.result is .Err(refused) { fail refused.clone() }
-    [warning.message.clone() for warning in reply.warnings if warning.code == UNCERTAIN]
+    [warning.message.clone() for warning in reply.warnings if warning.code == "recording.uncertainHours"]
 }
-test "a reading warns of the marked hours that it tells, and of no others" {
+test "a late reading has no disclaimer with or without a column selection" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
         let folder = std.r#test.TempDir.with_prefix("read-marks")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -61,44 +100,8 @@ test "a reading warns of the marked hours that it tells, and of no others" {
         publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), segments, .None)?
         // Of its tables this recording has the players.
         let men = facts.all.Dataset.MenLostMonths.descriptor().name.clone()
-        let (newer, half) = (record.records.Lateness.Newer.words(), record.records.Lateness.HalfDone.words())
-        let cases: Vec<(str, i32, i32, u64, Vec<str>)> = [
-            (men.clone(), 0, 15, 1, ["2 of the hours from ${dated(first + 2)} to ${dated(first + 6)} · $newer", "Hour ${dated(first + 12)} · $half"])
-            (men.clone(), 2, 2, 1, ["Hour ${dated(first + 2)} · $newer"])
-            // Only the play that was left behind has a marked hour here.
-            (men.clone(), 7, 11, 1, [])
-            // The marked hours lie between those that are asked for.
-            (men.clone(), 0, 15, 5, [])
-            // It goes by the orders of players, which stand in no table.
-            ("players.clock", 0, 15, 1, [])
-        ]
-        let wrong: Vec<str> = []
-        for (dataset, from_, to, every, wanted) in cases {
-            let told = try warned(path, dataset, first + from_, first + to, [("every", game.json.of_u64(every))])
-            let got: Vec<str> = match move told { .Ok(own) => own, .Err(why) => ["${why.code} ${why.message}"] }
-            let is_right = got.len() == wanted.len()
-            if is_right { for at in 0..got.len() { if !got[at].starts_with(wanted[at]) || !got[at].contains("players") { is_right = false } } }
-            if !is_right { wrong.push("$dataset $from_ $to $every: ${std.text.join(got, " | ")}") }
-        }
-        for line in wrong { std.sys.Stdio.eprintln(line) }
-        assert wrong.is_empty()
-        // Ground losses still rely on the player roster when the other two sources aren't shown.
         let one = warned(path, men, first + 2, first + 2, [("columns", game.json.of_text("ground"))])?
-        assert one == warned(path, men, first + 2, first + 2, [])?
-        assert one.len() == 1 && one[0].contains("players")
-        assert warned(path, men, first + 3, first + 3, [("columns", game.json.of_text("ground"))])?.is_empty()
-        // A history also names the hour in which a run began, so the marks before the asked hours count for it.
-        let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())?
-        defer own.close()
-        let .Some(line) = own.main_line() else { assert false; return }
-        let dataset = chosen(men, [])?
-        let shapes: Vec<(facts.all.Shape, Vec<i32>)> = [(.History, [first + 2, first + 6]), (.Log, [first + 6])]
-        for (shape, wanted) in shapes {
-            dataset.descriptor.shape = shape
-            let all = Prepared { path: path.clone(), branch: .None, joins: std.BTreeMap.new(), is_all_shown: false, names: [], dataset: dataset.clone(), ask: Ask { from_: first + 5, to: first + 11 }, is_csv: false, out: "" }
-            let hours: Vec<i32> = [marked.hour for marked in marked_hours(own, line.index, all)]
-            assert hours == wanted
-        }
+        assert one.is_empty() && one == warned(path, men, first + 2, first + 2, [])?
     }
 }
 
@@ -125,7 +128,7 @@ priv fn competing_reads(request: agent.request.Request, readings: OpenRecordings
         (started, std.tasks.Task.join_ok(move opening), cancelled)
     }
 }
-test "a failed opener and a withdrawn waiter leave a replacement readable with its own warnings" {
+test "a failed opener and a withdrawn waiter read the replacement without adding a warning to its figures" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
         let folder = std.r#test.TempDir.with_prefix("read-replacement")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -147,15 +150,15 @@ test "a failed opener and a withdrawn waiter leave a replacement readable with i
         assert started && failed.result is .Err(failure) && failure.code == "recording.unreadable"
         assert cancelled.result is .Err(why) && why.code == "request.cancelled"
         let clean = run(request, asker)
-        assert clean.result.is_ok() && !clean.warnings.any({ own => own.code == UNCERTAIN })
+        assert clean.result.is_ok() && !clean.warnings.any({ own => own.code == "recording.uncertainHours" })
         segment.push_bytes(record.spool.SpoolRecord.Control(.Late { session: 1, branch: 1, hour: first, how: .HalfDone }).encode()?)
         let next = std.path.join(folder.path(), "next.battleplan")
         publish.made.write_recording(next, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
         std.sys.Fs.write_atomic(path, std.sys.Fs.read(next)?)?
         for _ in 0..2 {
             let current = run(request, asker)
-            let marks = [own.message.clone() for own in current.warnings if own.code == UNCERTAIN]
-            assert current.result.is_ok() && marks.len() == 1 && marks[0].contains("may not agree") && marks[0].contains("players")
+            let marks = [own.message.clone() for own in current.warnings if own.code == "recording.uncertainHours"]
+            assert current.result.is_ok() && marks.is_empty()
         }
         let opens = readings.opens()
         let count = opens.with { own => own.load(std.sync.Ordering.Acquire) }

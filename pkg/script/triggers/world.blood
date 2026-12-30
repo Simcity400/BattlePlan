@@ -177,6 +177,8 @@ fn Rows.take_stand(mut rows: Rows, held: record.derive.Held) -> bool {
 pub fn World.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } { World.after(World.nothing(at.hour), on, kept, at, floor, TableSet.ALL) }
 /// A world without anything, to go on from.
 pub fn World.nothing(hour: i32) -> World { World.of(Rows.empty(hour)) }
+/// A world of an hour with no tables read yet: a text that needs none is answered at once, and one that does says which tables in `World.unread`.
+pub fn World.unread_at(hour: i32) -> World { World.of(Rows.unread(hour)) }
 /// The same when there is a world of another hour that nobody needs any more: tables in which nothing has changed between the hours are
 /// not read again, and what was made out of them stays. `tables`: those that are wanted; whoever does not want all of them has to look at `World.unread`
 /// after each question.

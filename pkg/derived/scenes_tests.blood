@@ -325,10 +325,7 @@ priv fn Stage.do(mut stage: Stage, words: [str]) needs { codec.zstd.Library } fa
     stage.changes.push(SceneChange { table, key: scene_number(words[1]), cells, is_gone })
 }
 
-/// Plays a scene and compares what the writers make with what is written down.
-priv fn play(name: str) needs { std.sys.Fs, codec.zstd.Library } fails { std.sys.IoError, std.Malformed, record.Invalid } {
-    let scene = std.sys.Fs.read_text("pkg/derived/scenes/${name}.scene")?
-    let told = std.sys.Fs.read_text("pkg/derived/scenes/${name}.told")?
+priv fn prepare_scene(scene: str) -> (Stage, Vec<Vec<str>>) {
     let lines: Vec<Vec<str>> = []
     for line in scene.lines() {
         let words = words_of(line)
@@ -350,12 +347,51 @@ priv fn play(name: str) needs { std.sys.Fs, codec.zstd.Library } fails { std.sys
     let stage = Stage {
         names, definitions, writers, store: derived.kit.test_store(), inputs, stands: Map.new(), texts: [], known: 0, branch: 0, next: 0, is_open: false, unread: [], changes: [], last: Map.new(), out: std.bytes.Bytes.new()
     }
-    for at in first..lines.len() { stage.do(lines[at])? }
+    (stage, lines[first..].to_vec())
+}
+
+/// Plays a scene and compares what the writers make with what is written down.
+priv fn play(name: str) needs { std.sys.Fs, codec.zstd.Library } fails { std.sys.IoError, std.Malformed, record.Invalid } {
+    let scene = std.sys.Fs.read_text("pkg/derived/scenes/${name}.scene")?
+    let told = std.sys.Fs.read_text("pkg/derived/scenes/${name}.told")?
+    let (stage, lines) = prepare_scene(scene)
+    for line in lines { stage.do(line)? }
     stage.close()?
     let own = std.text.from_utf8_lossy(stage.out).lines()
     let known = told.lines()
     for at in 0..std.num.min(own.len(), known.len()) { assert own[at] == known[at] }
     assert own.len() == known.len()
+}
+
+/// Publish a complete snapshot so even a scene that skips hours can compare
+/// the writer's cells, keys and table status with an independent file read.
+priv fn Stage.check_snapshot(mut stage: Stage, all: [record.write.hours.Recorded]) needs { record.write.Writing } fails { record.Invalid, record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    if !stage.is_open { return }
+    let hour = stage.next
+    stage.close()?
+    record.write.hours.check_snapshot(mut stage.store, stage.branch, hour, stage.writers.touched(), all)?
+}
+
+test "derived tables in every scene keep their direct cells and refusals when reopened" {
+    let folder = "pkg/derived/scenes"
+    let scenes: Vec<str> = []
+    provide { std.sys.Host } {
+        for entry in std.sys.Fs.list(folder)? {
+            if entry.name.ends_with(".scene") { scenes.push(std.sys.Fs.read_text("$folder/${entry.name}")?) }
+        }
+    }
+    assert !scenes.is_empty()
+    let all = record.write.hours.recorded_tables(.Full)
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for scene in scenes {
+            let (stage, lines) = prepare_scene(scene)
+            for line in lines {
+                if line[0] == "run" || line[0] == "hour" || line[0] == "resume" { stage.check_snapshot(all)? }
+                stage.do(line)?
+            }
+            stage.check_snapshot(all)?
+        }
+    }
 }
 
 test "volunteers and expeditionaries count for the country that they serve" { provide { std.sys.Host, codec.zstd.Library } { play("aid")? } }
@@ -429,3 +465,9 @@ test "the first ships of the country 0 bring in the recorded wars of the others"
 test "recorded wars that end in the middle stop the sea's control and say so" { provide { std.sys.Host, codec.zstd.Library } { play("naval_broken")? } }
 
 test "rockets are not counted on over a cell of the world's row that nobody recorded" { provide { std.sys.Host, codec.zstd.Library } { play("rockets_gap")? } }
+
+test "a strange original tag in reserved country naming counts as not recorded" { provide { std.sys.Host, codec.zstd.Library } { play("reserved_original_tag")? } }
+
+test "a strange original tag in country appearance stops looks in the Rust app's words" { provide { std.sys.Host, codec.zstd.Library } { play("appearance_broken_tag")? } }
+
+test "a broken nested cell in autonomy stops looks in the Rust app's words" { provide { std.sys.Host, codec.zstd.Library } { play("autonomy_broken")? } }

@@ -12,7 +12,7 @@
   {"write": "$(run)/agent/sessions/blocked", "text": "no folder"},
   [["session", "start", "blocked"], "fails session.failedToStart"],
   [["session", "start", "working"]],
-  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "50", "--session", "working"], "as": "waiting"},
+  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "36", "--session", "working"], "as": "waiting"},
   {"until": ["session", "list", "working"],
    "so": [
     "it.sessions[0].busy is True"]},

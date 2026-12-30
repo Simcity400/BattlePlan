@@ -1,0 +1,51 @@
+how = """
+Whole steps of charts in the recording (28 December 2026). App: branch blood/page-leaves (on blood/same-sweeps 06e93b44b2 with version 35). Recorder: branch blood/page-leaves-rec (on blood/recorder-next-8 19e587aa0e). `pkg/facts` is the same tree in both.
+
+  parity_decades_found steps COPY        (app) puts the logs of whole steps into a copy of a recording; `complete` puts them in with the findings, as the pass after play does; `weigh` says what each log takes (STEPS)
+  parity_charts_now RECORDING GAME USER CACHE said HOURS DATASET ..     every question for lines that a view asks, and each with all lines, at ten reaches: one number for all it says. The copy with steps against the recording without
+  parity_charts_now .. seeded SEED DATASET ..                            400 charts drawn by a seed, half of them near a load, of one to three countries or all
+  parity_charts_now .. time ROUNDS DATASET ..                            what each chart costs from nothing
+"""
+folders = ["pkg/facts/all", "pkg/facts/kit", "pkg/facts/sweep", "pkg/record/write", "pkg/recorder/after"]
+
+rules = """WHICH SERIES. No list: every dataset whose lines stand in columns, and every drawing that says `is_plain` (it reads what the run recorded and nothing else). 67 series, two logs each for a run of 4,096 hours or more: steps of 16
+hours and of 256, a row for each stretch of hours and each country. A row that would say what another country's says names that one.
+WHAT DOES NOT: what rests on findings, on what the line brought into a run, or on the game's files (production by type, months, losses, stock, supremacy, weather, battalions by group). They are drawn as before.
+WHEN. By the pass after play and never beside the game: findings, leaves and looks first in a revision, then the steps of each run in one of their own, then the packing.
+A LOAD. A run's log begins with the hour that the history begins it with and also tells the last hours of the run before it, so no hour is drawn at a load.
+A FILE WITHOUT THEM, with another version, with a row lacking, or with one that can't be read: long steps give way to short ones, those to the hours, and a chart says the same.
+THE VERSION is one for all of them, `facts.all.STEPS_VERSION`: it goes up when any plain series would tell something else. `python tools/blood/same_findings.py --steps EARLIER NOW` names what changed without it.
+ROOM. Steps give way to a finding, new or kept, and then leaves by country, those of a log in every run."""
+
+cost = """SIZE: uk8 9.0 MB (3.0 %; the first form 6.3), 22 years with eight runs 59 MB (3.3 %; 43).
+MAKING THEM, processors on sandboxes at different load: uk8 14 to 32 s, 22 years 140 to 214 (the first form beside it 98 to 149). Nothing of it beside the game.
+ONE CHART FROM NOTHING, 22 years with seven loads, one sandbox, the same program by turns out of the hours and out of steps, ms by the clock (middle), 4 threads then 8:
+  one country: air superiority 521 to 14, 336 to 10; convoys 925 to 45, 400 to 14; resources 139 to 4, 79 to 3; factories (six charts) 60 to 130 down to 2 to 4, 86 to 172 down to 2 to 3
+  all countries: air superiority 1,795 to 380, 1,383 to 354; convoys 3,572 to 76, 1,248 to 53; resources 193 to 67, 114 to 54; stability 53 to 42, 68 to 33; all factories 828 to 350, 509 to 159
+THE MOST MEMORY of such a run, MB: air superiority 944 to 888, convoys 613 to 486, resources 522 to 505.
+A PAGE was not flown: what waits for findings (hour-leaves, whose-rows) is not in here."""
+
+[[case]]
+name = "seeds"
+kind = "digests"
+what = "seeded, out of a copy with steps against the recording without: uk8, seeds 21 22 31: 1,200 charts, 0 differ. 22 years with seven loads, seeds 11 12 13: 772 charts, 0 differ (11 and 12 were ended at 3 GB by the words that they compare). The form before the last mend: 9 of 800 differed, charts of all countries, which said and the tests had not seen"
+
+[[case]]
+name = "uk8"
+kind = "digests"
+what = "the first form: said, uk8 with steps against uk8 without: 1,320 charts that both told at two hours, and again 646 at one after the last mend (constant lines as one piece), 25 datasets, 0 differ. The longest datasets were ended at 3 GB, so not every chart of theirs came"
+
+[[case]]
+name = "22-years"
+kind = "digests"
+what = "the first form: said 1, 22 years with loads (8 runs): 315 charts of 25 datasets, 0 differ, before the last mend (constant lines as one piece)"
+
+[[case]]
+name = "tests"
+kind = "test"
+what = "facts/kit/step_block_tests: made-up lines with gaps, reasons and incomplete figures, steps between hours that are drawn, twelve seeds; every byte changed three ways ends nothing. facts/all/steps_tests: over a load, with a table that was away, a planted wrong step is seen, steps of another version count for nothing, a row at a time is the same as all at once, a log that ended early gets the rest"
+
+[[case]]
+name = "beside-findings"
+kind = "test"
+what = "facts/all/in_parts_tests: findings that ended stay at hand beside a log of steps that ends earlier (found by a reader, 28 December)"

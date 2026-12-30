@@ -5,7 +5,7 @@ namespace settings.export
 pub enum Preview { Stale, Rendering(settings.machine.Token), Shown, Failed(str) }
 priv fn Preview.rendering(preview: Preview) -> Option<settings.machine.Token> { if preview is .Rendering(token) { .Some(token) } else { .None } }
 @derive(Copy, Eq, game.json.Serde)
-pub enum Phase { Preparing, Rendering, Finalising }
+pub enum Phase { Preparing, Rendering, Finalising, Comparing }
 @derive(Copy, Eq, game.json.Serde)
 pub struct Progress { pub frame: u32, pub frames: u32, pub hour: i32, @game.json.Serde(default: true) pub phase: Phase }
 
@@ -44,9 +44,9 @@ pub fn Exporting.job(state: Exporting) -> Option<view Job> from { state } {
 
 /// What a step back brings back.
 @derive(Eq)
-priv struct Draft { config: ExportConfig, board: Board, camera: CameraSpec, place: Option<settings.map.Place> }
-priv fn Draft.of(job: Job) -> Draft { Draft { config: job.config, board: job.framed.board.clone(), camera: job.framed.camera.clone(), place: job.framed.place } }
-priv fn Draft.is_of(draft: Draft, job: Job) -> bool { draft.config == job.config && draft.place == job.framed.place && draft.camera == job.framed.camera && draft.board == job.framed.board }
+priv struct Draft { config: ExportConfig, board: Board, camera: CameraSpec, place: Option<settings.map.Place>, projection_scale: Option<f32> }
+priv fn Draft.of(job: Job) -> Draft { Draft { config: job.config, board: job.framed.board.clone(), camera: job.framed.camera.clone(), place: job.framed.place, projection_scale: job.framed.projection_scale } }
+priv fn Draft.is_of(draft: Draft, job: Job) -> bool { draft.config == job.config && draft.place == job.framed.place && draft.projection_scale == job.framed.projection_scale && draft.camera == job.framed.camera && draft.board == job.framed.board }
 /// Changes of one kind in a row are one step.
 @derive(Eq)
 priv struct History { undo: Vec<Draft>, redo: Vec<Draft>, burst: Option<str> }
@@ -254,6 +254,7 @@ priv fn Export.turn_back(mut exported: Export, redo: bool) fails { settings.mach
         own.job.framed.board = draft.board.clone()
         own.job.framed.camera = draft.camera.clone()
         own.job.framed.place = draft.place
+        own.job.framed.projection_scale = draft.projection_scale
         own.job.framed.pending = .None
         own.job.keep_preview_inside()
         own.preview = .Stale
@@ -302,6 +303,38 @@ pub fn Export.step(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect
         .Frame(_) | .Refix(_) => exported.edit(event, .Some(FRAMING_BURST))?
         _ => exported.act(event)?
     }
+}
+
+/// Applies a preview drag/zoom gesture, keeping the live window's projection scale when a fixed camera pans past the crop edge.
+pub fn Export.step_reframe(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect> fails { settings.machine.Undone } {
+    if event is .Refix(place) {
+        let before: Option<Draft> = if exported.configuring() is .Some(held) { .Some(Draft.of(held.job)) } else { .None }
+        if std.mem.replace(mut exported.state, .Idle) is .Configuring(dialog) {
+            let own = dialog.take()
+            let outcome = try exported.refix(mut own, place, false)
+            if exported.state is .Idle {
+                dialog.set(move own)
+                exported.state = .Configuring(move dialog)
+            }
+            outcome?
+            if move before is .Some(draft) {
+                if exported.configuring() is .Some(after) && !draft.is_of(after.job) { exported.history.note(move draft, .Some(FRAMING_BURST)) }
+            }
+            return []
+        }
+        fail .NotNow
+    }
+    exported.step(event)?
+}
+priv fn Export.refix(mut exported: Export, mut held: Configuring, place: settings.map.Place, clears_scale: bool) fails { settings.machine.Undone } {
+    if !(held.job.framed.camera.mode is .Fixed) { fail .NotNow }
+    let crop = held.job.default_crop()
+    let next_scale: Option<f32> = if clears_scale { .None } else { held.job.framed.projection_scale }
+    if held.job.framed.place == .Some(place) && held.job.config.crop == crop && held.job.framed.projection_scale == next_scale { fail .Unchanged }
+    held.job.framed.place = .Some(place)
+    held.job.framed.projection_scale = next_scale
+    held.job.config.crop = crop
+    exported.redraw(mut held)
 }
 
 priv fn Export.act(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect> fails { settings.machine.Undone } {
@@ -405,6 +438,7 @@ priv fn Export.set_up(mut exported: Export, setup: Setup) -> Vec<ExportEffect> {
     exported.history = History.new()
     let framed = setup.framed.clone()
     framed.opened = settings.machine.either(framed.opened, framed.place)
+    framed.opened_projection_scale = framed.projection_scale
     let config = ExportConfig.opening(setup.extent, framed.hour, framed.span)
     framed.preview = .Some(config.nearest(framed.hour))
     let job = Job { recording: setup.recording.clone(), branch: setup.branch, extent: setup.extent, target: setup.target.clone(), config, destination: .None, framed }
@@ -474,19 +508,12 @@ priv fn Export.while_configuring(mut exported: Export, mut held: Configuring, ev
             if !held.job.framed.camera.reframe(hour, place) { held.job.framed.pending = .Some(place) }
             exported.redraw(mut held)
         }
-        .Refix(place) => {
-            if !(held.job.framed.camera.mode is .Fixed) { fail .NotNow }
-            let crop = held.job.default_crop()
-            if held.job.framed.place == .Some(place) && held.job.config.crop == crop { fail .Unchanged }
-            held.job.framed.place = .Some(place)
-            held.job.config.crop = crop
-            exported.redraw(mut held)
-        }
+        .Refix(place) => exported.refix(mut held, place, true)?
         .ResetFraming => {
-            let (crop, place, pending) = (held.job.config.crop, held.job.framed.place, held.job.framed.pending)
+            let (crop, place, pending, scale) = (held.job.config.crop, held.job.framed.place, held.job.framed.pending, held.job.framed.projection_scale)
             let camera = held.job.framed.camera.clone()
             held.job.reset_framing()
-            if held.job.config.crop == crop && held.job.framed.place == place && held.job.framed.pending == pending && held.job.framed.camera == camera { fail .Unchanged }
+            if held.job.config.crop == crop && held.job.framed.place == place && held.job.framed.pending == pending && held.job.framed.projection_scale == scale && held.job.framed.camera == camera { fail .Unchanged }
             exported.redraw(mut held)
         }
         .Reframe(gesture) => {
@@ -604,6 +631,7 @@ priv fn Job.reset_framing(mut job: Job) {
         .Fixed => {
             job.config.crop = job.default_crop()
             job.framed.place = opened
+            job.framed.projection_scale = job.framed.opened_projection_scale
         }
         .Scripted => {
             let hour = job.preview_hour()

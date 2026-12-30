@@ -1,0 +1,90 @@
+/// The walk over one organisation behind the closed gate. It copies what `IndustrialOrganisation.read_at` and the state and the tasks of `IndustrialOrganisationDetails` ask for, and judges nothing: where it can't go on it stops, and the reader finds the same place over the copy and says why.
+///
+/// **In front stands who it is, with its texts, and the table of its designs; behind it its state and what it works on.** So whoever holds two copies side by side sees which of the tables it concerns. Only what leads to other places is looked at: another state or another number of pieces built is copied
+/// without a walk.
+namespace collector.production.organisations
+
+/// The bit of all four tables in a log.
+const HERE: u32 = 1
+
+/// The first reads, one behind the other: the method table and the number, the keyword, name and icon, and from the table of designs to the owner.
+priv const TOKEN_AT: u64 = 16
+priv const TEXTS_AT: u64 = TOKEN_AT + 4
+priv const DESIGNS_AT: u64 = TEXTS_AT + 2 * engine.memory.Text.STRIDE
+priv const DESIGNS: u64 = 17
+priv const OWNER_AT: u64 = DESIGNS_AT + 0x28
+priv const FIXED: u64 = OWNER_AT + 4
+
+fn copy_organisation(pointer: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let (texts, designs): ([u8; 64], [u8; 44]) = ([0; 64], [0; 44])
+    if log.take(pointer, TOKEN_AT, HERE) is .None || log.take(pointer.wrapping_add(engine.production.IndustrialOrganisation.TOKEN.offset), 4, HERE) is .None { return }
+    if !log.read_into(pointer.wrapping_add(engine.production.IndustrialOrganisation.NAME.offset), mut texts, HERE) || !log.read_into(pointer.wrapping_add(engine.production.IndustrialOrganisation.HISTORY.offset), mut designs, HERE) { return }
+    for text in [text_at(texts, 0), text_at(texts, engine.memory.Text.STRIDE)] { if text is .Some(span) { let _ = log.take(span.from, span.length, HERE) } }
+    let length = design_bytes(designs)
+    if length > 0 { let _ = log.take(std.bytes.load_u64_le(designs, 0), length, HERE) }
+    for part in engine.production.IndustrialOrganisationDetails.STATE { let _ = log.take(pointer.wrapping_add(part.from), part.length, HERE) }
+    copy_tasks(pointer, mut log)
+}
+priv fn design_bytes(header: [u8]) -> u64 {
+    if std.bytes.load_u64_le(header, 0) == 0 || std.bytes.load_u32_le(header, 8) == 0 { return 0 }
+    engine.production.history_slots(std.bytes.load_u32_le(header, 12), header[16]) * engine.production.HISTORY_STRIDE
+}
+priv fn text_at(texts: [u8], from: u64) -> Option<engine.memory.Part> {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, texts[from..from + engine.memory.Text.STRIDE])
+    engine.memory.heap_span(header)
+}
+priv fn copy_tasks(pointer: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let header: [u8; 16] = [0; 16]
+    if !log.read_into(pointer.wrapping_add(engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset), mut header, HERE) { return }
+    let .Some(tasks) = engine.memory.List.from_header(header, engine.production.TASK_STRIDE) else { return }
+    let task: [u8; 24] = [0; 24]
+    for i in 0..tasks.count.to_u64() {
+        if !log.read_into(tasks.data + i * engine.production.TASK_STRIDE, mut task, HERE) { return }
+        let (technology, line) = (std.bytes.load_u64_le(task, engine.production.TASK_TECHNOLOGY), std.bytes.load_u64_le(task, engine.production.TASK_LINE))
+        if technology != 0 { copy_technology(technology, mut log) }
+        if line != 0 { let _ = log.take(line, 16, HERE) }
+    }
+}
+priv fn copy_technology(technology: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let _ = log.take(technology, 16, HERE)
+    let status = log.read<u64>(technology.wrapping_add(engine.production.TaskTechnology.STATUS.offset), HERE) ?? 0
+    let template = log.read<u64>(technology.wrapping_add(engine.production.TaskTechnology.TEMPLATE.offset), HERE) ?? 0
+    let _ = log.take(template.wrapping_add(engine.production.TaskTechnologyTemplate.INDEX.offset), 8, HERE)
+    let country = log.read<u64>(status.wrapping_add(engine.production.TaskTechnologyStatus.COUNTRY.offset), HERE) ?? 0
+    let _ = log.take(country.wrapping_add(engine.country.Country.ID.offset), 4, HERE)
+}
+
+/// The policies that a country may choose, in the order of its list. Nobody reads this copy: as long as it is the same, so is what was read of them.
+fn copy_policies(status: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let header: [u8; 16] = [0; 16]
+    if !log.read_into(status.wrapping_add(engine.equipment.ProductionStatus.POLICIES.offset), mut header, HERE) { return }
+    let .Some(policies) = engine.memory.List.from_header(header, 8) else { return }
+    for i in 0..policies.count.to_u64() {
+        let .Some(policy) = log.read<u64>(policies.data + i * 8, HERE) else { return }
+        if log.take(policy, engine.production.IndustrialOrganisationDetails.POLICY_BYTES, HERE) is .None { return }
+    }
+}
+
+/// Whether who it is and its designs are others.
+@derive(Copy, Eq)
+struct Differs { identity: bool, designs: bool }
+/// Two copies of what stands in front, from which nothing is missing.
+fn front_differs(before: [u8], now: [u8]) -> Differs {
+    if before.len() < FIXED || now.len() < FIXED { return Differs { identity: true, designs: true } }
+    let (old, new) = (texts_end(before), texts_end(now))
+    if old > before.len() || new > now.len() { return Differs { identity: true, designs: true } }
+    let prior = before[DESIGNS_AT..DESIGNS_AT + DESIGNS]
+    let latest = now[DESIGNS_AT..DESIGNS_AT + DESIGNS]
+    let length = design_bytes(latest)
+    let changed = prior != latest || length > before.len() - old || length > now.len() - new || before[old..old + length] != now[new..new + length]
+    Differs {
+        identity: before[..DESIGNS_AT] != now[..DESIGNS_AT] || before[OWNER_AT..FIXED] != now[OWNER_AT..FIXED] || before[FIXED..old] != now[FIXED..new]
+        designs: changed
+    }
+}
+priv fn texts_end(copy: [u8]) -> u64 {
+    let end = FIXED
+    for from in [TEXTS_AT, TEXTS_AT + engine.memory.Text.STRIDE] { if text_at(copy, from) is .Some(span) { end = end.saturating_add(span.length) } }
+    end
+}

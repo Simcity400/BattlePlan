@@ -1,0 +1,97 @@
+/// Findings that the recording also holds cut by country (`facts.sweep.Leafy`): how they are cut, while a campaign is recorded and behind it, and how a part for some countries is put together out of them. A part is what
+/// a widget gets that shows some countries (`Focus.Slots`), whether it comes out of leaves or of a pass over the run, and it tells the same.
+namespace facts.all
+
+/// Cuts one finding whose parts come one after the other.
+@derive(facts.sweep.Cuts)
+enum AnyCutter {
+    Research(Box<facts.sweep.Cutter<facts.research.ResearchFound>>), PowerSpending(Box<facts.sweep.Cutter<facts.politics.Spending>>), CivilianUse(Box<facts.sweep.Cutter<facts.production.CivilianFound>>)
+    EquipmentLosses(Box<facts.sweep.Cutter<facts.land.EquipmentLosses>>), MenLost(Box<facts.land.MenCutter>)
+}
+/// The cutter of a finding, or nothing when no leaves of it are kept. This is the one place that says which are.
+fn Finding.cutter(finding: Finding) -> Option<AnyCutter> {
+    match finding {
+        .Research => .Some(.Research(Box.new(facts.sweep.Cutter.new<facts.research.ResearchFound>())))
+        .PowerSpending => .Some(.PowerSpending(Box.new(facts.sweep.Cutter.new<facts.politics.Spending>())))
+        .CivilianUse => .Some(.CivilianUse(Box.new(facts.sweep.Cutter.new<facts.production.CivilianFound>())))
+        .EquipmentLosses => .Some(.EquipmentLosses(Box.new(facts.sweep.Cutter.new<facts.land.EquipmentLosses>())))
+        .MenLost => .Some(.MenLost(Box.new(facts.land.MenCutter.new())))
+        _ => .None
+    }
+}
+pub fn Finding.has_leaves(finding: Finding) -> bool { finding.cutter() is .Some(_) }
+
+/// What it takes to unpack a byte of a finding and take it apart, about. Leaves save no more than that, so where there is no room for all of them they go before any finding does, which saves a pass over the run.
+priv const NANOSECONDS_A_BYTE: u64 = 5
+/// The leaves of a whole finding as a table, or nothing when none are kept or it is not there.
+pub fn Found.leaves_table(found: Found, run: record.file.RunDirectory, finding: Finding) -> Option<record.write.FoundTable> {
+    if !finding.has_leaves() { return .None }
+    let nanoseconds = (found.bytes_of(finding)?).len() * NANOSECONDS_A_BYTE
+    match finding {
+        .Research => cut_whole(found.research, run, finding, nanoseconds)
+        .PowerSpending => cut_whole(found.spending, run, finding, nanoseconds)
+        .CivilianUse => cut_whole(found.civilian_use, run, finding, nanoseconds)
+        .EquipmentLosses => cut_whole(found.equipment_losses, run, finding, nanoseconds)
+        .MenLost => if lent(found.men_lost) is .Some(own) { as_table((try own.whole_leaves()).ok()?, run, finding, nanoseconds) } else { .None }
+        _ => .None
+    }
+}
+priv fn cut_whole<T: facts.sweep.Leafy + facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: record.file.RunDirectory, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
+    let own = lent(held)?
+    as_table((try facts.sweep.whole_leaves<T>(own)).ok()?, run, finding, nanoseconds)
+}
+priv fn as_table(rows: [record.write.LeafRow], run: record.file.RunDirectory, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
+    let (name, version) = finding.called()
+    (try facts.sweep.leaves_table_of(rows, run, name, version, nanoseconds)).ok()
+}
+/// The leaves that a run lacks which has the findings themselves. `left_out`: what the recording says that it has no room for.
+pub fn leaf_tables(on: record.file.Recording, run: record.file.Run, left_out: [record.write.LeftOut], stop: record.write.Stop) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let tables: Vec<record.write.FoundTable> = []
+    if !run.directory.finished { return tables }
+    for finding in FINDINGS {
+        if !finding.has_leaves() || !is_held_in(on, run, finding) || has_leaves_of(on, run, finding) { continue }
+        let (name, version) = finding.called()
+        if left_out.any({ note => note.run == run.directory.run && note.name == facts.sweep.leaves_name(name) && note.version == facts.sweep.leaves_version(version) }) { continue }
+        stop.check()?
+        if held_in(on, run, [finding]).leaves_table(run.directory, finding) is .Some(table) { tables.push(table) }
+    }
+    tables
+}
+fn has_leaves_of(on: record.file.Recording, run: record.file.Run, finding: Finding) -> bool { finding.has_leaves() && facts.sweep.has_leaves_in(on, run, finding.called()) }
+
+/// Whether a part of these findings for some countries can be put together out of leaves. Reads nothing.
+pub fn is_in_leaves(on: record.file.Recording, runs: [u32], findings: [Finding], focus: Focus) -> bool {
+    if !(focus is .Slots(_)) { return false }
+    !findings.is_empty() && runs.all({ number => if on.run(number) is .Some(run) { findings.all({ finding => has_leaves_of(on, run, finding) }) } else { false } })
+}
+/// The part itself, one for each run, or nothing when the recording lacks a leaf or one of them can't be read.
+pub fn part_from_leaves(on: record.file.Recording, runs: [u32], findings: [Finding], slots: [u32]) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } {
+    if !is_in_leaves(on, runs, findings, .Slots(slots.to_vec())) { return .None }
+    let read = std.tasks.for_n_bounded(runs.len(), std.num.max(std.tasks.Tasks.width(), 1)) { at => run_from_leaves(on, runs[at], findings, slots) }
+    let parts: Vec<Found> = []
+    for own in move read {
+        let .Some(found) = move own else { return .None }
+        parts.push(move found)
+    }
+    .Some(move parts)
+}
+priv fn run_from_leaves(on: record.file.Recording, number: u32, findings: [Finding], slots: [u32]) -> Option<Found> needs { record.file.Reading, std.tasks.Tasks } {
+    let run = on.run(number)?
+    let found = Found.nothing(number)
+    for finding in findings {
+        let leaves = facts.sweep.leaves_in(on, run, finding.called(), slots)?
+        found.take_leaves(finding, leaves, run.directory.first, run.directory.through)
+        if !found.has(finding) { return .None }
+    }
+    .Some(move found)
+}
+priv fn Found.take_leaves(mut found: Found, finding: Finding, leaves: [Vec<u8>], first: i32, through: i32) {
+    match finding {
+        .Research => found.research = facts.sweep.from_leaves(leaves, first, through)
+        .PowerSpending => found.spending = facts.sweep.from_leaves(leaves, first, through)
+        .CivilianUse => found.civilian_use = facts.sweep.from_leaves(leaves, first, through)
+        .EquipmentLosses => found.equipment_losses = facts.sweep.from_leaves(leaves, first, through)
+        .MenLost => found.men_lost = facts.land.MenLost.from_leaves(leaves, first, through)
+        _ => {}
+    }
+}

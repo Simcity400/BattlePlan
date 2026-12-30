@@ -109,9 +109,9 @@ pub enum ControlAct {
 @derive(Copy, Eq)
 pub enum EditKey { Backspace, Delete, Left, Right, Home, End }
 
-/// The two halves of what is painted: the open window of M19 lies between them.
+/// Where the controls lie among the map windows.
 @derive(Copy, Eq)
-pub enum PaintHalf { BelowWindow, AboveWindow }
+pub enum PaintHalf { BelowWindow, BetweenWindows, AboveWindow }
 
 /// A battle that somebody wants to see.
 @derive(Copy, Eq)
@@ -132,6 +132,7 @@ pub struct ControlsView {
     /// Everything that can be pressed, in the order in which it is drawn, and the panes that this order holds for.
     placed: Vec<Placed>
     panes: Vec<map.windows.land_combat.host.Pane>
+    compact: bool = false
     clicks: Vec<ControlClick>
     sounds: Vec<map.windows.land_combat.host.Played>
     hovers: Vec<map.windows.land_combat.host.HoverArea>
@@ -194,16 +195,18 @@ pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, art: ma
 }
 
 /// Where the search, `show_province` or `show_battle` want the camera, once: the next call has none. `camera_x` is where the camera stands now. `attacker_of` tells from which province a battle on land is
-/// attacked, and the place for stacks that the attacker takes there: `LandMarker.attacker` of M15's markers has both. The outer none means that the markers of the hour are not there yet, and then the wish
-/// waits. Nothing to do: one look.
+/// attacked and which stack it occupies. With no marker at this zoom or hour the camera goes to the defender, as in the Rust app's `battle_centre`.
 ///
 /// ```blood
-/// let wish = own.take_wish(world, camera.map.x(), { battle => if made.land_markers is .Some(markers) { .Some(attacker_in(markers, battle)) } else { .None } })
+/// let wish = own.take_wish(world, camera.map.x(), { battle => if made.land_markers is .Some(markers) { attacker_in(markers, battle) } else { .None } })
 /// ```
-pub fn ControlsView.take_wish(mut own: ControlsView, world: map.world.World, camera_x: f32, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<CameraWish> needs { sys.maths.C } {
+pub fn ControlsView.take_wish(mut own: ControlsView, world: map.world.World, camera_x: f32, attacker_of: (u64) -> Option<(u32, u32)>) -> Option<CameraWish> needs { sys.maths.C } {
     if !own.find.is_going() { return .None }
     own.find.take_wish(world.basis(), camera_x, attacker_of)
 }
+
+/// The same as `CombatWindow.let_go`.
+pub fn ControlsView.let_go(mut own: ControlsView) { own.bar.leaving.clear() }
 
 /// Brings everything to what `given` says, lays out what differs and answers the pointer in `now.input`. True when something has to be painted anew. `now.extent` is the screen of the interface, `now.time`
 /// the clock of everything that slides or blinks.
@@ -219,6 +222,7 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
     own.now = now.time
     if given.features is .Some(_) { own.features = given.features }
     if given.is_hidden {
+        own.let_go()
         own.find.close()
         return own.clear()
     }
@@ -245,7 +249,8 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
     if own.small.present(given, now, last_time, own.bar.beside, { at => !is_in(over, at) }, mut walk) { is_fresh = true }
     let lists: Vec<[f32; 4]> = if given.stack.above(.Modes, .Some(.Find)) { own.bar.lists() } else { [] }
     if own.find.present(given, now, { at => !is_in(lists, at) }, mut walk) { is_fresh = true }
-    if own.panes.view_of() != given.stack.order() {
+    if own.compact != given.stack.compact || own.panes.view_of() != given.stack.order() {
+        own.compact = given.stack.compact
         own.panes = given.stack.order().to_vec()
         is_fresh = true
     }
@@ -265,9 +270,10 @@ priv fn ControlsView.clear(mut own: ControlsView) -> bool {
     own.second_on = .None
     was_there
 }
-/// The panes from the lowest up. One that the stack does not know lies on top.
+/// Include closing panes until their fade finishes, keeping Find above the modes list.
 priv fn ControlsView.own_panes(own: ControlsView) -> Vec<map.windows.land_combat.host.Pane> {
-    let out: Vec<map.windows.land_combat.host.Pane> = [pane for pane in own.panes if pane != .Window]
+    if !own.compact { return [.Modes, .Find] }
+    let out: Vec<map.windows.land_combat.host.Pane> = [pane for pane in own.panes if pane != .Window && pane != .Air]
     for pane in [map.windows.land_combat.host.Pane.Modes, .Find] { if !out.contains(pane) { out.push(pane) } }
     out
 }
@@ -317,12 +323,19 @@ pub fn ControlsView.paint(mut own: ControlsView, half: PaintHalf, view_: u32, fi
         paint_boards(own.small.board, .SmallMap, view_, .None, art, mut next, mut own.unpainted, mut batch)
         paint_boards(own.bar.root, .Bar, view_, own.bar.zoom, art, mut next, mut own.unpainted, mut batch)
     }
-    let has_window = holds_pane(stack, .Window)
+    let (main, air) = (holds_pane(stack, .Window), holds_pane(stack, .Air))
     for pane in own.own_panes() {
-        // One that the stack does not know yet lies above the window.
-        let is_above = has_window && (!holds_pane(stack, pane) || stack.above(pane, .Some(.Window)))
-        if is_above != (half == .AboveWindow) { continue }
+        // A pane opened during this turn lies on top until the stack knows it.
+        let new_pane = !holds_pane(stack, pane)
+        let above_main = main && (new_pane || stack.above(pane, .Some(.Window)))
+        let above_air = air && (new_pane || stack.above(pane, .Some(.Air)))
+        let place: PaintHalf = if !above_main && !above_air { .BelowWindow } else if main && air && above_main != above_air { .BetweenWindows } else { .AboveWindow }
+        if place != half { continue }
         if pane == .Modes {
+            for one in own.bar.leaving {
+                if one.board.paint((if one.made_for.0 { BoardKind.LeavingAssign } else { BoardKind.LeavingModes }).key(view_), map.windows.land_combat.host.window_layer(next), own.bar.zoom, art, mut batch) is .Some(why) { own.unpainted.insert(why, 1) }
+                next = next + 1
+            }
             paint_boards(own.bar.modes, .Modes, view_, own.bar.zoom, art, mut next, mut own.unpainted, mut batch)
         } else if own.find.is_open { paint_boards(own.find.board, .Find, view_, .None, art, mut next, mut own.unpainted, mut batch) }
     }
@@ -403,7 +416,8 @@ fn OpenList.press(mut open: OpenList, slots: [map.modes.MapMode], changeable: [u
     match control {
         .Slot(slot) => {
             if is_secondary {
-                if may_change(changeable, slot) { open = .Assign(slot) }
+                // Once more on the same slot closes the list, as in the game.
+                if may_change(changeable, slot) { open = if open == .Assign(slot) { .Closed } else { .Assign(slot) } }
                 return .Nothing
             }
             if slot < slots.len() { .Mode(slots[slot].clone()) } else { .Nothing }
@@ -433,12 +447,12 @@ pub fn ControlsView.dismiss(mut own: ControlsView) {
     own.is_dismissed = true
 }
 
-/// Whether a pane is open, for `Stack.settle`. `.Window` is not one of ours: false.
-pub fn ControlsView.is_open(own: ControlsView, pane: map.windows.land_combat.host.Pane) -> bool { match pane { .Window => false, .Modes => !own.is_hidden && own.bar.open != .Closed, .Find => !own.is_hidden && own.find.is_open } }
+/// Whether a pane is open, for `Stack.settle`. The game windows have their own hosts.
+pub fn ControlsView.is_open(own: ControlsView, pane: map.windows.land_combat.host.Pane) -> bool { match pane { .Window | .Air => false, .Modes => !own.is_hidden && own.bar.open != .Closed, .Find => !own.is_hidden && own.find.is_open } }
 /// Closes the lists of modes or the search.
 pub fn ControlsView.close(mut own: ControlsView, pane: map.windows.land_combat.host.Pane) {
     match pane {
-        .Window => ()
+        .Window | .Air => ()
         .Modes => own.bar.open = .Closed
         .Find => own.find.close()
     }

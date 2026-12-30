@@ -104,7 +104,7 @@ priv fn Texts.named_part(texts: Texts, mut x: Expander, here: Standing, part: st
     if is_whole_number(part) {
         let id = content.parser.decimal_i32(part)
         if id <= 0 { return here.object }
-        let (held, all) = texts.state_held(id.to_u32())
+        let (held, all) = texts.state_held(mut x, id.to_u32())
         if held { return .State(.Some(id.to_u32())) }
         if all { return .State(.None) }
         fail refused("state $part is unknown: states: ${texts.gap(.States)}")
@@ -150,7 +150,7 @@ priv fn Texts.saved_part(texts: Texts, mut x: Expander, scope: u64, name: str) -
         .Missing | .Caller => .Event
         .State(id) => {
             if id <= 0 { return .State(.None) }
-            let (held, all) = texts.state_held(id.to_u32())
+            let (held, all) = texts.state_held(mut x, id.to_u32())
             if !held && !all { fail refused("saved event target $name: state $id is unknown: states: ${texts.gap(.States)}") }
             .State(if held { .Some(id.to_u32()) } else { .None })
         }
@@ -167,7 +167,13 @@ priv fn Texts.saved_part(texts: Texts, mut x: Expander, scope: u64, name: str) -
 }
 
 /// Whether the hour has the state, and whether it has all of them.
-fn Texts.state_held(texts: Texts, id: u32) -> (bool, bool) {
+fn Texts.state_held(texts: Texts, mut x: Expander, id: u32) -> (bool, bool) {
+    if texts.oracle is .Some(oracle) {
+        if oracle.state_at(id, texts.given.world.rows.hour, texts.oracle_run) is .Some((_, held)) {
+            x.oracle_held = x.oracle_held.and(held)
+            return (true, true)
+        }
+    }
     texts.look_at(.States)
     (script.triggers.at_number(texts.given.world.rows.states, id) is .Some(_), texts.is_complete(.States))
 }
@@ -207,6 +213,14 @@ priv fn Texts.capital(texts: Texts, mut x: Expander, slot: u32, original: bool) 
     .State(if capital > 0 { .Some(capital.to_u32()) } else { .None })
 }
 priv fn Texts.overlord(texts: Texts, mut x: Expander, slot: u32) -> Option<u32> fails { content.Refused } {
+    if slot != 0 && texts.oracle is .Some(oracle) {
+        if oracle.slot_at(slot, texts.given.world.rows.hour, texts.oracle_run) is .Some((known, held)) {
+            if known.operands.by_slot.get_view(slot) is .Some(.Ok(ops)) {
+                x.oracle_held = x.oracle_held.and(held)
+                return ops.overlord
+            }
+        }
+    }
     texts.look_at(.CountryAppearance)
     let rows = texts.given.world.rows
     let .Some(at) = texts.row_of(mut x, slot, rows.country_appearance.len(), { at => rows.country_appearance[at].country }) else { fail refused("the overlord of country slot $slot is unknown: country appearance: ${texts.gap(.CountryAppearance)}") }
@@ -236,7 +250,7 @@ priv fn Texts.state_occupied(texts: Texts, mut x: Expander, id: u32) -> Object f
 }
 
 /// The character's row.
-fn Texts.character(texts: Texts, id: u32) -> view record.tables.domains.intelligence.CharacterRow from { texts } fails { content.Refused } {
+fn Texts.character(texts: Texts, id: u32) -> view script.triggers.CharacterRow from { texts } fails { content.Refused } {
     texts.look_at(.Characters)
     let rows = texts.given.world.rows
     if script.triggers.at_number(rows.characters, id) is .Some(at) { rows.characters[at] } else { fail refused("character $id has no Characters row: ${texts.gap(.Characters)}") }

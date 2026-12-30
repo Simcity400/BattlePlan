@@ -12,7 +12,7 @@ fn Ahead.nothing() -> Ahead { Ahead { from: 0, bytes: std.bytes.Bytes.new() } }
 /// Whether the stored bytes of a section are here, and whole.
 fn Ahead.holds(ahead: Ahead, extent: Extent) -> bool { extent.offset >= ahead.from && extent.end() <= ahead.from + ahead.bytes.len() && check_of(ahead.stored(extent)) == extent.check }
 
-fn Ahead.stored(ahead: Ahead, extent: Extent) -> [u8] {
+fn Ahead.stored(ahead: Ahead, extent: Extent) -> [u8] from { ahead } {
     let at = extent.offset - ahead.from
     ahead.bytes.view_of()[at..at + extent.stored.to_u64()]
 }

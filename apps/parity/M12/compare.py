@@ -245,7 +245,6 @@ def main():
     told = asked.parse_args()
     told.work.mkdir(parents=True, exist_ok=True)
     broken_stacks(told.work, told.stacks, told.game)
-    dxc = told.rust / "dxcompiler.dll"
     missed, counted = 0, 0
     for case in told.cases:
         words = case.split(":")
@@ -278,7 +277,7 @@ def main():
                 sys.exit(f"{case}: the Rust program refuses: {refused[0]}")
             half.rename(rust)
         tail = [str(raw["blood"])] if told.raw and kind == "pictures" else []
-        done = subprocess.run([str(told.blood), {"made": "quads", "opened": "load"}.get(kind, kind), str(told.game), str(user), str(told.work / f"cache-blood-{stack}"), str(ours), str(rust), str(dxc), *tail], cwd=told.work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        done = subprocess.run([str(told.blood), {"made": "quads", "opened": "load"}.get(kind, kind), str(told.game), str(user), str(told.work / f"cache-blood-{stack}"), str(ours), str(rust), *tail], cwd=told.work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         print(case, flush=True)
         if done.returncode:
             print(f"  ours ended with {done.returncode}: {done.stderr[-600:]}")

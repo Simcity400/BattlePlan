@@ -33,24 +33,161 @@ priv struct CommanderSource { pointer: u64, handle: u64, skill: i32, category: i
 
 pub fn LandCombatDetailsDetailsCommanders.new() -> LandCombatDetailsDetailsCommanders { LandCombatDetailsDetailsCommanders { sides: [.None, .None] } }
 
-/// What the battles of one hour share about leaders. Clear it before the next hour.
+/// What the battles of one hour share about leaders. Clear it before the next hour, or say `next_hour`: then who each of them is stays, and it is for the caller to have those read again of whom something is another one, as for `CombatSources`.
 pub struct LandCombatDetailsDetailsLeaders {
-    priv presentations: Map<u64, engine.ship.NavalCommanderInputsPresentation>
+    priv known: Map<u64, KnownLeader>
+    priv next_gen: u64
+    /// Those who were read in this hour for the first time.
+    priv fresh: Vec<LeaderAsked>
+    /// Who leads each army in this hour, all zeros for nobody, and of which divisions somebody knows whether their order is another one than that of their headquarters.
+    priv leading: Map<u64, CommanderSource>
+    priv separate: Map<u64, bool>
     /// By skill and category.
     priv next_skills: Map<(i32, i32), Result<engine.ship.SkillDefinition, engine.memory.Refused>>
-    /// The leader above each leader, and the tactic each prefers.
+    /// The leader above each leader, who lasts as well, and the tactic each prefers.
     priv parents: Map<u64, Result<u64, engine.memory.Refused>>
     priv preferred: Map<u64, Result<i32, engine.memory.Refused>>
     /// What the divisions of an army share.
     priv armies: engine.army.LeaderMemo
 }
-pub fn LandCombatDetailsDetailsLeaders.new() -> LandCombatDetailsDetailsLeaders { LandCombatDetailsDetailsLeaders { presentations: Map.new(), next_skills: Map.new(), parents: Map.new(), preferred: Map.new(), armies: engine.army.LeaderMemo.new() } }
+/// What lasts of a leader: who he is, and who stands above him.
+@derive(Copy, Eq)
+pub enum LeaderAsked { Who(u64), Above(u64) }
+pub fn LandCombatDetailsDetailsLeaders.new() -> LandCombatDetailsDetailsLeaders { LandCombatDetailsDetailsLeaders { known: Map.new(), next_gen: 1, fresh: [], leading: Map.new(), separate: Map.new(), next_skills: Map.new(), parents: Map.new(), preferred: Map.new(), armies: engine.army.LeaderMemo.new() } }
 pub fn LandCombatDetailsDetailsLeaders.clear(mut leaders: LandCombatDetailsDetailsLeaders) {
-    leaders.presentations.clear()
-    leaders.next_skills.clear()
+    leaders.known.clear()
     leaders.parents.clear()
+    leaders.next_hour()
+}
+priv fn LandCombatDetailsDetailsLeaders.alloc_gen(mut leaders: LandCombatDetailsDetailsLeaders) -> u64 {
+    let gen = leaders.next_gen
+    leaders.next_gen += 1
+    gen
+}
+/// Another hour: only who the leaders are is left, and who stands above them.
+pub fn LandCombatDetailsDetailsLeaders.next_hour(mut leaders: LandCombatDetailsDetailsLeaders) {
+    leaders.fresh.clear()
+    leaders.leading.clear()
+    leaders.separate.clear()
+    leaders.next_skills.clear()
     leaders.preferred.clear()
     leaders.armies.clear()
+}
+
+/// Of a division somebody knows whether its order is another one than that of its army's headquarters.
+pub fn LandCombatDetailsDetailsLeaders.know_separate(mut leaders: LandCombatDetailsDetailsLeaders, unit: u64, is_separate: bool) { let _ = leaders.separate.insert(unit, is_separate) }
+/// Who was read in this hour for the first time. Once.
+pub fn LandCombatDetailsDetailsLeaders.take_fresh(mut leaders: LandCombatDetailsDetailsLeaders) -> Vec<LeaderAsked> { std.mem.take(mut leaders.fresh) }
+/// Reads a leader again. One who can't be read is forgotten, and false.
+pub fn LandCombatDetailsDetailsLeaders.renew(mut leaders: LandCombatDetailsDetailsLeaders, game: u64, asked: LeaderAsked) -> bool needs { engine.memory.Game } {
+    if asked is .Above(leader) {
+        let above = try { parent_commander(engine.country.CountryReader.new(game)?, leader)? }
+        if above.is_err() {
+            let _ = leaders.parents.remove(leader)
+            return false
+        }
+        leaders.parents.insert(leader, above)
+        return true
+    }
+    let .Who(leader) = asked else { return false }
+    // What a hook has kept of the portraits belongs to the hour alone (`read_commander`).
+    let read = provide { engine.equipment.PreImages.Nothing } { try read_leader(leader) }
+    if move read is .Ok(known) {
+        let (details_gen, inputs_gen) = if leaders.known.get_view(leader) is .Some(old) {
+            (if same_known_details(old, known) { old.details_gen } else { 0u64 }, if same_known_inputs(old, known) { old.inputs_gen } else { 0u64 })
+        } else { (0u64, 0u64) }
+        known.details_gen = if details_gen != 0 { details_gen } else { leaders.alloc_gen() }
+        known.inputs_gen = if inputs_gen != 0 { inputs_gen } else { leaders.alloc_gen() }
+        leaders.known.insert(leader, move known)
+        return true
+    }
+    let _ = leaders.known.remove(leader)
+    false
+}
+
+/// Ensures `leader` is known and returns `(details_gen, inputs_gen)`.
+pub fn LandCombatDetailsDetailsLeaders.ensure_leader(mut leaders: LandCombatDetailsDetailsLeaders, leader: u64) -> (u64, u64) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    if leaders.known.get_view(leader) is .Some(known) { return (known.details_gen, known.inputs_gen) }
+    let known = read_leader(leader)?
+    known.details_gen = leaders.alloc_gen()
+    known.inputs_gen = leaders.alloc_gen()
+    let gens = (known.details_gen, known.inputs_gen)
+    leaders.known.insert(leader, move known)
+    leaders.fresh.push(.Who(leader))
+    gens
+}
+/// Ensures the parent commander of `leader` is known and returns its pointer (0 for none).
+pub fn LandCombatDetailsDetailsLeaders.ensure_parent(mut leaders: LandCombatDetailsDetailsLeaders, countries: engine.country.CountryReader, leader: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    parent_of_leader(countries, leader, mut leaders)?
+}
+/// If a portrait hook has a pre-image for this leader in this hour, captures the live presentation.
+pub fn LandCombatDetailsDetailsLeaders.leader_pre_image(leaders: LandCombatDetailsDetailsLeaders, leader: u64) -> Option<engine.ship.NavalCommanderInputsPresentation> needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let .Some(known) = leaders.known.get_view(leader) else { return .None }
+    if known.portraits != 0 && engine.equipment.PreImages.image(known.portraits).is_some() {
+        return .Some(engine.ship.NavalCommanderInputs.capture_presentation(leader)?)
+    }
+    .None
+}
+pub fn LandCombatDetailsDetailsLeaders.leader_country(leaders: LandCombatDetailsDetailsLeaders, leader: u64) -> u32 {
+    if leaders.known.get_view(leader) is .Some(known) { known.country } else { 0 }
+}
+pub fn LandCombatDetailsDetailsLeaders.leader_formation(leaders: LandCombatDetailsDetailsLeaders, leader: u64) -> u64 {
+    if leaders.known.get_view(leader) is .Some(known) { known.formation } else { 0 }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_name(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: ([u8]) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(known.name.of(known.text)) } else { visit([]) }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_description(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: ([u8]) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(known.description.of(known.text)) } else { visit([]) }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_presentation(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: (Option<view engine.ship.NavalCommanderInputsPresentation>) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(.Some(known.presentation)) } else { visit(.None) }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_traits(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: ([engine.army.CommanderTrait], [u8]) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(known.traits.view_of(), known.text.view_of()) } else { visit([], []) }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_timed(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: ([engine.army.TimedTrait]) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(known.timed.view_of()) } else { visit([]) }
+}
+pub fn LandCombatDetailsDetailsLeaders.with_learning(leaders: LandCombatDetailsDetailsLeaders, leader: u64, visit: ([engine.army.CommanderLearningTrait], [u8]) -> ()) {
+    if leaders.known.get_view(leader) is .Some(known) { visit(known.learning.view_of(), known.text.view_of()) } else { visit([], []) }
+}
+
+/// Who a leader is: all that the details say of him but his experience, which runs on while he fights, and what others say of his skill. Texts lie in `text`.
+priv struct KnownLeader {
+    details_gen: u64
+    inputs_gen: u64
+    country: u32
+    name: engine.memory.Span
+    description: engine.memory.Span
+    formation: u64
+    presentation: engine.ship.NavalCommanderInputsPresentation
+    /// Where the game keeps the portraits of his character, 0 for a leader without one.
+    portraits: u64
+    traits: Vec<engine.army.CommanderTrait>
+    timed: Vec<engine.army.TimedTrait>
+    /// Without his experience, which lies in this list of the game.
+    learning: Vec<engine.army.CommanderLearningTrait>
+    learned: engine.memory.List
+    text: Vec<u8>
+}
+priv fn same_known_details(a: KnownLeader, b: KnownLeader) -> bool {
+    if a.country != b.country || a.formation != b.formation || a.presentation != b.presentation || a.name.of(a.text) != b.name.of(b.text) || a.traits.len() != b.traits.len() { return false }
+    for i in 0..a.traits.len() {
+        let (x, y) = (a.traits[i], b.traits[i])
+        if x.token_id != y.token_id || x.definition_ordinal != y.definition_ordinal || x.kind != y.kind || x.relevant != y.relevant { return false }
+        if a.text[x.token_start..x.token_start + x.token_len] != b.text[y.token_start..y.token_start + y.token_len] { return false }
+    }
+    true
+}
+priv fn same_known_inputs(a: KnownLeader, b: KnownLeader) -> bool {
+    if a.description.of(a.text) != b.description.of(b.text) || a.timed != b.timed || a.learning.len() != b.learning.len() { return false }
+    for i in 0..a.learning.len() {
+        let (x, y) = (a.learning[i], b.learning[i])
+        if x.token_id != y.token_id || x.definition_ordinal != y.definition_ordinal || x.required_experience != y.required_experience { return false }
+        if a.text[x.token_start..x.token_start + x.token_len] != b.text[y.token_start..y.token_start + y.token_len] { return false }
+    }
+    true
 }
 
 /// `tactic_kind` is 0 without a tactic, 1 for the object that stands for none, 2 for a real one. A part of the leader
@@ -255,49 +392,56 @@ priv fn read_tactic(tactic: u64, mut side: SideDetails, mut text: Vec<u8>) needs
 }
 
 /// The leaders of both sides of a battle that a walk has found.
-priv fn commander_sources(source: engine.army.LandCombatSource, members: Option<engine.army.LandCombatMembers>, mut commanders: LandCombatDetailsDetailsCommanders) -> [CommanderSource; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn commander_sources(source: engine.army.LandCombatSource, members: Option<engine.army.LandCombatMembers>, mut commanders: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> [CommanderSource; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let reader = source.reader()
     let is_border_war = need(reader.class(source.pointer)?, "land commander source is naval")?
     if !source.is_header(reader.header(source.pointer, is_border_war)?) { return refuse("land commander source changed")? }
-    let attacker = selected(reader, members, 0, source.attackers, mut commanders)?
-    [attacker, selected(reader, members, 1, source.defenders, mut commanders)?]
+    let attacker = selected(reader, members, 0, source.attackers, mut commanders, mut leaders)?
+    [attacker, selected(reader, members, 1, source.defenders, mut commanders, mut leaders)?]
 }
 
 /// The leader of a side, from what was kept when its units are the same.
-priv fn selected(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List, mut commanders: LandCombatDetailsDetailsCommanders) -> CommanderSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn selected(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List, mut commanders: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> CommanderSource needs { engine.memory.Game } fails { engine.memory.Refused } {
     if commanders.sides[side] is .Some(held) && held.units == units { return settled(held.selection)? }
-    let selection = try select_commander(reader, members, side, units)
+    let selection = try select_commander(reader, members, side, units, mut leaders)
     commanders.sides[side] = .Some(HeldCommander { units, selection: selection.clone() })
     settled(selection)?
 }
 /// The most skilled of the leaders of the units' armies. Of two with one skill a field marshal counts before a general.
-priv fn select_commander(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List) -> CommanderSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn select_commander(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List, mut leaders: LandCombatDetailsDetailsLeaders) -> CommanderSource needs { engine.memory.Game } fails { engine.memory.Refused } {
     let best = CommanderSource { pointer: 0, handle: 0, skill: 0, category: 0 }
     for index in 0..units.count {
         let (unit, _) = reader.participant(members, side, units, index)?
         let group = detail(unit, engine.army.Army.ORDERS_GROUP)?
         if group == 0 { continue }
-        reader.vtable(group, 0, engine.army.OrdersGroup.VTABLE_RVA)?
-        let leader = detail(group, engine.army.OrdersGroup.LEADER)?
-        if leader == 0 { continue }
-        reader.vtable(leader, 0, engine.army.ArmyLeader.VTABLE_RVA)?
-        let handle = need(first_word(leader.wrapping_add(engine.army.UnitLeader.TYPE.offset)), DETAIL_LOST)?
-        if handle.to_u32() != engine.army.UnitLeader.REFERENCE_TYPE || handle >> 32 == 0 { return refuse("land commander reference invalid")? }
-        let level = detail(leader, engine.army.UnitLeader.SKILL)?
-        reader.vtable(level, 0, engine.parts.UnitLeaderSkill.VTABLE_RVA)?
-        let skill = detail(level, engine.parts.UnitLeaderSkill.LEVEL)?
-        let category = detail(leader, engine.army.UnitLeader.CATEGORY)?
-        if best.pointer == 0 || skill > best.skill || (skill == best.skill && best.category == 0 && category == 1) { best = CommanderSource { pointer: leader, handle, skill, category } }
+        let known = leaders.leading.lookup(group)
+        let one = if known is .Some(leader) { leader } else { leading(reader, group)? }
+        if known.is_none() { leaders.leading.insert(group, one) }
+        if one.pointer == 0 { continue }
+        if best.pointer == 0 || one.skill > best.skill || (one.skill == best.skill && best.category == 0 && one.category == 1) { best = one }
     }
     best
 }
+/// Who leads an army, all zeros for nobody.
+priv fn leading(reader: engine.army.LandCombatReader, group: u64) -> CommanderSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    reader.vtable(group, 0, engine.army.OrdersGroup.VTABLE_RVA)?
+    let leader = detail(group, engine.army.OrdersGroup.LEADER)?
+    if leader == 0 { return CommanderSource { pointer: 0, handle: 0, skill: 0, category: 0 } }
+    reader.vtable(leader, 0, engine.army.ArmyLeader.VTABLE_RVA)?
+    let handle = need(first_word(leader.wrapping_add(engine.army.UnitLeader.TYPE.offset)), DETAIL_LOST)?
+    if handle.to_u32() != engine.army.UnitLeader.REFERENCE_TYPE || handle >> 32 == 0 { return refuse("land commander reference invalid")? }
+    let level = detail(leader, engine.army.UnitLeader.SKILL)?
+    reader.vtable(level, 0, engine.parts.UnitLeaderSkill.VTABLE_RVA)?
+    CommanderSource { pointer: leader, handle, skill: detail(level, engine.parts.UnitLeaderSkill.LEVEL)?, category: detail(leader, engine.army.UnitLeader.CATEGORY)? }
+}
 
 /// What a leader's skill adds. When every unit follows an order apart from its headquarters, another list counts.
-priv fn skill_modifiers(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List, leader: u64, mut armies: engine.army.LeaderMemo) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn skill_modifiers(reader: engine.army.LandCombatReader, members: Option<engine.army.LandCombatMembers>, side: u64, units: engine.memory.List, leader: u64, mut leaders: LandCombatDetailsDetailsLeaders) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let is_separate = units.count != 0
     for index in 0..units.count {
         let (unit, _) = reader.participant(members, side, units, index)?
-        if !engine.army.ArmyLeader.separate_hq_order_with(unit, mut armies)? {
+        let known = leaders.separate.lookup(unit)
+        if !(if known is .Some(apart) { apart } else { engine.army.ArmyLeader.separate_hq_order_with(unit, mut leaders.armies)? }) {
             is_separate = false
             break
         }
@@ -310,7 +454,7 @@ priv fn skill_modifiers(reader: engine.army.LandCombatReader, members: Option<en
 }
 
 priv fn read_commander(reader: engine.army.LandCombatReader, side: u64, members: Option<engine.army.LandCombatMembers>, index: u64, units: engine.memory.List, mut commanders: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders, mut row: SideDetails, mut arenas: DetailArenas) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
-    let commander = selected(reader, members, index, units, mut commanders)?
+    let commander = selected(reader, members, index, units, mut commanders, mut leaders)?
     row.commander = commander.handle
     row.commander_skill = commander.skill
     row.commander_category = commander.category
@@ -319,7 +463,13 @@ priv fn read_commander(reader: engine.army.LandCombatReader, side: u64, members:
         return
     }
     let leader = commander.pointer
-    row.commander_country = detail(leader, engine.army.UnitLeader.OWNER)?
+    if !leaders.known.contains(leader) {
+        let known = read_leader(leader)?
+        known.details_gen = leaders.alloc_gen()
+        known.inputs_gen = leaders.alloc_gen()
+        leaders.known.insert(leader, move known)
+        leaders.fresh.push(.Who(leader))
+    }
     row.commander_experience = detail(leader, engine.army.UnitLeader.EXPERIENCE)?
     match next_skill(commander, mut leaders) {
         .Ok(definition) => row.next_skill = .Some(definition)
@@ -329,16 +479,48 @@ priv fn read_commander(reader: engine.army.LandCombatReader, side: u64, members:
         .Ok(threshold) => row.learning_threshold = .Some(threshold)
         .Err(refused) => row.side_input_refusals[1] = .Some(refused.why.clone())
     }
-    match (try skill_modifiers(reader, members, index, units, leader, mut leaders.armies)) {
+    match (try skill_modifiers(reader, members, index, units, leader, mut leaders)) {
         .Ok(modifiers) => row.skill_modifiers = .Some(modifiers)
         .Err(refused) => row.side_input_refusals[2] = .Some(refused.why.clone())
     }
-    row.commander_name_token = commander_text(leader, engine.army.UnitLeader.TOKEN, "land combat commander name token header unreadable", COMMANDER_NAME, mut arenas.text)?
-    row.commander_description_token = commander_text(leader, engine.army.UnitLeader.DESCRIPTION_TOKEN, "land combat commander description token header unreadable", COMMANDER_DESCRIPTION, mut arenas.text)?
-    if commander.category.to_u32() < 2 { row.commander_formation = detail(leader, engine.army.ArmyLeader.FORMATION_REFERENCE)? }
-    if !leaders.presentations.contains(leader) { leaders.presentations.insert(leader, engine.ship.NavalCommanderInputs.capture_presentation(leader)?) }
-    if leaders.presentations.get_view(leader) is .Some(known) { row.presentation = known.to_owned() }
-    read_traits(reader, leader, mut row, mut arenas)?
+    if leaders.known.get_view(leader) is .Some(known) { put_leader(known, mut row, mut arenas)? }
+    // Somebody writes his portraits at this moment, and a hook has kept what they were.
+    if leaders.known.get_view(leader) is .Some(known) && known.portraits != 0 && engine.equipment.PreImages.image(known.portraits).is_some() { row.presentation = engine.ship.NavalCommanderInputs.capture_presentation(leader)? }
+}
+/// Puts what is known of a leader into the row and the lists of the hour, with the experience that he has now.
+priv fn put_leader(known: KnownLeader, mut row: SideDetails, mut arenas: DetailArenas) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let text = arenas.text.len()
+    arenas.text.push_bytes(known.text)
+    row.commander_country = known.country
+    row.commander_name_token = engine.memory.Span { start: text + known.name.start, length: known.name.length }
+    row.commander_description_token = engine.memory.Span { start: text + known.description.start, length: known.description.length }
+    row.commander_formation = known.formation
+    row.presentation = known.presentation.clone()
+    row.traits_start = arenas.traits.len()
+    row.traits_len = known.traits.len()
+    for one in known.traits { arenas.traits.push(engine.army.CommanderTrait { token_start: text + one.token_start, ..one }) }
+    row.timed_traits_start = arenas.timed.len()
+    row.timed_traits_len = known.timed.len()
+    arenas.timed.append_copy(known.timed)
+    row.learning_traits = engine.memory.Span { start: arenas.learning.len(), length: known.learning.len() }
+    for i in 0..known.learning.len() {
+        let one = known.learning[i]
+        let experience = need(engine.memory.read<i64>(need(known.learned.element(i.to_u32(), 16), "land learning trait address overflow")? + 8), DETAIL_LOST)?
+        arenas.learning.push(engine.army.CommanderLearningTrait { experience, token_start: text + one.token_start, ..one })
+    }
+}
+priv fn read_leader(leader: u64) -> KnownLeader needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let country = detail(leader, engine.army.UnitLeader.OWNER)?
+    let text: Vec<u8> = []
+    let name = commander_text(leader, engine.army.UnitLeader.TOKEN, "land combat commander name token header unreadable", COMMANDER_NAME, mut text)?
+    let description = commander_text(leader, engine.army.UnitLeader.DESCRIPTION_TOKEN, "land combat commander description token header unreadable", COMMANDER_DESCRIPTION, mut text)?
+    let formation: u64 = if detail(leader, engine.army.UnitLeader.CATEGORY)?.to_u32() < 2 { detail(leader, engine.army.ArmyLeader.FORMATION_REFERENCE)? } else { 0 }
+    let presentation = engine.ship.NavalCommanderInputs.capture_presentation(leader)?
+    let portraits: u64 = 0
+    if presentation.character_state == 2 && engine.equipment.ReferenceRegistry.resolve(presentation.character)? is .Some(character) { portraits = character.wrapping_add(engine.equipment.Character.PORTRAIT_DATA.offset) }
+    let known = KnownLeader { details_gen: 0, inputs_gen: 0, country, name, description, formation, presentation: move presentation, portraits, traits: [], timed: [], learning: [], learned: engine.memory.List {}, text: move text }
+    read_traits(leader, mut known)?
+    known
 }
 /// Without a leader the first country of the side counts, and without one the country that holds the province.
 priv fn country_without_leader(side: u64) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
@@ -361,35 +543,240 @@ priv fn commander_text(leader: u64, field: engine.memory.Field<engine.army.UnitL
     engine.army.NameGroupMember.copy_string(header, mut text, reasons)?
 }
 
-/// Pushes a leader's traits, those that last for some time, and those he is learning.
-priv fn read_traits(reader: engine.army.LandCombatReader, leader: u64, mut row: SideDetails, mut arenas: DetailArenas) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Reads a leader's traits, those that last for some time, and those he is learning.
+priv fn read_traits(leader: u64, mut known: KnownLeader) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.army.LandCombatReader { provinces: engine.memory.List {} }
     let traits = reader.array(leader, engine.army.UnitLeader.TRAIT_DATA.offset, 8)?
-    row.traits_start = arenas.traits.len()
-    row.traits_len = traits.count.to_u64()
     for ordinal in 0..traits.count {
         let pointer = reader.element(traits, ordinal)?
         reader.vtable(pointer, 0, engine.parts.UnitLeaderTrait.VTABLE_RVA)?
-        let token = detail_text(pointer, engine.parts.UnitLeaderTrait.TOKEN, mut arenas.text)?
+        let token = detail_text(pointer, engine.parts.UnitLeaderTrait.TOKEN, mut known.text)?
         let token_id = detail(pointer, engine.parts.UnitLeaderTrait.TOKEN_ID)?
         let definition_ordinal = detail_at<engine.parts.UnitLeaderTrait, i32>(pointer, engine.parts.UnitLeaderTrait.ORDINAL)?
         let kind = detail(pointer, engine.parts.UnitLeaderTrait.KIND)?
-        arenas.traits.push(engine.army.CommanderTrait { token_id, definition_ordinal, kind, relevant: detail(pointer, TRAIT_RELEVANT)?, token_start: token.start, token_len: token.length })
+        known.traits.push(engine.army.CommanderTrait { token_id, definition_ordinal, kind, relevant: detail(pointer, TRAIT_RELEVANT)?, token_start: token.start, token_len: token.length })
     }
     let timed = reader.array(leader, engine.army.UnitLeader.TIMED_TRAIT_DATA.offset, engine.army.UnitLeader.TIMED_TRAIT_STRIDE)?
-    row.timed_traits_start = arenas.timed.len()
-    row.timed_traits_len = timed.count.to_u64()
-    engine.army.UnitLeader.read_timed_traits(timed) { value => arenas.timed.push(value) }?
+    engine.army.UnitLeader.read_timed_traits(timed) { value => known.timed.push(value) }?
     let learning = reader.array(leader, engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA.offset, 16)?
-    row.learning_traits = engine.memory.Span { start: arenas.learning.len(), length: learning.count.to_u64() }
+    known.learned = learning
     for index in 0..learning.count {
         let entry = need(learning.element(index, 16), "land learning trait address overflow")?
         let pointer = need(first_word(entry), DETAIL_LOST)?
         reader.vtable(pointer, 0, engine.parts.UnitLeaderTrait.VTABLE_RVA)?
-        let token = detail_text(pointer, engine.parts.UnitLeaderTrait.TOKEN, mut arenas.text)?
+        let token = detail_text(pointer, engine.parts.UnitLeaderTrait.TOKEN, mut known.text)?
         let token_id = detail(pointer, engine.parts.UnitLeaderTrait.TOKEN_ID)?
         let definition_ordinal = detail_at<engine.parts.UnitLeaderTrait, i32>(pointer, engine.parts.UnitLeaderTrait.ORDINAL)?
         let required_experience = detail(pointer, engine.parts.UnitLeaderTrait.REQUIRED_EXPERIENCE)?
-        let experience = need(engine.memory.read<i64>(entry + 8), DETAIL_LOST)?
-        arenas.learning.push(engine.army.CommanderLearningTrait { token_id, definition_ordinal, required_experience, experience, token_start: token.start, token_len: token.length })
+        known.learning.push(engine.army.CommanderLearningTrait { token_id, definition_ordinal, required_experience, experience: 0, token_start: token.start, token_len: token.length })
     }
+}
+
+/// Owned border-war side strings, for pieces kept in pictures.
+@derive(Eq)
+pub struct BorderWarSideOwned { pub country: i32, pub state: i32, pub win_event: Vec<u8>, pub lose_event: Vec<u8> }
+@derive(Eq)
+pub struct BorderWarOwned { pub transfer_state: u8, pub sides: [BorderWarSideOwned; 2], pub combat_width: i64 }
+
+/// Battle-level fields that rarely change (never reading ticking `DAY` or `DURATION`), plus border-war context and side indicator.
+@derive(Eq)
+pub struct BattleBase {
+    pub province: u32
+    pub phase: i32
+    pub width_factor: i64
+    pub attacker_bonus: i64
+    pub defender_bonus: i64
+    pub stored_terrain_valid: u8
+    pub stored_terrain_name: Vec<u8>
+    pub indicator: u8
+    pub border_war: Option<BorderWarOwned>
+    pub border_values: [Option<[i64; 3]>; 2]
+}
+
+/// One side's active tactic (changes every ~12 hours).
+@derive(Eq)
+pub struct SideTactic { pub tactic_id: i32, pub tactic_kind: u8, pub tactic_counter_id: u32, pub tactic_token: Vec<u8> }
+
+/// One side's hourly ticking combat numbers (air counts, AA, damage, org loss window).
+@derive(Eq)
+pub struct SideTick {
+    pub air_counts: Vec<i32>
+    pub anti_air_attack: i64
+    pub air_kills: u32
+    pub damage: [i64; 6]
+    pub organisation_loss: [i64; 24]
+    pub organisation_loss_count: u32
+}
+
+/// Who leads an army or army group, shared by both battle commander selection and division rows.
+@derive(Copy, Eq)
+pub struct GroupLeader { pub pointer: u64, pub handle: u64, pub skill: i32, pub category: i32, pub is_army_group: bool }
+
+/// A leader's hourly ticking experience and skill-hover inputs.
+@derive(Eq)
+pub struct LeaderTick {
+    pub experience: i64
+    pub learned_experience: Vec<i64>
+    pub next_skill: Option<engine.ship.SkillDefinition>
+    pub next_skill_refused: bool
+    pub learning_threshold: Option<i64>
+    pub learning_threshold_refused: bool
+}
+
+/// Cached `TerrainType` fields for a land battle.
+@derive(Eq)
+pub struct TerrainInfo { pub valid: u8, pub name: Vec<u8> }
+
+/// Reads `TerrainType` vtable, validity flag, and name string (static game data).
+pub fn LandCombatDetailsDetails.read_terrain_type(terrain: u64) -> TerrainInfo needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table: Option<u64> = .Some(need(first_word(terrain), DETAIL_LOST)?)
+    if table != exe.sites.at(engine.parts.TerrainType.VTABLE_RVA) && table != exe.sites.at(engine.parts.TerrainType.NULL_VTABLE_RVA) { return refuse("land stored terrain vtable mismatch")? }
+    let valid = detail(terrain, engine.parts.TerrainType.VALID)?
+    let name: Vec<u8> = []
+    if valid != 0 { let _ = detail_text(terrain, engine.parts.TerrainType.NAME, mut name)? }
+    TerrainInfo { valid, name: move name }
+}
+
+/// Reads battle-level scalar fields and returns the stored terrain pointer (without walking `TerrainType`).
+pub fn LandCombatDetailsDetails.read_battle_base_scalars(battle: u64, sides: [u64; 2], is_border_war: bool, provinces: engine.memory.List) -> (BattleBase, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.army.LandCombatReader { provinces }
+    let province = reader.province_id(detail(battle, engine.army.LandCombat.PROVINCE)?)?
+    let phase = detail_at<engine.army.LandCombat, i32>(battle, engine.army.LandCombat.PHASE)?
+    let width_factor = detail_at<engine.army.LandCombat, i64>(battle, engine.army.LandCombat.WIDTH_FACTOR)?
+    let attacker_bonus = detail_at<engine.army.LandCombat, i64>(battle, engine.army.LandCombat.ATTACKER_BONUS)?
+    let defender_bonus = detail_at<engine.army.LandCombat, i64>(battle, engine.army.LandCombat.DEFENDER_BONUS)?
+    let indicator = detail(battle, engine.army.LandCombat.INDICATOR_FRAME_HIGH)?
+    let border_war: Option<BorderWarOwned> = .None
+    let border_values: [Option<[i64; 3]>; 2] = [.None, .None]
+    if is_border_war {
+        let transfer_state = detail_at<engine.parts.LandBorderWarCombat, u8>(battle, engine.parts.LandBorderWarCombat.TRANSFER_STATE)?
+        let combat_width = detail(battle, engine.parts.LandBorderWarCombat.COMBAT_WIDTH)?
+        let b_att = read_border_side_owned(reader, sides[0])?
+        let b_def = read_border_side_owned(reader, sides[1])?
+        border_war = .Some(BorderWarOwned { transfer_state, sides: [move b_att, move b_def], combat_width })
+        for s in 0u64..2 {
+            let fighter = object<engine.army.LandCombatant>(sides[s])
+            border_values[s] = .Some([reader.field(fighter, engine.army.LandCombatant.BORDER_MODIFIER)?, reader.field(fighter, engine.army.LandCombatant.BORDER_DIG_IN_FACTOR)?, reader.field(fighter, engine.army.LandCombatant.BORDER_TERRAIN_FACTOR)?])
+        }
+    }
+    let terrain = detail_at<engine.army.LandCombat, u64>(battle, engine.army.LandCombat.STORED_TERRAIN)?
+    (BattleBase { province, phase, width_factor, attacker_bonus, defender_bonus, stored_terrain_valid: 0, stored_terrain_name: [], indicator, border_war: move border_war, border_values }, terrain)
+}
+
+/// Reads battle-level fields without touching ticking `DAY` or `DURATION`.
+pub fn LandCombatDetailsDetails.read_battle_base(battle: u64, sides: [u64; 2], is_border_war: bool, provinces: engine.memory.List) -> BattleBase needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (base, terrain) = LandCombatDetailsDetails.read_battle_base_scalars(battle, sides, is_border_war, provinces)?
+    let info = LandCombatDetailsDetails.read_terrain_type(terrain)?
+    base.stored_terrain_valid = info.valid
+    base.stored_terrain_name = move info.name
+    base
+}
+priv fn read_border_side_owned(reader: engine.army.LandCombatReader, side: u64) -> BorderWarSideOwned needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = detail(side, engine.parts.LandBorderWarCombatant.COUNTRY)?
+    let area = detail(side, engine.parts.LandBorderWarCombatant.STATE)?
+    reader.vtable(area, 0, engine.world.State.VTABLE_RVA)?
+    let state = detail(area, engine.world.State.ID)?.to_i32()
+    if state <= 0 { return refuse("border-war state id invalid")? }
+    let events: [u8; 64] = [0; 64]
+    fill(need(plus(side, engine.parts.LandBorderWarCombatant.WIN_EVENT.offset), DETAIL_LOST)?, mut events, DETAIL_LOST)?
+    let win_event: Vec<u8> = []
+    let lose_event: Vec<u8> = []
+    let _ = engine.army.NameGroupMember.copy_string(events[..32], mut win_event, WIN_EVENT)?
+    let _ = engine.army.NameGroupMember.copy_string(events[32..], mut lose_event, LOSE_EVENT)?
+    BorderWarSideOwned { country, state, win_event: move win_event, lose_event: move lose_event }
+}
+
+/// Reads one side's current combat tactic.
+pub fn LandCombatDetailsDetails.read_side_tactic(side_ptr: u64) -> SideTactic needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tactic = detail(side_ptr, engine.army.LandCombatant.TACTIC)?
+    if tactic == 0 { return SideTactic { tactic_id: 0, tactic_kind: 0, tactic_counter_id: 0, tactic_token: [] } }
+    let table: Option<u64> = .Some(need(first_word(tactic), DETAIL_LOST)?)
+    if table == exe.sites.at(engine.army.CombatTactic.VTABLE_RVA) {
+        let tactic_id = detail(tactic, engine.army.CombatTactic.ID)?
+        let tactic_counter_id = detail(tactic, engine.army.CombatTactic.COUNTER_ID)?.to_u32()
+        let tactic_token: Vec<u8> = []
+        let _ = detail_text(tactic, engine.army.CombatTactic.TOKEN, mut tactic_token)?
+        return SideTactic { tactic_id, tactic_kind: 2, tactic_counter_id, tactic_token: move tactic_token }
+    }
+    if table != exe.sites.at(engine.parts.NullCombatTactic.VTABLE_RVA) { return refuse("land detail tactic vtable mismatch")? }
+    SideTactic { tactic_id: 0, tactic_kind: 1, tactic_counter_id: 0, tactic_token: [] }
+}
+
+/// Reads one side's hourly ticking air/damage/org-loss fields.
+pub fn LandCombatDetailsDetails.read_side_tick(side_ptr: u64) -> SideTick needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.army.LandCombatReader { provinces: engine.memory.List {} }
+    let air = reader.array(side_ptr, engine.army.LandCombatant.AIR_SUPPORT.offset, 8)?
+    let air_counts: Vec<i32> = Vec.with_capacity(air.count.to_u64())
+    for member in 0..air.count { air_counts.push(detail_at<engine.parts.LandCombatAirEntry, i32>(reader.element(air, member)?, engine.parts.LandCombatAirEntry.PLANE_COUNT)?) }
+    let anti_air_attack = detail_at<engine.army.LandCombatant, i64>(side_ptr, engine.army.LandCombatant.ANTI_AIR_ATTACK)?
+    let air_kills = detail_at<engine.army.LandCombatant, u32>(side_ptr, engine.army.LandCombatant.AIR_KILLS)?
+    let raw_damage: [u8; 48] = [0; 48]
+    fill(side_ptr.wrapping_add(engine.army.LandCombatant.AIR_STRENGTH_DAMAGE.offset), mut raw_damage, DETAIL_LOST)?
+    let damage: [i64; 6] = [0; 6]
+    for i in 0u64..6 { damage[i] = std.bytes.load_i64_le(raw_damage, i * 8) }
+    let organisation_loss_count = detail_at<engine.army.LandCombatant, u32>(side_ptr, engine.army.LandCombatant.ORGANISATION_LOSS_COUNT)?
+    let organisation_loss: [i64; 24] = [0; 24]
+    if organisation_loss_count >= 24 {
+        let losses: [u8; 192] = [0; 192]
+        fill(detail_at<engine.army.LandCombatant, u64>(side_ptr, engine.army.LandCombatant.ORGANISATION_LOSS_WINDOW)?, mut losses, DETAIL_LOST)?
+        for i in 0u64..24 { organisation_loss[i] = std.bytes.load_i64_le(losses, i * 8) }
+    }
+    SideTick { air_counts: move air_counts, anti_air_attack, air_kills, damage, organisation_loss, organisation_loss_count }
+}
+
+/// Reads an orders group's leader handle, skill, and category.
+pub fn LandCombatDetailsDetails.read_group_leader(group: u64) -> GroupLeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let identity = need(sixteen(group), DETAIL_LOST)?
+    let group_handle = std.bytes.load_u64_le(identity, 8)
+    let class = exe.sites.which(std.bytes.load_u64_le(identity, 0), [engine.army.OrdersGroup.VTABLE_RVA, engine.parts.ArmyGroup.VTABLE_RVA])
+    if class.is_none() || group_handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE || group_handle >> 32 == 0 {
+        return refuse("land combat division group identity mismatch")?
+    }
+    let is_army_group = class == .Some(engine.parts.ArmyGroup.VTABLE_RVA)
+    let leader = detail(group, engine.army.OrdersGroup.LEADER)?
+    if leader == 0 { return GroupLeader { pointer: 0, handle: 0, skill: 0, category: 0, is_army_group } }
+    let own = need(sixteen(leader), DETAIL_LOST)?
+    let handle = std.bytes.load_u64_le(own, 8)
+    if exe.sites.at(engine.army.ArmyLeader.VTABLE_RVA) != .Some(std.bytes.load_u64_le(own, 0)) || handle.to_u32() != engine.army.UnitLeader.REFERENCE_TYPE || handle >> 32 == 0 {
+        return refuse("land commander reference invalid")?
+    }
+    if is_army_group { return GroupLeader { pointer: leader, handle, skill: 0, category: 0, is_army_group: true } }
+    let reader = engine.army.LandCombatReader { provinces: engine.memory.List {} }
+    let level = detail(leader, engine.army.UnitLeader.SKILL)?
+    reader.vtable(level, 0, engine.parts.UnitLeaderSkill.VTABLE_RVA)?
+    GroupLeader { pointer: leader, handle, skill: detail(level, engine.parts.UnitLeaderSkill.LEVEL)?, category: detail(leader, engine.army.UnitLeader.CATEGORY)?, is_army_group: false }
+}
+
+/// Reads a leader's hourly experience, learning trait experiences, next skill definition, and learning threshold.
+pub fn LandCombatDetailsDetails.read_leader_tick(leader: u64, skill: i32, category: i32) -> LeaderTick needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.army.LandCombatReader { provinces: engine.memory.List {} }
+    let experience = detail(leader, engine.army.UnitLeader.EXPERIENCE)?
+    let learning = reader.array(leader, engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA.offset, 16)?
+    let learned_experience: Vec<i64> = Vec.with_capacity(learning.count.to_u64())
+    for i in 0..learning.count {
+        let entry = need(learning.element(i, 16), "land learning trait address overflow")?
+        learned_experience.push(need(engine.memory.read<i64>(entry + 8), DETAIL_LOST)?)
+    }
+    let next_skill: Option<engine.ship.SkillDefinition> = .None
+    let next_skill_refused = false
+    match (try engine.ship.NavalCommanderInputs.capture_next_skill(skill, category)) {
+        .Ok(definition) => next_skill = .Some(definition)
+        .Err(_) => next_skill_refused = true
+    }
+    let threshold_val: Option<i64> = .None
+    let learning_threshold_refused = false
+    match (try learning_threshold()) {
+        .Ok(threshold) => threshold_val = .Some(threshold)
+        .Err(_) => learning_threshold_refused = true
+    }
+    LeaderTick { experience, learned_experience: move learned_experience, next_skill, next_skill_refused, learning_threshold: threshold_val, learning_threshold_refused }
+}
+
+/// Reads a leader's skill hover modifiers from either the normal or separate-HQ modifier accumulator.
+pub fn LandCombatDetailsDetails.read_leader_skill_modifiers(leader: u64, is_separate: bool) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let block = if is_separate { engine.army.ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER.offset } else { engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset }
+    let accumulator = need(plus(leader, block + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset), "land commander modifier address overflow")?
+    let values = [engine.memory.ModifierValue { raw: 0, present: false }; 2]
+    engine.world.ModifierAccumulator.lookup_many_at(accumulator, game.values.native.land_combat.SKILL_HOVER_KEYS, mut values)?
+    [values[0].raw, values[1].raw]
 }

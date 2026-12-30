@@ -1,8 +1,9 @@
 """Check the native game layout, the list of what each column reads, and link the Linux collector's C before a Blood build.
 
-    python3 tools/blood/linux_probe.py      Linux, with Clang and binutils
+    python3 tools/blood/linux_probe.py      Linux, with GCC and binutils
 """
 from collections import defaultdict
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -21,6 +22,30 @@ def link_inputs(manifest):
         for field, items in re.findall(r"(\w+):\s*\[([^\]]*)\]", link):
             inputs[field].extend(re.findall(r'"([^"]+)"', items))
     return inputs
+
+
+WINDOWS_CORE = {
+    "core_occupied", "core_family_stands", "core_family_is_there", "core_stay", "core_session_at",
+    "core_walk", "core_walk_at", "core_walk_had_run", "core_has_run_since", "core_walk_out",
+    "core_walk_word", "core_walk_ends", "core_walk_stack", "core_note_way",
+}
+
+
+def check_core(source, defined):
+    """Check the reverse direction too. A Blood-only caller leaves no undefined C symbol."""
+    source = linux.uncommented(source)
+    declared = {}
+    for service, body in re.findall(r"\bextern\s+service\s+(NativeCore|Core)\s*\{([^{}]*)\}", source):
+        for name, symbol in re.findall(r'\bfn\s+(\w+)\s*\([^)]*\)[^="{}]*=\s*"(\w+)"', body):
+            declared[f"{service}.{name}"] = symbol
+    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', source)
+    called = set(re.findall(r'\b((?:NativeCore|Core)\.\w+)\s*\(', code))
+    missing = called - declared.keys()
+    if missing:
+        raise Refused("Collector service has no declaration for " + ", ".join(sorted(missing)))
+    missing = set(declared.values()) - WINDOWS_CORE - defined
+    if missing:
+        raise Refused("Linux has no definition for collector service " + ", ".join(sorted(missing)))
 
 
 def check(root, tree, out):
@@ -47,7 +72,7 @@ def check(root, tree, out):
             continue
         includes = [f"-I{path}" for path in inputs["include_dirs"]]
         target = out / f"{name}.o"
-        subprocess.run(["clang", "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
+        subprocess.run([os.environ.get("CC", "gcc"), "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
                         *sources, "-o", target], cwd=folder, check=True)
         objects.append(target)
 
@@ -60,7 +85,11 @@ def check(root, tree, out):
     missing = set(re.findall(r"\bU ((?:core|slots|sys|engine|crew|collector)_\w+)", undefined)) - exports
     if missing:
         raise Refused("Linux collector has no definition for " + ", ".join(sorted(missing)))
-    print("Linux layout, sources and collector C linkage pass")
+    core = tree / "pkg/collector/core"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in core.glob("*.blood") if not path.name.endswith("_tests.blood"))
+    defined = subprocess.check_output(["nm", "-g", "--defined-only", library], text=True)
+    check_core(source, {line.split()[-1] for line in defined.splitlines() if line.strip()})
+    print("Linux layout, sources, collector C linkage and core services pass")
 
 
 if __name__ == "__main__":

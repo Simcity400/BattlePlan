@@ -53,6 +53,7 @@ priv const TERRITORY_MISSING: str = "The faction's territory was not recorded at
 pub struct StrengthDrawing { strength: Strength, holding: Vec<facts.kit.Holding>, ids: Vec<(u32, u32)> }
 pub fn StrengthDrawing.of(strength: Strength) -> StrengthDrawing { StrengthDrawing { strength, holding: [], ids: [] } }
 impl facts.sweep.Drawing for StrengthDrawing {
+    fn is_plain(_drawing: StrengthDrawing) -> bool { true }
     fn looks_at(drawing: StrengthDrawing) -> Vec<facts.kit.Field> { faction_strength_reads(drawing.strength) }
     fn put_lines(mut drawing: StrengthDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         if drawing.strength.measure == .Territory { put_territory(drawing.strength.territory_field(), past, mut out) } else { drawing.put_factories(past, mut out) }

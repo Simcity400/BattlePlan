@@ -76,10 +76,10 @@ class Switch(unittest.TestCase):
         case = "e2e/panel/asks/open.json"
         self.commit({f"blood/{case}": """{"steps": ["read_json(repository + '/blood/e2e/panel/data.json')"]}\n"""})
         schema = "e2e/commands/asks/schema.json"
-        self.commit({f"blood/{schema}": """{"steps": ["committed('blood/pkg/agent/schema-v3.json')"]}\n"""})
+        self.commit({f"blood/{schema}": """{"steps": ["committed('blood/pkg/agent/schema-v4.json')"]}\n"""})
         found = self.laid()
         self.assertIn(b"repository + '/e2e/panel/data.json'", found[case])
-        self.assertIn(b"committed('pkg/agent/schema-v3.json')", found[schema])
+        self.assertIn(b"committed('pkg/agent/schema-v4.json')", found[schema])
 
     def test_comparisons_find_the_checkout_and_protect_its_sources_after_the_move(self):
         self.commit({
@@ -95,17 +95,16 @@ class Switch(unittest.TestCase):
         self.assertIn(b'parents[3] / "pkg"', found["apps/parity/Z5/run.py"])
 
     def test_the_released_schemas_follow_their_readers(self):
-        self.commit({"crates/app-agent/schema-v3.json": "commands\n", "crates/recording-format/schema-v1.json": "tables\n"})
+        self.commit({"crates/recording-format/schema-v1.json": "tables\n"})
         found = self.laid()
-        self.assertEqual(found["pkg/agent/schema-v3.json"], b"commands\n")
         self.assertEqual(found["pkg/record/schema-v1.json"], b"tables\n")
         self.assertFalse(any(path.startswith("crates/") for path in found))
 
     def test_the_launchers_outlive_the_comparisons_and_a_new_schema_wins(self):
-        self.commit({"crates/app-agent/schema-v3.json": "released\n", "blood/pkg/agent/schema-v3.json": "current\n",
+        self.commit({"crates/recording-format/schema-v1.json": "released\n", "blood/pkg/record/schema-v1.json": "current\n",
                      "blood/apps/parity/X7/apart.py": "desktop\n", "blood/parity/Z4/standin/program.c": "recorder\n"})
         found = self.laid()
-        self.assertEqual(found["pkg/agent/schema-v3.json"], b"current\n")
+        self.assertEqual(found["pkg/record/schema-v1.json"], b"current\n")
         self.assertEqual(found["tools/blood/apart.py"], found["apps/parity/X7/apart.py"])
         self.assertEqual(found["tools/blood/recorder_standin.c"], found["parity/Z4/standin/program.c"])
 

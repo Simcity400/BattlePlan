@@ -12,6 +12,8 @@ pub struct Art {
     undeclared: Vec<Vec<u8>> = []
     /// One bit for each sprite that was looked for while it was not here.
     asked: Vec<std.sync.Atomic<u32>>
+    /// The same for speculative background writes that must not make a visible picture wait.
+    asked_later: Vec<std.sync.Atomic<u32>>
     /// Which of `fonts` a name stands for.
     font_names: Vec<(Vec<u8>, u32)>
     fonts: Vec<map.gui.files.Font>
@@ -65,7 +67,7 @@ struct Loaded {
 }
 
 fn Art.empty() -> Art {
-    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures.new(), origin: 0, version: 0, warnings: [] }
+    Art { names: [], declared: 0, places: [], here: [], asked: [], asked_later: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures.new(), origin: 0, version: 0, warnings: [] }
 }
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
@@ -112,6 +114,15 @@ fn Art.shown(art: Art, sprite: map.gui.files.SpriteId) -> Option<view Shown> fro
     if place == ABSENT { note_bit(art.asked[at / 32], 1u32 << (sprite.at % 32)) }
     .None
 }
+/// Same as `shown`, recording missing sprites in `asked_later` so speculative pre-warming never flips foreground readiness.
+fn Art.shown_later(art: Art, sprite: map.gui.files.SpriteId) -> Option<view Shown> from { art } {
+    let at = sprite.at.to_u64()
+    if at >= art.places.len() { return .None }
+    let place = art.places[at]
+    if place < UNGIVEN { return .Some(art.here[place.to_u64()]) }
+    if place == ABSENT { note_bit(art.asked_later[at / 32], 1u32 << (sprite.at % 32)) }
+    .None
+}
 
 priv fn note_bit(cell: std.sync.Atomic<u32>, bit: u32) { let _ = cell.fetch_or(bit, .Relaxed) }
 priv fn take_bits(cell: std.sync.Atomic<u32>) -> u32 { cell.swap(0u32, .AcqRel) }
@@ -133,12 +144,23 @@ pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
     }
     out
 }
+/// The sprites that speculative background writes looked for in vain since the last time.
+pub fn Art.take_asked_later(art: Art) -> Vec<map.gui.files.SpriteId> {
+    let out: Vec<map.gui.files.SpriteId> = []
+    for word in 0..art.asked_later.len() {
+        let bits = take_bits(art.asked_later[word])
+        for bit in 0u32..32 { if bits >> bit & 1 != 0 { out.push(map.gui.files.SpriteId { at: word.to_u32() * 32 + bit }) } }
+    }
+    out
+}
 
 pub fn Art.sheet(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { .Some(own.sheet) } else { .None } }
 pub fn Art.second(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.second } else { .None } }
 pub fn Art.masking(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.masking } else { .None } }
 /// What a layout knows of a sprite.
 pub fn Art.sprite(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { art } { if art.shown(sprite) is .Some(own) { .Some(own.info) } else { .None } }
+/// Same as `sprite` for speculative pre-warming that must not mark a visible picture incomplete.
+pub fn Art.sprite_later(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { art } { if art.shown_later(sprite) is .Some(own) { .Some(own.info) } else { .None } }
 pub fn Art.animations(art: Art, sprite: map.gui.files.SpriteId) -> [map.gui.files.AnimationRecord] from { art } {
     if art.shown(sprite) is .Some(own) { own.animations } else { art.no_animations }
 }

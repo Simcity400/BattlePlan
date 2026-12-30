@@ -1,1 +1,3 @@
 CollectorSmall what the reader of the test game keeps
+TestgameWorld where the test game has its world
+TestgameStretch the number of the stretch that was begun last

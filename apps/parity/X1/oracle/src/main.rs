@@ -25,11 +25,7 @@ fn open(window: Option<&dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>
         let adapter = gpu_contract::select_adapter(&adapters, surface.as_ref()).map_err(|error| error.to_string())?;
         Ok((surface, adapter))
     };
-    let (surface, adapter) = if !cfg!(windows) || shader_pipeline::gpu::backend_overridden() {
-        probe(wgpu::Backends::all())?
-    } else {
-        shader_pipeline::gpu::vulkan_then_dx12(probe, |found| found.1.get_info().device_type == wgpu::DeviceType::Cpu)?
-    };
+    let (surface, adapter) = probe(wgpu::Backends::VULKAN)?;
     let descriptor = gpu_contract::device_descriptor(&adapter);
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
     Ok((Card { adapter, device, queue }, surface))

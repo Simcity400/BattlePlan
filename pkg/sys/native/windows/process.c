@@ -13,6 +13,17 @@ void sys_process_hasten(int32_t on) {
     if (GetPriorityClass(own) == (DWORD)(on ? NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS)) SetPriorityClass(own, on ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
 }
 uint32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level) ? 0 : GetLastError(); }
+int32_t sys_process_give_way(int32_t yes) {
+    static DWORD own;
+    HANDLE process = GetCurrentProcess();
+    DWORD now = GetPriorityClass(process);
+    if (yes && !own && (now == NORMAL_PRIORITY_CLASS || now == ABOVE_NORMAL_PRIORITY_CLASS) && SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS)) own = now;
+    if (!yes && own) {
+        if (now == BELOW_NORMAL_PRIORITY_CLASS) SetPriorityClass(process, own);
+        own = 0;
+    }
+    return own != 0 && GetPriorityClass(process) == BELOW_NORMAL_PRIORITY_CLASS;
+}
 
 static int lies_in(const WCHAR *path, const WCHAR *folder) {
     size_t length = wcslen(folder);
@@ -72,6 +83,18 @@ int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
 uint64_t sys_available_memory(void) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
     return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
+}
+int32_t sys_memory_is_short(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static HANDLE word;
+    BOOL begins = FALSE;
+    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
+    if (begins) {
+        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+        InitOnceComplete(&once, 0, NULL);
+    }
+    BOOL is_low = FALSE;
+    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
 }
 static int32_t is_promised(uint64_t bytes) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};

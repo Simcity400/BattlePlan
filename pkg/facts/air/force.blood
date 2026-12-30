@@ -372,6 +372,8 @@ pub fn air_orders() -> Map<str, u32> needs { facts.kit.Content } {
     orders
 }
 impl facts.sweep.Drawing for ForceDrawing {
+    // The key of a wing with several types lists them in the order of the game's files.
+    fn is_plain(drawing: ForceDrawing) -> bool { !drawing.is_split || drawing.measure != .Wings }
     fn looks_at(drawing: ForceDrawing) -> Vec<facts.kit.Field> { force_parts_reads(drawing.measure, drawing.owner) }
     fn put_lines(mut drawing: ForceDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let totals: view facts.kit.TableAt = past.at(facts.kit.AIR_FORCE_TOTALS)

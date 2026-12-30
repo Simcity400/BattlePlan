@@ -113,7 +113,9 @@ pub fn RaidMemory.nothing() -> RaidMemory { RaidMemory { version: 0, runs: [], w
 /// ```blood
 /// while memory.lacks(at, through) is .Some(gap) { memory.follow(gap, on, kept, world, facts, goes_on)? }
 /// ```
-pub fn RaidMemory.follow(mut memory: RaidMemory, gap: RaidGap, on: record.file.Recording, kept: record.hour.Kept, world: map.world.World, facts: script.triggers.Facts, goes_on: () -> bool) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+pub fn RaidMemory.follow(mut memory: RaidMemory, gap: RaidGap, on: record.file.Recording, kept: record.hour.Kept, world: map.world.World, facts: script.triggers.Facts, goes_on: () -> bool) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } { memory.follow_unless(gap, on, kept, world, facts, goes_on, std.sync.Atomic.new(false))? }
+/// The same for an hour that somebody may leave. Once `left` is set, which nobody takes back before this has ended, this memory is of use to nobody.
+pub fn RaidMemory.follow_unless(mut memory: RaidMemory, gap: RaidGap, on: record.file.Recording, kept: record.hour.Kept, world: map.world.World, facts: script.triggers.Facts, goes_on: () -> bool, left: std.sync.Atomic<bool>) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
     let (nothing, code) = (content.names.buildings.Buildings.default(), script.triggers.Code.new(.Caller))
     let raids = world.raids()?
     let rules = world.unit_rules()?
@@ -122,7 +124,7 @@ pub fn RaidMemory.follow(mut memory: RaidMemory, gap: RaidGap, on: record.file.R
     let asking = Asking { raids, buildings: buildings_of(basis, nothing), ways, basis, facts, code }
     let place = memory.runs.find_index({ own => own.run == gap.run && own.last.saturating_add(1) == gap.first }) ?? memory.runs.len()
     if place == memory.runs.len() { memory.runs.push(RunRaids { run: gap.run, first: gap.first, last: gap.first.saturating_sub(1), raids: [], faults: [] }) }
-    memory.runs[place].last = memory.follow_run(place, on, kept, asking, gap.first, gap.last, goes_on)
+    memory.runs[place].last = memory.follow_run(place, on, kept, asking, gap.first, gap.last, goes_on, left)
     memory.join_touching(place)
     // It begins at a clock, also when somebody goes on with `nothing`: another memory never has the same number, or a layer would take the raids
     // of another recording for these.
@@ -239,12 +241,6 @@ pub fn RaidMemory.lacks(memory: RaidMemory, at: record.file.RunHour, through: i3
 }
 /// Whether the hour is worked out, or need not be.
 pub fn RaidMemory.knows(memory: RaidMemory, at: record.file.RunHour) -> bool { memory.run_at(at) is .Some(_) }
-/// The newest hour of its run up to this one that is worked out. While time plays fast the work goes by stretches with holes between them, and no picture may ever hit an hour that is known.
-pub fn RaidMemory.newest_before(memory: RaidMemory, at: record.file.RunHour) -> Option<record.file.RunHour> {
-    let newest: Option<i32> = .None
-    for own in memory.runs { if own.run == at.run && own.first <= at.hour && own.last >= own.first { newest = .Some(std.num.max(newest ?? own.first, std.num.min(own.last, at.hour))) } }
-    if newest is .Some(hour) { .Some(record.file.RunHour { hour, ..at }) } else { .None }
-}
 /// As `map.reads.BattleMarks.stands`.
 pub fn RaidMemory.stands(memory: RaidMemory, at: record.file.RunHour) -> u64 { if memory.knows(at) { memory.begun } else { memory.version } }
 /// Whether another one tells the same of every raid at every hour, for a comparison: how many raids there are, and the first difference if there is one. In which order the hours were worked out, and in
@@ -457,7 +453,7 @@ priv struct HourTold {
 }
 
 /// Follows a run from `first` to `last`, from one change to the next, and answers the last hour that is known then: an earlier one when `goes_on` says no.
-priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.Recording, kept: record.hour.Kept, asking: Asking, first: i32, last: i32, goes_on: () -> bool) -> i32 needs { record.file.Reading, std.tasks.Tasks } {
+priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.Recording, kept: record.hour.Kept, asking: Asking, first: i32, last: i32, goes_on: () -> bool, left: std.sync.Atomic<bool>) -> i32 needs { record.file.Reading, std.tasks.Tasks } {
     let sources = Sources.new()
     let world = script.triggers.World.of_held(first, [])
     let frame = record.derive.Frame.empty(first)
@@ -468,6 +464,7 @@ priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.
         let at = record.file.RunHour { run: memory.runs[run].run, hour: now }
         sources.begin()
         world = sources.refresh(on, kept, at, move world, mut frame)
+        if left.load(.Acquire) { return now - 1 }
         let read: Result<Vec<record.tables.domains.projects.RaidRow>, record.Invalid> = try frame.complete()
         let is_hourly = false
         match read {
@@ -482,6 +479,7 @@ priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.
                     let is_open = true
                     while is_open {
                         world = sources.refresh(on, kept, at, move world, mut frame)
+                        if left.load(.Acquire) { return now - 1 }
                         told = memory.work_out(asking.hour(world, frame), rows, mut steady)
                         is_open = sources.miss(told.missed)
                     }
@@ -667,7 +665,7 @@ priv struct UnitTold { moving: RaidMove, names: Vec<str>, plane_why: str }
 
 priv fn RaidHour.unit_of(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, mut found: RaidWays) -> UnitTold fails { content.Refused } {
     let .Some(travelled) = raid.travelled else { fail refused(PLANE_UNRECORDED) }
-    let speed = hour.speed_of(raid, kind)?
+    let speed = hour.speed_of(raid, kind, hour.raids.drawing)?
     let distance = hour.distance_of(mut e, raid, scope, mut found)?
     let countries = record.derive.names.model_countries(hour.frame) catch { record.Invalid { why } => fail refused(why) }
     let .Some(at) = countries.find_index({ own => own.slot == raid.parent_slot }) else { fail refused("the raid owner has no CountryAppearance row") }

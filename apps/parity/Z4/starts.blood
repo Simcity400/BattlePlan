@@ -9,7 +9,7 @@ priv enum Verdict { Wrong(str), Right(str), Open(str) }
 
 /// One start of the game, as its recording knows it.
 priv struct Start {
-    /// The session identifier (100 ns since 1601 when the game's process began). Equal for two recordings of one running game.
+    /// The game's process creation time in FILETIME ticks. Equal for two recordings of one running game.
     session: u64
     /// When the game's process began, in seconds of the wall clock.
     begun: i64
@@ -21,10 +21,17 @@ priv struct Start {
     /// The countries that are in a faction.
     members: Set<u32>
 }
-/// The number of a session is the time at which the game's process began, in 100 ns since 1601.
+/// FILETIME counts 100 ns ticks since 1601.
 priv const TICKS_A_SECOND: u64 = 10_000_000
 priv const SECONDS_TO_1970: i64 = 11_644_473_600
 priv const DAY_SECONDS: i64 = 86_400
+
+/// A recording session also identifies the collector. Match the game across collectors using the process start in that session.
+priv fn game_session(records: record.file.Records, branch: u64) -> u64 fails { Problem } {
+    let .Some(start) = records.process_start_of(branch) else { fail Problem { why: "no session holds branch $branch" } }
+    if start == 0 { fail Problem { why: "no game process start for branch $branch" } }
+    start
+}
 
 priv fn start_of(path: str, hour: i32) -> Start needs { record.file.Reading, std.tasks.Tasks } fails { Problem } {
     let read = read_hour(path, hour, [.FactionMembers, .Clock])?
@@ -36,9 +43,8 @@ priv fn start_of(path: str, hour: i32) -> Start needs { record.file.Reading, std
     let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
     defer recording.close()
     let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { fail Problem { why: "no run holds hour $hour" } }
-    let branch = recording.records.branch_of(recording.runs[at].directory.run)
-    let .Some(place) = recording.records.branches.find_index({ one => branch is .Some(known) && known == one.branch }) else { fail Problem { why: "no session holds hour $hour" } }
-    let session = recording.records.branches[place].session
+    let .Some(branch) = recording.records.branch_of(recording.runs[at].directory.run) else { fail Problem { why: "no branch holds hour $hour" } }
+    let session = game_session(recording.records, branch)?
     let begun = (session / TICKS_A_SECOND).to_i64() - SECONDS_TO_1970
     let loaded = if !clocks.is_empty() { clocks[0].play_session_started_at } else { begun }
     Start { session, begun, loaded, first: recording.runs[at].directory.first, through: recording.runs[at].directory.through, members: move members }

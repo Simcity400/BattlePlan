@@ -145,7 +145,7 @@ def end(process):
 
 
 def windows_that_answer(process):
-    """How many of the visible windows of a process answer the first question of a screen reader (WM_GETOBJECT for the whole window)."""
+    """How many visible BattlePlan windows answer a screen reader's WM_GETOBJECT for the whole window."""
     import ctypes
     from ctypes import wintypes
 
@@ -155,12 +155,17 @@ def windows_that_answer(process):
     user.EnumWindows.argtypes = [each, wintypes.LPARAM]
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
 
     def look(window, _):
         owner = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(owner))
         if owner.value == process and user.IsWindowVisible(window):
+            name = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(window, name, len(name))
+            if name.value not in ("SDL_app", "Window Class"):
+                return True
             answer = ctypes.c_size_t()
             user.SendMessageTimeoutW(window, ASKS, 0, WHOLE_WINDOW, WAITS, WITHIN, ctypes.byref(answer))
             answered.append(answer.value != 0)

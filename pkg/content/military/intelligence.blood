@@ -152,7 +152,13 @@ priv fn operations_of(items: [content.parser.Item], earlier: std.BTreeSet<str>) 
 }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Intelligence needs { content.Reading } fails { content.Failure } {
-    let result = Intelligence { operations: std.BTreeMap.new(), known: layers.proof_of(["common/operations"]), operation_refusals: [], notes: [], warnings: [] }
+    let result = read_files(layers, names)?
+    result.known = layers.proof_of(["common/operations"])
+    result
+}
+/// What the files say, for every campaign: a kept piece may be made of it. `Intelligence.operation` vouches for nothing of it.
+pub fn read_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Intelligence needs { content.Reading } fails { content.Failure } {
+    let result = Intelligence.default()
     let earlier: std.BTreeSet<str> = std.BTreeSet.new()
     for path in content.politics.text_files(layers, "common/operations/")? {
         let bytes = layers.read(path)?

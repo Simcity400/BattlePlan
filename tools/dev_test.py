@@ -76,13 +76,11 @@ class AppLoop(unittest.TestCase):
             for path in (exe, *(root / library for library in loop.LIBRARIES)):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(path.name.encode())
-            with patch.object(loop, "ROOT", root), patch.object(loop, "stage_compiler") as compiler:
+            with patch.object(loop, "ROOT", root):
                 self.assertEqual(loop.built(), exe)
                 for _ in range(2):
                     self.assertEqual(loop.stage(exe, root / "run"), root / "run" / loop.EXE)
-                    (root / "run" / "dxcompiler.dll").touch()
-            self.assertEqual({path.name for path in (root / "run").iterdir()}, {loop.EXE, "dxcompiler.dll", *(Path(library).name for library in loop.LIBRARIES)})
-            compiler.assert_called_once()
+            self.assertEqual({path.name for path in (root / "run").iterdir()}, {loop.EXE, *(Path(library).name for library in loop.LIBRARIES)})
         with patch.object(loop.subprocess, "call", return_value=1):
             self.assertFalse(loop.build()[0])
 

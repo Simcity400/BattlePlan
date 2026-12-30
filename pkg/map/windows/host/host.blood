@@ -5,10 +5,10 @@
 /// The windows that open over the map have movements that run and answer the pointer in the same picture. They stand in another one:
 /// `map.windows.land_combat.host` (M19).
 ///
-/// From a window's code to the screen:
+/// From a window's code to the screen, `interface` being the one that the host was opened with:
 ///
 ///     let art = host.window_art(.None, view_.scale)            // Copy; it has to live as long as `given`
-///     let given = host.given(texts, art)                       // views, Copy
+///     let given = host.given(interface, texts, art)            // views, Copy
 ///     form.begin(given, "default_info_popup_window", view_)    // for a new hour, and whenever it may show something else
 ///     form.text(given, "title", "Event")
 ///     form.lay(given)                                          // behind it the rows, which need to know where
@@ -54,16 +54,17 @@ pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> {
     if read is .Ok(word) && !word.is_empty() { .Some(word.clone()) } else { .None }
 }
 
-/// What the windows of one campaign are made of: the interface files at the size `VIEWPORT`, their pictures, letters and shaders on the card,
-/// and the game's tooltip. One for all windows of a campaign that stand by themselves. The map has its own, with other files (`Basis.interface`).
+/// What the windows of one campaign are drawn with: the pictures, letters and shaders of the interface's files on the card, and the game's tooltip. One for all windows of a campaign that stand by themselves.
+/// What the files declare isn't in it. It is lent for each window beside the host: the map's, or one that was read for the windows alone.
 /// It has to be closed. It isn't marked `linear`, because the compiler lends nothing with that mark to a task: one reads for it while another draws.
 pub struct Host {
-    pub interface: map.gui.files.Interface
     pub art: map.gui.sprites.Art
     /// How the game's rules place and time a tooltip. Without them it comes at once and keeps no distance from the edges.
     pub rules: Result<map.gui.sprites.TooltipDefines, str>
     tip: Result<map.gui.files.Window, str>
     stills: Vec<HeldStill>
+    /// What the reader of the interface told, where it was read for the windows alone.
+    told: Vec<str>
     /// What a person should hear about the files. It belongs to every window.
     pub warnings: Vec<str>
 }
@@ -72,6 +73,10 @@ priv struct HeldStill { digest: [u8; 32], still: Still }
 /// From which files. `layers` are the recording's, with the visual mods that are chosen.
 @derive(Copy)
 pub struct HostGiven {
+    /// At a size that `VIEWPORT` fits.
+    pub interface: view map.gui.files.Interface
+    /// Somebody else has it too, and tells what is wrong with its files.
+    pub is_lent: bool = false
     pub layers: content.layers.Layers
     pub texts: view content.texts.localisation.Localisation
     pub defines: view content.defines_values.Defines
@@ -81,39 +86,51 @@ pub struct HostGiven {
     /// Of the recording's map, which some shaders ask for.
     pub map_size: [u32; 2]
     pub shaders: view shade.Store
+    /// For whoever measures.
+    pub marks: Option<view sys.marks.Marks> = .None
 }
 /// Pictures, letters and shaders come from where the interface itself came from.
-priv fn HostGiven.art(given: HostGiven, interface: map.gui.files.Interface) -> map.gui.sprites.ArtGiven from { given, interface } {
+priv fn HostGiven.art(given: HostGiven) -> map.gui.sprites.ArtGiven from { given } {
+    let interface = given.interface
     map.gui.sprites.ArtGiven { layers: interface.stack(given.layers), registry: interface.registry, recorded: if interface.recorded is .Some(own) { .Some(own) } else { .None }, decode: given.decode, language: given.language, map_size: given.map_size, shaders: given.shaders }
 }
 
-/// Reads the interface files and what every window needs. The uploads have to be sent before the first window is drawn.
-/// Never in a frame: M11 measured 0.8 to 1.1 s of all threads for the files alone, until blood/content keeps them.
+/// Marks how long a step took and answers when the next one begins.
+priv fn HostGiven.tell(given: HostGiven, since: u64, what: str) -> u64 {
+    let now = std.perf.now_ns()
+    if given.marks is .Some(marks) { marks.tell(since, now, 0, { => "window of the game: host, $what" }) }
+    now
+}
+/// Reads what every window needs. The uploads have to be sent before the first window is drawn. Never in a frame.
 pub fn Host.open(given: HostGiven, card: wgpu.Card, mut uploads: map.base.Uploads) -> Host needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
-    let interface = map.gui.files.Interface.read_at(given.layers, VIEWPORT)?
-    let from = given.art(interface)
+    let since = std.perf.now_ns()
+    let interface = given.interface
+    let from = given.art()
     let art = map.gui.sprites.Art.begin(from)
     errdefer art.release()
     art.light(card, mut uploads)?
+    since = given.tell(since, "the names of all pictures")
     let assets = map.gui.files.Assets.new()
     let _ = assets.add_window(interface, given.texts, if interface.number(map.gui.files.TOOLTIP) is .Some(_) { map.gui.files.TOOLTIP } else { map.gui.files.TOOLTIP_FALLBACK })
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    since = given.tell(since, "what the tooltip shows")
     let read = art.read(from, map.gui.sprites.Wanted { sprites, fonts, textures }, true)?
     read.light(card, mut uploads)?
     art.take(move read)
+    since = given.tell(since, "the first pictures")
     let rules: Result<map.gui.sprites.TooltipDefines, str> = match (try map.gui.sprites.TooltipDefines.read(given.defines)) {
         .Ok(own) => .Ok(own)
         .Err(failure) => .Err("The mod stack's tooltip defines fail to load (${failure.why}): a tooltip opens at once and keeps no screen margin.")
     }
-    let host = Host { interface, art, rules, tip: .Err(""), stills: [], warnings: [] }
-    host.tip = host.tooltip(given.texts)
+    let host = Host { art, rules, tip: .Err(""), stills: [], told: if given.is_lent { [] } else { interface.warnings.clone() }, warnings: [] }
+    host.tip = host.tooltip(interface, given.texts)
     host.tell()
     host
 }
 /// The game's tooltip made ready, or why there is none.
-priv fn Host.tooltip(host: Host, texts: content.texts.localisation.Localisation) -> Result<map.gui.files.Window, str> {
+priv fn Host.tooltip(host: Host, interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation) -> Result<map.gui.files.Window, str> {
     let art = host.window_art(.None, 1.0)
-    let made = try map.gui.files.Window.tooltip(host.given(texts, art))
+    let made = try map.gui.files.Window.tooltip(host.given(interface, texts, art))
     match move made {
         .Ok(window) => if window.element(window.root()).text_sprite() is .Some(_) { .Ok(window) } else { .Err("${window.element(window.root()).path} is not a textBoxType") }
         .Err(_) => .Err("the interface declares neither the ToolTip nor the defaultTextBox text box")
@@ -122,7 +139,7 @@ priv fn Host.tooltip(host: Host, texts: content.texts.localisation.Localisation)
 /// Gathers what a person should hear about the files.
 priv fn Host.tell(mut host: Host) {
     host.warnings.clear()
-    for line in host.interface.warnings { host.warnings.push(line.clone()) }
+    for line in host.told { host.warnings.push(line.clone()) }
     if host.art.uncovered_note("Game windows") is .Some(line) { host.warnings.push(line) }
     if host.rules is .Err(why) { host.warnings.push(why.clone()) }
     for line in host.art.warnings { host.warnings.push(line.clone()) }
@@ -147,8 +164,8 @@ pub fn Host.window_art(host: Host, flags: Option<view NamedFlags>, scale: f32) -
 /// What windows are laid out and drawn with, `art` being what `window_art` gave.
 ///
 ///     let art = host.window_art(.None, view_.scale)
-///     let given = host.given(texts, art)
-pub fn Host.given(host: Host, texts: content.texts.localisation.Localisation, art: view map.gui.sprites.WindowArt) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { host, texts, art } { map.gui.files.Given { interface: host.interface, texts, pictures: art } }
+///     let given = host.given(interface, texts, art)
+pub fn Host.given(_host: Host, interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: view map.gui.sprites.WindowArt) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { interface, texts, art } { map.gui.files.Given { interface, texts, pictures: art } }
 
 /// Pictures, letters and shaders that windows asked for, for `Host.arrive`.
 pub linear struct HostArrival { read: map.gui.sprites.Delivery, uploads: map.base.Uploads }
@@ -157,16 +174,21 @@ pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map
     let uploads = map.base.Uploads.new(card)
     errdefer uploads.discard()
     host.art.want_again(mut wanted)
-    let read = host.art.read(given.art(host.interface), wanted, false)?
+    let read = host.art.read(given.art(), wanted, false)?
     read.light(card, mut uploads)?
     HostArrival { read, uploads }
 }
 /// Puts it among what is shown, between two pictures. Every form that waits is filled once more afterwards.
 pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let uploads = host.put(move arrival)
+    uploads.send(mut card)?
+}
+/// The same for whoever has the host for himself and hands it on: a window can be laid out with it from now on, and drawn once the uploads have been sent.
+pub fn Host.put(mut host: Host, move arrival: HostArrival) -> map.base.Uploads needs { wgpu.Gpu } {
     let HostArrival { read, uploads } = move arrival
     host.art.take(move read)
     host.tell()
-    uploads.send(mut card)?
+    uploads
 }
 pub fn HostArrival.discard(move arrival: HostArrival) needs { wgpu.Gpu } {
     let HostArrival { read, uploads } = move arrival

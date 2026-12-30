@@ -41,7 +41,10 @@ fn tell_beside(container: record.file.Container, mut writer: record.write.Writer
         let held = control.clone()
         if held is .PlayerCommands { session, packet } {
             let other = packet.clone()
-            if other.phase is .Some(phase) { other.phase = .Some(record.records.Phase { campaign: named_as(phase.campaign, named), start: phase.start, qpc: phase.qpc, hour: phase.hour, load_signal: phase.load_signal }) }
+            if packet.phase is .Some(held) {
+                let phase: view record.records.Phase = held.view()
+                other.phase = .Some(Box.new(record.records.Phase { campaign: named_as(phase.campaign, named), start: phase.start, qpc: phase.qpc, hour: phase.hour, load_signal: phase.load_signal }))
+            }
             own.controls.push(.PlayerCommands { session, packet: move other })
         } else { own.controls.push(move held) }
     }

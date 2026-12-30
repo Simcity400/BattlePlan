@@ -9,8 +9,30 @@ pub fn read(layers: content.layers.Layers) -> content.defines_values.Defines nee
     layers.compare_defines(mut defines)
     defines
 }
+
+/// Pages and the map can use the game's initial values when its scripts omit a name.
+pub fn for_display(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
+    let defines = read(layers)?
+    defines.for_game(layers.mount.notes.define_notes())
+    defines
+}
+/// As `for_display`, keeping the parsed Lua table on disk and remembering both it and per-campaign define comparisons under `name`.
+pub fn kept_for_display(layers: content.layers.Layers, name: str) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
+    let raw = installed(layers)?
+    let piece = if layers.reads_visual_defines() { "defines-visual" } else { "defines" }
+    layers.followed_after(name, [piece], { stack => .Ok(finish_display(stack, raw.clone())) })?
+}
+priv fn finish_display(layers: content.layers.Layers, move defines: content.defines_values.Defines) -> content.defines_values.Defines needs { std.sys.Fs } {
+    layers.compare_defines(mut defines)
+    defines.for_game(layers.mount.notes.define_notes())
+    defines
+}
 fn installed(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
     let seen = if layers.reads_visual_defines() { layers } else { layers.recorded_only() }
+    let piece = if layers.reads_visual_defines() { "defines-visual" } else { "defines" }
+    seen.kept(piece, "1", { stack => try load_installed(stack) })?
+}
+priv fn load_installed(seen: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
     let paths = content.layers.load_order(FOLDER, b"lua", seen.listed(FOLDER, "")?)
     let read = seen.read_paths(paths)
     let files: Vec<(str, Vec<u8>)> = []

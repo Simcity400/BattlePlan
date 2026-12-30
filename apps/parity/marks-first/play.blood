@@ -14,22 +14,17 @@ priv fn Playing.hour(own: Playing, now: u64) -> i32 { std.num.min(own.last, own.
 /// What the pictures of one play were like.
 priv struct Pictures {
     count: u64 = 0
-    /// Without marks of battles, without standings of straits, without any raids, and with those of an hour before: how many, the longest row, and how many hours before at most.
+    /// How many pictures still await each kind of data for the shown hour.
     no_marks: u64 = 0
     no_straits: u64 = 0
     no_raids: u64 = 0
-    late: u64 = 0
-    row: u64 = 0
-    longest: u64 = 0
-    farthest: i32 = 0
     /// When the last picture came that had no raids at all, since the beginning.
     empty_until: u64 = 0
-    raids_at: Option<record.file.RunHour> = .None
     pieces: u64 = 0
     hours: Vec<i32> = []
 }
 priv fn Pictures.told(own: Pictures) -> str {
-    "${own.count} pictures, ${own.pieces} pieces: ${own.no_marks} without marks, ${own.no_straits} without straits, ${own.no_raids} without raids (the last after ${ms(own.empty_until)} ms), ${own.late} with raids of an hour before, ${own.longest} in a row and ${own.farthest} hours before at most"
+    "${own.count} pictures, ${own.pieces} pieces: ${own.no_marks} without marks, ${own.no_straits} without straits, ${own.no_raids} without raids (the last after ${ms(own.empty_until)} ms)"
 }
 priv fn Pictures.look(mut own: Pictures, held: map.view.Held, at: record.file.RunHour, countries: [u32], since: u64) {
     held.tell(at, at, CAMERA, false, false)
@@ -37,19 +32,9 @@ priv fn Pictures.look(mut own: Pictures, held: map.view.Held, at: record.file.Ru
     if own.hours.is_empty() || own.hours[own.hours.len() - 1] != at.hour { own.hours.push(at.hour) }
     if !held.past.marks.knows(at) { own.no_marks += 1 }
     if !held.past.straits.reaches(at) || !held.past.straits.covers(countries) { own.no_straits += 1 }
-    own.raids_at = held.raids_at(at, own.raids_at, false)
-    match own.raids_at {
-        .None => {
-            own.no_raids += 1
-            own.empty_until = since
-        }
-        .Some(there) if there != at => {
-            own.late += 1
-            own.row += 1
-            own.longest = std.num.max(own.longest, own.row)
-            own.farthest = std.num.max(own.farthest, at.hour - there.hour)
-        }
-        .Some(_) => { own.row = 0 }
+    if !held.past.raids.knows(at) {
+        own.no_raids += 1
+        own.empty_until = since
     }
 }
 
@@ -87,8 +72,8 @@ fn play(bench: Bench, known: Known) needs { All } fails { Broken } {
     let stretch = bench.line.stretches[0]
     let moves = known.moves()?
     let countries = player_at(bench)
-    let speed = if bench.args.len() > 8 { number_of(bench.args[8]).to_f64() } else { 1440.0 }
-    let seconds = if bench.args.len() > 9 { number_of(bench.args[9]).to_u64() } else { 8 }
+    let speed = if bench.args.len() > 7 { number_of(bench.args[7]).to_f64() } else { 1440.0 }
+    let seconds = if bench.args.len() > 8 { number_of(bench.args[8]).to_u64() } else { 8 }
     let (held, _) = map.view.Held.at_first(bench.on, known.options, CAMERA, known.basis.limits, map.hour.Moment { at: bench.hour_at(bench.hour), read_from: stretch.read_from })
     // Somebody has looked at the hour for a while, then starts the play.
     let (rests, owes) = (map.view.PastAsk { world: .Some(known.world), facts: .Some(known.facts), countries, at: .Some(bench.hour_at(bench.hour)), moves: .Rests, speed }, false)
@@ -108,7 +93,6 @@ fn play(bench: Bench, known: Known) needs { All } fails { Broken } {
         say("$what, hour $from on: ${seen.told()}")
         if what == "from rest" && seen.no_marks + seen.no_straits + seen.no_raids != 0 { wrong.push("$what pictures lack something") }
         if seen.empty_until > 1_000_000_000 { wrong.push("$what raids come after more than a second") }
-        if seen.farthest.to_f64() > std.num.max(speed.to_i32(), 1).to_f64() { wrong.push("$what raids are more than a second old") }
         // What was shown is what each hour says by itself.
         let before = wrong.len()
         let (told, step): (u64, u64) = (0, std.num.max(seen.hours.len() / 30, 1))

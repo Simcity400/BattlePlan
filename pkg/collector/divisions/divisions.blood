@@ -4,7 +4,10 @@ namespace collector.divisions
 ///
 /// It also hands out the list that the equipment of divisions is read by, so it goes first where that is due.
 ///
-/// **The rows stay from hour to hour.** What the divisions name is a kept picture, a piece for each province, template, army, country and list of theatres. The rows of an hour before hold but for the divisions that the census calls others, unless one of these pieces is another one.
+/// **The rows stay from hour to hour.** What the divisions name is a kept picture, a piece for each template, army, country and list of theatres. The rows of an hour before hold but for the divisions that the census calls others, unless one of these pieces is another one. And of those that it calls others
+/// (they take a step, or set out) a row is made only for one that shows another one in what the row is made of (`Shown`).
+///
+/// **A province is looked at once in a world:** the game makes them with its map, and never again. The ways of the divisions go by the same (`engine.world.GeometryPacket.hold_identities`).
 pub struct Divisions {
     pub withheld: collector.memory.Withheld
     priv picture: collector.raw.Picture
@@ -15,6 +18,11 @@ pub struct Divisions {
     priv sources: Vec<engine.equipment.DivisionSource>
     /// For each division the place of the country in whose list it stands.
     priv viewers: Vec<u32>
+    /// What each row was made of.
+    priv shown: Vec<Shown>
+    /// The numbers of the provinces by their addresses, and the world that they are of.
+    priv provinces: Map<u64, u32>
+    priv world: u64
     /// The countries of the census, and how many links the game has: for the counts, which are made once the gate is open.
     priv countries: Vec<u32>
     priv links: u32
@@ -30,7 +38,7 @@ pub struct DivisionsTold {
 }
 pub fn Divisions.new() -> Divisions {
     Divisions {
-        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), answers: Answers.nothing(), rows: [], outcome: .Unavailable(NOT_CAPTURED), sources: [], viewers: [], countries: [], links: 0, looked: 0, told: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), answers: Answers.nothing(), rows: [], outcome: .Unavailable(NOT_CAPTURED), sources: [], viewers: [], shown: [], provinces: Map.new(), world: 0, countries: [], links: 0, looked: 0, told: collector.projection.Rows.new()
         counts_told: collector.projection.Rows.new()
     }
 }
@@ -39,11 +47,15 @@ priv const NOT_COUNTED: str = "division coverage census incomplete"
 
 /// Behind the closed gate. The first division that can't be what the lists say refuses the table, as in Rust.
 ///
-/// **Cost:** a byte for each province, template, army, country and list of theatres that any division names, and for each division the copy of its strength and its organisation. A row is made for a division that the census calls another one, and all of them when one of those pieces has changed.
+/// **Cost:** a byte for each province, template, army, country and list of theatres that any division names, and each division's strength and organisation.
+/// The hourly visual pass reads 84 bytes per eligible standing division and a graphics pointer and slot mask per placed land division.
+/// Each active slot costs one comparison. A match also reads two copies of the 56-byte state, its definition and the preceding alternatives.
 pub fn Divisions.read(mut divisions: Divisions, at: collector.projection.At, census: Census) needs { collector.core.Reading } {
     let before = divisions.looked
     // A look that fails leaves nothing that the next one could go on from.
     divisions.looked = 0
+    if divisions.world != at.world { divisions.provinces.clear() }
+    divisions.world = at.world
     let others: Vec<u32> = []
     let holds = before != 0 && census.before == before && census.others.is_some()
     if census.others is .Some(all) { others = all.clone() }
@@ -82,6 +94,7 @@ pub fn Divisions.tell(mut divisions: Divisions, at: collector.projection.At, str
 }
 pub fn Divisions.forget(mut divisions: Divisions) {
     divisions.drop_answers()
+    divisions.provinces.clear()
     divisions.rows = []
     divisions.sources = []
     divisions.outcome = .Unavailable(NOT_CAPTURED)
@@ -120,7 +133,6 @@ priv fn Counts.add(mut counts: Counts, owner: u32, links: u32, has_army: bool) {
 
 /// What a piece of the picture is, in the highest byte of its key. Below it stands the address, or for `OWNER` a country's number.
 priv const LISTS: u64 = 1
-priv const PROVINCE: u64 = 2
 priv const TEMPLATE: u64 = 3
 priv const ARMY: u64 = 4
 priv const OWNER: u64 = 5
@@ -138,15 +150,29 @@ priv struct Answers { lists: Option<Lists>, said: Map<u64, Result<Answer, engine
 priv fn Answers.nothing() -> Answers { Answers { lists: .None, said: Map.new(), theatres: Map.new(), most: 0 } }
 /// `Owner`: the place of the country, and where it lies, 0 when nobody knows.
 @derive(Copy)
-priv enum Answer { Province(u32), Template((u64, u8)), Army(u64), Owner((u32, u64)), Theatres }
+priv enum Answer { Template((u64, u8)), Army(u64), Owner((u32, u64)), Theatres }
 /// What a walk brought back.
 priv struct Found { key: u64, answer: Result<Answer, engine.memory.Refused>, theatres: Vec<engine.world.UnitTheatres> }
 
-/// Provinces that no division stands in any more stay in the picture until there are this many pieces too many.
+/// Templates and armies that no division names any more stay in the picture until there are this many pieces too many.
 priv const SPARE: u64 = 1024
 
 /// `holds`: the rows are those of the hour before, and only the divisions in `others` may have become others.
 priv fn Divisions.look(mut divisions: Divisions, game: u64, census: Census, holds: bool, others: [u32]) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    divisions.read_rows(game, census, holds, others)?
+    // A turn can advance with no change at all to the division or its route.
+    let graphics = (try engine.projects.province_graphics()).ok()
+    for i in 0..census.seeds.len() {
+        let seed: view engine.army.DivisionSeed = census.seeds[i]
+        divisions.rows[i].standing_turn = .Value(seed.standing_turn())
+        let clock: Option<record.tables.domains.land.FigureClock> = .None
+        if graphics is .Some(list) && seed.figure_clock(list, divisions.rows[i].province) is .Some(now) {
+            clock = .Some(record.tables.domains.land.FigureClock { name: now.name, variation: now.variation, age: now.age, position: now.position })
+        }
+        divisions.rows[i].figure_clock = .Value(clock)
+    }
+}
+priv fn Divisions.read_rows(mut divisions: Divisions, game: u64, census: Census, holds: bool, others: [u32]) needs { collector.core.Reading } fails { engine.memory.Refused } {
     if census.outcome is .Unavailable(why) {
         divisions.rows.clear()
         divisions.countries.clear()
@@ -160,6 +186,7 @@ priv fn Divisions.look(mut divisions: Divisions, game: u64, census: Census, hold
     look_at_lists(mut divisions.picture, mut divisions.answers, game)?
     if had.is_some() && had != divisions.answers.lists {
         // Every province was found by the old list.
+        divisions.provinces.clear()
         divisions.drop_answers()
         look_at_lists(mut divisions.picture, mut divisions.answers, game)?
     }
@@ -186,6 +213,7 @@ priv fn Divisions.look(mut divisions: Divisions, game: u64, census: Census, hold
     }
     divisions.rows.clear()
     divisions.sources.clear()
+    divisions.shown = [shown_of(seed) for seed in census.seeds]
     divisions.viewers = [viewer.canonical for viewer in census.viewers if viewer.pointer != 0]
     if divisions.viewers.len() != census.seeds.len() { fail engine.memory.Refused { why: "division owned row not captured" } }
     divisions.rows.reserve(census.seeds.len())
@@ -201,8 +229,23 @@ priv fn Divisions.drop_answers(mut divisions: Divisions) {
     divisions.picture.forget()
     divisions.answers = Answers.nothing()
 }
-/// The row of one division anew. When it is wrong, only the rows before it are left.
+/// What of a division its row is made of, but for its strength and its organisation.
+@derive(Copy, Eq)
+priv struct Shown { tables: [Option<u64>; 2], handle: Option<u64>, owners: [Option<u32>; 3], place: Option<u64>, design: Option<u64>, army: Option<u64>, theatre: Option<u64> }
+priv fn shown_of(seed: engine.army.DivisionSeed) -> Shown {
+    Shown { tables: [seed.primary_vtable, seed.secondary_vtable], handle: seed.handle, owners: [seed.roster_owner, seed.logical_owner, seed.expeditionary_owner], place: seed.location, design: seed.standard_template, army: seed.orders_group, theatre: seed.theatre }
+}
+/// The row of one division anew, if it is made of anything else than before. One that has only gone on stands in another province. When it is wrong, only the rows before it are left.
 priv fn Divisions.renew(mut divisions: Divisions, i: u64, seed: engine.army.DivisionSeed, game: u64, lists: Lists) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let (before, now) = (divisions.shown[i], shown_of(seed))
+    if now == before { return }
+    divisions.shown[i] = now
+    if now == (Shown { place: now.place, ..before }) {
+        if (try divisions.province_at(now.place, lists)) is .Ok(province) {
+            divisions.rows[i].province = province
+            return
+        }
+    }
     let made = try divisions.row_of(seed, divisions.viewers[i], game, lists)
     match move made {
         .Ok(both) => {
@@ -231,9 +274,7 @@ priv fn Divisions.row_of(mut divisions: Divisions, seed: engine.army.DivisionSee
     }
     let logical_owner = known(seed.logical_owner, "division logical owner unreadable")?
     let expeditionary_owner = known(seed.expeditionary_owner, "division expeditionary owner unreadable")?
-    let place = known(seed.location, "division location pointer unreadable")?
-    let province: u32 = 0
-    if place != 0 && divisions.ask(PROVINCE, place, game, lists)? is .Province(number) { province = number }
+    let province = divisions.province_at(seed.location, lists)?
     let design = known(seed.standard_template, "division template pointer unreadable")?
     let (template, reveal_skip): (u64, u8) = (0, 0)
     if design != 0 && divisions.ask(TEMPLATE, design, game, lists)? is .Template(read) {
@@ -246,7 +287,7 @@ priv fn Divisions.row_of(mut divisions: Divisions, seed: engine.army.DivisionSee
     let orders_group: u64 = 0
     if group != 0 && divisions.ask(ARMY, group, game, lists)? is .Army(handle) { orders_group = handle }
     let theatre = (try divisions.theatre_of(country, seed.theatre, game, lists)).ok()
-    let row = record.tables.domains.land.DivisionRow { id, roster_owner, logical_owner, expeditionary_owner, province, template, hit_points, organisation, orders_group, reveal_skip, theatre: .Value(theatre) }
+    let row = record.tables.domains.land.DivisionRow { id, roster_owner, logical_owner, expeditionary_owner, province, template, hit_points, organisation, orders_group, reveal_skip, theatre: .Value(theatre), standing_turn: .Value(.None), figure_clock: .Value(.None) }
     (move row, engine.equipment.DivisionSource { pointer: seed.pointer, division: id, template, country: roster_owner })
 }
 priv fn Divisions.theatre_of(mut divisions: Divisions, country: u64, theatre: Option<u64>, game: u64, lists: Lists) -> u64 needs { collector.core.Reading } fails { engine.memory.Refused } {
@@ -259,6 +300,16 @@ priv fn Divisions.theatre_of(mut divisions: Divisions, country: u64, theatre: Op
     // The list was read, so this only looks into it.
     divisions.answers.theatres.with_value_mut(place, { mut own => handle = try own.handle(country, pointer) })
     settled(handle)?
+}
+
+/// The number of the province at an address, 0 for a division that is nowhere.
+priv fn Divisions.province_at(mut divisions: Divisions, location: Option<u64>, lists: Lists) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = known(location, "division location pointer unreadable")?
+    if place == 0 { return 0 }
+    if divisions.provinces.lookup(place) is .Some(number) { return number }
+    let number = province_of(engine.memory.gather([place], PLACES), 0, lists.provinces)?
+    divisions.provinces.insert(place, number)
+    number
 }
 
 /// What a piece says, which is walked when nobody has asked for it yet. The others were compared before.
@@ -317,7 +368,6 @@ priv const ARMIES: engine.memory.Shape<engine.army.OrdersGroup> = engine.memory.
 priv const NO_THEATRE: u64 = 1
 
 priv fn read_answer(kind: u64, address: u64, game: u64, lists: Lists, mut theatres: Vec<engine.world.UnitTheatres>) -> Answer needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if kind == PROVINCE { return .Province(province_of(engine.memory.gather([address], PLACES), 0, lists.provinces)?) }
     if kind == TEMPLATE { return .Template(template_of(engine.memory.gather([address], DESIGNS), 0)?) }
     if kind == ARMY { return .Army(army_of(engine.memory.gather([address], ARMIES), 0)?) }
     if kind == OWNER {

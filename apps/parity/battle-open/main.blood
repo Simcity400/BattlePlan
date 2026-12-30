@@ -4,6 +4,8 @@
 /// over the campaign, with the longest and with those that only a result tells of. Both have to tell the same link and the same course to the last figure. The logs are made in two orders, the lists of battles first and
 /// the window of a sinking first, and have to tell the same both times: battles, lists, and to which battle each sinking leads.
 ///
+/// `parity_battle_open RECORDING time ROUNDS KEY ..`: how long the window of each battle waits for what is told of it: its rows, then the two pages and their names, each round once for every battle, two days behind its begin. `at:HOUR` in the place of a key: every tenth battle on land that is on at that hour; `now:HOUR`: the same as of that very hour, however long each has gone on, as a click on its row asks it.
+///
 /// `parity_battle_open RECORDING tell KEY ..`: the course of each battle in words, for whoever holds it against the app.
 namespace parity_battle_open
 
@@ -15,9 +17,9 @@ bundle Work = { std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.C
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 2 { fail Failed { message: "parity_battle_open RECORDING COUNT | RECORDING tell KEY .." } }
+        if args.len() < 2 { fail Failed { message: "parity_battle_open RECORDING COUNT | RECORDING time ROUNDS KEY .. | RECORDING tell KEY .." } }
         provide { std.tasks.PoolTasks, codec.zstd.Library, NoGame } {
-            if args[1] == "tell" { tell_courses(args[0], args[2..])? } else { judge(args[0], (try std.num.parse_u64(args[1])).ok() ?? 20)? }
+            if args[1] == "tell" { tell_courses(args[0], args[2..])? } else if args[1] == "time" && args.len() > 3 { time_windows(args[0], (try std.num.parse_u64(args[2])).ok() ?? 5, args[3..])? } else { judge(args[0], (try std.num.parse_u64(args[1])).ok() ?? 20)? }
         }
     }
     if done is .Err(Failed { message }) {
@@ -248,7 +250,7 @@ priv fn tell_courses(path: str, keys: [str]) needs { Work } fails { Failed } {
     let hour = opened.lines[line].through()
     let lines: Vec<str> = []
     for name in keys {
-        let key: facts.all.BattleKey = if game.model.battle_link.LandBattleKey.parse(name) is .Some(own) { .Land(own) } else if game.model.battle_link.NavalBattleKey.parse(name) is .Some(own) { .Naval(own) } else { fail Failed { message: "$name is no battle" } }
+        let key = key_named(name)?
         let start = std.perf.now_ns()
         let made = campaign.open.battle_alone(opened.recording, key, opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
         let .Some(alone) = move made else { fail Failed { message: "$name: not told" } }
@@ -271,6 +273,88 @@ priv fn tell_courses(path: str, keys: [str]) needs { Work } fails { Failed } {
         }
     }
     std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n") catch { _ => fail Failed { message: "nobody reads the output" } }
+}
+priv fn key_named(name: str) -> facts.all.BattleKey fails { Failed } { if game.model.battle_link.LandBattleKey.parse(name) is .Some(own) { .Land(own) } else if game.model.battle_link.NavalBattleKey.parse(name) is .Some(own) { .Naval(own) } else { fail Failed { message: "$name is no battle" } } }
+priv const TWO_DAYS: i32 = 48
+/// The parts of a battle on land one by one, each over its hours: the look ahead, and what is told of it, together and each alone. `narrowed`: the run cut to the columns that are asked.
+priv fn time_stages(opened: campaign.open.Campaign, line: u64, key: game.model.battle_link.LandBattleKey, hour: i32, rounds: u64, mut unpacker: record.file.Unpacker) needs { Work } fails { Failed } {
+    let on: view record.file.Recording = opened.recording
+    let .At(at) = opened.lines[line].place(hour) else { return }
+    let .Some(run) = on.run(at.run) else { return }
+    let hours = (key.start_hour - 1, hour)
+    let stop = record.write.Stop.new()
+    let ahead: Vec<facts.land.BattleGlance> = [facts.land.BattleGlance.of(key)]
+    let _ = facts.sweep.sweep_between(on, run, hours, mut ahead, stop, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    let about = ahead[0].about(true)
+    let names = ["glance", "battle", "course", "both"]
+    let took: Vec<(Vec<u64>, Vec<u64>)> = [([], []) for _ in names]
+    for _ in 0..rounds {
+        for part in 0..names.len() {
+            if part == 0 {
+                let own: Vec<facts.land.BattleGlance> = [facts.land.BattleGlance.of(key)]
+                let start = std.perf.now_ns()
+                let narrow = facts.sweep.narrowed(on.container, run, own, hours, mut unpacker)
+                took[part].0.push(micros(start))
+                start = std.perf.now_ns()
+                let _ = facts.sweep.sweep_between(on, narrow, hours, mut own, stop, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                took[part].1.push(micros(start))
+                continue
+            }
+            let own: Vec<facts.all.AnySweep> = []
+            if part != 2 { own.push(.LandBattles(Box.new(facts.land.BattleSweep.about(run.directory.run, about)))) }
+            if part != 1 { own.push(.BattleCourses(Box.new(facts.land.CourseSweep.about(run.directory.run, about)))) }
+            let start = std.perf.now_ns()
+            let narrow = facts.sweep.narrowed(on.container, run, own, hours, mut unpacker)
+            took[part].0.push(micros(start))
+            start = std.perf.now_ns()
+            let _ = facts.sweep.sweep_between(on, narrow, hours, mut own, stop, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            took[part].1.push(micros(start))
+        }
+    }
+    for part in 0..names.len() {
+        took[part].0.sort_u64()
+        took[part].1.sort_u64()
+        std.sys.Stdio.eprintln("    ${names[part]}: narrowed ${took[part].0[rounds / 2]} us, gone through ${took[part].1[rounds / 2]} us (least ${took[part].1[0]})")
+    }
+}
+priv fn battles_at(opened: campaign.open.Campaign, line: u64, hour: i32) -> Vec<facts.all.BattleKey> needs { Work } fails { Failed } {
+    let .At(at) = opened.lines[line].place(hour) else { fail Failed { message: "hour $hour is not recorded" } }
+    let (frame, _) = record.derive.read_frame(opened.recording, record.hour.Kept.nothing(), [record.derive.Reads { table: .LandBattles, columns: "start_hour" }], at)
+    let starts = frame.column(.LandBattles, "start_hour") catch { _ => fail Failed { message: "no battles at hour $hour" } }
+    [facts.all.BattleKey.Land(game.model.battle_link.LandBattleKey { combat: starts.keys()[row].low, start_hour: starts.number(row).to_i32(), result_only_hour: .None }) for row in 0..starts.len() if row % 10 == 0]
+}
+priv fn time_windows(path: str, rounds: u64, names: [str]) needs { Work } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(path, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let line = opened.lines.len() - 1
+    let keys: Vec<(facts.all.BattleKey, Option<i32>)> = []
+    for name in names {
+        let is_now = name.starts_with("now:")
+        let hour: Option<i32> = if name.starts_with("at:") { (try std.num.parse_i32(name[3..])).ok() } else if is_now { (try std.num.parse_i32(name[4..])).ok() } else { .None }
+        if hour is .Some(own) { for key in battles_at(opened, line, own)? { keys.push((key, if is_now { .Some(own) } else { .None })) } } else { keys.push((key_named(name)?, .None)) }
+    }
+    for (key, asked) in keys {
+        let name = name_of(key)
+        let began: i32 = match key { .Land(own) => own.start_hour, .Naval(.Live { first_hour, .. }) => first_hour, .Naval(.Result { .. }) => opened.lines[line].through() - TWO_DAYS }
+        let hour = asked ?? std.num.min(began + TWO_DAYS, opened.lines[line].through())
+        let (rows, pages): (Vec<u64>, Vec<u64>) = ([], [])
+        for _ in 0..rounds {
+            let start = std.perf.now_ns()
+            let made = campaign.open.battle_alone(opened.recording, key, opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+            let .Some(alone) = move made else { fail Failed { message: "$name: not told" } }
+            rows.push(micros(start))
+            start = std.perf.now_ns()
+            let _ = tell_alone(opened, line, alone, key, hour)?
+            pages.push(micros(start))
+        }
+        if key is .Land(own) { time_stages(opened, line, own, hour, rounds, mut unpacker)? }
+        let first = (rows[0], pages[0])
+        rows.sort_u64()
+        pages.sort_u64()
+        std.sys.Stdio.eprintln("$name at $hour: rows first ${first.0} us, middle ${rows[rows.len() / 2]}, least ${rows[0]}; pages first ${first.1}, middle ${pages[pages.len() / 2]}")
+    }
 }
 priv fn count_or(count: Option<u32>) -> str { if count is .Some(own) { "$own" } else { "-" } }
 priv fn number_or(number: Result<i64, str>) -> str { if number is .Ok(own) { "$own" } else { "-" } }

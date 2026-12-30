@@ -36,17 +36,13 @@ priv struct Question {
 struct Requests {
     refreshes: Refreshes
     questions: Vec<Question>
-    /// The campaigns that are lent, or about to be, each with the token of whoever has it: one at a time, or the second return would take back what the first still has.
-    loans: Vec<(str, str)>
     /// Why no wish for a refresh could be taken, as `progress` has it.
     told: str
-    /// These took the place of others that a trap had spoilt, so what is lent has to be learnt from the answers that lie there.
-    is_anew: bool = false
     /// No look before this moment, after so many in a row that trapped at no question.
     next: u64 = 0
     failures: u32 = 0
 }
-fn Requests.none() -> Requests { Requests { refreshes: Refreshes.none(), questions: [], loans: [], told: "" } }
+fn Requests.none() -> Requests { Requests { refreshes: Refreshes.none(), questions: [], told: "" } }
 
 /// The question at which somebody works, none while he looks around, and how often in a row that had failed before. It lies apart, so that it is still there when a trap has spoilt all the rest.
 priv struct Attempt { token: str = "", failures: u32 = 0 }
@@ -55,7 +51,6 @@ priv const TRAPPED: str = "the collector failed at this question and will try ag
 /// What goes on behind a trap at `now`.
 fn Requests.behind(attempt: Attempt, now: u64) -> Requests {
     let requests = Requests.none()
-    requests.is_anew = true
     let failures = attempt.failures.saturating_add(1)
     let next = now + pause_after(failures)
     if attempt.token == "" {
@@ -192,22 +187,14 @@ priv fn Requests.process(mut requests: Requests, at: u64, session: str, token: s
     if !record.witness.is_campaign_uuid(campaign) { fail Trouble { why: "campaign id is not a UUID; refusing an unsafe output path" } }
     let wish = wish_of(words[1], if words.len() > 3 { .Some(words[3].clone()) } else { .None })
     let is_loan = wish == .Some(.Lend) || wish == .Some(.Release)
-    if requests.is_anew && is_loan && !requests.has_lent(campaign, token) && was_lent(session, token) {
-        requests.loans.push((campaign.clone(), token.clone()))
-        // Without it the spool would be asked to lend once more when the file comes back.
-        requests.questions[at].reply = .Some("$token ok")
-    }
 
     if is_there(file_of(session, token, "return")) {
-        if requests.has_lent(campaign, token) {
-            // The recorder didn't wait for the answer. Only when the file was let go of can it be held again.
-            if !requests.has_reply(at, campaign, wish, ask) { return .Waits }
-        }
-        if requests.has_lent(campaign, token) {
+        // Only the spool can know if the loan went through before a trap or an unwritable acknowledgement.
+        if is_loan {
             match ask(token, campaign, .TakeBack) {
                 .Waits => return .Waits
                 .Refused(why) => fail Trouble { why }
-                .Done => requests.loans.retain { loan => loan.1 != token }
+                .Done => ()
             }
         }
         put(file_of(session, token, "returned"), "$token ok")?
@@ -215,7 +202,6 @@ priv fn Requests.process(mut requests: Requests, at: u64, session: str, token: s
         return .Over
     }
     if is_there(file_of(session, token, "ack")) || is_there(kept_file_of(session, token, "ack")) { return settle(session, token, is_loan)? }
-    if is_loan && requests.is_lent_to_another(campaign, token) { return .Stays }
     if !requests.has_reply(at, campaign, wish, ask) { return .Waits }
     put(file_of(session, token, "ack"), requests.questions[at].reply ?? "")?
     settle(session, token, is_loan)?
@@ -235,23 +221,14 @@ priv fn Requests.has_reply(mut requests: Requests, at: u64, campaign: str, wish:
         requests.questions[at].reply = .Some("$token refused unknown request")
         return true
     }
-    if (asked == .Lend || asked == .Release) && !requests.has_lent(campaign, token) { requests.loans.push((campaign.clone(), token.clone())) }
     let reply = match ask(token, campaign, asked) {
         .Waits => return false
         .Done => "$token ok"
-        .Refused(why) => {
-            requests.loans.retain { loan => loan.1 != token }
-            "$token refused $why"
-        }
+        .Refused(why) => "$token refused $why"
     }
     requests.questions[at].reply = .Some(reply)
     true
 }
-/// Whether the recorder was told that it has the file.
-priv fn was_lent(session: str, token: str) -> bool needs { std.sys.Fs } { is_ok(file_of(session, token, "ack"), token) || is_ok(kept_file_of(session, token, "ack"), token) }
-priv fn is_ok(answer: str, token: str) -> bool needs { std.sys.Fs } { (try read_text(answer)).ok() == .Some("$token ok") }
-priv fn Requests.has_lent(requests: Requests, campaign: str, token: str) -> bool { requests.loans.any({ loan => loan.0 == campaign && loan.1 == token }) }
-priv fn Requests.is_lent_to_another(requests: Requests, campaign: str, token: str) -> bool { requests.loans.any({ loan => loan.0 == campaign && loan.1 != token }) }
 
 /// Moves all files of a question.
 priv fn archive(session: str, token: str) needs { std.sys.Fs } fails { Trouble } {

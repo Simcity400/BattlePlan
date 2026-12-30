@@ -87,6 +87,8 @@ pub struct Form {
     version: u64
     shown: u64
     made: u64
+    /// Two forms that take turns in one window count from other numbers, so that a panel sees the second one.
+    origin: u64
     batch: map.gui.sprites.Batch
     lit: Vec<Lit>
 }
@@ -94,7 +96,7 @@ pub fn Form.new() -> Form {
     Form {
         kit: Kit.new(), fault: .None, finished: [], name: "", number: map.gui.files.NOTHING, template: map.gui.files.NOTHING, stamp: NO_STAMP, room: VIEWPORT, is_opened: false, is_off: false, instance: [], former: []
         writes: [], at: 0, is_same: false, states: [], set: [], done: 0, is_fresh: false, is_laid: false, is_touched: false, was_touched: false, is_settled: false, is_bare: false, holders: [], taken: [], painted: [], now: Notes {}, last: Notes {}
-        rows: [], row_at: 0, lists: [], list_at: 0, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, batch: map.gui.sprites.Batch.new(), lit: []
+        rows: [], row_at: 0, lists: [], list_at: 0, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, origin: std.perf.now_ns(), batch: map.gui.sprites.Batch.new(), lit: []
     }
 }
 
@@ -233,6 +235,9 @@ pub fn Form.sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     form.kit.want_sprite(given, name)
     if form.drawn_at(path) is .Some(spot) { form.write(spot, .Sprite, name) }
 }
+/// Notes a sprite or tooltip's icons ahead of layout so the first pass gathers them together.
+pub fn Form.want_sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { form.kit.want_sprite(given, name) }
+pub fn Form.want_hover(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Hover) { form.kit.want_hover(given, .Some(hover.clone())) }
 /// An element that draws a sprite: also the background of a container, as that of an admiral's trait.
 priv fn Form.drawn_at(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if form.look_up(path) is .Some(spot) { .Some(spot) } else { form.spot_of(path) } }
 /// The picture of a design: a sprite, or a file in its place.

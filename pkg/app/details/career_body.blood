@@ -14,7 +14,6 @@ priv const NONE_HELD: str = "None"
 /// A text, and whether there is none. Why something is missing goes into the report under `about`.
 priv fn career_text(about: str, text: value.Value<value.Text>) -> (str, bool) needs { value.missing.Met } {
     match text {
-        .Part { value: own, reason, .. } => { skip(about, reason.text(), .None); (own.text().to_owned(), false) }
         .Absent { gap, reason } => match gap {
             .NotRecorded => { skip(about, reason.text(), .None); (value.missing.BLANK.clone(), true) }
             .NotApplicable => (value.missing.BLANK.clone(), true)

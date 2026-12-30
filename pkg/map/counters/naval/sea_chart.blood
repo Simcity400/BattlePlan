@@ -2,6 +2,7 @@
 /// sea to each region. It takes 10 to 50 ms, so the thread that reads the map makes it once and no picture ever does.
 namespace map.counters.naval
 
+@derive(content.kept.Keep)
 pub struct SeaChart {
     /// The regions with a province at sea, by number, with places of these in `provinces`.
     seas: Vec<(u32, map.gui.files.Span)>
@@ -22,6 +23,14 @@ priv const NO_WAY: u16 = 0xffff
 
 pub fn SeaChart.nothing() -> SeaChart { SeaChart { seas: [], provinces: [], sea: std.BTreeSet.new(), edges: std.BTreeMap.new(), waters: [], nearest: [], is_told: [], untold: std.BTreeSet.new() } }
 
+/// What an earlier opening has kept of a map with these regions, or made now.
+pub fn SeaChart.held(basis: map.world.Basis) -> SeaChart needs { map.world.Loading } fails { content.Failure } {
+    basis.layers().kept_after("sea-chart", "1", ["ways", "strait-rules", "names", "regions", "provinces"], { _ => try SeaChart.of_basis(basis) })?
+}
+pub fn SeaChart.of_basis(basis: map.world.Basis) -> SeaChart needs { std.tasks.Tasks } fails { content.Failure } {
+    let (read, nothing) = (basis.paths()?, SeaChart.nothing())
+    SeaChart.of(SeaMap { graph: read.graph, geometry: read.geometry, chart: nothing }, map.counters.base.Areas.of(basis.regions, map.counters.base.kinds_of(basis.provinces)))
+}
 /// The chart of a map with these regions.
 pub fn SeaChart.of(land: SeaMap, areas: map.counters.base.Areas) -> SeaChart needs { std.tasks.Tasks } {
     let chart = SeaChart.nothing()

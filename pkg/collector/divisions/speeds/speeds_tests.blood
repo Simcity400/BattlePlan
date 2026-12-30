@@ -125,3 +125,141 @@ test "what a country answered stands only for keys that it was asked for" {
     assert answers.values_of([2, 9]) == .Some([.Some(20), .Some(90)]) && answers.values_of([5]) == .Some([.None])
     assert answers.values_of([2, 6]) == .None && answers.values_of([10]) == .None && answers.values_of([]) == .Some([])
 }
+
+priv const A4: u64 = collector.divisions.FREE + 0x8000
+priv const S2: u64 = collector.divisions.FREE + 0x1800
+priv const LIST: u64 = collector.divisions.FREE + 0x7000
+/// Four divisions of the first country. The first goes from province 1, in state 7, and the last from province 2, in state 42. The two others stand still.
+priv fn roster_world() -> collector.divisions.World {
+    let world = moving_world()
+    for i in 0u64..0x700 { world.u8(A4 + i, world.bytes[collector.divisions.A2 + i - collector.divisions.GAME]) }
+    world.u64(A4 + engine.army.Unit.HANDLE.offset, collector.divisions.reference(4, 51))
+    world.u32(collector.divisions.A3 + engine.army.Unit.ROSTER_OWNER.offset, 3)
+    world.u32(collector.divisions.A3 + engine.army.Unit.LOGICAL_OWNER.offset, 3)
+    world.list(A4 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY + 0x20, 1)
+    world.u32(WAY + 0x20, 1)
+    world.table(S2, engine.world.State.VTABLE_RVA)
+    world.u32(S2 + engine.world.State.ID.offset, 42)
+    world.u32(S2 + engine.world.State.CONTROLLER.offset, 3)
+    world.u64(collector.divisions.P2 + engine.world.Province.STATE.offset, S2)
+    world.list(collector.divisions.SECOND_LAND + engine.country.Country.DIVISIONS.offset, 0, 0)
+    world
+}
+/// Every way to put two, three or four of them into a list.
+priv fn rosters() -> Vec<Vec<u64>> {
+    let all: Vec<Vec<u64>> = []
+    let some: Vec<Vec<u64>> = [[]]
+    for _ in 0..4 {
+        let longer: Vec<Vec<u64>> = []
+        for one in some { for division in [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3, A4] {
+            if one.any({ other => other == division }) { continue }
+            let next = one.clone()
+            next.push(division)
+            longer.push(move next)
+        } }
+        for one in longer { if one.len() > 1 { all.push(one.clone()) } }
+        some = move longer
+    }
+    all
+}
+priv fn read_as(mut speeds: Speeds, mut reader: collector.divisions.CensusReader, world: collector.divisions.World, hour: i32) needs { collector.divisions.Played } {
+    let at = collector.divisions.at_hour(hour)
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        reader.each_picture() { mut picture => picture.compare_by_reading() }
+        let census = reader.read(at)
+        speeds.read(at, census, BLIND, true)
+        reader.takes_back(move census)
+    }
+    reader.each_picture() { mut picture => picture.settled() }
+}
+
+test "whoever stands at another place in the lists goes his own way, and not that of the one who stood there" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = roster_world()
+        let lists = rosters()
+        assert lists.len() == 60
+        // What a reader finds in each list who sees it for the first time.
+        let fresh: Vec<Speeds> = []
+        for list in lists {
+            world.pointers(collector.divisions.FIRST_LAND + engine.country.Country.DIVISIONS.offset, LIST, list)
+            let speeds = Speeds.new()
+            let reader = collector.divisions.CensusReader.new()
+            read_as(mut speeds, mut reader, world, 11)
+            assert speeds.refusal.is_none()
+            fresh.push(move speeds)
+        }
+        let pairs: u64 = 0
+        for before in lists { for i in 0..lists.len() {
+            if before.len() != lists[i].len() { continue }
+            let speeds = Speeds.new()
+            let reader = collector.divisions.CensusReader.new()
+            world.pointers(collector.divisions.FIRST_LAND + engine.country.Country.DIVISIONS.offset, LIST, before)
+            read_as(mut speeds, mut reader, world, 10)
+            world.pointers(collector.divisions.FIRST_LAND + engine.country.Country.DIVISIONS.offset, LIST, lists[i])
+            read_as(mut speeds, mut reader, world, 11)
+            assert speeds.is_alike(fresh[i])
+            pairs += 1
+        } }
+        assert pairs == 1296
+    }
+}
+
+/// What closes the railway to A1: its country's own modifiers, or those of the state that it goes through, whose own list then has the one against who controls it, as after much resistance.
+priv const BY_COUNTRY: u64 = VALUES
+priv const BY_STATE: u64 = collector.divisions.FREE + 0x9000
+priv const DEFINITIONS: u64 = collector.divisions.FREE + 0xa000
+priv fn rail_world() -> collector.divisions.World {
+    let world = moving_world()
+    world.global(engine.world.ModifierDefinition.TABLE_RVA, [DEFINITIONS])
+    world.u8(collector.divisions.A1 + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, 1)
+    world.u32(BY_COUNTRY, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT)
+    world.i64(BY_COUNTRY + 8, 0)
+    world.u64(S1 + engine.world.State.COUNTRY_MODIFIERS.offset, collector.divisions.FREE + 0x9100)
+    world.list(S1 + engine.world.State.BASE_MODIFIERS.offset, BY_STATE, 1)
+    world.u32(BY_STATE, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER)
+    world
+}
+/// An hour as it is played, with each picture held against the game before it and settled behind it. How many states are told of, once it is sure that a reader who sees the world for the first time says the same.
+priv fn states_told(mut speeds: Speeds, mut reader: collector.divisions.CensusReader, world: collector.divisions.World, holes: [u64], hour: i32) -> u64 needs { collector.divisions.Played } {
+    let at = collector.divisions.at_hour(hour)
+    let fresh = Speeds.new()
+    provide { engine.memory.Memory.Recorded(world.torn(holes)), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        reader.each_picture() { mut picture => picture.compare_by_reading() }
+        speeds.each_picture() { mut picture => picture.compare_by_reading() }
+        let census = reader.read(at)
+        speeds.read(at, census, BLIND, true)
+        fresh.read(at, census, BLIND, true)
+        reader.takes_back(move census)
+    }
+    reader.each_picture() { mut picture => picture.settled() }
+    speeds.each_picture() { mut picture => picture.settled() }
+    assert speeds.is_alike(fresh)
+    speeds.found.states.len()
+}
+
+test "a division that goes by rail marches in the hour in which its country or a state closes the railway, and rides again when it is open" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for by in [BY_COUNTRY, BY_STATE] {
+            let (speeds, reader, world) = (Speeds.new(), collector.divisions.CensusReader.new(), rail_world())
+            for (hour, closed) in [(10i32, 0u64), (11, 0), (12, 1), (13, 1), (14, 0), (15, 1)] {
+                world.i64(by + 8, closed.to_i64())
+                assert states_told(mut speeds, mut reader, world, [], hour) == closed
+            }
+        }
+    }
+}
+
+test "what a state says of the railway is asked again in the hour after one in which it couldn't be read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (speeds, reader, world) = (Speeds.new(), collector.divisions.CensusReader.new(), rail_world())
+        world.i64(BY_STATE + 8, 1)
+        let pieces: Vec<u64> = []
+        for (hour, is_torn) in [(10i32, true), (11, true), (12, true), (13, false), (14, true), (15, false)] {
+            let holes: Vec<u64> = if is_torn { [BY_STATE] } else { [] }
+            assert states_told(mut speeds, mut reader, world, holes, hour) == (if is_torn { 0 } else { 1 })
+            pieces.push(speeds.rails.picture.len())
+        }
+        // The country and the state, however often it is asked for.
+        assert pieces == [2, 2, 2, 2, 2, 2]
+    }
+}

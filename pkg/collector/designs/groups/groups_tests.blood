@@ -110,6 +110,22 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     assert play(mut unit, 31, 2, made) == .Unavailable("plan group vtable mismatch")
     made.put_table(ARMIES[1], engine.army.OrdersGroup.VTABLE_RVA)
     assert play(mut unit, 32, 2, made) is .Whole(rows) && rows.len() == 2 && rows[0] == first(5, .Some(30))
+
+    // The headquarters is there, and nobody has given a command.
+    made.put_8(ARMIES[0] + engine.army.OrdersGroup.DEPLOYMENT_PENDING.offset, 0)
+    made.put_8(ARMIES[0] + engine.army.OrdersGroup.DEPLOYMENT_PENDING.offset - 1, 1)
+    made.put_64(ARMIES[0] + engine.land.TemplateHqContext.HOLDER.offset, 0)
+    assert play(mut unit, 33, 2, made) is .Changed { rows, .. } && rows.len() == 1 && rows[0].template_context is .Value(.Some(own)) && own.deployed == 1 && own.queued == 0 && own.deployment.is_none()
+    assert play(mut unit, 34, 2, made) == .Same { on: 33 }
+
+    // The general alone is another one, hour after hour, and then he is gone.
+    for hour in 35i32..38 {
+        made.put_i64(NIGHT, hour.to_i64())
+        assert play(mut unit, hour, 2, made) is .Changed { rows, .. } && rows.len() == 1 && rows[0].commander_attack is .Value(.Some(.Some(his))) && his.night == hour.to_i64()
+    }
+    made.put_64(ARMIES[0] + engine.army.OrdersGroup.LEADER.offset, 0)
+    assert play(mut unit, 38, 2, made) is .Changed { rows, .. } && rows.len() == 1 && rows[0].commander_attack == .Value(.Some(.None))
+    assert play(mut unit, 39, 2, made) == .Same { on: 38 }
 }
 
 test "without the list of armies the table says why, and without a walk nothing" {

@@ -96,13 +96,13 @@ priv fn send(mut card: wgpu.Card, mut ring: wgpu.Ring, move piece: wgpu.Piece, m
 /// Fills both views and compares their pictures. Every seventh is prepared once in vain, as when a frame fails.
 priv fn Views.picture(mut views: Views, fills: map.modes.Fills, folds: Folds, mut card: wgpu.Card, mut ring: wgpu.Ring, name: str, turn: u64, mut out: Out) -> bool needs { All } fails { wgpu.CardFault } {
     if turn % 7 == 6 {
-        let _ = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+        let _ = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes, folds.stripes.air_targets, .None)?
         views.writes.forget()
         views.follows.lost()
     }
-    let changed = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+    let changed = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes, folds.stripes.air_targets, .None)?
     views.anew.refill()
-    let _ = views.anew.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+    let _ = views.anew.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes, folds.stripes.air_targets, .None)?
     let piece = ring.take(card, views.writes.size())?
     let encoder = card.encoder()
     views.writes.record(mut piece, mut encoder)

@@ -69,11 +69,10 @@ pub const NO_RANGE: str = "No cell holds a recorded figure, so the colour range 
 pub struct Span { pub low: value.Value<value.number.Fixed>, pub high: value.Value<value.number.Fixed>, pub midpoint: value.number.Fixed, pub ramp: Ramp, pub reversed: bool }
 /// What else was met among the figures, for the legend.
 @derive(Copy, Eq, Default)
-pub struct Met { pub is_missing: bool = false, pub has_gap: bool = false, pub is_unaccounted: bool = false, pub is_partial: bool = false, pub is_idle: bool = false }
+pub struct Met { pub is_missing: bool = false, pub has_gap: bool = false, pub is_unaccounted: bool = false, pub is_idle: bool = false }
 pub fn Met.note(mut met: Met, figure: value.Value<value.number.Fixed>) {
     match figure {
         .Known(_) => {}
-        .Part { .. } => met.is_partial = true
         .Absent { gap, .. } => if gap is .NotApplicable { met.is_idle = true } else { met.is_missing = true }
     }
 }
@@ -97,25 +96,18 @@ pub fn Span.reaching(scale: Scale, most: Option<value.Value<value.number.Fixed>>
     } else if most is .Some(reach) { span.high = reach.clone() }
     span
 }
-priv fn lower_bound(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure is .Part { value: x, reason, .. } { .Part { value: x, reason: reason.clone(), bound: .AtLeast } } else { figure.clone() } }
-/// The range of these figures. A figure below the middle that is only partly known says nothing of how far the others reach.
+/// The range of these figures.
 pub fn Span.of(scale: Scale, figures: [value.Value<value.number.Fixed>]) -> Span {
     if scale.range is .Fixed { .. } { return Span.reaching(scale, .None) }
     let reaches: Vec<value.Value<value.number.Fixed>> = []
-    let unbounded: Option<value.Reason> = .None
     for figure in figures {
         if figure is .Absent { .. } { continue }
         if !(scale.ramp is .Diverging) { reaches.push(figure.clone()); continue }
         let far = value.difference(figure, .Known(scale.midpoint)) catch { std.Overflow {} => continue }
         let .Some(x) = far.figure() else { continue }
-        if !x.is_negative() { reaches.push(far) } else if far is .Part { reason, .. } { if unbounded is .None { unbounded = .Some(reason.clone()) } } else { reaches.push(.Known(x.checked_neg() catch { std.Overflow {} => x })) }
+        if !x.is_negative() { reaches.push(far) } else { reaches.push(.Known(x.checked_neg() catch { std.Overflow {} => x })) }
     }
     let most = value.largest(reaches)
-    if most is .Some(own) {
-        let bounded = lower_bound(own)
-        if unbounded is .Some(reason) { if own.figure() is .Some(x) { bounded = .Part { value: x, reason: reason.clone(), bound: .Partial } } }
-        most = .Some(bounded)
-    }
     Span.reaching(scale, most)
 }
 pub fn Span.is_known(span: Span) -> bool { !span.low.is_absent() && !span.high.is_absent() }

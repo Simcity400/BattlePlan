@@ -96,16 +96,19 @@ pub struct RecordPlace { pub offset: u64, pub length: u64, pub sum: u32 }
 /// The envelope at `offset`, of which the whole segment is `bytes`. None at its end.
 fn next_place(bytes: [u8], offset: u64) -> Option<RecordPlace> fails { record.Invalid } {
     let left = bytes.len() - offset
-    if left == 0 { return .None }
-    if left < HEADER_BYTES { fail invalid("truncated record header") }
-    let head = bytes[offset..offset + HEADER_BYTES]
+    if left == 0 { .None } else { .Some(place_of(bytes[offset..offset + std.num.min(left, HEADER_BYTES)], offset, left)?) }
+}
+
+/// The same for whoever has only its first bytes. `left`: how many the segment has from `offset` on.
+fn place_of(head: [u8], offset: u64, left: u64) -> RecordPlace fails { record.Invalid } {
+    if head.len() < HEADER_BYTES { fail invalid("truncated record header") }
     if !head.starts_with(MAGIC) { fail record.Invalid { why: "unsupported spool record magic ${game.text.quoted(std.text.from_utf8_lossy(head[..4]))}; expected \"H4SV\"" } }
     let format = std.bytes.load_u16_le(head, 4)
     if format != ROW_FORMAT { fail record.Invalid { why: "row format $format; this build reads row format $ROW_FORMAT only" } }
     let length = std.bytes.load_u32_le(head, 6).to_u64()
     if length == 0 || length > MOST_RECORD_BYTES { fail invalid("invalid record length") }
     if length > left - HEADER_BYTES { fail invalid("truncated record payload") }
-    .Some(RecordPlace { offset, length, sum: std.bytes.load_u32_le(head, 10) })
+    RecordPlace { offset, length, sum: std.bytes.load_u32_le(head, 10) }
 }
 
 /// Reads a record that stands alone, as the journal keeps them.

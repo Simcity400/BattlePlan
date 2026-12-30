@@ -62,10 +62,12 @@ priv fn Admissions.admitted_loads(admissions: Admissions, campaign: str) -> Vec<
     loads
 }
 
-/// What a writer of the campaign is told. `is_over`: nobody will decide any more.
-fn admits_of(admissions: Option<Admissions>, campaign: str, is_over: bool) -> publish.live.Admits {
+/// What a writer of the campaign is told. `is_over`: its journal tells no more. `unanswered`: loads that somebody was asked about and that are still not decided, which counts as a refusal.
+fn admits_of(admissions: Option<Admissions>, campaign: str, is_over: bool, unanswered: [i64]) -> publish.live.Admits {
     let .Some(decided) = admissions else { return .Everything }
-    .Loads { admitted: decided.admitted_loads(campaign), refused: decided.refused_loads(campaign), is_over }
+    let refused = decided.refused_loads(campaign)
+    for load in unanswered { refused.push(load) }
+    .Loads { admitted: decided.admitted_loads(campaign), refused, is_over, asks: true }
 }
 
 fn Admissions.omission(admissions: Admissions, campaign: str, load: Option<i64>, hours: u64) -> Omission {

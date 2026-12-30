@@ -74,7 +74,7 @@ priv fn resume_run(container: record.file.Container, listed: record.file.RunRef,
 }
 
 /// How many rows a log has in the file.
-fn log_length(table: record.file.TableDirectory) -> u64 {
+pub fn log_length(table: record.file.TableDirectory) -> u64 {
     let blocks = table.log_blocks.len()
     if blocks == 0 { 0 } else { table.log_blocks[blocks - 1].first_row + table.log_blocks[blocks - 1].rows.to_u64() }
 }
@@ -90,9 +90,9 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     let sections = container.sections([block.section.extent for block in held.key_blocks], mut unpacker)
     for key in sections.keys(held.key_blocks)? { let _ = table.keys.add(key)? }
     // Twice, because the first call only learns that nobody used them since.
-    table.keys.rest()
-    table.keys.rest()
     table.flushed = table.keys.len()
+    table.keys.rest(table.flushed)
+    table.keys.rest(table.flushed)
     table.standing = last_standing(held)
     table.is_new = true
     if directory.through < directory.first { return table }

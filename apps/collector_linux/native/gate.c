@@ -15,15 +15,15 @@ static void end_reads(void) {
 }
 static u32 answers_with_reads(void *function, void *of, const char *what) {
     begin_reads();
-    u32 answer = core_answer(function, of, what);
+    u32 answer = core_try(function, of, what);
     end_reads();
     return answer;
 }
-static void world_is_read(void) { end_reads(); core_world_is_read(); }
-#define core_answer(function, of, what) answers_with_reads((void *)(function), of, what)
+static u32 world_is_read(void) { end_reads(); return core_world_is_read(); }
+#define core_try(function, of, what) answers_with_reads((void *)(function), of, what)
 #define core_world_is_read() world_is_read()
 #include "../../collector/native/gate.c"
-#undef core_answer
+#undef core_try
 #undef core_world_is_read
 
 void core_gate_anew(void) {

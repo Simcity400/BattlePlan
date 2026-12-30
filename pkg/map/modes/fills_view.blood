@@ -4,7 +4,7 @@
 /// cells that can differ. The commands of `run` are the same for every hour: how many cells there are lies in a buffer.
 ///
 ///     // once a view, on the pool; then once a picture:
-///     let anew = colours.prepare(fills, painting, choice.seas, card, mut writes)?
+///     let anew = colours.prepare(fills, painting, choice.seas, card, mut writes, stripes.air_targets, time)?
 ///     writes.record(mut piece, mut encoder)          // at the head of the picture
 ///     colours.run(fills, mut encoder)                // before the first pass that draws the ground
 namespace map.modes
@@ -23,7 +23,33 @@ pub struct FillsView {
     priv layers: Vec<CardLayer>
     /// What a half shows that nothing fills.
     priv empty: Plane
+    priv refresh: GradientClock = GradientClock {}
 }
+
+/// One deadline for all gradient layers. A seek or an explicitly requested still bypasses it.
+struct GradientClock {
+    last: Option<f32> = .None
+    delay: f32 = 0.0f32
+    pending: bool = false
+}
+fn GradientClock.begin(mut clock: GradientClock, time: Option<f32>, interval: f32) {
+    clock.pending = false
+    clock.delay = 0.0f32
+    if time is .Some(now) && clock.last is .Some(last) && now >= last {
+        let left = last.to_f64() + interval.to_f64() - now.to_f64()
+        if left > 0.0 {
+            clock.delay = left.to_f32()
+            return
+        }
+    }
+    clock.last = time
+}
+fn GradientClock.defer(mut clock: GradientClock, filled: bool) -> bool {
+    if !filled || clock.delay <= 0.0f32 { return false }
+    clock.pending = true
+    true
+}
+pub fn FillsView.refresh_in(view_: FillsView) -> Option<f32> { if view_.refresh.pending { .Some(view_.refresh.delay) } else { .None } }
 
 /// The places in `FillsView.layers`.
 const SEAS: u64 = 0
@@ -85,6 +111,7 @@ struct CardLayer {
     areas: Vec<Area>
     thickness: Option<f32>
     styles: Vec<record.derive.StyleOf>
+    air_targets: Vec<u32> = []
     /// By place of an area: how many pixels it has, and how it looks now and looked before.
     priv pixels: Vec<u64>
     priv looks: Vec<Look>
@@ -187,18 +214,19 @@ fn layers_of(channels: [record.derive.Source; 2]) -> [u64; 2] {
 /// Puts what differs among the writes. `seas` are the looks of `FleetChoice`, or an empty list. The answer is true when commands that were
 /// finished ahead no longer fit: other halves are shown, or a buffer had to grow. With the same painting as before it writes nothing and
 /// the card fills nothing. It fails when the card has no room for so many areas.
-pub fn FillsView.prepare(mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+pub fn FillsView.prepare(mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes, air_targets: [u32], time: Option<f32>) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    view_.refresh.begin(time, fills.field.refresh_seconds)
     let held = layers_of(painting.channels)
     let anew = false
     for at in 0u64..3 {
         let halves = (if held[0] == at { 1u32 } else { 0 }) | (if held[1] == at { 2u32 } else { 0 })
         let source: record.derive.Source = if halves & 1 != 0 { painting.channels[0] } else if halves & 2 != 0 { painting.channels[1] } else { .Empty }
         let changed = match source {
-            .Strategic => view_.layers[at].follow(fills, painting.strategic, seas, halves, card, mut writes)?
-            .Country => view_.layers[at].follow(fills, painting.country, [], halves, card, mut writes)?
-            .Mode => view_.layers[at].follow(fills, painting.mode, [], halves, card, mut writes)?
-            .Second => view_.layers[at].follow(fills, painting.second, [], halves, card, mut writes)?
-            .Empty => view_.layers[at].follow(fills, view_.empty, [], halves, card, mut writes)?
+            .Strategic => view_.layers[at].follow(fills, painting.strategic, seas, halves, card, mut writes, mut view_.refresh, air_targets)?
+            .Country => view_.layers[at].follow(fills, painting.country, [], halves, card, mut writes, mut view_.refresh, [])?
+            .Mode => view_.layers[at].follow(fills, painting.mode, [], halves, card, mut writes, mut view_.refresh, [])?
+            .Second => view_.layers[at].follow(fills, painting.second, [], halves, card, mut writes, mut view_.refresh, [])?
+            .Empty => view_.layers[at].follow(fills, view_.empty, [], halves, card, mut writes, mut view_.refresh, [])?
         }
         if changed { anew = true }
     }
@@ -206,7 +234,7 @@ pub fn FillsView.prepare(mut view_: FillsView, fills: Fills, painting: Painting,
 }
 
 /// Brings a layer to a plane, and answers whether its commands are other ones.
-priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], halves: u32, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], halves: u32, card: wgpu.Card, mut writes: map.base.Writes, mut refresh: GradientClock, air_targets: [u32]) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let anew = layer.halves != halves
     if anew {
         // What another layer drew there has to go, or what this one drew is gone.
@@ -215,7 +243,8 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     }
     if halves == 0 { return anew }
     let same_places = layer.is_sent && layer.area_of == plane.area_of
-    if layer.is_filled && same_places && layer.areas == plane.areas && layer.thickness == plane.thickness && layer.styles.view_of() == styles {
+    let same = layer.is_filled && same_places && layer.areas == plane.areas && layer.thickness == plane.thickness && layer.styles.view_of() == styles && layer.air_targets.view_of() == air_targets
+    if same || refresh.defer(layer.is_filled) {
         // Commands that were finished ahead run again: they must find nothing to do.
         if layer.count != 0 {
             layer.count = 0
@@ -228,7 +257,7 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     let swapped = std.mem.replace(mut layer.looks, [])
     let old = std.mem.replace(mut layer.before, swapped)
     layer.looks = old
-    layer.look(fills, plane, styles)
+    layer.look(fills, plane, styles, air_targets)
     let sent = try layer.send_regions(fills, card, mut writes)
     let grown = match sent {
         .Ok(own) => own
@@ -263,6 +292,8 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     layer.thickness = plane.thickness
     layer.styles.clear()
     for one in styles { layer.styles.push(one.clone()) }
+    layer.air_targets.clear()
+    for target in air_targets { layer.air_targets.push(target) }
     layer.is_sent = true
     layer.is_filled = true
     anew || grown
@@ -280,7 +311,7 @@ priv fn CardLayer.measure_areas(mut layer: CardLayer, grid: Grid, plane: Plane) 
 }
 
 /// Works out how each area looks. One without a pixel has no look.
-priv fn CardLayer.look(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf]) {
+priv fn CardLayer.look(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], air_targets: [u32]) {
     let field: view map.base.FieldDefines = fills.field
     layer.looks.clear()
     layer.looks.push(NO_LOOK)
@@ -294,6 +325,7 @@ priv fn CardLayer.look(mut layer: CardLayer, fills: Fills, plane: Plane, styles:
         }
         let area = plane.areas[place]
         if !styles.is_empty() && style_at(styles, area.key) is .Some(own) { area = Area.of_style(area.key, own, area.attributes) }
+        if !air_targets.is_empty() && fills.modes.stripes.air is .Ok(air) { area = area.for_wings(air_targets, air.fade) }
         let thickness = plane.thickness ?? (if layer.is_sea { field.strategic_thickness } else { country_thickness(field, layer.pixels[place]) })
         let center = if plane.thickness is .Some(_) { 0.0f32 } else { field.center }
         let shape = thickness.to_bits().to_u64() << 32 | center.to_bits().to_u64()

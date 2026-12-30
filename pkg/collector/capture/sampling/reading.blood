@@ -23,7 +23,7 @@ fn When.of(when: When, part: DailyPart) -> collector.projection.At { hour_of_par
 /// All events since the last capture belong to this hour only if that one was an hour ago, and was handed over (`Stretch.goes_on`).
 fn When.of_events(when: When, is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: when.at.world, is_unbroken: when.is_unbroken, is_hooked } }
 
-/// Compares the kept pictures (comparing.blood), and reads an hour of all parts, in the order above. `.None` when a helper has trapped or there is no memory for the census: then the capture is given up, and `forget` follows.
+/// Compares the kept pictures (comparing.blood), and reads an hour of all parts, in the order above. `.None` when there was no memory for the jobs or the census: then the capture is given up, and `forget` follows.
 ///
 /// It asks nothing of the core, so a comparison can play a recorded run of the game with it. Whoever calls it in the game has asked the core before: the look has begun, the texts are prepared, the images are
 /// watched and `intel.before_look` was called right before the look.
@@ -46,7 +46,7 @@ priv fn Parts.read_with(mut parts: Parts, at: collector.projection.At, stretch: 
     costs.reading(.Sampling) { mut times => times.timed(.Countries) { mut _times => known.prepare(at.game) } }
     let read = provide { engine.memory.Known.Countries(known), engine.equipment.PreImages.Logged } { parts.read_known(at, stretch, move given, standing, known, mut costs, is_alone) }
     parts.known = move known
-    parts.count_pictures(mut costs)
+    parts.count_pictures(at.hour, mut costs)
     read
 }
 
@@ -55,19 +55,20 @@ priv fn Parts.read_known(mut parts: Parts, at: collector.projection.At, stretch:
     let when = When { at, owed, is_unbroken: stretch.goes_on(at.hour) }
     costs.reading(.Production) { mut times => times.timed(.ArmyOrders) { mut _t => parts.production.orders.read_groups() } }
     if !parts.read_census(when, mut costs) { return .None }
-    let sight = Sight { when, roots: parts.production.orders.groups().to_vec(), roots_went: parts.production.orders.groups_outcome(), stretch: stretch.clone(), standing: standing.clone(), events: move events, no_portraits: move no_portraits, is_full: parts.is_full, known: known.clone() }
+    let rests = parts.ask_who_rests(at, owed, standing.air, stretch)
+    let sight = Sight { when, rests, roots: parts.production.orders.groups().to_vec(), roots_went: parts.production.orders.groups_outcome(), stretch: stretch.clone(), standing: standing.clone(), events: move events, no_portraits: move no_portraits, is_full: parts.is_full, known: known.clone() }
     let Some(left) = parts.deal_out(move sight, mut costs, is_alone) else { return .None }
     parts.read_borders_of_war(when, mut costs)
     // The very last: a grid that the game was drawing anew when it was copied is there by now. In an ordinary hour this looks at one text.
     costs.reading(.World) { mut times => times.timed(.WeatherProvinces) { mut _t => parts.world.weather.read_again(when.at) } }
     let Left { launch, transports, new_divisions, market, feed, events } = move left
-    .Some(HourRead { at, owed, clock: move clock, counters, events: move events, launch: given_by(move launch), transports: given_by(move transports), new_divisions: given_by(move new_divisions), market: move market, feed: move feed })
+    .Some(HourRead { at, owed, rests, clock: move clock, counters, events: move events, launch: given_by(move launch), transports: given_by(move transports), new_divisions: given_by(move new_divisions), market: move market, feed: move feed })
 }
 
-/// False: a helper has trapped. The planes first, then who sees which divisions from the air.
+/// False: there was no memory for the jobs. The planes first, then who sees which divisions from the air.
 fn AirWork.read(mut work: AirWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
-    let is_done = took.reading(.Air) { mut times => work.air.read(when.of(.Air), sight.standing.air, mut times) }
+    let is_done = took.reading(.Air) { mut times => work.air.read(when.of(.Air), sight.standing.air, sight.rests, mut times) }
     if is_done { took.reading(.Air) { mut times => read_viewers(mut work.air, when.of(.Air), mut times) } }
     is_done
 }
@@ -185,7 +186,7 @@ priv fn read_land_battles(mut work: BattlesWork, at: collector.projection.At) ne
     work.battles_looked = at.look
 }
 
-/// Everything that floats is counted once, and the ships and the repairs go by that. Then the bases with their repairs, the battles at sea, and what the navies do. The theatres go by the roots of the armies. False: a helper has trapped.
+/// Everything that floats is counted once, and the ships and the repairs go by that. Then the bases with their repairs, the battles at sea, and what the navies do. The theatres go by the roots of the armies. False: there was no memory for the jobs.
 fn SeaWork.read(mut work: SeaWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
     let follows_repairs = sight.standing.follows_repairs
@@ -223,15 +224,15 @@ priv fn read_navies(mut naval: Naval, when: When, standing: Standing, mut times:
 fn read_people(mut people: People, sight: Sight, mut took: Took) needs { Behind } {
     let when = sight.when
     took.reading(.People) { mut times => people.headquarters.walk(when.at, sight.roots, sight.roots_went, mut times) }
-    took.reading(.People) { mut times => read_all_people(mut people, when, first_of(sight.standing.no_portraits, sight.no_portraits), mut times) }
+    took.reading(.People) { mut times => read_all_people(mut people, when, first_of(sight.standing.no_portraits, sight.no_portraits), sight.rests, mut times) }
 }
-priv fn read_all_people(mut people: People, when: When, no_portraits: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+priv fn read_all_people(mut people: People, when: When, no_portraits: Option<str>, rests: Rests, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
     people.characters.walk(when.of(.Characters), no_portraits, mut times)
     people.advisors.walk(when.at, mut times)
-    people.abilities.walk(when.at, mut times)
+    if !rests.has(.Abilities) { people.abilities.walk(when.at, mut times) }
 }
 
-/// False: a helper has trapped. So do the next two.
+/// False: there was no memory for the jobs. So do the next two.
 fn read_intel(mut intel: collector.intel.Intel, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
     took.reading(.Intel) { mut times => intel.walk(when.of(.Intel), sight.events, sight.standing.intel, mut times) }
@@ -265,7 +266,7 @@ priv fn read_factions(
 
 fn DesignsWork.read(mut work: DesignsWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
-    took.reading(.Designs) { mut times => work.groups.walk(when.at, sight.roots, sight.roots_went, mut times) }
+    if !sight.rests.has(.Armies) { took.reading(.Designs) { mut times => work.groups.walk(when.at, sight.roots, sight.roots_went, mut times) } }
     let has_subunits = took.reading(.Designs) { mut times => work.subunits.walk(when.of(.Subunits), sight.stretch, mut times) }
     has_subunits && took.reading(.Designs) { mut times => work.templates.walk(when.at, mut times) }
 }
@@ -278,7 +279,7 @@ fn ProjectsWork.read(mut work: ProjectsWork, sight: Sight, mut took: Took) needs
         took.reading(.Projects) { mut times => read_programs(mut work.projects, when, mut times) }
         took.reading(.Projects) { mut times => read_raids(mut work.projects, when.at, mut times) }
     }
-    took.reading(.Projects) { mut times => read_goods(mut work.projects, when, sees_buildings, mut times) }
+    took.reading(.Projects) { mut times => read_goods(mut work.projects, when, sees_buildings, sight.rests, mut times) }
     took.reading(.Projects) { mut times => read_guns(mut work.projects.guns, when.at, mut times) }
 }
 priv fn read_sorties(mut sorties: Sorties, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
@@ -300,16 +301,16 @@ priv fn read_raids(mut projects: Projects, at: collector.projection.At, mut time
     times.timed(.RaidIntelInputs, { mut _times => projects.intel.read(at) })
     times.timed(.RaidSpeedInputs, { mut _times => projects.forces.read(at, collector.production.designs.Quiet.now()) })
 }
-priv fn read_goods(mut projects: Projects, when: When, sees_buildings: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+priv fn read_goods(mut projects: Projects, when: When, sees_buildings: bool, rests: Rests, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     times.timed(.RaidCountryInputs, { mut _times => projects.launch.read(when.at, collector.designs.subunits.EQUIPMENT_CONTENT) })
-    times.timed(.StateResourceInputs, { mut _times => projects.states.read(when.at) })
+    if !rests.has(.States) { times.timed(.StateResourceInputs, { mut _times => projects.states.read(when.at) }) }
     times.timed(.ResourceOrigins, { mut _times => projects.trade.read(when.of(.Trade), collector.observe.changes.world_inputs.is_map_stable(sees_buildings)) })
 }
 priv fn read_guns(mut guns: collector.projects.guns.Guns, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     times.timed(.RailwayGunCounterInputs, { mut _times => if collector.core.LOCATED.look({ found => guns.read(at, found.keywords) }).is_none() { guns.read(at, exe.keywords.KeywordTables.recorded([], [], .None)) } })
 }
 
-/// The states with their marks, the weather, the wars, what is seen, and the log of the events of the map. False: a helper has trapped.
+/// The states with their marks, the weather, the wars, what is seen, and the log of the events of the map. False: there was no memory for the jobs.
 fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
     if !took.reading(.World, { mut times => work.states.read(when.at, mut times) }) { return false }
@@ -317,6 +318,10 @@ fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs
     took.reading(.World) { mut times => read_land(mut work, when, mut times) }
     took.reading(.World) { mut times => work.doctrines.read(when.at, sight.events, sight.standing.hears_doctrines, mut times) }
     true
+}
+/// Whoever deals the jobs has asked whether it is due.
+fn read_inputs(mut inputs: collector.world.factories.BuildingInputs, sight: Sight, mut took: Took) needs { Behind } {
+    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), mut times) }
 }
 priv fn read_sky(mut world: LandWork, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     world.weather.read(at, mut times)

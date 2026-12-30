@@ -39,7 +39,7 @@ test "MSL environment overrides preserve configuration" {
 
 test "a comma separated list of backends skips what it does not know" {
     provide { std.Log.Null } {
-        assert Backends.from_comma_list(" Vulkan, d3d12,,nonsense") == Backends.VULKAN | Backends.DX12
+        assert Backends.from_comma_list(" Vulkan, gl,,nonsense") == Backends.VULKAN | Backends.GL
         assert Backends.from_comma_list("") == 0
     }
 }

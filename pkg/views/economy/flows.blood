@@ -21,18 +21,15 @@ priv fn cell_or_zero(answer: facts.kit.Answer, column: Option<u64>, row: u64) ->
     let .Some(at) = column else { return .Known(value.number.Fixed.ZERO) }
     if answer.is_nothing(at, row) { .Known(value.number.Fixed.ZERO) } else { answer.figure(at, row) }
 }
-/// What has come together at an hour: a least one where some hour's rate is not known.
 priv fn total_at(answer: facts.kit.Answer, row: u64, of: TotalPlace, hour: i32) -> value.Value<value.number.Fixed> {
     let (rate, banked) = (cell_or_zero(answer, of.rate, row), cell_or_zero(answer, of.banked, row))
     let .Some(before) = banked.figure() else { return banked }
     let units = before.trunc()
-    let lower: Option<value.Reason> = if banked is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
-    if rate is .Absent { reason, .. } { lower = .Some(reason.clone()) } else if rate.figure() is .Some(own) {
+    if rate.figure() is .Some(own) {
         let hours = std.num.max(hour.to_i64() - answer.figures[of.since].units[row], 0)
         units = units.wrapping_add(raw5(own).wrapping_mul(game.number.Wide.from_i64(hours)))
     }
-    let total = views.shared.ic_of_hours(units)
-    if lower is .Some(why) && total is .Known(amount) { .Part { value: amount, reason: why, bound: .AtLeast } } else { total }
+    views.shared.ic_of_hours(units)
 }
 /// A period out of the totals of a dataset: question 1 has them at its end, question 2 at its beginning, if it has one. A period that ends in an hour that could not be read is not shown, as in the
 /// Rust app: question 0 refuses it then.
@@ -63,7 +60,7 @@ priv fn period_total(end: facts.kit.Answer, row: u64, of: TotalPlace, period: Be
 fn whole_units(amount: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
     let .Some(own) = amount.figure() else { return amount.clone() }
     let .Ok(whole) = try value.number.Fixed.from_wide(game.model.resources.whole_wide(raw5(own)), 0) else { return amount.clone() }
-    if amount is .Part { reason, bound, .. } { .Part { value: whole, reason: reason.clone(), bound } } else { .Known(whole) }
+    .Known(whole)
 }
 /// Each resource in whole units, and their sums made of those.
 priv fn round_units(mut flows: views.shared.Flows) {
@@ -271,12 +268,13 @@ priv fn licence_flows(answer: facts.kit.Answer, names: facts.kit.Names, rows: [L
         let .Some(to) = licensee else { continue }
         let .Some(from) = giver else {
             if !has_loose { continue }
-            // It is added to nothing at first, so what is not known alone is at least a part of nothing, as in the Rust app.
-            let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
-            let (before, why): (value.Value<value.number.Fixed>, str) = if loose.get_cloned(to) is .Some(held) { (held.0.clone(), held.1.clone()) } else {
-                (nothing, if names.texts[1][place] is .Some(.Known(text)) { text.text().to_owned() } else { "Licensed Lines Matching No Licence" })
+            let (sum, why) = if loose.get_cloned(to) is .Some(held) {
+                let total = value.sum([held.0.clone(), rows[place].amount.clone()]) catch { std.Overflow {} => held.0.clone() }
+                (total, held.1.clone())
+            } else {
+                let label = if names.texts[1][place] is .Some(.Known(text)) { text.text().to_owned() } else { "Licensed Lines Matching No Licence" }
+                (rows[place].amount.clone(), label)
             }
-            let sum = value.sum([before.clone(), rows[place].amount.clone()]) catch { std.Overflow {} => before }
             loose.insert(to, (sum, why))
             continue
         }

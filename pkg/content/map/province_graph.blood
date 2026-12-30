@@ -15,7 +15,7 @@ pub enum RaidPath {
     Land
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Crossing {
     pub kind: u8
     pub through: i32
@@ -51,13 +51,32 @@ pub fn read_rules(layers: content.layers.Layers, names: content.script.key_names
 pub struct Ways { pub graph: ProvinceGraph, pub geometry: content.map.province_geometry.ProvinceGeometry, pub touching: Vec<Vec<u32>>, priv rows: Vec<content.map.adjacencies.Adjacency>, priv path: str }
 /// All but the rules, for which the names of the scripts have to be known.
 pub fn Ways.read(layers: content.layers.Layers) -> Ways needs { content.Reading } fails { content.Failure } {
+    let WaysMade { edges, unavailable, crossings, geometry, touching, rows, path } = WaysMade.held(layers)?
+    Ways { graph: ProvinceGraph { edges, unavailable, crossings, rules: [] }, geometry, touching, rows, path }
+}
+/// What is worked out of it from the files alone, for the next opening.
+@derive(content.kept.Keep)
+pub struct WaysMade {
+    edges: std.BTreeMap<u32, Vec<(u32, Option<i64>)>>
+    unavailable: std.BTreeMap<(u32, u32), str>
+    crossings: std.BTreeMap<(u32, u32), Crossing>
+    geometry: content.map.province_geometry.ProvinceGeometry
+    touching: Vec<Vec<u32>>
+    rows: Vec<content.map.adjacencies.Adjacency>
+    path: str
+}
+/// What an earlier opening has kept, or made now.
+pub fn WaysMade.held(layers: content.layers.Layers) -> WaysMade needs { content.Reading } fails { content.Failure } { layers.kept("ways", "1", { stack => try WaysMade.of(stack) })? }
+pub fn WaysMade.of(layers: content.layers.Layers) -> WaysMade needs { content.Reading } fails { content.Failure } {
     let files = content.map.terrain.read_default_map(layers)?
     let definitions = layers.read(files.file("definitions")?)?
-    let map = content.map.province_geometry.engine_map(definitions, layers.read(files.file("provinces")?)?)?
+    let picture = layers.read(files.file("provinces")?)?
+    let (known, walked): (Option<content.map.raster.ProvinceRaster>, Option<content.map.raster.Walked>) = match layers.mount.walked().walked(definitions, picture) { .Some((raster, own)) => (.Some(raster), .Some(own)), .None => (.None, .None) }
+    let map = content.map.province_geometry.engine_map_of(definitions, picture, move known)?
+    let content.map.raster.Walked { touching, anchors, crossings } = match move walked { .Some(own) => own, .None => content.map.raster.Walked { touching: map.raster.neighbours(), anchors: map.raster.anchors(), crossings: map.raster.crossings() } }
     let path = content.map.adjacency_rules.map_file(files, "adjacencies")?
     let authored = layers.read(path) catch { failure => fail content.map.movement.within(failure, path) }
     let rows = content.map.adjacencies.parse(authored) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
-    let anchors = map.raster.anchors()
     let geometry = content.map.province_geometry.from_map(map, anchors)
     let terrain_path = content.layers.normalize_path(files.file("terrain")?)?
     let terrain_name = std.text.from_utf8_lossy(terrain_path)
@@ -65,9 +84,8 @@ pub fn Ways.read(layers: content.layers.Layers) -> Ways needs { content.Reading 
     let bitmap = content.map.bitmap.NativeBitmap.decode(terrain_bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$terrain_name: $why") }
     if !bitmap.stores_rows() { fail content.Failure.content("$terrain_name: a row of the bitmap is narrower than one stored byte") }
     let kinds = content.map.terrain.read_definitions(layers)?
-    let touching = map.raster.neighbours()
-    let graph = derive(map.raster, touching.clone(), anchors, rows, TerrainCosts { bitmap, costs: content.map.terrain.costs(kinds) })?
-    Ways { graph, geometry, touching, rows, path: path.clone() }
+    let ProvinceGraph { edges, unavailable, crossings: authored_ways, .. } = derive(map.raster, touching.clone(), anchors, crossings, rows, TerrainCosts { bitmap, costs: content.map.terrain.costs(kinds) })?
+    WaysMade { edges, unavailable, crossings: authored_ways, geometry, touching, rows, path: path.clone() }
 }
 pub fn Ways.follow(mut ways: Ways, move rules: Vec<content.map.adjacency_rules.AdjacencyRule>) fails { content.Failure } {
     ways.graph.crossings = authored_crossings(ways.rows, rules) catch { content.Failure { why, .. } => fail content.Failure.content("${ways.path}: $why") }
@@ -75,7 +93,7 @@ pub fn Ways.follow(mut ways: Ways, move rules: Vec<content.map.adjacency_rules.A
 }
 
 /// `touching`: `raster.neighbours()`.
-priv fn derive(raster: content.map.raster.ProvinceRaster, move touching: Vec<Vec<u32>>, anchors: [[i32; 2]], rows: [content.map.adjacencies.Adjacency], terrain: TerrainCosts) -> ProvinceGraph fails { content.Failure } {
+priv fn derive(raster: content.map.raster.ProvinceRaster, move touching: Vec<Vec<u32>>, anchors: [[i32; 2]], crossings: content.map.raster.Crossings, rows: [content.map.adjacencies.Adjacency], terrain: TerrainCosts) -> ProvinceGraph fails { content.Failure } {
     let (width, height) = (raster.runs.width, raster.runs.height)
     let targets = touching
     for row in rows {
@@ -86,7 +104,6 @@ priv fn derive(raster: content.map.raster.ProvinceRaster, move touching: Vec<Vec
         if !targets[source.to_u64()].contains(target) { targets[source.to_u64()].push(target) }
         if !targets[target.to_u64()].contains(source) { targets[target.to_u64()].push(source) }
     }
-    let crossings = raster.crossings()
     let points: Vec<[i32; 2]> = []
     let edges: std.BTreeMap<u32, Vec<(u32, Option<i64>)>> = std.BTreeMap.new()
     let unavailable: std.BTreeMap<(u32, u32), str> = std.BTreeMap.new()

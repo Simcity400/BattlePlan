@@ -44,7 +44,8 @@ priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, count
                 compare_exile(row, host, diplomacy, saved, countries, label, mut report)?
             } else { without_host += 1 }
         }
-        compare_terms(row, saved.stability_terms, label, mut report)
+        let politics: Option<view content.save.governance.Politics> = if save.governance.countries.get_view(tag) is .Some(own) { oracle.there(own.politics) } else { .None }
+        compare_terms(row, saved.stability_terms, politics, label, mut report)
     }
     left.for_each { tag => report.difference("country ${oracle.text_of(tag)} stability inputs", "absent", "the row of a country read at this hour") }
     if stale != 0 { report.limitation("stability inputs ${record.tables.STAGGER_LIMITATION}", "CountryStabilityInputs: $stale countries read before hour $hour") }
@@ -52,7 +53,7 @@ priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, count
     if without_host != 0 { report.incomplete("CountryStabilityInputs.exile_host", "input was not recorded for $without_host countries") }
     report.compared("CountryStabilityInputs", compared)
     report.limitation(
-        "no save writer serializes the war predicates (the current war test, offensive and defensive war), the interception ring sum, world tension used by war support, the loaded defines, the tracked modifier getter values, the tree's child count or the active language; the ruling party's popularity is saved per party but not joined here. These fields decode but are not certified against a save",
+        "no save writer serializes the war predicates (the current war test, offensive and defensive war), the interception ring sum, world tension used by war support, the loaded defines, the tracked modifier getter values, the tree's child count or the active language. These fields decode but are not certified against a save",
         "CountryStabilityInputs: ${rows.len()} rows"
     )
 }
@@ -76,7 +77,12 @@ priv fn compare_manpower(field: record.rows.Recorded<Option<i32>>, saved: Option
     if actual.is_none() || written != saved { report.difference("$label.$name", actual, saved) }
 }
 /// The game keeps most of these with 15 binary places and writes them with five decimal ones.
-priv fn compare_terms(row: record.tables.domains.politics.CountryStabilityInputRow, saved: content.save.StabilityTerms, label: str, mut report: oracle.Report) {
+priv fn compare_terms(row: record.tables.domains.politics.CountryStabilityInputRow, saved: content.save.StabilityTerms, politics: Option<view content.save.governance.Politics>, label: str, mut report: oracle.Report) {
+    if politics is .Some(own) && own.ruling_party is .Some(party) && own.parties.get_view(party) is .Some(saved_party) {
+        report.check({ => "$label.ruling_party_popularity_raw" }, row.ruling_party_popularity_raw, saved_party.raw)
+    } else {
+        report.incomplete("CountryStabilityInputs.ruling_party_popularity_raw", "$label lacks a saved ruling party or its popularity")
+    }
     report.check({ => "$label.propaganda_stability_penalty" }, record.tables.base.q15_to_saved_fixed5(row.propaganda_stability_q15), oracle.raw(saved.propaganda_stability_penalty) ?? 0)
     report.check({ => "$label.coastal_protection_ratio" }, row.coastal_protection_stability_raw, oracle.raw(saved.coastal_protection_ratio) ?? 0)
     report.check({ => "$label.being_bombed_support_penalty" }, record.tables.base.q15_to_saved_fixed5(row.bombing_war_support_q15), oracle.raw(saved.being_bombed_support_penalty) ?? 0)

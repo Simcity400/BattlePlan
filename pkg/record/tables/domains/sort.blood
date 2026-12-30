@@ -2,4 +2,4 @@
 namespace record.tables.domains
 
 /// Puts rows into the order of their keys, the order a table is stored in.
-pub fn sort_rows<T: record.rows.Row>(mut rows: Vec<T>) { rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } }
+pub fn sort_rows<T: record.rows.Row>(mut rows: Vec<T>) { record.rows.sort_rows(mut rows) }

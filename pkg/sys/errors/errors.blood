@@ -60,12 +60,17 @@ pub fn refusal(path: str) -> Option<u32> needs { Native } {
     if code == 2 || code == 3 { .None } else { .Some(code) }
 }
 
-/// `game.text.from_utf16`, which lies above this package.
-priv fn narrow(units: [u16]) -> str {
-    let text = ""
-    for i in 0..units.len() {
-        let unit = units[i].to_u32()
-        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut text, unit) } else { text.push("\u{fffd}") }
+/// `game.text.from_utf16`, which lies above this package: half a letter becomes U+FFFD.
+fn narrow(units: [u16]) -> str {
+    let (text, at): (str, u64) = ("", 0)
+    while at < units.len() {
+        let unit = units[at].to_u32()
+        at += 1
+        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut text, unit); continue }
+        let low: u32 = if unit < 0xdc00 && at < units.len() { units[at].to_u32() } else { 0 }
+        if low < 0xdc00 || low > 0xdfff { text.push("\u{fffd}"); continue }
+        std.text.push_scalar(mut text, 0x10000 + ((unit - 0xd800) << 10u32) + (low - 0xdc00))
+        at += 1
     }
     text
 }

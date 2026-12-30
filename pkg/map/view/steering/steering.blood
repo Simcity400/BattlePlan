@@ -34,7 +34,7 @@ pub struct CameraLaw {
 
 /// Out of the rules and the settings of the still map. Once.
 pub fn CameraLaw.of(basis: map.world.Basis) -> CameraLaw fails { content.Failure } {
-    match move basis.layers().graphics_define("camera motion", basis.art_rules.get_view(0), basis.rules, { rules => try law_of(rules, basis.settings) }) {
+    match move basis.layers().graphics_define("camera motion", basis.art_rules.get_view(0), basis.drawing_rules(), { rules => try law_of(rules, basis.settings) }) {
         .Ok(law) => law
         .Err(failure) => fail failure
     }

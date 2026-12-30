@@ -30,7 +30,7 @@ priv fn charted(lines: facts.kit.Lines) -> Vec<str> {
             match lines.reading(line, hour) {
                 .Absent => ()
                 .Value(units) => held[at].push((lines.open[line].key, "$units"))
-                .Missing(why) | .AtLeast { why, .. } => held[at].push((lines.open[line].key, lines.reasons[why.to_u64()].clone()))
+                .Missing(why) => held[at].push((lines.open[line].key, lines.reasons[why.to_u64()].clone()))
             }
         }
     }

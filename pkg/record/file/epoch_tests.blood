@@ -37,3 +37,29 @@ test "a directory's short lists take the room of what they hold, and one that a 
     begin(mut many, c, 1 << 40)
     assert many.cap() >= 3 && many.cap() <= 4
 }
+
+/// Wants to hear of row 5 or not.
+priv struct Picky { wants: bool, heard: u64 }
+impl Watcher for Picky {
+    fn hears(watcher: Picky) -> bool { let _ = watcher.wants; true }
+    fn passes(watcher: Picky, row: u64) -> bool { row == 5 && !watcher.wants }
+    fn opened(mut watcher: Picky, plane: Plane, hour: i32) { let _ = (watcher.heard, plane.len(), hour) }
+    fn number(mut watcher: Picky, row: u64, hour: i32, number: i64) { let _ = (row, hour, number); watcher.heard += 1 }
+    fn bytes(mut watcher: Picky, row: u64, hour: i32, value: [u8]) { let _ = (row, hour, value.len()); watcher.heard += 1 }
+    fn emptied(mut watcher: Picky, row: u64, hour: i32, state: State, reason: i64) { let _ = (row, hour, state, reason); watcher.heard += 1 }
+}
+test "a text that nobody wants to hear of is not made out of an old cell of its row, however the changes are written" {
+    // Row 5 became longer in changes that were passed over, and one an hour later keeps three of its bytes; row 6 becomes `x`.
+    let by_hour: [u8; 18] = [0, 1, 2, 2, 2, 5, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1]
+    let raw: Vec<u8> = by_hour.to_vec()
+    raw.push(120)
+    let replay = Replay { after: 10, through: 20, changes: 2, upto: 20, wanted: EVERY_CHUNK }
+    for wants in [false, true] {
+        let plane = Plane.with_capacity(.Bytes, 7)
+        for _ in 0..7u64 { plane.put_bytes(plane.len(), std.bytes.of_str("ab"))? }
+        let watcher = Picky { wants, heard: 0 }
+        let done = try plane.replay(raw, .Compact, replay, mut watcher)
+        assert done.is_ok() != wants
+        if !wants { assert watcher.heard == 1 && plane.bytes(6).eq("x") && plane.bytes(5).eq("ab") }
+    }
+}

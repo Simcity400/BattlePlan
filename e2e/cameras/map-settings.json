@@ -13,7 +13,7 @@
   {"keep": "map"},
   ["app", "click", "Map Settings"],
   {"keep": "settings"},
-  {"click": "Fog Of War", "in": "Map Settings"},
+  {"click": "Fog Of War", "role": "switch"},
   {"keep": "fog-changed"},
   ["app", "key", "Escape"],
   {"keep": "closed"}

@@ -740,3 +740,19 @@ test "a player that runs beside a loop of somebody's own comes back once the lin
         player.close()
     }
 }
+
+test "going quiet releases decoded samples right away" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let book = made_book([])?
+        let (line, player) = tiny_silent_player()
+        let strand = Strand.new(player)
+        strand.engine.set_book(.Some(book))
+        strand.engine.name("plain")
+        strand.engine.provide(0, .Some(Vec.filled(1024, 500i16)))
+        assert strand.engine.holds_samples()
+        strand.take(Told { what: .Quiet, score: .None })
+        assert !strand.engine.holds_samples()
+        strand.end()
+        put_away(move line, move player)
+    }
+}

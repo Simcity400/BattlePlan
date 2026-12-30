@@ -1,0 +1,21 @@
+namespace collector.raw
+
+priv fn grown_by(name: str, mut all: str, times: u64, once: () -> ()) {
+    for _ in 0..times / 10 { once() }
+    let before = std.perf.rss_bytes() ?? 0
+    assert before != 0
+    for _ in 0..times { once() }
+    let now = std.perf.rss_bytes() ?? 0
+    let grown = now.saturating_sub(before) / 1024
+    if grown > 4_096 { all.push("$name grew by $grown KB in $times; ") }
+}
+
+test "a reader that is noted leaves nothing behind when he is done" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.memory.Keeping } {
+        let there = (collector.memory.keep(Vec.zeroed_u8(4096)) ?? 0) + 16
+        let grown = ""
+        grown_by("a reader that reads nothing", mut grown, 300_000) { => provide { engine.memory.Memory.Noting() } { let _ = there } }
+        grown_by("one that reads", mut grown, 300_000) { => provide { engine.memory.Memory.Noting() } { let _ = engine.memory.Memory.word(there, 8); let _ = Noted.taken() } }
+        assert grown == ""
+    }
+}

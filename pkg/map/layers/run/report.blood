@@ -228,6 +228,7 @@ priv fn Layers.notes_of(layers: Layers, layer: Layer, hour: map.hour.Hour, world
 fn Layer.in_app(layer: Layer) -> Layer {
     match layer {
         .Viewer => .Vision
+        .Mines => .Ships
         .Countries | .Pins | .Geography => .Counters
         .NavalForces | .Installations => .BaseCounters
         .NavalMissions | .NavalResults => .NavalMarkers

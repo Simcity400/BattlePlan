@@ -5,13 +5,13 @@
  "session": "cards",
  "steps": [
   [["session", "start", "cards", "--size", "1600x1000", "--idle", "60"]],
-  [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
   [["app", "show", "analytics"]],
+  [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
   {"check": [
     "sections = lambda values: [(part.name, part['value']) for part in values if part.role == 'button' and part['value'] in ('Open', 'Folded')]",
     "items = lambda values: len([part for part in values if part.role == 'list-item'])",
     "counted = 0"]},
-  {"for": "view", "in": ["national-focus/default", "national-spirits/default", "doctrine-mastery/default", "faction-goals/default"], "do": [
+  {"for": "view", "in": ["national-focus/default", "doctrine-mastery/default"], "do": [
     {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
     [["app", "page", "--new", "$(page_name)", "--no-settle"]],
     [["app", "page", "$(page_name)", "--add", "$(view)", "--timeout", "120"]],

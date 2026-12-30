@@ -86,6 +86,9 @@ priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
     let empty = Core.held(.Progress)
     open_file(.Progress, path, APPEND, OPEN_EXISTING)?
     let _ = Win.close(empty)
+    // Without it the recorder writes beside the game, as before there was one.
+    let word = Win.create_file(wide_path(sys.files.join_in(.Windows, session.config.output_dir, record.session.GAME_WORD)), GENERIC_READ_WRITE, SHARE_ALL, 0, CREATE_ALWAYS, NORMAL_FILE, 0)
+    if word != INVALID_HANDLE { Core.hold(.Rests, word) }
     Core.progress_opened()
     step("attach_started", .None)
 }
@@ -139,6 +142,18 @@ priv fn start_workers() needs { Core, collector.workers.Crews } {
 @derive(Copy)
 pub struct Opened { pub first_event: u64, pub first_world: u64 = 1 }
 
+/// How C sees that a call comes to nothing: the list whose head lies there is as long behind it as before, or the byte or the 32 bits there are 0 before it; or a number of the thread's own is 0 behind it.
+@derive(Copy)
+@repr(u32)
+pub enum Idle { Never, WhileAsLong, WhileNoByte, WhileNoInt, WhileNoLocal }
+/// While that is so, the callbacks of this hook aren't asked at all: in most calls of some hooks nothing happens, and coming here to learn that is what such a call costs. The place is `offset` behind an argument. Before any hook stands.
+/// `WhileNoByte` and `WhileNoInt` are for hooks that are asked before the call alone, too.
+///
+/// The callback before leaves in `kept` what C leaves there: for `WhileAsLong` `kept[0]` is how long the list was, with bit 32 above it, or 0 when it can't be read, and for the other two both are 0. So nobody can tell who looked, and the callback behind has nothing to do where both are 0.
+pub fn idles(hook: collector.timing.Hook, argument: u32, offset: u64, what: Idle) needs { Core } { assert Core.idle(std.arena.Ordinal.index(hook).to_u32(), argument, offset.to_i64(), what) != 0 }
+/// The same for a hook that has nothing to say while this number of its thread is 0: before the call when it is 0 then, and behind it when it is 0 there as well and the one before has left nothing in `kept`. One that only looks isn't counted then either: nobody may set the number from within the function.
+pub fn idles_without(hook: collector.timing.Hook, local: collector.slots.Local) needs { Core } { assert Core.idle(std.arena.Ordinal.index(hook).to_u32(), local.number(), 0, .WhileNoLocal) != 0 }
+
 /// Makes room for the marks of a table, by its MARKS line in hooks.def. Call it from `collector.capture.open`.
 pub fn open_marks(table: u32, rows: u64) needs { Core } fails { Failure } {
     if Core.marks_open(table, rows) == 0 { fail Failure { why: "no memory for the marks" } }
@@ -180,7 +195,10 @@ pub fn hours_left() -> Vec<LostHours> needs { Core } {
 /// The game goes on. Nobody reads its memory behind this. Once in each `collector.capture.read`, after the last reader, the marks and
 /// the events, and before the first `tell`. Whoever doesn't say it holds the game until his frame is staged. What was read counts from here on,
 /// whatever the game does meanwhile: a save that is loaded while we tell doesn't take the hour that was read before.
-pub fn reading_is_over() needs { Core } { Core.reading_is_over() }
+///
+/// False: the game went on in the middle of the reading, and nothing that was read counts. Then nobody tells and nobody settles, every unit forgets, and the answer is `.Unreadable`. **Whoever settled all the same would let go of texts whose events come again with
+/// the next hour**: C keeps every event until a frame that holds it is accepted, and this answer is the last moment at which it refuses one.
+pub fn reading_is_over() -> bool needs { Core } { Core.reading_is_over() != 0 }
 
 /// Keeps a family of hooks out, because whoever would hear it can't: the status names it among `failed_hook_families`, with this reason. Only in
 /// `collector.capture.open`, for the hooks are placed right behind it:

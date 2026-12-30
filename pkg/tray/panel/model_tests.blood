@@ -37,6 +37,9 @@ test "the card says what can be done" {
     assert card(tray.state.Snapshot { phase: .NoGame, ..live() }, .None, .None).is_none()
     // While it is being saved the size of before stays.
     assert (card(tray.state.Snapshot { phase: .Saving, ..live() }, .Some(7), .None) ?? fail_card()).size == .Some(7)
+    assert (card(tray.state.Snapshot { phase: .Saving, behind: .Some(1_204), ..live() }, .Some(7), .None) ?? fail_card()).when == .Some("1204 Hours Left")
+    assert (card(tray.state.Snapshot { phase: .Saved, behind: .Some(1_204), ..live() }, .None, .None) ?? fail_card()).when == .Some("1204 Hours Being Added")
+    assert (card(tray.state.Snapshot { phase: .Saved, behind: .Some(0), ..live() }, .None, .None) ?? fail_card()).when == .Some("Last Hours Being Added")
 }
 priv fn fail_card() -> Card { Card { flag: .None, name: "", is_temporary: false, dot: .Grey, state: "none", when: .None, action: .None, size: .None } }
 
@@ -140,11 +143,19 @@ test "the gravest thing stands first" {
     let told = rows(taken)
     assert told.len() == 1 && told[0].notice.title == "Recording Begun By Version 1.2.3" && rows(tray.state.Snapshot { is_stopping: true, ..taken.clone() }).is_empty()
 }
-test "changed settings are told once, as a warning, while it records" {
+test "a mismatch with the launcher does not date a change the recorder never saw" {
     let changed = tray.state.Snapshot { settings_differ: .Some("DLC dlc001_one is switched off there"), ..live() }
     let told = rows(changed)
-    assert told.len() == 1 && told[0].notice.title == "Launcher Settings Changed" && told[0].notice.tone is .Warning && told[0].notice.details == .Some("DLC dlc001_one is switched off there")
+    assert told.len() == 1 && told[0].notice.title == "Launcher Settings Differ" && told[0].notice.tone is .Warning && told[0].notice.details == .Some("DLC dlc001_one is switched off there")
+    assert told[0].notice.reason == .Some("The recording follows the DLC and mods loaded by the game.")
     assert rows(tray.state.Snapshot { is_stopping: true, ..changed.clone() }).is_empty()
+    let note = "mod alpha.mod is withheld: files changed after the game started"
+    let current = tray.state.Snapshot { content_incomplete: .Some(note.clone()), ..live() }
+    let reply = tray.state.Snapshot.of_json(current.to_json())?
+    let incomplete = rows(reply)
+    assert incomplete.len() == 1 && incomplete[0].notice.tone is .Warning && incomplete[0].notice.reason == reply.content_warning()
+    assert reply.content_warning() == .Some(note)
+    assert rows(tray.state.Snapshot { is_stopping: true, ..current }).is_empty()
     let unknown = rows(tray.state.Snapshot { content_unknown: .Some("why"), ..live() })
     assert unknown.len() == 1 && unknown[0].key == "content-unknown"
 }

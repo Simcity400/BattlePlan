@@ -1,16 +1,41 @@
 namespace app.turn
 
-test "a closing job can start while the crew is still reading" {
-    let free = Mutex.new<Vec<Writing>>([.Film, .Forget, .Folders])
-    let reading = Work.Flags.for_writer(free)
-    let film = Work.FilmJob.for_writer(free)
-    let work = Work.Forget { image: "old" }
-    let ready = work.for_writer(free)
-    let again = work.for_writer(free)
-    let check = Work.CheckFolders { token: settings.machine.Token { number: 1 }, folders: [.None] }
-    let checking = check.for_writer(free)
-    let left = Mutex.into_inner(move free)
-    assert !reading && film && ready && !again && checking && left.is_empty()
+test "a job of the app begins while others hold every place of the pool, and so does what the user has set" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, codec.zstd.Library, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let (beside, handing) = (Beside.new(), app.base.Handing.new<Work>())
+        let (holding, may_go, done) = (std.sync.Channel.unbounded<u64>(), std.sync.Latch.new(1), std.sync.Channel.unbounded<bool>())
+        let places = std.tasks.Tasks.width()
+        let took = 0u64
+        scope {
+            // Widgets that are laid out, and files of the game that are read.
+            let reading = fork {
+                std.tasks.parallel_for(places * 2) { _ =>
+                    let _ = holding.send(1)
+                    let until = std.perf.now_ns() + 3_000_000_000
+                    while !may_go.try_wait() && std.perf.now_ns() < until {}
+                }
+            }
+            let until = std.perf.now_ns() + 1_000_000_000
+            for _ in 0..places { let _ = holding.recv_timeout(until.saturating_sub(std.perf.now_ns())) }
+            let begun = std.perf.now_ns()
+            beside.send(.Fonts)
+            beside.hand_out(handing) { number => handing.take(number, { move job =>
+                let _ = done.send(job.is_saved())
+                if !job.is_saved() {
+                    beside.send(.Forget { image: "old" })
+                    beside.shut()
+                }
+            }) }
+            took = std.perf.now_ns() - begun
+            may_go.count_down()
+            reading.join_ok()
+        }
+        assert took < 1_000_000_000 && done.try_recv() == .Ok(false) && done.try_recv() == .Ok(true) && done.len() == 0
+        handing.close()
+        holding.release()
+        done.release()
+        beside.close()
+    }
 }
 
 test "the look at the shared folders that comes every other second is no job that somebody waits for" {

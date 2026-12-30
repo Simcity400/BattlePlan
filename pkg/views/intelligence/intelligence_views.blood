@@ -87,7 +87,6 @@ fn whole_of(figure: value.number.Fixed) -> i64 { figure.trunc().to_i64() ?? 0 }
 fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     match hour {
         .Known(own) => fixed_words(value.date.format_day(whole_of(own).to_i32()))
-        .Part { value: own, .. } => fixed_words(value.date.format_day(whole_of(own).to_i32()))
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }

@@ -1,6 +1,16 @@
 #include "ledger.h"
+#include <stdio.h>
 
-_Atomic(u32) core_stopped, core_watching;
+#define LOOKED_AT __attribute__((used, section("looked")))
+LOOKED_AT _Alignas(64) _Atomic(u32) core_watching = 0;
+LOOKED_AT _Atomic(u32) core_gate = 0;
+LOOKED_AT _Atomic(u32) core_fences = 1;
+LOOKED_AT _Atomic(u32) core_hour_due = 0;
+LOOKED_AT _Atomic(u32) core_hour_waits = 0;
+LOOKED_AT _Atomic(u32) core_world_waits = 0;
+LOOKED_AT _Atomic(u32) core_lapsed = 0;
+LOOKED_AT _Atomic(u32) core_stopped = 0;
+LOOKED_AT _Alignas(64) static char behind_them[64] = {0};
 
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c) {
     const char *parts[] = {a, b, c};
@@ -54,6 +64,46 @@ void core_trapped(const char *what) {
     if (!blood_cdylib_last_trap()) { core_stop(FAILED, what, NULL); return; }
     ends_by_trap(what, blood_last_trap_msg());
 }
+enum { BREAKS_IN_A_ROW = 3, BREAKS_IN_ALL = 4 };
+static _Atomic(u32) is_breaking;
+static char broke_by[600];
+static u32 breaks_in_a_row;
+static _Atomic(u64) breaks;
+static int ends_reading(u32 consecutive, u64 total) {
+    return consecutive >= BREAKS_IN_A_ROW || total >= BREAKS_IN_ALL;
+}
+static _Atomic(u64) refused_to_reading;
+void core_reading_refused(u64 bytes) { if (core_phase == P_ACQUISITION) atomic_store(&refused_to_reading, bytes); }
+static void tells_refusal(u64 bytes) {
+    char when[sizeof " at -9223372036854775808:"] = "";
+    if (core_attempted_hour != NO_HOUR) snprintf(when, sizeof when, " at %lld:", (long long)core_attempted_hour);
+    core_step("reading_refused_bytes", when, (i64)bytes);
+}
+void core_reading_begins(void) { atomic_store(&refused_to_reading, 0); }
+void core_reading_gave_up(void) {
+    u64 bytes = atomic_load(&refused_to_reading);
+    if (bytes) tells_refusal(bytes);
+}
+void core_reading_breaks(const char *what) {
+    if (!blood_cdylib_last_trap()) { core_trapped(what); return; }
+    if (core_refused_bytes) {
+        if (ends_reading(breaks_in_a_row + 1, atomic_load(&breaks) + 1)) { core_trapped(what); return; }
+        tells_refusal(core_refused_bytes);
+    }
+    if (atomic_exchange(&is_breaking, 1)) return;
+    core_join(broke_by, sizeof broke_by, blood_last_trap_msg(), NULL, NULL);
+    core_panicked(what, broke_by);
+}
+int core_outlives_reading(const char *what) {
+    core_reading_breaks(what);
+    atomic_store(&is_breaking, 0);
+    if (atomic_load(&core_stopped)) return 0;
+    u64 all = atomic_fetch_add(&breaks, 1) + 1;
+    if (ends_reading(++breaks_in_a_row, all)) { stop(TRAPPED, what, broke_by); return 0; }
+    core_step("reading_broken: the hour is lost, and the next one is read by a reader that knows nothing", NULL, (i64)all);
+    return 1;
+}
+u64 core_readings_broken(void) { return atomic_load(&breaks); }
 int core_outlives_trap(const char *what, u32 (*is_whole)(void *)) {
     char why[600];
     if (core_refused_bytes || !blood_cdylib_last_trap()) { core_trapped(what); return 0; }
@@ -98,13 +148,42 @@ u32 core_reason(uint8_t *out, size_t room, u64 *length) {
     return atomic_load(&core_stopped);
 }
 
+void core_tell_plainly(u64 session, int pinned) {
+    static const char hex[] = "0123456789abcdef";
+    static char text[6 * sizeof words + 256];
+    uint8_t error[sizeof words];
+    u64 length;
+    Account account;
+    core_account(&account);
+    core_reason(error, sizeof error, &length);
+    int n = snprintf(text, sizeof text, "{\"state\":\"%s\",\"session\":%llu,\"drain_complete\":false,\"error\":\"",
+                     pinned ? "pinned" : "detached", (unsigned long long)session);
+    if (n < 0) return;
+    for (size_t i = 0; i < length; i++) {
+        uint8_t c = error[i];
+        if (c < ' ') {
+            memcpy(text + n, "\\u00", 4);
+            n += 4;
+            text[n++] = hex[c >> 4];
+            text[n++] = hex[c & 15];
+        } else {
+            if (c >= 0xc0 && length - i < (c >= 0xf0 ? 4u : c >= 0xe0 ? 3u : 2u)) break;
+            if (c == '"' || c == '\\') text[n++] = '\\';
+            text[n++] = (char)c;
+        }
+    }
+    int end = snprintf(text + n, sizeof text - n, "\",\"hours\":%llu,\"dropped_frames\":%llu}",
+                       (unsigned long long)account.written, (unsigned long long)account.lost);
+    if (end > 0 && (size_t)(n + end) < sizeof text) core_file_write(STATUS_FILE, (const uint8_t *)text, (size_t)(n + end));
+}
+
 static SRWLOCK lock = SRWLOCK_INIT;
 static struct { u64 ended, running, taken, reading, queued, settled, written, lost_to_load, over_at, world; i64 number; const Thread *ended_by; u32 is_late; _Atomic(int) open; } hours;
-_Atomic(u32) core_hour_waits, core_hour_due, core_world_waits;
 
 static _Atomic(u64) world = 1, lapses;
 static u64 played = 1, captured_world, captured_played, refused_world, worlds_unread;
 static _Atomic(u64) read_world;
+static u64 capturing;
 static u32 take_hour(void) {
     atomic_store(&core_hour_due, 0);
     return atomic_exchange(&core_hour_waits, 0);
@@ -150,10 +229,13 @@ static void give_world_up(void) {
     refused_world = 0;
 }
 
-typedef struct Block { struct Block *next; u32 taken, used; Event events[63]; } Block;
-typedef struct Queue { Block *oldest, *newest; u64 count; } Queue;
+enum { A_BLOCK = 63 };
+typedef struct Order { struct Order *behind; struct Block *of; const Thread *by; } Order;
+typedef struct Block { _Atomic(struct Block *) next; _Atomic(u32) used; Event events[A_BLOCK]; Order orders[A_BLOCK]; u32 seen, held; Telling *whose; } Block;
+typedef struct Queue { Order *oldest, *newest; u64 count; } Queue;
 static SRWLOCK told_lock = SRWLOCK_INIT;
-static Queue told, numbered;
+static Telling for_all;
+static Queue numbered, left_over;
 static u64 events_handed, next_number;
 
 typedef struct Frame { struct Frame *next; size_t length; u64 hours; i64 hour; uint8_t bytes[]; } Frame;
@@ -228,9 +310,11 @@ u32 core_world_unread(void) {
     ReleaseSRWLockExclusive(&lock);
     return unread;
 }
-void core_world_is_read(void) {
-    atomic_store(&read_world, world);
+u32 core_world_is_read(void) {
+    u64 now = world;
+    atomic_store(&read_world, now);
     core_moment_read();
+    return now == capturing;
 }
 
 i64 core_hour_waiting(void) {
@@ -239,6 +323,12 @@ i64 core_hour_waiting(void) {
     i64 hour = atomic_load(&core_hour_waits) ? hours.number : NO_HOUR;
     ReleaseSRWLockExclusive(&lock);
     return hour;
+}
+u64 core_hours_queued(void) {
+    AcquireSRWLockExclusive(&lock);
+    u64 queued = hours.queued;
+    ReleaseSRWLockExclusive(&lock);
+    return queued;
 }
 u32 core_hours_unread(void) {
     AcquireSRWLockExclusive(&lock);
@@ -289,35 +379,102 @@ int core_hour_goes_on(const Thread *t) {
     return goes_on;
 }
 
-static int append(Queue *queue, const Event *event) {
-    if (!queue->newest || queue->newest->used == ARRAYSIZE(queue->newest->events)) {
-        Block *block = core_zeroed(sizeof *block);
-        if (!block) return 0;
-        if (queue->newest) queue->newest->next = block; else queue->oldest = block;
-        queue->newest = block;
-    }
-    queue->newest->events[queue->newest->used++] = *event;
+enum { RESERVED = 16 };
+static Block reserve_blocks[RESERVED];
+static _Atomic(u32) reserve_used;
+static int is_reserve(const Block *block) { return (uintptr_t)block - (uintptr_t)reserve_blocks < sizeof reserve_blocks; }
+static Block *new_block(const Telling *own) {
+    Block *block = core_zeroed(sizeof *block);
+    if (block || own != &for_all) return block;
+    for (u32 i = 0; i < RESERVED; i++) if (!(atomic_fetch_or(&reserve_used, 1u << i) >> i & 1)) return &reserve_blocks[i];
+    return NULL;
+}
+static void release(Block *block) {
+    if (is_reserve(block)) atomic_fetch_and(&reserve_used, ~(1u << (block - reserve_blocks))); else core_free(block);
+}
+static void put_ready(_Atomic(Block *) *spare, Block *first, Block *last) {
+    Block *top = atomic_load_explicit(spare, memory_order_relaxed);
+    do atomic_store_explicit(&last->next, top, memory_order_relaxed); while (!atomic_compare_exchange_weak_explicit(spare, &top, first, memory_order_release, memory_order_relaxed));
+}
+static void give_back(Block *block) {
+    if (is_reserve(block)) { release(block); return; }
+    put_ready(&block->whose->spare, block, block);
+}
+static void let_go(Block *block) { if (!--block->held) give_back(block); }
+
+static Event *event_of(const Order *order) { return &order->of->events[order - order->of->orders]; }
+static void add(Queue *queue, Order *order) {
+    order->behind = NULL;
+    if (queue->newest) queue->newest->behind = order; else queue->oldest = order;
+    queue->newest = order;
     queue->count++;
-    return 1;
 }
 static void drop_events(Queue *queue, u64 count) {
-    queue->count -= count;
-    while (count) {
-        Block *block = queue->oldest;
-        u64 some = block->used - block->taken < count ? block->used - block->taken : count;
-        block->taken += (u32)some;
-        count -= some;
-        if (block->taken < block->used) break;
-        queue->oldest = block->next;
-        if (!queue->oldest) queue->newest = NULL;
-        core_free(block);
+    for (queue->count -= count; count; count--) {
+        Block *block = queue->oldest->of;
+        queue->oldest = queue->oldest->behind;
+        let_go(block);
     }
+    if (!queue->oldest) queue->newest = NULL;
 }
 static void put_behind(Queue *queue, const Queue *more) {
     if (!more->count) return;
-    if (queue->newest) queue->newest->next = more->oldest; else queue->oldest = more->oldest;
+    if (queue->newest) queue->newest->behind = more->oldest; else queue->oldest = more->oldest;
     queue->newest = more->newest;
     queue->count += more->count;
+}
+static Block *next_of(const Block *block) { return atomic_load_explicit(&block->next, memory_order_acquire); }
+static u32 used_of(const Block *block) { return atomic_load_explicit(&block->used, memory_order_acquire); }
+static void begin_block(Block *block, Telling *own) {
+    atomic_store_explicit(&block->next, NULL, memory_order_relaxed);
+    atomic_store_explicit(&block->used, 0, memory_order_relaxed);
+    block->seen = 0;
+    block->held = A_BLOCK + 1;
+    block->whose = own;
+}
+static Block *room_for_one(Telling *own) {
+    Block *newest = own->newest;
+    if (newest && atomic_load_explicit(&newest->used, memory_order_relaxed) < A_BLOCK) return newest;
+    Block *block = atomic_exchange_explicit(&own->spare, NULL, memory_order_acquire);
+    if (block) {
+        Block *rest = atomic_load_explicit(&block->next, memory_order_relaxed), *none = NULL;
+        if (rest && !atomic_compare_exchange_strong_explicit(&own->spare, &none, rest, memory_order_release, memory_order_relaxed)) {
+            Block *end = rest;
+            for (Block *next; (next = atomic_load_explicit(&end->next, memory_order_relaxed)); end = next) {}
+            put_ready(&own->spare, rest, end);
+        }
+    } else if (!(block = new_block(own))) return NULL;
+    begin_block(block, own);
+    atomic_store_explicit(newest ? &newest->next : &own->oldest, block, memory_order_release);
+    return own->newest = block;
+}
+static void put(Telling *own, Block *block, const Event *event) {
+    u32 used = atomic_load_explicit(&block->used, memory_order_relaxed);
+    block->events[used] = *event;
+    atomic_store_explicit(&block->used, used + 1, memory_order_release);
+    bump(&own->told);
+}
+static int tell(Telling *own, Event *event) {
+    if (!hours.open) return 1;
+    Block *block = room_for_one(own);
+    if (!block) return 0;
+    atomic_store_explicit(&own->is_telling, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst); else atomic_signal_fence(memory_order_seq_cst);
+    event->number = core_clock_alone();
+    event->world = world;
+    put(own, block, event);
+    atomic_store_explicit(&own->is_telling, 0, memory_order_release);
+    return 1;
+}
+static int tell_for_another(Event *event, u64 clock) {
+    AcquireSRWLockExclusive(&told_lock);
+    event->number = clock ? clock : core_clock_alone();
+    event->world = clock ? core_played_world(clock, world) : world;
+    Block *block = hours.open ? room_for_one(&for_all) : NULL;
+    int kept = block || !hours.open;
+    if (block) { block->orders[used_of(block)].by = clock ? NULL : core_own; put(&for_all, block, event); }
+    ReleaseSRWLockExclusive(&told_lock);
+    return kept;
 }
 enum { BY_NO_WRITER = 1u << 31 };
 void core_event(Event *event) {
@@ -325,21 +482,59 @@ void core_event(Event *event) {
     u64 clock = core_played(&event->thread, &by_no_writer);
     if (!clock) event->thread = GetCurrentThreadId();
     if (by_no_writer) event->hook |= BY_NO_WRITER;
-    AcquireSRWLockExclusive(&told_lock);
-    event->number = clock ? clock : core_clock();
-    event->world = clock ? core_played_world(clock, world) : world;
-    int kept = !hours.open || append(&told, event);
-    ReleaseSRWLockExclusive(&told_lock);
-    if (!kept) core_stop(NO_MEMORY, "an event", "no memory to keep it");
+    if (!clock && core_own && tell(&core_own->telling, event)) return;
+    if (!tell_for_another(event, clock)) core_stop(NO_MEMORY, "an event", "no memory to keep it");
 }
 
-typedef struct Order { u64 clock; Event *event; } Order;
-static void join_runs(const Order *from, Order *to, u64 begin, u64 middle, u64 end) {
-    for (u64 a = begin, b = middle, at = begin; at < end; at++) to[at] = b == end || (a < middle && from[a].clock <= from[b].clock) ? from[a++] : from[b++];
+static void until_told(const Telling *of) {
+    for (u32 looks = 0; atomic_load_explicit(&of->is_telling, memory_order_acquire) && !core_is_gone(); looks++)
+        if (looks < SIDE_LOOKS) _mm_pause(); else if (looks < 2 * SIDE_LOOKS) SwitchToThread(); else Sleep(1);
 }
-static u64 run_end(const Order *order, u64 at, u64 count) {
-    for (at++; at < count && order[at - 1].clock <= order[at].clock;) at++;
-    return at;
+static u64 unnumbered(const Telling *of) {
+    u64 taken = atomic_load_explicit(&of->taken, memory_order_acquire);
+    return atomic_load_explicit(&of->told, memory_order_acquire) - taken;
+}
+static u64 all_unnumbered(void) {
+    AcquireSRWLockExclusive(&told_lock);
+    u64 count = left_over.count + unnumbered(&for_all);
+    ReleaseSRWLockExclusive(&told_lock);
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) count += unnumbered(&t->telling);
+    return count;
+}
+static void give_half_away(Telling *of) {
+    Block *unused = atomic_exchange_explicit(&of->spare, NULL, memory_order_acquire);
+    for (int stays = 1; unused; stays = !stays) {
+        Block *next = atomic_load_explicit(&unused->next, memory_order_relaxed);
+        if (stays) give_back(unused); else release(unused);
+        unused = next;
+    }
+}
+
+static u64 clock_of(const Order *order) { return event_of(order)->number; }
+static Order *cut_run(Order *order) {
+    Order *behind;
+    while ((behind = order->behind) && clock_of(order) <= clock_of(behind)) order = behind;
+    order->behind = NULL;
+    return behind;
+}
+static void join_runs(Order *a, Order *b, Queue *to) {
+    while (a || b) {
+        Order **least = !a || (b && clock_of(b) < clock_of(a)) ? &b : &a, *order = *least;
+        *least = order->behind;
+        add(to, order);
+    }
+}
+static void put_in_order(Queue *events) {
+    for (u64 runs = 2; runs > 1;) {
+        Queue joined = {0};
+        runs = 0;
+        for (Order *a = events->oldest, *b, *rest; a; a = rest, runs++) {
+            b = cut_run(a);
+            rest = b ? cut_run(b) : NULL;
+            join_runs(a, b, &joined);
+        }
+        *events = joined;
+    }
 }
 static u64 end_of_hour(void) {
     AcquireSRWLockExclusive(&lock);
@@ -347,65 +542,90 @@ static u64 end_of_hour(void) {
     ReleaseSRWLockExclusive(&lock);
     return end;
 }
-static int leave_for_next(const Event *event) {
-    AcquireSRWLockExclusive(&told_lock);
-    int kept = append(&told, event);
-    ReleaseSRWLockExclusive(&told_lock);
-    return kept;
+static int notes_were_played;
+static int waits_with_notes(const Order *order) {
+    const Telling *whose = order->of->whose;
+    const Thread *by = whose == &for_all ? order->by : (const Thread *)((const char *)whose - offsetof(Thread, telling));
+    return notes_were_played && by && by->notes_wait;
 }
-static const Order *in_order(Order *order, Order *spare, u64 count) {
-    for (;;) {
-        u64 runs = 0;
-        for (u64 begin = 0; begin < count; runs++) {
-            u64 middle = run_end(order, begin, count), end = middle < count ? run_end(order, middle, count) : count;
-            join_runs(order, spare, begin, middle, end);
-            begin = end;
+static void take_or_leave(Order *order, u64 cut, u64 end, Queue *now, Queue *next) {
+    const Event *event = event_of(order);
+    if (event->number > cut || (event->hook & BY_NO_WRITER && event->number > end) || waits_with_notes(order)) { add(next, order); return; }
+    add(now, order);
+}
+static void gather(Telling *from, u64 most, u64 cut, u64 end, Queue *now, Queue *next) {
+    u64 taken = 0;
+    for (Block *block = atomic_load_explicit(&from->oldest, memory_order_acquire); taken < most; taken++) {
+        if (block->seen == A_BLOCK) {
+            Block *full = block;
+            block = next_of(full);
+            atomic_store_explicit(&from->oldest, block, memory_order_relaxed);
+            let_go(full);
         }
-        Order *other = order;
-        order = spare;
-        spare = other;
-        if (runs <= 1) return order;
+        Order *order = &block->orders[block->seen++];
+        order->of = block;
+        take_or_leave(order, cut, end, now, next);
     }
+    atomic_store_explicit(&from->taken, atomic_load_explicit(&from->taken, memory_order_relaxed) + taken, memory_order_release);
 }
+static void give_reserve_back(void) {
+    AcquireSRWLockExclusive(&told_lock);
+    Block *block = for_all.newest;
+    if (block && is_reserve(block) && block->held == A_BLOCK + 1 - used_of(block)) {
+        for_all.newest = NULL;
+        atomic_store_explicit(&for_all.oldest, NULL, memory_order_relaxed);
+        release(block);
+    }
+    ReleaseSRWLockExclusive(&told_lock);
+}
+static u64 cut_at;
+void core_events_cut(void) { cut_at = core_clock(); }
 void core_events_number(void) {
     core_moment(NOTES_ARE_PLAYED);
+    Queue now = {0}, next = {0};
+    u64 end = end_of_hour();
     AcquireSRWLockExclusive(&told_lock);
-    Queue some = told;
-    told = (Queue){0};
+    notes_were_played = cut_at != 0;
+    u64 cut = cut_at ? cut_at : core_clock(), for_all_told = unnumbered(&for_all);
+    cut_at = 0;
+    for (Order *order = left_over.oldest, *behind; order; order = behind) { behind = order->behind; take_or_leave(order, cut, end, &now, &next); }
+    left_over = (Queue){0};
     ReleaseSRWLockExclusive(&told_lock);
-    if (!some.count) return;
-    u64 count = 0, end = end_of_hour();
-    Order *room = core_zeroed(2 * some.count * sizeof *room);
-    int kept = room != NULL;
-    for (Block *block = some.oldest; block && room; block = block->next)
-        for (u32 i = 0; i < block->used; i++) {
-            Event *event = &block->events[i];
-            if (event->hook & BY_NO_WRITER && event->number > end) { kept &= leave_for_next(event); continue; }
-            event->hook &= ~BY_NO_WRITER;
-            room[count++] = (Order){event->number, event};
-        }
-    const Order *order = kept ? in_order(room, room + count, count) : NULL;
+    give_half_away(&for_all);
+    gather(&for_all, for_all_told, cut, end, &now, &next);
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
+        until_told(&t->telling);
+        give_half_away(&t->telling);
+        gather(&t->telling, unnumbered(&t->telling), cut, end, &now, &next);
+    }
+    AcquireSRWLockExclusive(&told_lock);
+    left_over = next;
+    ReleaseSRWLockExclusive(&told_lock);
+    if (!now.count) return;
+    put_in_order(&now);
     AcquireSRWLockExclusive(&lock);
     u64 number = next_number;
-    next_number += kept ? count : 0;
+    int exhausted = now.count > UINT64_MAX - number;
+    if (!exhausted) next_number += now.count;
     ReleaseSRWLockExclusive(&lock);
-    Queue fresh = {0};
-    for (u64 i = 0; i < count && kept; i++) {
-        order[i].event->number = number++;
-        kept = append(&fresh, order[i].event);
+    if (exhausted) {
+        drop_events(&now, now.count);
+        core_stop(FAILED, "the events", "no event numbers remain");
+        return;
+    }
+    for (const Order *order = now.oldest; order; order = order->behind) {
+        Event *event = event_of(order);
+        event->hook &= ~BY_NO_WRITER;
+        event->number = number++;
     }
     AcquireSRWLockExclusive(&lock);
-    put_behind(&numbered, &fresh);
+    put_behind(&numbered, &now);
     ReleaseSRWLockExclusive(&lock);
-    drop_events(&some, some.count);
-    core_free(room);
-    if (!kept) core_stop(NO_MEMORY, "the events", "no memory to put them in order");
 }
 u64 core_events_take(Event *out, size_t room) {
     u64 taken = 0;
     AcquireSRWLockExclusive(&lock);
-    for (Block *block = numbered.oldest; block && taken < room; block = block->next)
-        for (u32 i = block->taken; i < block->used && taken < room; i++) out[taken++] = block->events[i];
+    for (const Order *order = numbered.oldest; order && taken < room; order = order->behind) out[taken++] = *event_of(order);
     events_handed = taken;
     ReleaseSRWLockExclusive(&lock);
     return taken;
@@ -418,11 +638,14 @@ u32 core_capture(u32 placement, Capture *out) {
     hour |= again;
     atomic_store(&core_world_waits, 0);
     hours.taken = hours.ended;
-    missing.captured = missing.count;
+    missing.captured = hour || loaded ? missing.count : 0;
     hours.reading = hour;
     events_handed = 0;
-    *out = (Capture){hours.ended - hours.settled - hour, numbered.count, world, played, hour ? hours.number : NO_HOUR, placement, loaded, again ? LATE : hour ? hours.is_late : IN_TIME};
+    u32 late = hour ? hours.is_late : IN_TIME;
+    if (again && late < LATE) late = LATE;
+    *out = (Capture){hours.ended - hours.settled - hour, numbered.count, world, played, hour ? hours.number : NO_HOUR, placement, loaded, late};
     captures.begun += hour || loaded;
+    capturing = world;
     core_moment_of(out->hour, world != captured_world);
     ReleaseSRWLockExclusive(&lock);
     return hour || loaded;
@@ -459,15 +682,27 @@ void core_frame_settle(u32 answer, const Capture *capture) {
         hours.settled = hours.taken;
         hours.queued += frame->hours;
         drop_events(&numbered, events_handed);
+        events_handed = 0;
+        breaks_in_a_row = 0;
         if (last) last->next = frame; else first = frame;
         last = frame;
     }
     has_read(told);
     captures.over++;
     ReleaseSRWLockExclusive(&lock);
-    if (told) { WakeConditionVariable(&arrived); return; }
+    if (told) { give_reserve_back(); WakeConditionVariable(&arrived); return; }
     core_free(frame);
     if (!nothing) core_mark_everything();
+}
+
+u32 core_frame_is_staged(void) { return staged != NULL; }
+void core_hour_is_broken(void) {
+    AcquireSRWLockExclusive(&lock);
+    drop_events(&numbered, events_handed);
+    events_handed = 0;
+    ReleaseSRWLockExclusive(&lock);
+    give_reserve_back();
+    core_mark_everything();
 }
 
 void core_captures(Captures *out) {
@@ -530,6 +765,7 @@ static DWORD WINAPI run_spool(void *unused) {
     (void)unused;
     int broken = 0;
     core_phase = P_SPOOL;
+    core_side = SIDE_SPOOL;
     for (u64 turn = GetTickCount64();;) {
         if (takes_turn(turn)) {
             if (!broken && !atomic_load(&core_stopped)) core_answer(between, NULL, "writing the recording");
@@ -580,6 +816,7 @@ int core_spool_finish(void (*meanwhile)(u64 waiting)) {
 }
 
 void core_close(void) {
+    cut_at = 0;
     core_events_number();
     AcquireSRWLockExclusive(&lock);
     atomic_store(&core_watching, 0);
@@ -591,8 +828,9 @@ void core_close(void) {
     core_mark_everything();
 }
 void core_account(Account *out) {
+    u64 waiting = all_unnumbered();
     AcquireSRWLockExclusive(&lock);
     u64 pending = (hours.open ? atomic_load(&core_hour_waits) + hours.reading + is_owed() : 0) + (hours.open || spool ? hours.queued : 0);
-    *out = (Account){hours.ended, hours.written, hours.ended - hours.written - pending, numbered.count + told.count, next_number + told.count, played, hours.lost_to_load, worlds_unread, frames_written};
+    *out = (Account){hours.ended, hours.written, hours.ended - hours.written - pending, numbered.count + waiting, next_number + waiting, played, hours.lost_to_load, worlds_unread, frames_written};
     ReleaseSRWLockExclusive(&lock);
 }

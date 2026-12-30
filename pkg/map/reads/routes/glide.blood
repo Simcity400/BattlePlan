@@ -1,8 +1,7 @@
 /// Units that glide while the time runs: along their way as fast as the game moves them, and between the places where the recording has
 /// them. While somebody drags the time, on a still picture and after every jump each unit stands at the place of its hour.
 ///
-/// Where a unit is comes out of the rows of the hour itself (`map.layers.forces.follow_units`) and never out of a layer: the layers of figures and of
-/// counters are dealt out over the pictures and may be of different hours. What they show may be of an hour just before, where it stands is not.
+/// Figures and counters use the same movement rows from the hour on screen (`map.layers.forces.follow_units`).
 namespace map.reads.routes
 
 /// The moment that is shown: an hour and how much of the next one has passed.
@@ -56,10 +55,35 @@ pub struct GlideFrame {
     pub clock_speed: Option<i32>
     /// How fast units go over the map, on land and at sea (`NAVAL_UNIT_MOVEMENT_SPEED` and `LAND_UNIT_MOVEMENT_SPEED`).
     pub speeds: [f32; 2]
+    pub turn_speed: f32 = 0.0f32
+    pub icons: Option<IconGlide> = .None
     /// Whether everything stands at the place of its hour: in a drag, a still picture, or while the time stands.
     pub still: bool
     /// Whether playing begins here.
     pub starts: bool
+}
+
+/// Matches the game's stack and map icon updates. The application's reference frame is 1/60 s.
+@derive(Copy, Eq)
+pub struct IconGlide { share: f32, snap_distance: f32 }
+pub fn IconGlide.of(distance_squared: f32, seconds: f32, snap_distance: f32) -> IconGlide {
+    let speed = 0.18f32 + 0.32f32 * (distance_squared / 10_000.0f32).clamp(0.0f32, 1.0f32)
+    IconGlide { share: (speed * (seconds / (1.0f32 / 60.0f32))).clamp(0.2f32, 1.0f32), snap_distance }
+}
+
+/// Only the counter follows this last stretch. The game compares the squared distance left after interpolation.
+fn IconGlide.towards(rules: IconGlide, before: [f32; 3], target: [f32; 3], width: f32) -> [f32; 3] {
+    let next = before
+    next[0] = beside_seam(width, target[0], before[0])
+    let left = 0.0f32
+    for axis in 0u64..3 {
+        next[axis] += (target[axis] - next[axis]) * rules.share
+        let rest = target[axis] - next[axis]
+        left += rest * rest
+    }
+    if left <= rules.snap_distance { return target }
+    if width > 0.0f32 { next[0] = next[0].rem_euclid(width) }
+    next
 }
 
 /// How long the last frames took, without those that stand out, as the game smooths it.
@@ -111,6 +135,8 @@ priv struct Moving {
     arriving: bool
     deadline: Option<i64>
     advanced: u64
+    heading: f32 = 0.0f32
+    turning: bool = false
     hour: i32
 }
 
@@ -123,6 +149,9 @@ pub struct Glides {
     /// Rising by unit.
     priv units: Vec<Moving>
     priv followed: Vec<Followed>
+    /// Units missing from a complete roster of this hour. An unread or partial roster cannot say this.
+    priv absent: std.BTreeSet<map.base.Unit> = std.BTreeSet.new()
+    priv icons_run: bool = false
 }
 pub fn Glides.new() -> Glides { Glides { frame: .None, times: FrameTimes { times: [0.0; 32], next: 0 }, delta: 0.0, frames: 0, units: [], followed: [] } }
 
@@ -131,21 +160,25 @@ pub fn Glides.clear(mut glides: Glides) {
     glides.frame = .None
     glides.units.clear()
     glides.followed.clear()
+    glides.absent.clear()
 }
 
 pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
     let before = glides.frame
     glides.frame = .Some(frame)
     glides.frames += 1
+    glides.icons_run = false
     let passed: f32 = if before is .Some(last) { (frame.time - last.time).max(0.0f32) } else { 0.0 }
     glides.delta = glides.times.step(passed)
     if frame.still || frame.starts || (before is .Some(last) && frame.time < last.time) {
         glides.units.clear()
         glides.followed.clear()
+        glides.absent.clear()
         return
     }
     if frame.clock_speed is .None { glides.units.clear() }
     if before is .Some(last) && last.hour != frame.hour {
+        glides.absent.clear()
         // A unit that the last hour did not have begins anew.
         let hour = last.hour
         glides.units.retain({ own => own.hour == hour })
@@ -163,7 +196,8 @@ pub fn Glides.passed(glides: Glides) -> Option<f32> { if glides.frame is .Some(f
 pub fn Glides.are_running(glides: Glides) -> bool {
     let .Some(frame) = glides.frame else { return false }
     if frame.still { return false }
-    glides.units.any({ own => own.advanced == glides.frames && own.current.speed(frame.speeds) > 0.0f32 && (own.arriving || (!own.shown.samples.is_empty() && own.arc < SETTLED_ARC)) })
+    if glides.icons_run { return true }
+    glides.units.any({ own => own.advanced == glides.frames && (own.turning || own.current.speed(frame.speeds) > 0.0f32 && (own.arriving || (!own.shown.samples.is_empty() && own.arc < SETTLED_ARC))) })
 }
 
 /// The way of a unit at the hour, to be handed to `Glides.offer`. `kind` is the picture of the unit, `scales` how large it is drawn in its
@@ -230,11 +264,11 @@ priv fn Followed.has_steps(own: Followed, route: Option<UnitRoute>) -> bool {
     own.steps.view_of()[0..between] == told.path && own.steps.view_of()[between..] == told.alternate_path
 }
 
-/// Where a unit is in this picture, whoever shows it: figure and counter get the very same.
+/// Where a unit and its counter are in this picture.
 @derive(Copy, Eq)
 pub struct Spot {
     pub at: [f32; 3]
-    /// Where its counter is: there too, but for a task force in a port, and on the way into one and out of it.
+    /// Where its icon has glided to. A task force in a port has its own place there.
     pub counter: [f32; 3]
     /// How it goes along its way. None when it stands at the place of its hour.
     pub drawn: Option<Drawn>
@@ -244,10 +278,18 @@ pub struct Spot {
 
 priv fn Glides.place_followed(glides: Glides, unit: map.base.Unit) -> u64 { glides.followed.view_of().partition_point({ own => own.unit < unit }) }
 
+/// A successful read can settle a missing unit even before its layer has caught up.
+pub fn Glides.note_absent(mut glides: Glides, unit: map.base.Unit, hour: i32) {
+    if glides.frame is .Some(frame) && !frame.still && frame.hour == hour { let _ = glides.absent.insert(unit) }
+}
+
+pub fn Glides.has_absences(glides: Glides) -> bool { !glides.absent.is_empty() }
+pub fn Glides.is_absent(glides: Glides, unit: map.base.Unit) -> bool { glides.has_absences() && glides.absent.contains(unit) }
+
 /// Whether the rows of this hour need not be looked at for the unit: they were, or nobody asks for them because everything stands where its layer has it.
 pub fn Glides.knows(glides: Glides, unit: map.base.Unit, hour: i32) -> bool {
     let .Some(frame) = glides.frame else { return true }
-    if frame.still { return true }
+    if frame.still || (frame.hour == hour && glides.is_absent(unit)) { return true }
     let at = glides.place_followed(unit)
     at < glides.followed.len() && glides.followed[at].unit == unit && glides.followed[at].hour == .Some(hour)
 }
@@ -268,7 +310,9 @@ pub fn Glides.list_unknown(glides: Glides, units: [map.base.Unit], hour: i32, mu
     let at: u64 = 0
     for unit in units {
         at = glides.place_from(at, unit)
-        if at == glides.followed.len() || glides.followed[at].unit != unit || glides.followed[at].hour != .Some(hour) { out.push(unit) }
+        if at == glides.followed.len() || glides.followed[at].unit != unit || glides.followed[at].hour != .Some(hour) {
+            if frame.hour != hour || !glides.is_absent(unit) { out.push(unit) }
+        }
     }
 }
 
@@ -342,6 +386,14 @@ priv fn Glides.spot_at(mut glides: Glides, frame: GlideFrame, at: u64, in_view: 
             spot.counter = if there.aside == [0.0f32; 3] { there.at } else { [there.at[0] + there.aside[0], there.at[1] + there.aside[1], there.at[2] + there.aside[2]] }
             spot.is_between = true
         }
+        if in_view && frame.icons is .Some(rules) && glides.followed[at].picture != 0 {
+            let before = glides.followed[at].spot.counter
+            if before != spot.counter {
+                let next = rules.towards(before, spot.counter, glides.followed[at].track.width)
+                if next != spot.counter && next != before { glides.icons_run = true }
+                spot.counter = next
+            }
+        }
     }
     glides.followed[at].spot = spot
     glides.followed[at].picture = glides.frames
@@ -395,8 +447,9 @@ pub fn Glides.leader(glides: Glides, stack: StackAt, lead: map.base.Unit, member
     let (best, held) = (lead, glides.stays(lead, stack.province, stack.kind) ?? .Gone)
     for at in 0..stack.count {
         let other = member(at)
+        if glides.is_absent(other) { continue }
         let own: Stays = glides.stays(other, stack.province, stack.kind) ?? .Gone
-        if own > held {
+        if own > held || glides.is_absent(best) {
             best = other
             held = own
         }
@@ -425,7 +478,11 @@ pub fn Glides.offer(mut glides: Glides, unit: map.base.Unit, move course: Course
         glides.units[at].shown = glides.units[at].current.clone()
         glides.units[at].arriving = false
         glides.units[at].deadline = .None
-    } else if follows { glides.units[at].arriving = true } else { glides.units[at].begin_anew() }
+    } else if follows { glides.units[at].arriving = true } else {
+        glides.units[at].heading = 0.0f32
+        glides.units[at].turning = false
+        glides.units[at].begin_anew()
+    }
 }
 /// Whether the new way is the old one without its first step.
 priv fn Moving.follows(moving: Moving, next: Course, day: i64, fastest: bool) -> bool {
@@ -442,7 +499,8 @@ pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> O
     if frame.still || frame.clock_speed is .None { return .None }
     let at = glides.place(unit)
     if at == glides.units.len() || glides.units[at].unit != unit { return .None }
-    if glides.units[at].advanced != glides.frames && in_view {
+    let advances = glides.units[at].advanced != glides.frames && in_view
+    if advances {
         let step = glides.delta * glides.units[at].current.speed(frame.speeds)
         glides.units[at].advance(step, day_of(frame.hour), (frame.clock_speed ?? 0) >= FASTEST)
         glides.units[at].advanced = glides.frames
@@ -451,19 +509,65 @@ pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> O
         let _ = try glides.units.remove(at)
         return .None
     }
-    let own: view Moving = glides.units[at]
-    if own.current.snapped { return .None }
-    let .Some(drawn) = own.shown.at(own.arc) else { return .None }
-    // At the end of its way it is where the hour has it (counter_move.rs, `sample`).
-    if own.current.at(SETTLED_ARC) == .Some(drawn) { .None } else { .Some(drawn) }
+    glides.units[at].drawn(advances, glides.delta, frame.turn_speed)
+}
+
+/// The game adds a step along the new direction to the old one, then adds the direction itself
+/// unless the two have cancelled. A heading of zero starts straight along the way.
+fn turned(previous: f32, dx: f32, dz: f32, elapsed: f32, speed: f32) -> f32 needs { sys.maths.C } {
+    let length = (dx * dx + dz * dz).sqrt()
+    let (x, z) = (dx / length, dz / length)
+    let a = sys.maths.C.cos(previous) + x * elapsed * speed
+    let b = sys.maths.C.sin(previous) + z * elapsed * speed
+    if a * a + b * b > NEAR {
+        a += x
+        b += z
+    }
+    let size = (a * a + b * b).sqrt()
+    if size == 0.0f32 { return 0.0f32 }
+    sys.maths.C.atan2(b / size, a / size)
+}
+
+priv fn Moving.drawn(mut own: Moving, advances: bool, elapsed: f32, speed: f32) -> Option<Drawn> needs { sys.maths.C } {
+    if own.current.snapped {
+        own.turning = false
+        return .None
+    }
+    let .Some(piece) = piece_of(own.shown.samples, own.shown.next, own.arc) else { return .None }
+    let drawn = own.shown.on_piece(piece, own.arc)
+    if advances {
+        let target = drawn.heading ?? 0.0f32
+        let before = own.heading
+        own.turning = false
+        own.heading = target
+        if before != 0.0f32 && target != before {
+            let (a, b) = (own.shown.samples[piece - 1].at, own.shown.samples[piece].at)
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2])
+            if dx * dx + dz * dz > NEAR {
+                let next = turned(before, dx, dz, elapsed, speed)
+                if next != before && next != target {
+                    own.heading = next
+                    own.turning = true
+                }
+            }
+        }
+    }
+    if own.turning { drawn.heading = .Some(own.heading) }
+    // The figure can still be turning at the hour's settled position.
+    if !own.arriving && own.arc == SETTLED_ARC && !own.turning { return .None }
+    if own.arriving && own.current.at(SETTLED_ARC) == .Some(drawn) { return .None }
+    .Some(drawn)
 }
 /// Where a unit with this way stands at the hour itself, as `UnitRoute.position` has it. None for one that stands at the place of its picture.
 pub fn Course.at_hour(course: Course) -> Option<[f32; 3]> needs { sys.maths.C } { if !course.snapped && course.at(SETTLED_ARC) is .Some(own) { .Some(own.at) } else { .None } }
 /// Where a unit is drawn that has come this far.
 priv fn Course.at(course: Course, arc: f32) -> Option<Drawn> needs { sys.maths.C } {
     let .Some(piece) = piece_of(course.samples, course.next, arc) else { return .None }
+    .Some(course.on_piece(piece, arc))
+}
+priv fn Course.on_piece(course: Course, piece: u64, arc: f32) -> Drawn needs { sys.maths.C } {
     let motion = motion_in(course.samples, piece, arc, course.width, course.ends)
-    .Some(Drawn { at: motion.at, heading: .Some(motion.heading), scale: .Some(course.scale(arc)) })
+    Drawn { at: motion.at, heading: .Some(motion.heading), scale: .Some(course.scale(arc)) }
 }
 
 priv fn Moving.advance(mut moving: Moving, step: f32, day: i64, fastest: bool) {

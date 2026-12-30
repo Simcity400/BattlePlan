@@ -151,7 +151,7 @@ pub fn AirBase.read_registrations(pointer: u64, handle: u64, countries: engine.c
 
 /// Reads a base. `reuse` hears of it when `is_kept`.
 priv fn read_countries<R: RegistrationReuse>(pointer: u64, handle: u64, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R, is_kept: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if is_kept { reuse.begin(handle, pointer) }
+    if is_kept { RegistrationReuse.begin(mut reuse, handle, pointer) }
     let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
     let first_row = buffers.registrations.len()
     let first_wing = buffers.wings.len()

@@ -4,7 +4,7 @@
 /// Not here: the lens, which nobody draws.
 namespace draw.card
 
-@derive(Copy) struct Rgba { r: f32, g: f32, b: f32, a: f32 }
+@derive(Copy, Eq) struct Rgba { r: f32, g: f32, b: f32, a: f32 }
 const CLEAR: Rgba = Rgba { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
 @inline fn unpacked(c: u32) -> Rgba { Rgba { r: (c & 255).to_f32() / 255.0, g: (c >> 8 & 255).to_f32() / 255.0, b: (c >> 16 & 255).to_f32() / 255.0, a: (c >> 24).to_f32() / 255.0 } }
 @inline fn Rgba.premul(c: Rgba) -> Rgba { Rgba { r: c.r * c.a, g: c.g * c.a, b: c.b * c.a, a: c.a } }
@@ -18,7 +18,7 @@ const CLEAR: Rgba = Rgba { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
 @inline fn share(x: f32) -> f32 { x.clamp(0.0, 1.0) }
 
 /// What `vs` gives on for all corners of a mark, and the pixels that it covers.
-@derive(Copy)
+@derive(Copy, Eq)
 struct Drawn {
     box: draw.Area
     kind: u32
@@ -402,8 +402,38 @@ fn PaperGiven.paint_mark(g: PaperGiven, d: Drawn, box: draw.Area, y0: u32, mut w
         for x in to..box.x1 { lay(mut out, (row + x.to_u64()) * 4, g.shade(d, edge, ways, x.to_f32() + 0.5, py)) }
     }
 }
+/// A glass that shows the ground and no copy of what is painted below it, and hides both: its pixels are the same in every picture.
+fn Drawn.is_lasting_glass(d: Drawn) -> bool { d.kind == 8 && d.g1[2] <= 0.5 && d.g1[3] >= 1.0 }
+/// Works out what of a glass lies in a stripe.
+fn PaperGiven.pane_of(g: PaperGiven, d: Drawn, stripe: draw.Area, ways: Ways) -> Pane needs { sys.maths.C } {
+    let part = d.box.cut(stripe)
+    let edge = box_with(d.g0, d.g2[0], 0)
+    let bytes = Vec.zeroed_u8(part.width().to_u64() * part.height().to_u64() * 4)
+    let at: u64 = 0
+    for y in part.y0..part.y1 {
+        for x in part.x0..part.x1 {
+            let c = g.shade(d, edge, ways, x.to_f32() + 0.5, y.to_f32() + 0.5)
+            if c.a == 1.0 { lay(mut bytes, at, c) }
+            at += 4
+        }
+    }
+    Pane { mark: d, part, bytes }
+}
+/// Paints the pixels `box` of a glass that was worked out. As `paint_mark` would.
+fn PaperGiven.lay_pane(g: PaperGiven, pane: Pane, box: draw.Area, y0: u32, mut ways: Ways, mut out: Vec<u8>) needs { sys.maths.C } {
+    let edge = box_with(pane.mark.g0, pane.mark.g2[0], 0)
+    let (width, across) = (g.width.to_u64(), pane.part.width().to_u64())
+    for y in box.y0..box.y1 {
+        let (row, held) = ((y - y0).to_u64() * width, (y - pane.part.y0).to_u64() * across)
+        for x in box.x0..box.x1 {
+            let (to, from) = ((row + x.to_u64()) * 4, (held + (x - pane.part.x0).to_u64()) * 4)
+            let texel = std.bytes.load_u32_le(pane.bytes, from)
+            if texel >> 24 == 255 { std.bytes.store_u32_le_slice(mut out, to, texel) } else { lay(mut out, to, g.shade(pane.mark, edge, ways, x.to_f32() + 0.5, y.to_f32() + 0.5)) }
+        }
+    }
+}
 /// Whether a glass is more than one colour in its middle.
-priv fn PaperGiven.is_seen_through(g: PaperGiven, d: Drawn) -> bool {
+fn PaperGiven.is_seen_through(g: PaperGiven, d: Drawn) -> bool {
     let is_material = d.z & 0x8000_0000 != 0
     is_material || g.look.tier != 3
 }

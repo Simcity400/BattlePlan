@@ -112,7 +112,20 @@ fn Run.list_voices(mut run: Run, frames: u64) {
     run.listed.clear()
     for at in RESERVED..VOICES {
         let voice = run.voices[at]
-        if !voice.used || !voice.mixes() { continue }
+        if !voice.used { continue }
+        if !voice.loaded {
+            if (voice.mixed || run.is_muted()) && voice.state is .Playing | .FadingIn | .FadingOut {
+                let length = if voice.sound < run.samples.len() { run.samples[voice.sound].frames } else { 0 }
+                if length > 0 {
+                    run.voices[at].mixed = true
+                    run.voices[at].advance(length, frames)
+                } else if run.is_muted() && !voice.looping {
+                    run.voices[at].state = .Stopped
+                }
+            }
+            continue
+        }
+        if !voice.mixes() { continue }
         run.samples[voice.sound].used = run.time
         if voice.gain > 0.0 || voice.mixed && voice.last_gain > 0 {
             run.listed.push((at, voice.priority * voice.gain))

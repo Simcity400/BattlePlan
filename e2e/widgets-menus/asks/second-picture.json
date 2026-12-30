@@ -1,0 +1,13 @@
+{
+ "about": "A picture includes a widget reading a second campaign that is still opening. At a later hour it can show that only the second campaign covers the date.",
+ "from": [],
+ "recordings": {"first": "two-days", "second": "compared-twice"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}},
+  {"play": [{"opened": "$(first)"}, {"seek": 30}, {"settled": "initial"}, {"app": {"Load": "$(second)"}}, {"until-pictured": {"name": "loading", "seconds": 10}}, {"snapshot": "during"}, {"settled": "after"}, {"seek": 80}, {"until-pictured": {"name": "late", "seconds": 10}}, {"snapshot": "early"}, {"settled": "rest"}],
+   "so": [
+    "widget(during, 8).campaign == widget(after, 8).campaign == 1",
+    "values(during, 8) == values(after, 8) and widget(after, 8).body == 'picture'",
+    "values(early, 8) == values(rest, 8) and values(rest, 8) != values(after, 8)"]}
+ ]
+}

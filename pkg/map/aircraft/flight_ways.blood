@@ -88,7 +88,8 @@ fn Way.curve(start: [f32; 3], end: [f32; 3], back: [f32; 3], leaves: bool, rules
         p2 = plus(p1, offset)
         p3 = plus(end, offset)
     }
-    let count = std.num.max((distance.to_f64() / rules.density.to_f64()).to_i32().saturating_add(3), 2).to_u64()
+    // A point is told by its share of the way as an f32, which knows no more of them apart, however close a mod's density puts them.
+    let count = std.num.clamp((distance.to_f64() / rules.density.to_f64()).to_i32().saturating_add(3), 2, (1 << 24) + 1).to_u64()
     // Balance the number of boxes against the number of points in one. Neither grows as the
     // sample count itself, even when a mod's density takes it all the way to i32.MAX.
     let stride = count.to_f32().sqrt().to_u64() / 8 + 1

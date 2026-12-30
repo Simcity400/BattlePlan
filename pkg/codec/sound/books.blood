@@ -76,7 +76,7 @@ fn Book.read(mut bits: Bits, data: [u8]) -> Book needs { sys.maths.C } fails { F
 
 /// A number as Vorbis stores it: a whole number and a power of two.
 priv fn unpacked(x: u32) -> f32 needs { sys.maths.C } {
-    let value = (x & 0x1fffff).to_f32() * sys.maths.C.powi(2.0f32, ((x & 0x7fe00000) >> 21).to_i32() - 788)
+    let value = (x & 0x1fffff).to_f32() * sys.maths.powi_at_run(2.0f32, ((x & 0x7fe00000) >> 21).to_i32() - 788)
     if x & 0x80000000 == 0 { value } else { -value }
 }
 

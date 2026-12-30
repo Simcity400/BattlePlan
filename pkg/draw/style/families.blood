@@ -554,6 +554,8 @@ pub struct MissingStyle {
     pub not_applicable_ink: ColourRole
     pub hatch_line: ColourRole
     pub hatch_ground: ColourRole
+    pub gap_ground_ratio: f32
+    pub gap_line_ratio: f32
     pub cell_hatch_pitch: f32
     pub cell_hatch_min: f32
     pub tag_font: TypeRole
@@ -566,6 +568,8 @@ pub const MissingStyle.DESIGN: MissingStyle = MissingStyle {
     not_applicable_ink: .TextSecondary,
     hatch_line: .MissingHatch,
     hatch_ground: .MissingFill,
+    gap_ground_ratio: 0.12f32,
+    gap_line_ratio: 0.48f32,
     cell_hatch_pitch: 3.0f32,
     cell_hatch_min: 6.0f32,
     tag_font: .Micro,
@@ -3998,7 +4002,6 @@ pub struct ChromeStyle {
     pub shell_hover_ground: ColourRole
     pub side_hover_band: ColourRole
     pub shell_press_ground: ColourRole
-    pub shell_hatch: ColourRole
     pub shell_accent_tint: ColourRole
     pub shell_close_ground: ColourRole
     pub shell_close_tint: ColourRole
@@ -4942,7 +4945,6 @@ pub const ChromeStyle.DESIGN: ChromeStyle = ChromeStyle {
     shell_hover_ground: .RowHover,
     side_hover_band: .RowHover,
     shell_press_ground: .FillPress,
-    shell_hatch: .MissingHatch,
     shell_accent_tint: .Accent,
     shell_close_ground: .WindowClose,
     shell_close_tint: .WindowCloseInk,

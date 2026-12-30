@@ -13,9 +13,9 @@ pub enum MapHit {
     SeaArea(u32)
     Occupation(u32)
     Strait(u32)
-    /// `RaidCanvas.raid_at` and `.intel_at` say which.
-    Raid
-    Intel
+    /// The entry in RaidCanvas.raids or RaidCanvas.intel.
+    Raid(u32)
+    Intel(u32)
     /// A counter on land, and one of ships.
     Stack(u32)
     Flotilla(u32)
@@ -110,10 +110,15 @@ priv fn MapHits.look_at_battle(hits: MapHits, mut top: Topmost, own: map.reads.c
     hits.look(mut top, .Combats, own.layer, pass, own.order, point, answer) { spot => own.contains(spot) }
 }
 priv fn MapHits.look_at_raids(hits: MapHits, mut top: Topmost, point: [f32; 2]) {
-    if hits.raids.raid_at(hits.batch, point) is .Some(raid) && hits.local(.Raids, raid.layer, point) is .Some(own) {
-        top.offer(HitKey { rank: own.1, layer: raid.layer, pass: 4, order: 0 }, if raid.is_supported { .Raid } else { .Blocked })
+    for at in 0..hits.raids.raids.len() {
+        let raid = hits.raids.raids[at]
+        let hit: MapHit = if raid.is_supported { .Raid(at.to_u32()) } else { .Blocked }
+        hits.look(mut top, .Raids, raid.layer, 4, at, point, hit) { spot => raid.contains(spot) }
     }
-    if hits.raids.intel_at(hits.batch, hits.art, point) is .Some(intel) && hits.local(.Intel, intel.layer, point) is .Some(own) { top.offer(HitKey { rank: own.1, layer: intel.layer, pass: 4, order: 1 }, .Intel) }
+    for at in 0..hits.raids.intel.len() {
+        let intel = hits.raids.intel[at]
+        hits.look(mut top, .Intel, intel.layer, 4, hits.raids.raids.len() + at, point, .Intel(at.to_u32())) { spot => hits.raids.is_in_shapes(intel, hits.art, spot) }
+    }
 }
 /// Counters, and their parts that stand out of them.
 priv fn MapHits.look_at_units(hits: MapHits, mut top: Topmost, point: [f32; 2]) {
@@ -136,7 +141,7 @@ priv fn MapHits.look_at_units(hits: MapHits, mut top: Topmost, point: [f32; 2]) 
 /// The rules of straits lie over all others that are not higher than they. Raids and marks of agents never are, as in the app.
 priv fn MapHits.above(hits: MapHits, top: Topmost, point: [f32; 2]) -> Option<MapHit> {
     let found = top.hit
-    let is_free_of = found is .None | .Some(.Raid) | .Some(.Intel)
+    let is_free_of = found is .None | .Some(.Raid(_)) | .Some(.Intel(_))
     let key = HitKey { rank: top.key.rank, layer: top.key.layer, pass: 0, order: 0 }
     for at in 0..hits.straits.len() {
         let layer = hits.straits[at].layer
@@ -150,7 +155,7 @@ priv fn MapHits.above(hits: MapHits, top: Topmost, point: [f32; 2]) -> Option<Ma
     found
 }
 
-/// The family and the layer of an icon. None for raids, marks of agents and what is blocked.
+/// The family and the layer of an icon. None for what is blocked.
 pub fn MapHits.layer_of(hits: MapHits, hit: MapHit) -> Option<(map.gui.sprites.IconFamily, u64)> {
     match hit {
         .Pin(at) => .Some((.Pins, hits.pins[at.to_u64()].layer))
@@ -166,6 +171,8 @@ pub fn MapHits.layer_of(hits: MapHits, hit: MapHit) -> Option<(map.gui.sprites.I
         .LandBattle(at) => .Some((.Combats, hits.battles[at.to_u64()].layer))
         .SeaBattle(at) => .Some((.Combats, hits.sea.battles[at.to_u64()].layer))
         .Observed(at) => .Some((.Combats, hits.sea.observed[at.to_u64()].layer))
-        .Raid | .Intel | .Blocked => .None
+        .Raid(at) => .Some((.Raids, hits.raids.raids[at.to_u64()].layer))
+        .Intel(at) => .Some((.Intel, hits.raids.intel[at.to_u64()].layer))
+        .Blocked => .None
     }
 }

@@ -15,8 +15,12 @@ pub struct ArrowPasses { files: [str; 2], bands: Vec<(str, map.aircraft.BandMode
 pub fn ArrowPasses.read(layers: content.layers.Layers) -> ArrowPasses needs { content.Reading } fails { content.Failure } {
     let bytes = layers.presentation().read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?
     let document = content.parser.parse(bytes)?
-    let types = map.view.ribbons.ArrowTypes.parse(bytes)?
-    let out = ArrowPasses { files: shown_arrow_files(layers)?, bands: arrow_ways(types), signs: [], label: types.text_technique.clone() }
+    let types = map.view.ribbons.ArrowTypes.parse_document(document)?
+    let files = match move (try arrow_files_of(document)) {
+        .Ok(own) => own
+        .Err(_) => shown_arrow_files(layers)?
+    }
+    let out = ArrowPasses { files, bands: arrow_ways(types), signs: [], label: types.text_technique.clone() }
     for ask in SIGNS { if (try sign_type(document, ask.symbol)) is .Ok(kind) && !out.signs.contains(kind.technique) { out.signs.push(kind.technique.clone()) } }
     out
 }
@@ -56,6 +60,7 @@ fn EarlyPrograms.jobs(early: EarlyPrograms) -> Vec<EarlyJob> {
 fn early_jobs(asks: [map.world.ProgramAsk], arrows: Option<view ArrowPasses>, declares: (str, str) -> bool) -> Vec<EarlyJob> {
     let out: Vec<EarlyJob> = []
     for ask in asks { if ask.file == map.ground.LAND_FILE { for at in 0..map.ground.LAND_PASSES {
+        if at == map.ground.HIDDEN_LAND && !names_file(asks, map.ground.WATER_FILE) { continue }
         if ask.techniques.contains(map.ground.land_pass_technique(at, true)) || ask.techniques.contains(map.ground.land_pass_technique(at, false)) { out.push(.Land(at)) }
     } } }
     if names_file(asks, map.ground.WATER_FILE) { out.push(.Water) }
@@ -74,13 +79,25 @@ fn early_jobs(asks: [map.world.ProgramAsk], arrows: Option<view ArrowPasses>, de
 
 priv fn names_file(asks: [map.world.ProgramAsk], file: str) -> bool { std.slice.any(asks, { own => own.file == file }) }
 
-/// Makes them side by side, and answers how many there are. `format`: of the picture that is seen, where that is known already. `ahead`: of the load, which may have ended meanwhile.
+/// Makes them side by side with bounded pool concurrency so map part readers keep workers free.
 fn make_early(making: map.ground.Making, format: Option<wgpu.TextureFormat>, early: EarlyPrograms, ahead: map.world.Ahead) -> u64 needs { map.world.Loading } {
     let jobs = early.jobs()
+    if jobs.is_empty() { return 0 }
     let finish = early.finish()
-    let done = std.tasks.par_map_dynamic(jobs, 1) { job => !ahead.is_ended() && early.make(making, format, finish, job) }
+    let lanes = std.num.min(jobs.len(), std.num.min(4, std.num.max(std.tasks.Tasks.width() / 4, 1)))
+    let next = std.sync.Atomic.new(0u64)
+    let counts = std.tasks.par_map_dynamic([lane for lane in 0..lanes], 1) { _ =>
+        let made: u64 = 0
+        loop {
+            if ahead.is_ended() { break }
+            let at = next.fetch_add(1, std.sync.Ordering.Relaxed)
+            if at >= jobs.len() { break }
+            if early.make(making, format, finish, jobs[at]) { made += 1 }
+        }
+        made
+    }
     let count: u64 = 0
-    for one in done { if one { count += 1 } }
+    for one in counts { count += one }
     count
 }
 /// One that is refused is told by whoever opens it for good.

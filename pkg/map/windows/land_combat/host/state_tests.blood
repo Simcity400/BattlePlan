@@ -6,6 +6,9 @@ priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone(
 test "what is said of elements goes by their paths, and a change leaves the rest" {
     let values = Values.new()
     for path in ["b", "a/c", "a"] { values.set_text(path, "text of $path") }
+    let checked = Widget { checked: .Some(true) }
+    let last = checked.look()
+    assert last.fits(checked) && !last.fits(Widget { checked: .Some(false) }) && !last.fits(Widget {})
     values.hide("a")
     values.set_frame("a", 3)
     values.set_hover("b", .Some(" one \n"), .Some("\t"))
@@ -42,16 +45,26 @@ test "a refusal hides its element and is counted, and the window has a title in 
 test "open panes lie above one another in the order in which they were opened or raised" {
     let stack = Stack.new()
     stack.settle({ _ => true })
-    assert stack.order().to_vec() == [Pane.Window, Pane.Modes, Pane.Find]
+    assert stack.order().to_vec() == [Pane.Window, Pane.Air, Pane.Modes, Pane.Find]
     stack.raise(.Window)
     assert stack.top() == .Some(.Window) && stack.above(.Window, .Some(.Modes)) && !stack.above(.Modes, .Some(.Window)) && stack.above(.Modes, .None)
     stack.settle({ pane => pane != .Find })
-    assert stack.order().to_vec() == [Pane.Modes, Pane.Window] && !stack.above(.Find, .None) && stack.above(.Modes, .Some(.Find))
+    assert stack.order().to_vec() == [Pane.Air, Pane.Modes, Pane.Window] && !stack.above(.Find, .None) && stack.above(.Modes, .Some(.Find))
 }
 
 priv fn placed(key: str, group: FocusGroup, rank: u64, x: f32, y: f32) -> PlacedStop { PlacedStop { key: key.clone(), rect: [x, y, 10.0, 10.0], group, rank, name: key.clone() } }
 priv fn control(key: str) -> Option<FocusTarget> { .Some(.Control(key.clone())) }
-priv fn keys(stops: [Stop]) -> str { std.text.join([match stop.target { .Control(key) => key.clone(), .Window(key) => "w:$key" } for stop in stops], " ") }
+priv fn keys(stops: [Stop]) -> str { std.text.join([match stop.target { .Control(key) => key.clone(), .Air(key) => "air:$key", .Window(key) => "w:$key" } for stop in stops], " ") }
+
+test "the two close buttons have distinct targets and follow the stack" {
+    let stack = Stack.new()
+    stack.settle({ pane => pane == .Window || pane == .Air })
+    let buttons = [WindowTarget { key: CLOSE, path: "", rect: [20.0, 20.0, 8.0, 8.0], name: "Close" }]
+    assert keys(focus_with_air([], buttons, buttons, stack)) == "air:close w:close"
+    stack.raise(.Window)
+    assert keys(focus_with_air([], buttons, buttons, stack)) == "w:close air:close"
+}
+
 /// Two modes, the button of the search, an option in the next line, a control that lies under another, and the open window with two controls.
 priv fn sample_stops(finds: bool) -> Vec<Stop> {
     let find = placed("find", .FindButton, 0, 50.0, 0.0)
@@ -198,6 +211,9 @@ test "a window that was read before all pictures were there is read once more wh
     let ask = asked(mut window)?
     let (few, all) = (StillStamp { parts: 2, art: 1 }, StillStamp { parts: 2, art: 4 })
     assert all.is_behind(StillStamp { has_scripts: true, ..all }) && !StillStamp { has_scripts: true, ..all }.is_behind(all)
+    // What a window refused while nobody had compared the game's files is asked again once they are, also when no part has come since.
+    let early = StillStamp { is_vouched: false, ..all }
+    assert early.is_behind(all) && early.is_outdated(all, true) && !all.is_behind(early)
     let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
     assert window.lacks(now, few)
     let early = read_for(ask, 5, 9, shown("Early", []))
@@ -211,6 +227,133 @@ test "a window that was read before all pictures were there is read once more wh
     assert !window.lacks(now, all) && window.show(on_screen(6)) == .Fresh && window.title() == .Some("Late") && window.show(on_screen(7)) == .Kept
     // Parts that arrive count before pictures: with a new part these are counted from the start.
     assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
+}
+
+test "a window that is opened before the installed files are compared waits for that and is not over with a refusal" {
+    let window = CombatWindow.new()
+    window.open(.State(3), .None)
+    let ask = asked(mut window)?
+    let (going, done) = (StillStamp { parts: 2, art: 1, is_vouched: false, is_compared: false }, StillStamp { parts: 2, art: 1 })
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    assert !window.lacks(now, going) && window.show(.Some(now)) == .Loading && window.is_loading() && window.is_awaited()
+    // Files that turn out to be others are compared as well: then the window says so.
+    assert window.lacks(now, StillStamp { is_vouched: false, ..done }) && window.lacks(now, done)
+    let read = read_for(ask, 5, 9, shown("There", []))
+    read.still = done
+    window.offer(read)
+    assert !window.lacks(now, done) && window.show(.Some(now)) == .Fresh && !window.is_loading()
+}
+
+/// A state with an open grid of slots of a size in a container that can be moved, and another grid beside it.
+priv fn slot_bench(slot: str, row: str) -> map.windows.host.Bench fails { content.Failure } {
+    map.windows.host.Bench.of("
+        containerWindowType = { name = state size = { width = 150 height = 60 }
+            containerWindowType = { name = inner size = { width = 150 height = 60 }
+                gridboxType = { name = buildings size = { width = 40 height = 60 } slotsize = $slot format = UPPER_LEFT max_slots_horizontal = 32767 add_horizontal = yes }
+                gridboxType = { name = pairs size = { width = 40 height = 60 } slotsize = $slot format = UPPER_LEFT max_slots_horizontal = 2 add_horizontal = yes }
+                gridboxType = { name = neighbour position = { x = 50 y = 0 } size = { width = 20 height = 15 } slotsize = { width = 20 height = 15 } }
+            }
+        }
+        containerWindowType = { name = slot $row
+            iconType = { name = border spriteType = GFX_plain }
+        }")?
+}
+priv fn slot_values(grid: str, repeats: [u64]) -> Values {
+    let values = Values.new()
+    values.change("inner/$grid", { mut own =>
+        own.entry_template = .Some("slot")
+        for repeat in repeats { own.entries.push(Entry { values: Values.new(), repeat }) }
+    })
+    values.change("inner/neighbour", { mut own =>
+        own.entry_template = .Some("slot")
+        own.entries = [Entry { values: Values.new() }]
+    })
+    values
+}
+
+test "a grid with a million slots has those about the screen, also after it has gone on" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = slot_bench("{ width = 20 height = 15 }", "size = { width = 20 height = 15 }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let walk = map.gui.files.Walk.new()
+        let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+        let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+        assert refused.is_empty() && window.root.places.len() == 2 && window.root.places[0].rows.len() == 1
+        let rows = window.root.places[1].rows.clone()
+        // The screen is four lines high. Once more that much lies below it, and the last line tells how far the grid reaches.
+        assert rows.len() == 18 && rows[0].at == [0, 0] && rows[1].at == [20, 0] && rows[15].at == [20, 105] && rows[17].at == [20, 499_999 * 15]
+        // A little farther nothing is made anew; a long way down there are the slots that lie there, and the first row stays what it was.
+        for (down, first, count) in [(-30i32, 2u64, 18u64), (-15 * 1_000, 1_992, 28), (0, 2, 18)] {
+            window.with_instance({ mut instance, own => if own.named_path("inner") is .Some(spot) { instance.set_position(own, spot, [0, down]) } })
+            let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+            let rows = window.root.places[1].rows.clone()
+            assert refused.is_empty() && rows.len() == count && window.root.rows[rows[0].piece].key == 0 && window.root.rows[rows[2].piece].key == first && rows[2].at == [0, (first / 2).to_i32() * 15]
+            assert window.root.seats.len() == count + 1
+        }
+    }
+}
+
+test "columns that all stand on one place scroll with their lines, and so do slots of a pixel" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for (slot, row, count) in [("{ width = 0 height = 15 }", "size = { width = 20 height = 15 }", 28u64), ("{ width = 1 height = 1 }", "size = { width = 1 height = 1 }", 364u64)] {
+            let bench = slot_bench(slot, row)?
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            let walk = map.gui.files.Walk.new()
+            let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+            let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+            let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            window.with_instance({ mut instance, own => if own.named_path("inner") is .Some(spot) { instance.set_position(own, spot, [0, -15_000]) } })
+            let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+            let rows = window.root.places[1].rows.clone()
+            assert refused.is_empty() && rows.len() == count
+            // The first line behind the corner's stands a screen above the window's edge.
+            assert rows[2].at[1] == 14_940
+        }
+    }
+}
+
+test "slots that fill the screen are shown even where a screen more on each side would be too many" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = slot_bench("{ width = 1 height = 1 }", "size = { width = 1 height = 1 }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let walk = map.gui.files.Walk.new()
+        let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+        let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let _ = window.present(now, slot_values("buildings", [1, 2_147_483_646]), [], mut walk, mut refused)
+        // One for every pixel, the end of the first line, and the last slot, which is alone in its line.
+        assert refused.is_empty() && window.root.places[0].rows.len() == 150 * 60 + 2
+    }
+}
+
+test "a grid whose slots lie on the screen by the million is refused by name, and the one beside it stands" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for (slot, row, repeats, shown) in [
+            // Every one of these windows covers the whole screen.
+            ("{ width = 1 height = 1 }", "position = { x = -32766 y = -32766 } size = { width = 32767 height = 32767 }", [8u64, 1_073_676_281u64], 1_073_676_289u64)
+            ("{ width = 1 height = 0 }", "size = { width = 1 height = 1 }", [1u64, 2_147_483_646u64], 9_830_850u64)
+            ("{ width = 0 height = 0 }", "size = { width = 1 height = 1 }", [1u64, 2_147_483_646u64], 2_147_483_647u64)
+        ] {
+            let bench = slot_bench(slot, row)?
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            let walk = map.gui.files.Walk.new()
+            let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+            let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+            let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let _ = window.present(now, slot_values("buildings", repeats), [], mut walk, mut refused)
+            let count = repeats[0] + repeats[1]
+            let line = "Combat GUI inner/buildings: asks for $count slots, of which $shown lie on the screen: more than the 10666 that a window can show"
+            assert refused.get_cloned(line) == .Some(1u64)
+            // The grid has no row, and its neighbour has its own.
+            assert window.root.rows.len() == 1 && window.root.seats.len() == 1
+        }
+    }
 }
 
 test "the state owner list fits windowType flags into the width set for the controller" {
@@ -294,6 +437,62 @@ test "a window that waits for a picture that no file has is read again when that
     whole.is_full = true
     window.offer(whole)
     assert window.show(.Some(now)) == .Fresh && !window.lacks(now, later)
+}
+
+test "a window brings the pictures of every row that its hour names, also of one that a mod has put there" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = countrystateview size = { width = 100 height = 60 } clipping = no gridboxType = { name = zed_grid slotsize = { width = 10 height = 10 } } } containerWindowType = { name = zed_row size = { width = 10 height = 10 } clipping = no iconType = { name = zed_icon spriteType = GFX_zed_of_a_mod } } containerWindowType = { name = zed_inner size = { width = 10 height = 10 } clipping = no iconType = { name = inner_icon spriteType = GFX_zed_inside } }")?
+        bench.art.undeclared = [std.bytes.of_str(map.gui.files.FALLBACK_SPRITE)]
+        let (ask, whole, partial): (WindowAsk, Set<str>, Vec<str>) = (WindowAsk.unseen(.State(3), false), Set.new(), [])
+        let plain = titled("State", [])
+        let nothing = plain.lacks_parts(ask, bench.interface, bench.texts, bench.art, mut whole, mut partial)
+        assert nothing is .None && whole.contains("countrystateview")
+        // The row has a grid of its own.
+        let (inner, row, own) = (Values.new(), Values.new(), titled("State", []))
+        row.put("rows", Widget { entry_template: .Some("zed_inner"), entries: [Entry { values: move inner }] })
+        own.values.put("zed_grid", Widget { entry_template: .Some("zed_row"), entries: [Entry { values: move row }] })
+        let lacked = own.lacks_parts(ask, bench.interface, bench.texts, bench.art, mut whole, mut partial)
+        assert lacked is .Some(more) && more.sprites.contains(std.bytes.of_str("GFX_zed_of_a_mod")) && more.sprites.contains(std.bytes.of_str("GFX_zed_inside"))
+        // What is missing is told again until it is there, and nobody takes it for lacking at the answer that has it.
+        assert !whole.contains("zed_row") && !whole.contains("zed_inner") && partial == ["zed_row", "zed_inner"]
+        let made = read_for(ask, 5, 9, shown("State", []))
+        assert made.lacked() is .None
+        made.parts = [move lacked ?? map.gui.sprites.Wanted.nothing()]
+        assert made.lacked() is .Some(again) && again.sprites.len() >= 2
+        // Its pictures were not read, and another window's were: that brings nothing of the first one.
+        let room = WindowRoom.new()
+        room.partial = partial.clone()
+        let of_other = plain.lacks_parts(ask, bench.interface, bench.texts, bench.art, mut room.whole, mut room.partial)
+        room.has_brought()
+        assert of_other is .None && !room.whole.contains("zed_row") && !room.whole.contains("zed_inner")
+        // Once it was read nobody reads it with every hour, whether a file gave it or not.
+        room.partial = partial.clone()
+        room.has_brought()
+        let left = own.lacks_parts(ask, bench.interface, bench.texts, bench.art, mut room.whole, mut room.partial)
+        assert left is .None
+    }
+}
+
+test "a window that the files let slide in stands at its place where a single picture is made of it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = countrystateview position = { x = -300 y = 20 } size = { width = 100 height = 60 } show_position = { x = 10 y = 20 } animation_type = decelerated animation_time = 300 clipping = no }")?
+        let (places, moves): (Vec<bool>, Vec<bool>) = ([], [])
+        for settled in [true, false] {
+            let (window, walk) = (CombatWindow.new(), map.gui.files.Walk.new())
+            window.set_settled(settled)
+            window.open(.State(3), .None)
+            let ask = asked(mut window)?
+            window.offer(read_for(ask, 5, 9, shown("State", [])))
+            assert window.show(on_screen(5)) == .Fresh
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([1920, 1080]) }
+            let now = WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time: 1.0, art_stamp: 1, flag_stamp: 0 }
+            let _ = window.present(now, mut walk)
+            assert window.is_drawn
+            places.push(window.root[0].root.instance.position() == window.root[0].root.instance.resting())
+            moves.push(window.root[0].root.instance.transitioning())
+        }
+        assert moves == [false, true] && places == [true, false]
+    }
 }
 
 test "a battle's window is read without its closed list of tactics, and once more with it when it stands there" {
@@ -416,5 +615,214 @@ test "a flag that is read later than the window comes into the window that stand
             assert window.drawn.refused.keys_cloned().any({ line => line.contains("GER_fascism") }) == !is_there
             time += 0.02
         }
+    }
+}
+
+priv const SLIDING: str = "containerWindowType = { name = countrystateview position = { x = -416 y = 100 } show_position = { x = 10 y = 100 } show_animation_type = decelerated hide_animation_type = accelerated animation_time = 300 size = { width = 100 height = 60 } }"
+priv const REGION: str = "containerWindowType = { name = navalregionview position = { x = -438 y = 300 } show_position = { x = 12 y = 300 } show_animation_type = decelerated hide_animation_type = accelerated animation_time = 300 size = { width = 100 height = 60 } }"
+priv const BATTLE: str = "containerWindowType = { name = landcombatview position = { x = 300 y = 300 } show_sound = opens hide_sound = closes size = { width = 100 height = 60 } }"
+
+/// Opens windows and lets pictures pass, sixty a second. The windows have no sprites, for those of the bench never come to rest.
+priv struct Played60 { bench: map.windows.host.Bench, window: CombatWindow, walk: map.gui.files.Walk, time: f32, size: [i32; 2] = [1920, 1080] }
+priv fn Played60.of(files: str) -> Played60 fails { content.Refused, content.Failure } { Played60 { bench: map.windows.host.Bench.of(files)?, window: CombatWindow.new(), walk: map.gui.files.Walk.new(), time: 1.0 } }
+priv fn Played60.open(mut own: Played60, selection: map.reads.combat.Selection) { own.window.open(selection, .None) }
+priv fn Played60.answer(mut own: Played60, title: str) fails { content.Refused } {
+    let ask = asked(mut own.window)?
+    own.window.offer(read_for(ask, 5, 9, shown(title, [])))
+    let _ = own.window.show(on_screen(5))
+}
+/// Lets so many pictures pass, `after` seconds from the last one, and answers how many of them had to be painted anew.
+priv fn Played60.pass(mut own: Played60, pictures: u64, after: f32) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    let fresh: u64 = 0
+    own.time += after
+    for _ in 0..pictures {
+        let art = map.gui.sprites.WindowArt { art: own.bench.art, flags: .None, physical_viewport: .Some(own.size) }
+        if own.window.present(WindowPicture { given: map.gui.files.Given.of(own.bench.interface, own.bench.texts, art), extent: [own.size[0].to_f32(), own.size[1].to_f32()], time: own.time, art_stamp: own.bench.art.version, flag_stamp: 3 }, mut own.walk) { fresh += 1 }
+        own.time += 1.0f32 / 60.0f32
+    }
+    fresh
+}
+priv fn Played60.left(own: Played60) -> i32 { own.window.root[0].position()[0] }
+
+test "a state's window slides in, stands while another state is chosen, and slides out when it is closed, each in the time of its file" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let own = Played60.of(SLIDING)?
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(1, 0.0)
+        assert own.window.is_drawn && own.left() == -416
+        let _ = own.pass(9, 0.0)
+        assert own.left() > -200 && own.left() < 10
+        let _ = own.pass(12, 0.0)
+        assert own.left() == 10 && !own.window.is_active()
+        // Another state: the first one stays on the screen until the second is read, and then the same window tells of it.
+        own.open(.State(4))
+        assert own.window.drawn() is .None && own.window.standing.len() == 1 && own.window.is_active()
+        let _ = own.pass(3, 5.0)
+        assert own.window.standing[0].window.is_drawn && own.window.standing[0].window.position()[0] == 10
+        own.answer("Sardinia")?
+        let _ = own.pass(1, 0.0)
+        assert own.window.is_drawn && own.window.standing.is_empty() && own.window.title() == .Some("Sardinia") && own.left() == 10
+        // It rested for long: the way out begins with the next picture all the same.
+        own.window.close()
+        assert own.window.drawn() is .None && !own.window.is_open() && own.window.leaving.len() == 1
+        assert own.pass(1, 20.0) == 1 && own.window.leaving[0].window.position()[0] == 10
+        assert own.pass(12, 0.0) == 12 && own.window.leaving.len() == 1 && own.window.leaving[0].window.position()[0] < -50
+        assert own.pass(8, 0.0) > 0 && own.window.leaving.is_empty() && !own.window.is_active() && own.pass(2, 0.0) == 0
+    }
+}
+test "a window whose rows come late slides in from the place of its file with the first picture that has them" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let with_rows = SLIDING.replace("size = { width = 100 height = 60 }", "size = { width = 100 height = 60 } gridboxType = { name = zed_grid slotsize = { width = 10 height = 10 } }")
+        let own = Played60.of("$with_rows containerWindowType = { name = zed_row size = { width = 10 height = 10 } iconType = { name = zed_icon spriteType = GFX_late } }")?
+        own.open(.State(3))
+        let ask = asked(mut own.window)?
+        let bindings = titled("Corsica", [])
+        bindings.values.put("zed_grid", Widget { entry_template: .Some("zed_row"), entries: [Entry { values: Values.new() }] })
+        own.window.offer(read_for(ask, 5, 9, .Show { is_shown: true, bindings: Box.new(bindings) }))
+        let _ = own.window.show(on_screen(5))
+        let _ = own.pass(9, 0.0)
+        assert own.window.root.len() == 1 && !own.window.is_drawn && own.window.is_loading_art()
+        own.bench.art.take(map.windows.host.delivery_of([(2, map.windows.host.shown_sprite([20, 10], 1, 2))], true))
+        let _ = own.pass(1, 0.0)
+        assert own.window.is_drawn && own.left() == -416
+        let _ = own.pass(9, 0.0)
+        assert own.left() > -200 && own.left() < 10
+    }
+}
+
+test "a window is written with the pictures that come with it" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = countrystateview size = { width = 100 height = 60 } }")?
+        let coming = map.gui.sprites.SpriteArrival.bare()
+        coming.read = map.windows.host.delivery_of([(2, map.windows.host.shown_sprite([20, 10], 2, 2))], true)
+        let before = map.windows.land_combat.texts.Wording.of(bench.texts, bench.art)
+        let (late, none) = (map.gui.files.SpriteId { at: 2 }, before.icon("late"))
+        let behind = map.windows.land_combat.texts.Wording { coming: .Some(coming), ..before }
+        let told = (behind.icon("late"), coming.settles(late), coming.settles(map.gui.files.SpriteId { at: 7 }))
+        coming.discard()
+        assert none is .None && told == (.Some((2u32, 0i64)), true, false)
+    }
+}
+
+test "a window on its way out comes in again for the next state, and lets one of another kind come in beside it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let own = Played60.of("$SLIDING $REGION")?
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(25, 0.0)
+        own.window.close()
+        let _ = own.pass(14, 0.0)
+        let half = own.window.leaving[0].window.position()[0]
+        own.open(.State(4))
+        assert half < -60 && own.window.leaving.is_empty() && own.window.standing.len() == 1
+        let _ = own.pass(2, 0.0)
+        // From outside, for the game takes a window to where it was going before it sends it elsewhere.
+        assert own.window.standing[0].window.position()[0] < half
+        own.answer("Sardinia")?
+        let _ = own.pass(20, 0.0)
+        assert own.left() == 10
+        own.open(.NavalRegion(9))
+        own.answer("Tyrrhenian Sea")?
+        let _ = own.pass(8, 0.0)
+        assert own.window.leaving.len() == 1 && own.window.is_drawn && own.left() > -438 && own.left() < 12
+        let _ = own.pass(20, 0.0)
+        assert own.window.leaving.is_empty() && own.left() == 12
+        // A state that can't be told lets the window go that waited for it.
+        own.open(.NavalRegion(10))
+        let ask = asked(mut own.window)?
+        own.window.offer(read_for(ask, 5, 9, .Refused("the file is damaged")))
+        let _ = own.window.show(on_screen(5))
+        let _ = own.pass(1, 0.0)
+        assert own.window.standing.is_empty() && own.window.leaving.len() == 1
+    }
+}
+test "a window whose file lets nothing move opens and closes at once, with its sounds, and one of a single picture never moves" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let own = Played60.of("$SLIDING $BATTLE")?
+        own.open(.Land(7))
+        own.answer("Battle")?
+        let _ = own.pass(1, 0.0)
+        assert own.window.is_drawn && own.window.take_heard() == [b"opens".to_vec()] && own.window.take_heard().is_empty()
+        own.window.close()
+        assert own.window.leaving.is_empty() && own.window.take_heard() == [b"closes".to_vec()]
+        own.window.set_settled(true)
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(1, 0.0)
+        assert own.left() == 10
+        own.window.close()
+        assert own.window.leaving.is_empty()
+    }
+}
+test "a window makes the sound of its opening once, not at another size, not for the next state and not on its way back" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let loud = SLIDING.replace("animation_time = 300", "animation_time = 300 show_sound = opens hide_sound = closes")
+        let own = Played60.of("$loud $BATTLE")?
+        own.open(.Land(7))
+        own.answer("Battle")?
+        assert own.window.take_heard().is_empty()
+        let _ = own.pass(2, 0.0)
+        assert own.window.take_heard() == [b"opens".to_vec()]
+        for width in [1800i32, 1700, 1920] {
+            own.size = [width, 1080]
+            let _ = own.pass(2, 0.0)
+            assert own.window.is_drawn && own.window.take_heard().is_empty()
+        }
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(25, 0.0)
+        assert own.window.take_heard() == [b"closes".to_vec(), b"opens".to_vec()]
+        // The size changes while the next state is read, so its window is made anew.
+        own.open(.State(4))
+        own.size = [1700, 1080]
+        let _ = own.pass(1, 0.0)
+        own.answer("Sardinia")?
+        let _ = own.pass(25, 0.0)
+        assert own.window.is_drawn && own.window.take_heard().is_empty()
+        // Hidden and shown again while it is still to be seen.
+        own.window.close()
+        let _ = own.pass(4, 0.0)
+        own.open(.State(5))
+        own.answer("Sicily")?
+        let _ = own.pass(25, 0.0)
+        assert own.window.is_drawn && own.window.take_heard() == [b"closes".to_vec()]
+        own.window.close()
+        let _ = own.pass(25, 0.0)
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(2, 0.0)
+        assert own.window.take_heard() == [b"closes".to_vec(), b"opens".to_vec()]
+    }
+}
+test "a state's window that somebody has moved stays where it is for the next state, and is at its own place when it is opened anew" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let own = Played60.of(SLIDING)?
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(25, 0.0)
+        own.window.drag_by([120.0, 40.0])
+        let _ = own.pass(1, 0.0)
+        assert own.window.root[0].position() == [130, 140]
+        for (state, name) in [(4u32, "Sardinia"), (5u32, "Sicily")] {
+            own.open(.State(state))
+            let _ = own.pass(2, 0.0)
+            assert own.window.standing[0].window.position() == [130, 140]
+            own.answer(name)?
+            let _ = own.pass(2, 0.0)
+            assert own.window.title() == .Some(name.clone()) && own.window.root[0].position() == [130, 140]
+        }
+        // Two states one after the other, the first of which was never read.
+        own.open(.State(3))
+        own.open(.State(4))
+        own.answer("Sardinia")?
+        let _ = own.pass(2, 0.0)
+        assert own.window.root[0].position() == [130, 140]
+        own.window.close()
+        let _ = own.pass(25, 0.0)
+        own.open(.State(3))
+        own.answer("Corsica")?
+        let _ = own.pass(25, 0.0)
+        assert own.window.root[0].position() == [10, 100]
     }
 }

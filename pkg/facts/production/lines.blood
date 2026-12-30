@@ -30,6 +30,8 @@ pub fn lines_reads() -> Vec<facts.kit.Field> {
     for field in facts.kit.COUNTRY_READS { fields.push(field) }
     fields
 }
+/// What `LineTotals.handed_on` reads at a join hour.
+pub fn lines_handed_on_reads() -> Vec<facts.kit.Field> { [field for field in OUTPUT_READS] }
 pub fn lines_name_reads() -> Vec<facts.kit.Field> {
     let fields = facts.shared.design_reads()
     for field in facts.shared.ORGANISATION_READS { fields.push(field) }
@@ -46,57 +48,48 @@ const RANK: u64 = 6
 const UNIT_COST: u64 = 7
 const DECIMALS: [u8; 8] = [0, 0, 0, 0, 5, 0, 0, 5]
 
-/// What a line has made: since when it was counted, whether that is its whole life, and whether the count is right.
 @derive(Copy, Eq)
-struct Made { units: game.number.Wide, since: i32, whole_life: bool, exact: bool }
+struct Made { units: game.number.Wide, exact: bool }
 priv fn Made.and(made: Made, more: Made) -> Made {
-    Made { units: made.units.wrapping_add(more.units), since: std.num.min(made.since, more.since), whole_life: made.whole_life && more.whole_life, exact: made.exact && more.exact }
+    Made { units: made.units.wrapping_add(more.units), exact: made.exact && more.exact }
 }
-/// The units of earlier runs and those of this one. Whether the line was seen from its beginning is known by the first.
-priv fn Made.then(before: Made, now: Made) -> Made { Made { units: before.units.wrapping_add(now.units), since: std.num.min(before.since, now.since), whole_life: before.whole_life, exact: before.exact && now.exact } }
 
 /// What the runs before this one made, by line.
-pub struct LineTotals { made: Map<u64, Made>, uncounted: facts.kit.Uncounted, missed: bool }
-pub fn LineTotals.nothing() -> LineTotals { LineTotals { made: Map.new(), uncounted: facts.kit.Uncounted.nothing(), missed: false } }
+pub struct LineTotals { made: Map<u64, Made> }
+pub fn LineTotals.nothing() -> LineTotals { LineTotals { made: Map.new() } }
+
+priv fn made_at(output: facts.kit.TableAt, row: u32) -> Option<Made> {
+    if (output.number(ENDED, row) ?? 0) != 0 { return .None }
+    let units = output.number(UNITS, row)
+    .Some(Made { units: game.number.Wide.from_i64(units ?? 0), exact: units is .Some(_) && (output.number(EXACT, row) ?? 0) != 0 })
+}
 
 /// What each line made in this run. Two parts of a line's output, for two designs, add up.
 priv fn made_by(tables: facts.kit.Tables) -> Map<u64, Made> needs { facts.kit.Content } {
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
     let made: Map<u64, Made> = Map.new()
     if !output.complete() { return made }
-    let start = facts.kit.campaign_start(tables)
     for row in output.rows() {
-        if (output.number(ENDED, row) ?? 0) != 0 { continue }
+        let .Some(own) = made_at(output, row) else { continue }
         let key = output.key(row)
-        let units = output.number(UNITS, row)
-        let since = output.small_number(SINCE, row) ?? tables.hour
-        let whole_life = (start is .Some(first) && since <= first) || (output.number(OBSERVED, row) ?? 0) != 0
-        let own = Made { units: game.number.Wide.from_i64(units ?? 0), since, whole_life, exact: units is .Some(_) && (output.number(EXACT, row) ?? 0) != 0 }
         let line = (key.high << 32) | (key.low >> 32)
         made.insert(line, if made.get_cloned(line) is .Some(other) { other.and(own) } else { own })
     }
     made
 }
 
-/// The totals that the next run goes on from. `before`: what the run of the tables itself went on from. A run that does not say
-/// how it joins the one before may have missed anything.
-pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> LineTotals needs { facts.kit.Content } {
+/// The totals that the next run goes on from. `before`: what the run of the tables itself went on from.
+pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, _over: facts.kit.Handover) -> LineTotals needs { facts.kit.Content } {
     let made = made_by(tables)
     let totals: Map<u64, Made> = Map.new()
     for line in made.keys_view() {
         let .Some(now) = made.get_cloned(line) else { continue }
-        totals.insert(line, if before.made.get_cloned(line) is .Some(earlier) { earlier.then(now) } else { now })
+        totals.insert(line, if before.made.get_cloned(line) is .Some(earlier) { earlier.and(now) } else { now })
     }
-    let uncounted = before.uncounted.clone()
-    let lost = uncounted.taken_over(over, !tables.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete())
-    LineTotals { made: totals, uncounted, missed: before.missed || lost }
+    LineTotals { made: totals }
 }
 
-const MISSED_AT_LOAD: str = "Units delivered in hours the recording missed at a load are not counted"
 const UNPLACED: str = "Some production lines could not be placed on a country because no tag holds their country at this hour"
-
-/// Why units may be missing from the totals, or nothing when none are.
-pub fn LineTotals.not_counted(totals: LineTotals) -> Option<str> { if totals.missed { .Some(totals.uncounted.reason() ?? MISSED_AT_LOAD) } else { .None } }
 
 /// Why the lines cannot be told at the hour of the tables.
 pub fn lines_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
@@ -106,17 +99,30 @@ pub fn lines_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
     .None
 }
 
+/// What one line made in this run, when only a few lines are asked for.
+priv fn made_of_line(output: facts.kit.TableAt, line: u64) -> Option<Made> {
+    if !output.complete() { return .None }
+    let first = record.file.Key { high: line >> 32, low: line << 32 }
+    let last = record.file.Key { high: line >> 32, low: (line << 32) | 0xffff_ffff }
+    let total: Option<Made> = .None
+    for row in output.rows_between(first, last) {
+        let .Some(own) = made_at(output, row) else { continue }
+        total = if total is .Some(other) { .Some(other.and(own)) } else { .Some(own) }
+    }
+    total
+}
+
 /// The lines of the hour that the tables stand at.
-pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTotals) -> facts.kit.Answer needs { facts.kit.Content } {
+pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
     if lines_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
     let holding: view facts.kit.Holding = tables.holders()
     let answer = facts.kit.Answer.new(at, DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
-    let placed = place(tables, holding, table, mut answer)
-    let made = made_by(tables)
+    let placed = place(tables, holding, table, which, mut answer)
+    let is_few = !which.is_all()
+    let made: Map<u64, Made> = if is_few { Map.new() } else { made_by(tables) }
     let unmade: Option<str> = if output.complete() { .None } else { .Some(output.stand.refused("Units made are").why) }
-    let lost = before.not_counted()
     for (key, row) in placed {
         answer.keys.push(key)
         answer.push(FACTORIES, factories(table.number(ACTIVE, row), "Active factories not recorded"))
@@ -124,7 +130,8 @@ pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTota
         answer.push(ASKED_FACTORIES, factories(table.number(REQUESTED, row), "Requested factories not recorded"))
         answer.push(PERCENT, whole_percent(table.number(EFFICIENCY, row)))
         answer.push(WEEKLY, weekly(table.number(SPEED, row), table.number(COST, row)))
-        answer.push(PRODUCED, if unmade is .Some(why) { facts.kit.Figure.missing(why) } else { produced(before.made.get_cloned(key.low), made.get_cloned(key.low), lost) })
+        let now_made: Option<Made> = if unmade is .Some(_) { .None } else if is_few { made_of_line(output, key.low) } else { made.get_cloned(key.low) }
+        answer.push(PRODUCED, if unmade is .Some(why) { facts.kit.Figure.missing(why) } else { produced(before.made.get_cloned(key.low), now_made) })
         answer.push(RANK, rank(table.number(PRIORITY, row)))
         answer.push(UNIT_COST, if table.number(COST, row) is .Some(cost) { facts.kit.Figure.Known(cost) } else { facts.kit.Figure.missing("IC cost not recorded") })
         answer.ids.push(.Number((table.number(VARIANT, row) ?? 0).to_u64()))
@@ -134,14 +141,16 @@ pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTota
 }
 
 /// The lines of countries that somebody holds, by slot and number. The others are only counted.
-priv fn place(tables: facts.kit.Tables, holding: facts.kit.Holding, table: facts.kit.TableAt, mut answer: facts.kit.Answer) -> Vec<(facts.kit.RowKey, u32)> {
+priv fn place(tables: facts.kit.Tables, holding: facts.kit.Holding, table: facts.kit.TableAt, which: facts.kit.Which, mut answer: facts.kit.Answer) -> Vec<(facts.kit.RowKey, u32)> {
     let vacant = facts.kit.vacant_slots(tables)
     let slots: Map<u32, Option<u32>> = Map.new()
     let placed: Vec<(facts.kit.RowKey, u32)> = []
     for row in table.rows() {
         let country = (table.number(COUNTRY, row) ?? 0).to_u32()
         if !slots.contains(country) { slots.insert(country, standing_slot(tables, holding, vacant, country)) }
-        if (slots.get_cloned(country) ?? .None) is .Some(slot) { placed.push((facts.kit.RowKey { high: slot.to_u64(), low: table.key(row).low }, row)) } else { answer.population.unplaced += 1 }
+        if (slots.get_cloned(country) ?? .None) is .Some(slot) {
+            if which.takes_country(slot) { placed.push((facts.kit.RowKey { high: slot.to_u64(), low: table.key(row).low }, row)) }
+        } else { answer.population.unplaced += 1 }
     }
     placed.sort_by { a, b => a.0.cmp(b.0) }
     if answer.population.unplaced > 0 { answer.population.refused = .Some(value.Reason.of(holding.unplaced() ?? UNPLACED)) }
@@ -172,18 +181,11 @@ priv fn rank(priority: Option<i64>) -> facts.kit.Figure {
     facts.kit.Figure.of(game.number.Wide.from_i64(place).wrapping_add(game.number.Wide.from_i64(1)))
 }
 
-priv fn counted_since(hour: i32) -> str {
-    if game.time.game_date(hour) is .Some(_) { "Counted since ${value.date.format_day(hour)}; earlier output was not recorded" } else { "Counted since hour $hour; earlier output was not recorded" }
-}
-priv fn produced(before: Option<Made>, now: Option<Made>, lost: Option<str>) -> facts.kit.Figure {
-    let made = if before is .Some(earlier) { if now is .Some(later) { earlier.then(later) } else { earlier } } else if now is .Some(only) { only } else { return facts.kit.Figure.missing("Total output not recorded") }
+priv fn produced(before: Option<Made>, now: Option<Made>) -> facts.kit.Figure {
+    let made = if before is .Some(earlier) { if now is .Some(later) { earlier.and(later) } else { earlier } } else if now is .Some(only) { only } else { return facts.kit.Figure.missing("Total output not recorded") }
     if !made.exact { return .None { remark: .NotRecorded, why: "Inexact output history", label: true } }
     let .Ok(units) = try made.units.to_i64() else { return .Large(made.units) }
-    // Hours that were missed at a load count only against lines that an earlier run knew.
-    let missed: Option<str> = if before is .Some(_) { lost.clone() } else { .None }
-    if made.whole_life { return if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why } } else { .Known(units) } }
-    let since = counted_since(made.since)
-    if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why: "$since; $why" } } else { .Incomplete { units, remark: .Partial, why: since } }
+    .Known(units)
 }
 
 /// `GER#1/4294967352`: the tag, the slot of the country and the number of the line.

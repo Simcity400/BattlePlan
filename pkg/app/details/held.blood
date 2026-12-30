@@ -98,6 +98,10 @@ fn Held.turn_to(mut h: Held, subject: str) {
 
 /// On whole pixels, as everything in it.
 fn pixels_of(area: settings.details.Area, scale: f32) -> draw.marks.Rect { draw.marks.Rect.of((area.x * scale).round(), (area.y * scale).round(), (area.right() * scale).round(), (area.bottom() * scale).round()) }
+/// The page and the panels on it both start and end on whole screen pixels.
+fn room_pixels(room: draw.marks.Rect, scale: f32) -> draw.marks.Rect {
+    draw.marks.Rect.of(room.x0 * scale, room.y0 * scale, room.x1 * scale, room.y1 * scale).rounded()
+}
 /// A commander's window with two columns opens wider.
 priv const TWO_COLUMNS: (f32, f32) = (900.0, 640.0)
 /// The size that it gets because its lines stand in one or two columns now. Nothing while that is the one it has.
@@ -339,7 +343,8 @@ fn Held.say(h: Held, mut spoken: ui.spoken.Page, scale: f32) {
             if rect.is_empty() { continue }
             let spot: view Spot = h.spots[at]
             let node = window.access.Node { value: spot.value.clone(), disabled: spot.is_held, toggled: if spot.is_on is .Some(on) { .Some(if on { .On } else { .Off }) } else { .None }, expanded: spot.expanded, ..ui.spoken.holder(spot.role, spot.name) }
-            let sense = if spot.can_press { ui.route.Sense.CLICK } else if spot.act is .Row(_) { ui.route.Sense { stops: true } } else { ui.route.Sense.HOVER }
+            // The game's rows identify text and the tooltip. Only its controls take the keyboard.
+            let sense = if spot.can_press { ui.route.Sense.CLICK } else if spot.act is .Row(_) && !h.is_game() { ui.route.Sense { stops: true } } else { ui.route.Sense.HOVER }
             let _ = group.say(ui.route.Place { key: h.keys[at], rect: points_of(rect, scale), sense }, node, .None)
         }
     }

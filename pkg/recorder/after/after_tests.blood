@@ -14,7 +14,7 @@ priv fn state(is_saved: bool) -> Vec<u8> {
     own.encode()
 }
 
-/// Writes a recording of one run, some 100 bytes an hour that nobody can pack: findings get a tenth of a recording, and with 3,000 hours all of them have room. `is_ours`: with the mark of our recorder.
+/// Writes a recording of one run, some 100 bytes an hour that nobody can pack: with 3,000 hours all findings fit within `record.write.MOST_GROWN`. `is_ours`: with the mark of our recorder.
 priv fn write_recording(path: str, hours: i32, end: End, is_ours: bool) needs { record.write.Writing } fails { record.write.NotWritten } { write_runs(path, 1, hours, end, is_ours)? }
 
 /// The same with several runs that hold the same.
@@ -51,20 +51,23 @@ test "the recorder writes about a recording only what went wrong" {
     assert Outcome.line(.Failed("the disk is full"), "x") == .Some("x is saved, and opening it works its findings out: the disk is full")
     for silent in [Outcome.Completed(Sizes { before: 1, after: 2 }), Outcome.Already, Outcome.Stopped, Outcome.Left(.NotOurs)] { assert silent.line("x") == .None }
     assert std.json.encode(Outcome.Completed(Sizes { before: 1, after: 2 })) == "{\"completed\":{\"before\":1,\"after\":2}}"
+    let damaged = Outcome.Completed(Sizes { before: 3, after: 2, damaged: .Some(2) })
+    assert std.json.encode(damaged) == "{\"completed\":{\"before\":3,\"after\":2,\"damaged\":2}}"
+    assert damaged.line("x") == .Some("x: 2 damaged analytics tables were left out.")
     assert std.json.encode(Outcome.Left(.StillRecorded)) == "{\"left\":\"stillRecorded\"}" && std.json.encode(Outcome.Already) == "\"already\""
 }
 
 test "the looks take their six numbers from the game's defines" {
-    let wanted = look_definitions()
+    let wanted = publish.live.look_definitions()
     assert wanted.len() == 6 && wanted[5] is .Define(last) && last.name == "LAND_COMBAT_ORG_DICE_SIZE" && last.form == .Int32
     let known = derived.kit.Definitions.absent("the game is gone")
     let number: i64 = 0
     for one in wanted {
-        assert (try rules_in(known)) is .Err(NoRules { why }) && why == "the game is gone"
+        assert (try publish.live.rules_in(known)) is .Err(publish.live.NoRules { why }) && why == "the game is gone"
         number += 1
         if one is .Define(define) { known.note_define(define, .Ok(number)) }
     }
-    assert rules_in(known)? == record.looks.Rules { supply_very_low: 1, supply_low: 2, supply_show: 3, avoid_with_defence: 4, avoid_without_defence: 5, organisation_die: 6 }
+    assert publish.live.rules_in(known)? == record.looks.Rules { supply_very_low: 1, supply_low: 2, supply_show: 3, avoid_with_defence: 4, avoid_without_defence: 5, organisation_die: 6 }
 }
 
 /// What `rules_of` says of a recording that does not carry the files of a game.
@@ -74,7 +77,7 @@ priv fn no_rules(path: str) -> str needs { content.Reading, lua.Native } fails {
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
     defer on.close()
     let read = try rules_of(on, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
-    if read is .Err(NoRules { why }) { why.clone() } else { "" }
+    if read is .Err(publish.live.NoRules { why }) { why.clone() } else { "" }
 }
 
 test "a recording without the game's files gets no looks and says why" {
@@ -96,6 +99,82 @@ test "a recording without the game's files gets no looks and says why" {
     }
 }
 
+test "after play makes only the looks of the run without parts" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let stop = record.write.Stop.new()
+        write_recording("base", record.looks.PART_HOURS, .Saved, false)?
+        let base = record.file.Recording.open_runs("base", .Today, mut unpacker)?
+        defer base.close()
+        let part = record.looks.part_from(base, 0, FIRST, RULES, stop)?
+        assert part.is_some()
+        {
+            let fd = std.sys.Fs.open("mixed", .ReadWriteCreateNew)?
+            let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            let names = [record.write.FoundName { name: record.looks.PARTS_NAME.clone(), version: record.looks.VERSION.to_u32() }]
+            let _ = writer.file.declare_parts(0, names)?
+            for hour in FIRST..FIRST + record.looks.PART_HOURS { writer.file.end_hour(0, hour)? }
+            writer.file.put_parts(0, names, [record.write.FoundPart { finding: 0, number: 0, is_last: false, bytes: part ?? [] }])?
+            writer.finish_run(state(true))?
+            write_run(mut writer, 1, 24, .Saved, false)?
+        }
+        let on = record.file.Recording.open_runs("mixed", .Today, mut unpacker)?
+        defer on.close()
+        assert record.looks.are_in_parts(on.container, on.runs[0].directory) && wants_rules(on)
+        let worked = work_out(on, .Some(RULES), stop)?
+        assert worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(1)
+    }
+}
+
+test "after play finishes the uncovered tail of split map looks so reopen recomputes nothing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let stop = record.write.Stop.new()
+        let tail_hours: i32 = 50
+        write_recording("base", record.looks.PART_HOURS, .Saved, false)?
+        let base = record.file.Recording.open_runs("base", .Today, mut unpacker)?
+        defer base.close()
+        let part = record.looks.part_from(base, 0, FIRST, RULES, stop)?
+        assert part.is_some()
+        {
+            let fd = std.sys.Fs.open("partial", .ReadWriteCreateNew)?
+            let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            let names = [record.write.FoundName { name: record.looks.PARTS_NAME.clone(), version: record.looks.VERSION.to_u32() }]
+            let _ = writer.file.declare_parts(0, names)?
+            for hour in FIRST..FIRST + record.looks.PART_HOURS + tail_hours { writer.file.end_hour(0, hour)? }
+            writer.file.put_parts(0, names, [record.write.FoundPart { finding: 0, number: 0, is_last: false, bytes: part ?? [] }])?
+            writer.finish_run(state(true))?
+        }
+        let on = record.file.Recording.open_runs("partial", .Today, mut unpacker)?
+        defer on.close()
+        assert !record.looks.are_in_parts(on.container, on.runs[0].directory) && wants_rules(on)
+        let worked = work_out(on, .Some(RULES), stop)?
+        assert worked.parts.len() == 1 && worked.parts[0].name == record.looks.PARTS_NAME && worked.parts[0].hour == FIRST + record.looks.PART_HOURS + tail_hours - 1 && worked.looks.is_empty()
+        {
+            let container = record.file.Container.open("partial", .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open("partial", .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            writer.append_part(worked.parts[0])?
+            writer.commit()?
+        }
+        let reopened = record.file.Recording.open_runs("partial", .Today, mut unpacker)?
+        defer reopened.close()
+        assert record.looks.are_in_parts(reopened.container, reopened.runs[0].directory) && !wants_rules(reopened)
+        assert record.looks.parts_until(reopened.container, reopened.runs[0].directory) == .Some((2, FIRST + record.looks.PART_HOURS + tail_hours))
+        let again = work_out(reopened, .Some(RULES), stop)?
+        assert again.parts.is_empty() && again.looks.is_empty()
+        let stored = record.looks.of_run(reopened, 0, RULES, stop, mut unpacker)?
+        assert stored.first == FIRST && stored.through == FIRST + record.looks.PART_HOURS + tail_hours - 1 && stored.is_whole()
+    }
+}
+
 test "what a run lacks is worked out once it has ended" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_recording("a", 200, .Saved, false)?
@@ -107,12 +186,18 @@ test "what a run lacks is worked out once it has ended" {
         assert wants_rules(on)
         let stop = record.write.Stop.new()
         let worked = work_out(on, .Some(RULES), stop)?
-        assert worked.tables.len() == facts.all.FINDINGS.len() && worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(0) && !worked.has_notes
-        // The map's marks of battles are among them, so nobody folds them again when the recording is opened.
+        let expected = facts.all.FINDINGS.len() + facts.all.BY_COUNTRY.len()
+        for finding in facts.all.FINDINGS {
+            if !finding.has_leaves() { continue }
+            let name = facts.sweep.leaves_name(facts.all.name_of(finding))
+            assert worked.tables.any({ table => table.name == name })
+            expected += 1
+        }
         assert worked.tables.any({ table => table.name == record.derive.engaged.FOUND && table.version == record.derive.engaged.FOUND_VERSION })
+        assert worked.tables.len() == expected && worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(0) && !worked.has_notes
         assert work_out(on, .None, stop)?.looks.is_empty()
         let added = worked.added()
-        assert added.found.len() == facts.all.FINDINGS.len() && added.named.len() == 1 && !added.saves && added.keeps_date
+        assert added.found.len() == expected && added.named.len() == 1 && !added.saves && added.keeps_date
         let going = record.file.Recording.open_runs("b", .Today, mut unpacker)?
         defer going.close()
         assert work_out(going, .Some(RULES), stop)?.is_empty() && !wants_rules(going)
@@ -121,19 +206,19 @@ test "what a run lacks is worked out once it has ended" {
     }
 }
 
-/// Which findings a recording lacks, and what it says that it lacks.
+/// How many findings and leaves by country a recording lacks, and what it says that it lacks.
 priv fn lacks(path: str) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
     defer on.close()
     let count: u64 = 0
-    for run in on.runs { count += facts.all.lacking(on, run).len() }
+    for run in on.runs { count += facts.all.lacking(on, run).len() + facts.all.lacking_leaves(on, run).len() }
     (count, record.write.missing(on.container, mut unpacker).len())
 }
 
 test "a recording of ours is completed once, behind its old bytes and without a new date" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("after")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = std.path.join(folder.path(), "a.battleplan")
@@ -157,6 +242,46 @@ test "a recording of ours is completed once, behind its old bytes and without a 
     }
 }
 
+/// How many logs of whole steps the runs of a recording lack, and the number of its newest revision.
+priv fn lacks_steps(path: str) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.write.NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let number = on.container.revision().number
+    (work_out_steps(on, record.write.Stop.new())?.tables.len(), number)
+}
+
+test "the findings are in the recording before a step of a chart is made, and whoever starts the game meanwhile loses none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("steps")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_recording(path, 4_200, .Saved, true)?
+        let (all, began) = lacks_steps(path)?
+        assert all > 100
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let stop = record.write.Stop.new()
+        assert put_in(path, .Findings, .None, stop, mut unpacker)? is .Completed(_)
+        assert lacks(path)? == (0, 0) && lacks_steps(path)? == (all, began + 1)
+        // The game starts: nothing more is written, and what there is stays.
+        stop.ask()
+        let whole = std.sys.Fs.read(path)?
+        assert complete(path, .None, stop) == .Stopped && std.sys.Fs.read(path)? == whole
+        // The next pass goes on with the steps alone, in one revision.
+        assert complete(path, .None, record.write.Stop.new()) is .Completed(_)
+        assert lacks(path)? == (0, 0) && lacks_steps(path)? == (0, began + 2)
+        assert complete(path, .None, record.write.Stop.new()) == .Already
+        // One pass makes both, the steps of each run by themselves, and says how long the file was before the first.
+        let other = std.path.join(folder.path(), "b.battleplan")
+        write_runs(other, 2, 4_200, .Saved, true)?
+        let length = std.sys.Fs.stat(other)?.len
+        assert complete(other, .None, record.write.Stop.new()) is .Completed(sizes) && sizes.before == length && sizes.after == std.sys.Fs.stat(other)?.len
+        assert lacks(other)? == (0, 0) && lacks_steps(other)?.0 == 0 && lacks_steps(other)?.1 >= began + 3
+    }
+}
+
 priv fn worked_out_of(path: str) -> WorkedOut needs { publish.Outside } fails { record.file.NotOpened, record.write.NotWritten } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -165,8 +290,35 @@ priv fn worked_out_of(path: str) -> WorkedOut needs { publish.Outside } fails { 
     work_out(on, .None, record.write.Stop.new())?
 }
 
+test "an opening replaces only the old feed, refit and licence findings and the next opening reads all three" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("old-findings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "campaign.battleplan")
+        write_recording(path, 3_000, .Saved, true)?
+        let worked = worked_out_of(path)?
+        // Even readable bytes of an older version must not answer for the current sweep.
+        for table in mut worked.tables {
+            if table.name == "finding.feed" || table.name == "finding.refit-lines" || table.name == "finding.licence-rates" {
+                assert table.version == 3
+                table.version = 2
+            }
+        }
+        let _ = publish.live.revise(path, worked.added())?
+        assert lacks(path)? == (3, 0)
+        let missing = worked_out_of(path)?
+        assert missing.tables.len() == 3
+        assert missing.tables.any({ table => table.name == "finding.feed" && table.version == 3 })
+        assert missing.tables.any({ table => table.name == "finding.refit-lines" && table.version == 3 })
+        assert missing.tables.any({ table => table.name == "finding.licence-rates" && table.version == 3 })
+        let _ = publish.live.revise(path, missing.added())?
+        assert lacks(path)? == (0, 0)
+        assert worked_out_of(path)?.is_empty()
+    }
+}
+
 test "what had no room, or can't be made of a damaged run, is noted and not worked out again" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("missing")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let never = record.write.Stop.new()
@@ -185,7 +337,8 @@ test "what had no room, or can't be made of a damaged run, is noted and not work
         worked.note(record.write.LeftOut { run: 0, name: record.looks.section_of(0), version: record.looks.VERSION.to_u32() })
         assert !worked.is_empty()
         let _ = publish.live.revise(path, worked.added())?
-        assert lacks(path)? == (facts.all.FINDINGS.len(), facts.all.FINDINGS.len() + 1) && complete(path, .None, never) == .Already
+        // One note per table, including country leaves, plus the map. Missing findings and event leaves are counted separately from the map.
+        assert lacks(path)? == (facts.all.FINDINGS.len() + facts.all.BY_COUNTRY.len(), tables.len() + 1) && complete(path, .None, never) == .Already
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
@@ -238,19 +391,19 @@ priv fn written_beside(pair: Pair, meddling: Meddling, added: publish.live.Added
 }
 
 test "findings go into the file that they were worked out of, whatever has its name by then" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("another")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let pair = a_pair(folder.path())?
         // A sync program brings another campaign under the name.
         assert written_beside(pair, .Swaps(pair.other.clone()), worked_out_of(pair.path)?.added())? == ""
-        assert std.sys.Fs.read(pair.path)? == pair.other && lacks(pair.path)?.0 == facts.all.FINDINGS.len()
+        assert std.sys.Fs.read(pair.path)? == pair.other && lacks(pair.path)?.0 == facts.all.FINDINGS.len() + facts.all.BY_COUNTRY.len()
         assert lacks(pair.aside)? == (0, 0)
     }
 }
 
 test "a file that was written over in its place gets nothing" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("restored")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let pair = a_pair(folder.path())?
@@ -267,8 +420,8 @@ test "a file that was written over in its place gets nothing" {
     }
 }
 
-test "nobody else writes a recording from its reading to its last byte" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+test "a temporary writer claim prevents a second writer until its last byte" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("claimed")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = std.path.join(folder.path(), "a")
@@ -284,9 +437,16 @@ test "nobody else writes a recording from its reading to its last byte" {
             .Err(why) => why is .Busy { .. }
         }
         assert is_refused
-        assert complete(path, .None, record.write.Stop.new()) == .Left(.StillRecorded)
+        // An opening never waits for the helper: it can read the committed runs and work out the missing findings.
+        let missing = try lacks(path)
+        let opening: Option<WorkedOut> = try worked_out_of(path)
+        let deferred = complete(path, .None, record.write.Stop.new())
         claim.give_back()
+        assert missing is .Ok(found) && found.0 > 0
+        assert opening is .Some(worked) && !worked.is_empty()
+        assert deferred.line(path) is .Some(words) && words.contains(path) && words.contains("in use")
         assert complete(path, .None, record.write.Stop.new()) is .Completed(_)
+        assert complete(path, .None, record.write.Stop.new()) == .Already
     }
 }
 
@@ -294,7 +454,7 @@ test "nobody else writes a recording from its reading to its last byte" {
 priv fn no_game() -> Option<content.layers.ResolveOptions> { .Some(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }) }
 
 test "the pass packs a recording in its own file, and only once" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("packed")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let (path, old) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "old"))
@@ -318,7 +478,7 @@ test "the pass packs a recording in its own file, and only once" {
 }
 
 test "what a later run holds like an earlier one is stored as what differs, also when it comes later" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("runs")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let (path, old) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "old"))
@@ -333,9 +493,8 @@ test "what a later run holds like an earlier one is stored as what differs, also
         record.write.tells_the_same(one, two, never)?
     }
 }
-/// A finding of some thousand bytes that nobody can pack, in this version.
-priv fn a_finding(version: u32) -> record.write.FoundTable fails { record.file.Refused } {
-    let rows: u64 = 100
+/// A finding that nobody can pack, some twenty bytes a row, in this version.
+priv fn a_finding(version: u32, rows: u64) -> record.write.FoundTable fails { record.file.Refused } {
     let cells = record.file.Plane.with_capacity(.Bytes, rows)
     let dice: u64 = version.to_u64()
     for row in 0..rows {
@@ -345,15 +504,75 @@ priv fn a_finding(version: u32) -> record.write.FoundTable fails { record.file.R
     record.write.FoundTable { run: 0, name: "finding.example", version, keys: [record.file.Key { high: 0, low: row } for row in 0..rows], columns: [cells], born: .None, worth: 1 }
 }
 
+test "the whole pass reports one damaged finding once and keeps every recorded hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("damaged-finding")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let original = std.path.join(folder.path(), "before.battleplan")
+        let never = record.write.Stop.new()
+        write_recording(path, 3_000, .Saved, true)?
+        std.sys.Fs.write(original, std.sys.Fs.read(path)?)?
+        assert complete(path, .None, never) is .Completed(_)
+        {
+            let added = publish.live.Added { found: [a_finding(1, 100)?], ..publish.live.Added.nothing() }
+            let (claim, container) = publish.live.Claim.take(path)?
+            defer container.close()
+            let revised = claim.write(container, added)?
+            assert revised.left_out == 0
+        }
+        let location: Option<u64> = .None
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let unpacker = container.unpacker()
+            defer unpacker.close()
+            let directory = container.run_directory(container.runs[0], mut unpacker)?
+            for table in directory.tables {
+                if table.table is .Form(id) && container.root.forms[id.to_u64()].name == "finding.example" {
+                    assert !table.key_blocks.is_empty()
+                    location = .Some(table.key_blocks[0].section.extent.offset)
+                }
+            }
+        }
+        let .Some(at) = location else { assert false; return }
+        let bytes = std.sys.Fs.read(path)?
+        bytes[at] = bytes[at] ^ 1
+        std.sys.Fs.write(path, bytes)?
+        let first = complete(path, no_game(), never)
+        let second = complete(path, no_game(), never)
+        {
+            let (claim, clean) = publish.live.Claim.take(path)?
+            defer clean.close()
+            let again = claim.write_and_pack(clean, publish.live.Added.nothing(), never)?
+            assert again.damaged == 0 && again.left_out == 0 && again.unpacked.is_none()
+        }
+        let before = record.file.Container.open(original, .Today)?
+        defer before.close()
+        let after = record.file.Container.open(path, .Today)?
+        defer after.close()
+        record.write.tells_the_same(before, after, never)?
+        let unpacker = after.unpacker()
+        defer unpacker.close()
+        let directory = after.run_directory(after.runs[0], mut unpacker)?
+        for table in directory.tables {
+            if table.table is .Form(id) { assert after.root.forms[id.to_u64()].name != "finding.example" }
+        }
+        assert first is .Completed(sizes) && sizes.damaged == .Some(1)
+        assert first.line(path) is .Some(line) && line.contains("One damaged analytics table was left out.")
+        assert second == .Already && second.line(path).is_none()
+    }
+}
+
 test "findings of a new version don't make a recording longer each time" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("versions")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = std.path.join(folder.path(), "a")
         write_recording(path, 3_000, .Saved, true)?
         let (lengths, never): (Vec<u64>, record.write.Stop) = ([], record.write.Stop.new())
         for version in 1..=5u32 {
-            let added = publish.live.Added { found: [a_finding(version)?], ..publish.live.Added.nothing() }
+            let added = publish.live.Added { found: [a_finding(version, 100)?], ..publish.live.Added.nothing() }
             let (claim, container) = publish.live.Claim.take(path)?
             defer container.close()
             let revised = claim.write_and_pack(container, added, never)?
@@ -361,6 +580,28 @@ test "findings of a new version don't make a recording longer each time" {
             lengths.push(revised.revision.length)
         }
         assert lengths[4] < lengths[0] + 1_000 && std.sys.Fs.stat(path)?.len == lengths[4]
+    }
+}
+
+test "the pass takes out the bytes of a finding that another one took the place of" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("replaced")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, clean, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "clean"), record.write.Stop.new())
+        write_recording(path, 3_000, .Saved, true)?
+        write_recording(clean, 3_000, .Saved, true)?
+        assert complete(clean, no_game(), never) is .Completed(_)
+        // Another version left this in the part that is packed.
+        let old = a_finding(1, 900)?
+        old.name = "finding.feed"
+        {
+            let (claim, container) = publish.live.Claim.take(path)?
+            defer container.close()
+            assert claim.write_and_pack(container, publish.live.Added { found: [old], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
+        }
+        assert complete(path, no_game(), never) is .Completed(_) && complete(path, no_game(), never) == .Already
+        let (length, least) = (std.sys.Fs.stat(path)?.len, std.sys.Fs.stat(clean)?.len)
+        assert length < least + 1_000
     }
 }
 
@@ -377,8 +618,8 @@ test "a packing that is stopped or broken off leaves the state before it" {
         defer writer.close()
         let (asked, never) = (record.write.Stop.new(), record.write.Stop.new())
         asked.ask()
-        assert (try writer.pack_behind(container, false, asked)) is .Err(.Stopped) && std.sys.Fs.read(path)? == whole
-        let .Some(packing) = writer.pack_behind(container, false, never)? else {
+        assert (try writer.pack_behind(container, asked)) is .Err(.Stopped) && std.sys.Fs.read(path)? == whole
+        let .Some(packing) = writer.pack_behind(container, never)? else {
             assert false
             return
         }
@@ -391,7 +632,7 @@ test "a packing that is stopped or broken off leaves the state before it" {
         record.write.tells_the_same(container, new, never)?
         writer.drop_packed(packing)?
         assert std.sys.Fs.read(path)? == whole && writer.newest() == container.revision()
-        writer.note_packing(container)?
+        assert writer.note_packing(container, never)? == 0
         let begun = std.sys.Fs.read(path)?
         {
             // Whoever ends while something is written leaves bytes without a root. They go only behind that note.
@@ -410,7 +651,7 @@ test "a packing that is stopped or broken off leaves the state before it" {
         // And the writer goes on from there.
         let noted = record.file.Container.open(path, .Today)?
         defer noted.close()
-        let .Some(again) = writer.pack_behind(noted, false, never)? else {
+        let .Some(again) = writer.pack_behind(noted, never)? else {
             assert false
             return
         }
@@ -455,7 +696,7 @@ priv fn damage(path: str) needs { record.write.Writing } fails { record.write.No
 }
 
 test "what is not ours, not finished, damaged, cut off, empty or not to be written is left alone" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("after")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let never = record.write.Stop.new()
@@ -490,5 +731,313 @@ test "what is not ours, not finished, damaged, cut off, empty or not to be writt
         }
         assert complete(empty, .None, never) == .Left(.Empty)
         assert complete(std.path.join(folder.path(), "nowhere"), .None, never) is .Failed(_)
+    }
+}
+
+/// A copy of the file as it stood when the process went away, and the same short write with the process still running.
+priv layer FullDuringFindings(limit: u64, path: str, torn: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if at + bytes.len() <= limit { return std.sys.Fs.write_at(fd, at, bytes)? }
+        if at < limit { let _ = std.sys.Fs.write_at(fd, at, bytes[..limit - at])? }
+        std.sys.Fs.write(torn, std.sys.Fs.read(path)?)?
+        fail std.sys.IoError { kind: .Other { code: 28 }, path: path.clone() }
+    }
+    ..
+}
+
+test "a full drive or interruption while adding findings permits the next pass on the old state" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("interrupted")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "original")
+        let torn = std.path.join(folder.path(), "interrupted")
+        write_recording(path, 300, .Saved, true)?
+        let before = std.sys.Fs.read(path)?
+        let was = record.session.Newest.of(path)?
+        let stop = record.write.Stop.new()
+        let added = worked_out_of(path)?.added()
+        // A large section in the same append, enough to cross both stops even after compression.
+        let data = std.bytes.Bytes.new()
+        let seed = 1u64
+        for _ in 0..80_000u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1)
+            data.push_u64_le(seed)
+        }
+        added.named.push(("test.looks", data.into_vec()))
+        for packs in [false, true] {
+            let options: Option<content.layers.ResolveOptions> = if packs { no_game() } else { .None }
+            for left in [399_186u64, 102_400] {
+                let cut = std.path.join(folder.path(), "interrupted-$packs-$left")
+                std.sys.Fs.write(path, before.clone())?
+                let failed = provide { FullDuringFindings(before.len() + left, path.clone(), cut.clone()) } {
+                    if packs {
+                        let (claim, container) = publish.live.Claim.take(path)?
+                        defer container.close()
+                        try claim.write_and_pack(container, added, stop)
+                    } else {
+                        try publish.live.revise(path, added)
+                    }
+                }
+                assert failed is .Err(_) && std.sys.Fs.stat(cut)?.len == before.len() + left
+                assert record.session.Newest.of(cut)?.revision == was.revision
+                assert complete(cut, options, stop) is .Completed(_)
+                assert complete(cut, options, stop) == .Already
+                assert std.sys.Fs.read(path)? == before
+                assert complete(path, options, stop) is .Completed(_)
+                assert complete(path, options, stop) == .Already
+                assert std.sys.Fs.read(cut)? == std.sys.Fs.read(path)?
+            }
+        }
+        // A claim through a second name must undo a failed append on the very same file.
+        std.sys.Fs.write(path, before.clone())?
+        let alias = std.path.join(folder.path(), "other name")
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+        let pair = Pair { path: alias.clone(), aside: std.path.join(folder.path(), "aside"), other: [1, 2, 3] }
+        let why = provide { FullDuringFindings(before.len() + 399_186, path.clone(), torn.clone()) } { written_beside(pair, .Swaps(pair.other.clone()), added)? }
+        assert why != "" && std.sys.Fs.read(alias)? == pair.other
+        assert std.sys.Fs.read(path)? == before && std.sys.Fs.read(pair.aside)? == before
+        assert complete(torn, .None, stop) is .Completed(_) && complete(torn, .None, stop) == .Already
+    }
+}
+
+/// A timeout while reading the source of a finding or a map look.
+priv layer PausedRead(offset: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == offset { fail std.sys.io(.TimedOut, "recording") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "a temporary refusal while working out the looks or a finding is retried on the next opening" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("railway")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "saved")
+        let table = record.file.TableId.Recorded(record.tables.Table.id(.RailCooldowns))
+        let changes = record.file.TableId.Recorded(record.tables.Table.id(.CountryPowerChanges))
+        let field = record.tables.Table.columns(.RailCooldowns).find_index({ one => one.name == "selection_hour" }) ?? 0
+        {
+            let writer = record.write.hours.HourWriter.create(std.sys.Fs.open(path, .ReadWriteCreateNew)?, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            writer.file.put_named(record.session.OURS_NAME, record.session.ours_section(0, FIRST))?
+            let declared = record.write.table_of(table, .State, [(.Alive, .Number, 2), (.Value(field.to_u16()), .Number, 0)])
+            let .State(place) = writer.file.declare(0, declared)? else { assert false; return }
+            let row = writer.file.runs[0].states[place.to_u64()].born(record.file.Key { high: 0, low: 1 })?
+            writer.file.runs[0].states[place.to_u64()].set(row, field.to_u16(), .Number(FIRST.to_i64()))?
+            let power = record.write.table_of(changes, .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)])
+            let .State(at) = writer.file.declare(0, power)? else { assert false; return }
+            let change = writer.file.runs[0].states[at.to_u64()].born(record.file.Key { high: 0, low: 2 })?
+            writer.file.runs[0].states[at.to_u64()].set(change, 0, .Number(1))?
+            writer.file.end_hour(0, FIRST)?
+            writer.finish_run(state(true))?
+        }
+        let stop = record.write.Stop.new()
+        let before = record.session.Newest.of(path)?.revision
+        for paused in [true, false] {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            if paused {
+                let .Some(rail) = on.runs[0].directory.table(table) else { assert false; return }
+                let .Some(column) = rail.column(.Value(field.to_u16())) else { assert false; return }
+                let .Some(epoch) = on.container.epoch_at(column, FIRST, FIRST, mut unpacker)? else { assert false; return }
+                let refused = provide { PausedRead(epoch.parts[0].section.extent.offset) } { try work_out(on, .Some(RULES), stop) }
+                assert refused is .Err(.Held(.Unreadable { .. }))
+                let .Some(power) = on.runs[0].directory.table(changes) else { assert false; return }
+                let interrupted = provide { PausedRead(power.key_blocks[0].section.extent.offset) } { complete(path, .None, stop) }
+                assert interrupted is .Failed(why) && why.contains("The recording could not be read")
+                assert record.session.Newest.of(path)?.revision == before
+            } else {
+                let worked = work_out(on, .Some(RULES), stop)?
+                assert worked.looks.len() == 1 && !worked.has_notes
+                assert worked.tables.any({ found => found.name == "finding.power-spending" })
+                let _ = publish.live.revise(path, worked.added())?
+            }
+        }
+        assert record.session.Newest.of(path)?.revision.number == before.number + 1
+        assert complete(path, .None, stop) == .Already
+    }
+}
+
+/// A restrictive reader allows the initial open, but delays and refuses the claim.
+priv layer Scanner: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .ReadWrite {
+            std.sys.Clock.sleep(std.time.millis(50))
+            fail std.sys.io(.TimedOut, path)
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "a temporary scanner refusal defers treatment and a viewer can keep the previous revision" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("scanner")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "campaign")
+        write_recording(path, 300, .Saved, true)?
+        let before = std.sys.Fs.read(path)?
+        let viewer = record.file.Container.open(path, .Today)?
+        defer viewer.close()
+        let was = record.session.Newest.of(path)?
+        let stop = record.write.Stop.new()
+        let (elapsed, deferred) = provide { std.sys.Clock.Test } {
+            let began = std.sys.Clock.now()
+            let result = provide { Scanner } { complete(path, .None, stop) }
+            (std.sys.Clock.now() - began, result)
+        }
+        assert elapsed >= 50_000_000
+        assert deferred is .Failed(_) && deferred.line(path) is .Some(words) && words.contains(path)
+        assert std.sys.Fs.read(path)? == before
+        assert complete(path, .None, stop) is .Completed(sizes) && sizes.before == before.len()
+        let now = record.session.Newest.of(path)?
+        assert now.revision.number == was.revision.number + 1 && now.campaign == was.campaign
+        assert viewer.still_holds() && viewer.revision() == was.revision
+        assert complete(path, .None, stop) == .Already
+    }
+}
+
+/// Asks for the end with the read or write number `at`.
+priv layer StopsAt(seen: Shared<std.sync.Atomic<u64>>, at: u64, stop: Shared<record.write.Stop>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, place: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if Shared.with(seen, { own => own.fetch_add(1, .AcqRel) }) == at { Shared.with(stop, { own => own.ask() }) }
+        std.sys.Fs.write_at(fd, place, bytes)?
+    }
+    fn read_at(fd: std.os.Fd, place: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(seen, { own => own.fetch_add(1, .AcqRel) }) == at { Shared.with(stop, { own => own.ask() }) }
+        std.sys.Fs.read_at(fd, place, count, mut into)?
+    }
+    ..
+}
+
+priv fn resume_after_stop(path: str) needs { publish.Outside } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = record.write.hours.HourWriter.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+    defer writer.close()
+    write_run(mut writer, container.runs.len().to_u32(), 700, .Saved, true)?
+}
+
+/// Packing records its own progress and may replace the old finding. Compare the recorded hours and what the next game resumes.
+priv fn same_recording(old: str, new: str) needs { publish.Outside } fails { record.write.NotWritten, record.file.Refused } {
+    let one = record.file.Container.open(old, .Today)?
+    defer one.close()
+    let two = record.file.Container.open(new, .Today)?
+    defer two.close()
+    record.write.tells_the_same_hours(one, two, record.write.Stop.new())?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    assert record.write.caller_state(one, mut unpacker)? == record.write.caller_state(two, mut unpacker)?
+    assert one.named(record.session.OURS_NAME, mut unpacker)? == two.named(record.session.OURS_NAME, mut unpacker)?
+}
+
+/// Count the reads and writes of a full pass, then stop at the requested tenth of that count.
+priv fn resume_at_tenth(place: u64)
+    needs { publish.Outside, std.sys.Env }
+    fails { std.sys.IoError, record.write.NotWritten, record.file.Refused, record.file.NotOpened, publish.live.Failed } {
+    let folder = std.r#test.TempDir.with_prefix("resume-stops")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (path, first, played, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "first"), std.path.join(folder.path(), "played"), record.write.Stop.new())
+    write_runs(first, 2, 4_200, .Saved, true)?
+    // A finding of another version lies in the packed part, so the pass packs all of it.
+    let old = a_finding(1, 900)?
+    old.name = "finding.feed"
+    {
+        let (claim, container) = publish.live.Claim.take(first)?
+        defer container.close()
+        assert claim.write_and_pack(container, publish.live.Added { found: [old], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
+    }
+    let bytes = std.sys.Fs.read(first)?
+    std.sys.Fs.write(played, bytes.clone())?
+    resume_after_stop(played)?
+    let (total, quiet) = (Shared.new_atomic<u64>(0), Shared.new(record.write.Stop.new()))
+    defer Shared.release_atomic(move total)
+    defer quiet.release()
+    std.sys.Fs.write(path, bytes.clone())?
+    provide { StopsAt(total, std.u64.MAX, quiet) } { assert complete(path, no_game(), never) is .Completed(_) }
+    let all: u64 = Shared.with(total, { own => own.load(.Acquire) })
+    assert all >= 10
+    {
+        std.sys.Fs.write(path, bytes.clone())?
+        let seen = Shared.new_atomic<u64>(0)
+        let stop = Shared.new(record.write.Stop.new())
+        defer Shared.release_atomic(move seen)
+        defer stop.release()
+        let at = all * place / 10
+        let outcome = Shared.with(stop, { own => provide { StopsAt(seen, at, stop) } { complete(path, no_game(), own) } })
+        assert Shared.with(stop, { own => own.is_asked() })
+        assert outcome == .Stopped || outcome is .Completed(_)
+        if place == 0 { assert outcome == .Stopped }
+        same_recording(first, path)?
+        resume_after_stop(path)?
+        same_recording(played, path)?
+        assert complete(path, no_game(), never) is .Completed(_)
+        same_recording(played, path)?
+        assert lacks(path)? == (0, 0) && lacks_steps(path)?.0 == 0
+        assert complete(path, no_game(), never) == .Already
+    }
+}
+
+test "a game can resume immediately after a stop at 0% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(0)?
+    }
+}
+
+test "a game can resume immediately after a stop at 10% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(1)?
+    }
+}
+
+test "a game can resume immediately after a stop at 20% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(2)?
+    }
+}
+
+test "a game can resume immediately after a stop at 30% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(3)?
+    }
+}
+
+test "a game can resume immediately after a stop at 40% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(4)?
+    }
+}
+
+test "a game can resume immediately after a stop at 50% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(5)?
+    }
+}
+
+test "a game can resume immediately after a stop at 60% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(6)?
+    }
+}
+
+test "a game can resume immediately after a stop at 70% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(7)?
+    }
+}
+
+test "a game can resume immediately after a stop at 80% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(8)?
+    }
+}
+
+test "a game can resume immediately after a stop at 90% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(9)?
     }
 }

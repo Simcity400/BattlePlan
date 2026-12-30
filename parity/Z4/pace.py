@@ -4,15 +4,30 @@
         plays rounds on --threads 16 (or 8, or 4, or 16,8,4 one after the other) and is over after --minutes 9 for each. OUT is that of
         `whole_game.py build`: bin_ship is all of ours, bin_today all of today's. The arm `dll` (--arms none,dll,ours,today) is bin_dll, our DLL behind today's recorder: what `ours`
         was in every run before 26 December, 13:00. The arm `last` (--arms none,ours,last,today) is bin_last, the recorder before this one with all of its own: two of ours are compared only by turns in one run. It comes from
-        `whole_game.py build --last`. Each run makes a folder run01, run02 .. with result.txt and pace.jsonl,
+        `whole_game.py build --last`.
+         The arm `level` is bin_level, an earlier build of ours to hold this one against: for side.c one that works beside the game at the game's own priority. --raised puts
+        the game one class above the other programs of this computer: without it a thread that gives way to the game gives way to them too, and has no turn while they fill the processors. Each run makes a folder run01, run02 .. with result.txt and pace.jsonl,
         a line for each stretch with everything that was measured.
     python parity/Z4/pace.py judge RUN/pace.jsonl ..   says again what the stretches show, those of several runs together. Starts nothing.
     python parity/Z4/pace.py check                     tries all that needs no game. standin.py plays rounds with a program that only
         pretends to be the game.
 
+**What slows the game, by experiment.** With --arms none,hooks,told,open,read-low,apart-recorder,apart,ours the same library of ours plays each stretch, and from its twenty-first hour on something of its work is left out. bin_ship is then a build that can do that
+(branch blood/less-work-5-causes, never shipped): it goes by an event of Windows that this script makes, and says by setting it that it obeys.
+  hooks           the hooks stand and tell, the gate shuts and opens, and nothing is read.
+  told            the hour is read behind the gate and told, and nothing is written or handed to the recorder. (Read and not told can't be played: what no hour has settled the next one reads whole, 40 ms of it.)
+  open            everything, but the gate opens before the reading begins. What is read may be torn: for this figure alone, never a recording.
+  read-level      everything, but the hour is read at the game's own priority until a thread of the game waits at the gate, and only then above it.          read-low   the same below the game's.
+  lines           the hooks, and behind the gate each line that the pass compares is read once, with our copies.   stream   the hooks, and beside the game 32 MB of our own are gone through once.
+  marks           the hooks, and what they have marked is taken each hour.
+  apart           everything, but the collector's threads and the recorder have as many processors of their own as the game has, so only the competition for them falls away.
+  apart-recorder  the same for the recorder alone. Both need no special build.
+From these the judge makes a table whose lines add up to what `ours` costs, for each is the difference of two neighbours: hooks - none, told - hooks, ours - told.
+Their recordings lack hours on purpose: a run with such arms compares no shared hours.
+
 One round holds each arm once: `none`, `ours`, `today`, and with --arms `again` as well (nothing in the game either: the control). Every
-stretch goes the same way: the game is paused, the recorder comes or nobody does, the game plays on at top speed, a day or two that are told
-apart, then --hours that count, from midnight to midnight, a pause, and the recorder goes. The order changes from round to round: after three
+stretch goes the same way: the game is paused, the recorder comes or nobody does, the game plays on at top speed, five or six days that are told
+apart, for the whole tables of a recording's first hour keep the recorder busy for some three seconds, once a session, and its first two commits come at hours 48 and 96; then --hours that count, from midnight to midnight, a pause, and the recorder goes. The order changes from round to round: after three
 rounds each arm has stood once in each place, after six also equally often behind each other one; with four arms four rounds do both. All stretches follow each other in one
 game, so that neighbours have the same load and nearly the same campaign. With --fresh each has a game of its own from the same save: the
 very same days, at two minutes more for each.
@@ -58,8 +73,12 @@ from game import DAY, Stop, fence, last_of
 import whole_game
 import machine
 
-ARMS = {"none": None, "again": None, "ours": "ship", "last": "last", "today": "today", "dll": "dll"}
-PAIRS = (("again", "none"), ("today", "none"), ("dll", "none"), ("last", "none"), ("ours", "none"), ("ours", "dll"), ("ours", "last"), ("ours", "today"))
+SETTLED = 5
+CAUSES, APART = {"hooks": 1, "told": 3, "open": 4, "read-level": 5, "read-low": 6, "lines": 7, "stream": 8, "marks": 9}, ("apart", "apart-recorder")
+STEPS = (("hooks", "none", "the hooks, and the gate without a reading"), ("told", "hooks", "reading an hour behind the gate, and telling it"), ("ours", "told", "writing it, and the recorder"))
+ASIDE = (("lines", "hooks", "what the game loses when somebody has read the lines that we compare, and our copies of them"), ("stream", "hooks", "what it loses when 32 MB of our own have gone through the caches"), ("marks", "hooks", "what it costs that the hooks' marks are taken each hour, and set again"), ("ours", "read-level", "of all that: that the hour is read above the game and not beside it"), ("ours", "read-low", "of all that: that it is read above the game and not below it"), ("ours", "open", "of all that: that the game waits while the gate is shut"), ("ours", "apart", "of all that: the processors that all of ours take from the game"), ("ours", "apart-recorder", "of all that: those that the recorder takes"))
+ARMS = {"none": None, "again": None, "ours": "ship", "last": "last", "today": "today", "dll": "dll", "level": "level", **dict.fromkeys((*CAUSES, *APART), "ship")}
+PAIRS = (("again", "none"), ("today", "none"), ("dll", "none"), ("last", "none"), ("level", "none"), ("ours", "none"), ("ours", "dll"), ("ours", "level"), ("ours", "last"), ("ours", "today"), *((arm, "none") for arm in (*CAUSES, *APART)), *((a, b) for a, b, _ in (*STEPS, *ASIDE) if b != "none"))
 T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064]
 
 
@@ -100,6 +119,46 @@ class Threads:
         for handle, _ in self.open.values():
             self.k.CloseHandle(handle)
         self.open = {}
+
+
+class Apart:
+    """Gives the threads of the collector, and the recorder, as many of the computer's threads as the game has, but others. The game's process gets all of both, for Windows lets no thread out of its process's own; each of its threads is held to those it had."""
+
+    def __init__(self, game, recorders, threads, is_ours):
+        self.k, self.game, self.is_ours, self.moved, self.failed = c.WinDLL("kernel32", use_last_error=True), game, is_ours, {}, 0
+        self.k.OpenThread.restype = self.k.OpenProcess.restype = w.HANDLE
+        self.k.SetThreadAffinityMask.argtypes, self.k.SetThreadAffinityMask.restype = [w.HANDLE, c.c_size_t], c.c_size_t
+        self.k.SetProcessAffinityMask.argtypes = [w.HANDLE, c.c_size_t]
+        self.k.CloseHandle.argtypes = [w.HANDLE]
+        whole = fence(os.getpid(), None)
+        self.own = last_of(whole, threads)
+        self.others = last_of(whole & ~self.own, threads)
+        if self.others.bit_count() != threads:
+            raise Stop(f"this computer has no {threads} threads beside those of the game")
+        for process in recorders:
+            self.hold(process, self.others)
+        if is_ours:
+            self.hold(game, self.own | self.others)
+
+    def hold(self, process, mask):
+        handle = self.k.OpenProcess(0x1200, False, process)
+        held = handle and self.k.SetProcessAffinityMask(handle, mask)
+        if handle:
+            self.k.CloseHandle(handle)
+        if not held:
+            raise Stop(f"process {process} can't be held to {mask:#x}")
+
+    def find(self, listed):
+        """Every thread that wasn't there at the last look."""
+        for thread in listed if self.is_ours else ():
+            if thread not in self.moved and (handle := self.k.OpenThread(0x0060, False, thread)):
+                self.moved[thread] = self.others if self.is_ours(thread) else self.own
+                self.failed += not self.k.SetThreadAffinityMask(handle, self.moved[thread])
+                self.k.CloseHandle(handle)
+
+    def end(self):
+        if self.is_ours:
+            self.hold(self.game, self.own)
 
 
 class Load(threading.Thread):
@@ -220,7 +279,7 @@ def own_words(status):
     families = (status.get("hook_timing") or {}).get("families") or {}
     capture = status.get("capture") or {}
     by = {name: [one.get("calls") or 0, one.get("sampled_calls") or 0, one.get("sampled_detour_ns") or 0, one.get("estimated_detour_ns") or 0] for name, one in families.items()}
-    return {"hours": status.get("hours") or 0, "families": by, "waited_ns": capture.get("writer_wait_ns") or 0, "longest_ns": capture.get("writer_wait_max_ns") or 0,
+    return {"hours": (status.get("gate") or {}).get("readings") or status.get("hours") or 0, "families": by, "waited_ns": capture.get("writer_wait_ns") or 0, "longest_ns": capture.get("writer_wait_max_ns") or 0,
             "capture_ns": capture.get("beside_ns") or 0, "lost": status.get("dropped_frames") or 0, "late": capture.get("hours_late") or 0}
 
 
@@ -256,6 +315,7 @@ class Pace(first_runs.Run):
             if ARMS[arm] and not (self.made / f"bin_{ARMS[arm]}" / "collector.dll").is_file():
                 raise SystemExit(f"{self.made} has no bin_{ARMS[arm]} for {arm}")
         self.speed, self.at, self.lines, self.threads = cycles_a_second(), None, self.out / "pace.jsonl", os.cpu_count()
+        self.cause, self.arm = None, None
         sys.setswitchinterval(0.0005)
 
     def fence_all(self, threads):
@@ -276,7 +336,7 @@ class Pace(first_runs.Run):
 
     def warm_recorders(self):
         """Attaches each recorder once before the first round so hashing the game's files into the cache is in no stretch."""
-        flavours = [(arm, ARMS[arm]) for arm in dict.fromkeys(self.arms) if ARMS[arm]]
+        flavours = [(arm, flavour) for flavour, arm in {ARMS[arm]: arm for arm in reversed(self.arms) if ARMS[arm]}.items()]
         if not flavours:
             return
         if self.asked.fresh:
@@ -293,7 +353,7 @@ class Pace(first_runs.Run):
         self.detach(flavour)
         self.wait(lambda: self.recorder.poll() is not None, 900, "the recorder has ended behind its collector")
         self.keep_for_later()
-        if flavour in ("ship", "last") and (lost := whole_game.missed_reads(self.status())):
+        if flavour in ("ship", "last", "level") and self.arm not in CAUSES and (lost := whole_game.missed_reads(self.status())):
             self.expect(False, f"missed reads in {self.folder.name}: {lost}")
         self.expect(not any(name.lower() == "collector.dll" for name, *_ in self.game.modules()), "the DLL has left the game", stop=True)
         self.expect(not first_runs.changes(self.code, self.game.code()), "every byte of the game's code is its own", stop=True)
@@ -302,7 +362,8 @@ class Pace(first_runs.Run):
     def stretch(self, arm, hours):
         """One stretch, from a paused game to a paused game."""
         self.doing = f"a stretch of {arm} on {self.threads} threads"
-        flavour, own = ARMS[arm], {os.getpid(), self.clock.pid}
+        flavour, own, self.arm = ARMS[arm], {os.getpid(), self.clock.pid}, arm
+        cause = self.cause_of(arm)
         before = {entry.thread for entry in self.game._each(4, first_runs.ThreadEntry(), self.game.k.Thread32First, self.game.k.Thread32Next) if entry.process == self.game.process}
         if flavour and not self.attach(flavour, name=f"{arm} {self.threads}", may_hang=True):
             raise Stop(f"{arm} doesn't record: {self.complaint()}")
@@ -312,12 +373,21 @@ class Pace(first_runs.Run):
         load = Load(self.game.process, lambda: own | self.recorders(), threads.find)
         threads.find(load.look()[1])
 
+        def is_ours(thread):
+            home = threads.open[thread][1] if thread in threads.open else ""
+            return home == "collector.dll" or bool(flavour and thread not in before and home != "hoi4.exe")
+
+        apart = Apart(self.game.process, self.recorders(), self.threads, is_ours if arm == "apart" else None) if arm in APART else None
+        if apart:
+            load.seen = lambda listed: (threads.find(listed), apart.find(listed))
+            load.seen(load.look()[1])
+
         def look():
-            return {"at": time.perf_counter_ns(), "cycles": threads.cycles(), "busy": load.busy(), "beside": self.recorder_job.usage()[0] if flavour else 0.0,
+            return {"at": time.perf_counter_ns(), "faults": self.game.counts()["faults"], "cycles": threads.cycles(), "busy": load.busy(), "beside": self.recorder_job.usage()[0] if flavour else 0.0,
                     "said": own_words(self.status()) if flavour else None}
 
-        begun = self.present()["hour"]
-        first = (begun + DAY + DAY - 1) // DAY * DAY
+        begun, once = self.present()["hour"], self.recorder_job.usage()[0] if flavour else 0.0
+        first = (begun + SETTLED * DAY + DAY - 1) // DAY * DAY
         watch = Hours(self.game, self.at, look)
         watch.looks = {first: None, first + hours: None}
         watch.start()
@@ -330,7 +400,13 @@ class Pace(first_runs.Run):
         if watch.why:
             raise Stop(f"the game's hour can't be read any more: {watch.why}")
         has = {fence(process, None) for process in {self.game.process, *self.recorders()}} - {None}
-        self.expect({one.bit_count() for one in has} == {self.threads}, f"the game and the recorder had {self.threads} threads all the time: {[hex(one) for one in has]}", stop=True)
+        if apart:
+            self.expect(apart.others in has and not apart.failed, f"our threads had others than the game: {[hex(one) for one in has]}, {sum(one == apart.others for one in apart.moved.values())} of the collector's, {apart.failed} refused", stop=True)
+            apart.end()
+        else:
+            self.expect({one.bit_count() for one in has} == {self.threads}, f"the game and the recorder had {self.threads} threads all the time: {[hex(one) for one in has]}", stop=True)
+        if cause:
+            self.expect(self.obeys(cause), f"{arm}: the library leaves out what it was asked to", stop=True)
         homes = {thread: home for thread, (_, home) in threads.open.items()}
         threads.close()
         early, late = watch.looks[first], watch.looks[first + hours]
@@ -343,24 +419,46 @@ class Pace(first_runs.Run):
         deciding = max((thread for thread in used if thread not in ours), key=used.get)
         game, collector, recorder = sum(used.values()) - sum(used[one] for one in ours), sum(used[one] for one in ours), late["beside"] - early["beside"]
         busy = [(b - a) / seconds for a, b in zip(early["busy"], late["busy"])]
-        mask = next(iter(has))
+        mask = apart.own if apart else next(iter(has))
         wanted = [count for at, count in load.wanted if early["at"] <= at <= late["at"]] or [count for _, count in load.wanted] or [sum(load.look()[0].values())]
         made = {"arm": arm, "save": Path(self.asked.save).name, "threads": self.threads, "fresh": self.asked.fresh, "first": first, "hours": len(whole), "seconds": seconds, "hour": hour,
                 **{kind: statistics.fmean(some) if some else None for kind, some in lengths.items()}, "longest": max(whole), "first day": max(one for kind in warm.values() for one in kind),
                 "deciding": used[deciding] / played * 1000, "waits": (seconds - used[deciding]) / played * 1000, "game": game / played * 1000, "collector": collector / played * 1000,
-                "recorder": recorder / played * 1000, "others": sum(busy) - (game + collector + recorder) / seconds, "wanted": statistics.fmean(wanted), "wanted most": max(wanted),
+                "recorder": recorder / played * 1000, "recorder before": (early["beside"] - once) * 1000, "others": sum(busy) - (game + collector + recorder) / seconds, "wanted": statistics.fmean(wanted), "wanted most": max(wanted),
                 "full": statistics.fmean(one for i, one in enumerate(busy) if mask >> i & 1), "full computer": statistics.fmean(busy),
-                "said": said_between(early["said"], late["said"]) if flavour else None, "private MiB": self.game.counts()["private MiB"], "lengths": [round(one, 2) for one in whole]}
+                "said": said_between(early["said"], late["said"]) if flavour else None, "private MiB": self.game.counts()["private MiB"], "faults": (late["faults"] - early["faults"]) % 2 ** 32 / played, "lengths": [round(one, 2) for one in whole]}
         if flavour:
             made.update(folder=self.folder.name, session=self.game.session_id(), begun=begun, through=self.present()["hour"])
             self.go(flavour)
             made["said"] = merge_final(made["said"], own_words(self.status()))
+            if arm not in CAUSES and any(one in CAUSES for one in self.arms):
+                self.expect(not made["said"]["lost"], f"{arm}: nothing was asked of the library, and it left nothing out: {made['said']['lost']} hours lost", stop=True)
         return made
+
+    def cause_of(self, arm):
+        """The event that a build for the experiment looks for when it comes into the game. Nobody else may have one."""
+        k = c.WinDLL("kernel32", use_last_error=True)
+        k.CreateEventW.restype, k.CreateEventW.argtypes, k.CloseHandle.argtypes = w.HANDLE, [c.c_void_p, w.BOOL, w.BOOL, w.LPCWSTR], [w.HANDLE]
+        if self.cause:
+            let_go_there(self.game.process, self.cause)
+            k.CloseHandle(self.cause)
+        self.cause = k.CreateEventW(None, True, False, f"Local\\battleplan-cause-{CAUSES[arm]}") if arm in CAUSES else None
+        k.OpenEventW.restype, k.OpenEventW.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.LPCWSTR]
+        left = [name for name, number in CAUSES.items() if name != arm and k.OpenEventW(0x100000, False, f"Local\\battleplan-cause-{number}")]
+        self.expect(not left, f"nobody holds the event of another arm: {left}", stop=True)
+        return self.cause
+
+    @staticmethod
+    def obeys(cause):
+        k = c.WinDLL("kernel32")
+        k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+        return k.WaitForSingleObject(cause, 0) == 0
 
     def arrival(self, arm):
         """The recorder comes while the game plays at top speed. By how much the hours from then on are longer than those before, in all, and
         the longest of them."""
-        self.doing = f"{arm} comes while the game runs"
+        self.doing, self.arm = f"{arm} comes while the game runs", arm
+        self.cause_of(arm)
         watch = Hours(self.game, self.at, dict)
         watch.start()
         self.pause(False)
@@ -402,7 +500,7 @@ class Pace(first_runs.Run):
                 made = self.stretch(self.arms[which], self.asked.hours) | {"run": self.out.name, "round": number, "place": place}
                 self.note(made)
                 self.say(f"INFO round {number + 1}, {made['arm']:5} {1000 / made['hour']:6.2f} hours a second, {made['hour']:7.2f} ms an hour, the longest {made['longest']:.0f}; the deciding thread worked {made['deciding']:.2f}; "
-                         f"game {made['game']:.1f}, collector {made['collector']:.2f}, recorder {made['recorder']:.2f} ms of processors; others wanted {made['wanted']:.1f} threads and got {made['others']:.1f}, the game's were {made['full'] * 100:.0f} % busy")
+                         f"game {made['game']:.1f}, collector {made['collector']:.2f}, recorder {made['recorder']:.2f} ms of processors, and {made['recorder before']:.0f} once in the days before; others wanted {made['wanted']:.1f} threads and got {made['others']:.1f}, the game's were {made['full'] * 100:.0f} % busy")
             longest = max(longest, time.monotonic() - started)
 
     def play_all(self, _):
@@ -412,13 +510,15 @@ class Pace(first_runs.Run):
         self.warm_recorders()
         for threads in map(int, str(self.asked.threads).split(",")):
             self.rounds(threads)
+        if any(arm in CAUSES for arm in self.arms):
+            self.say("ALL ARMS PLAYED")
         for line in judge(read([self.lines])):
             self.say(line)
             if line.startswith("FAIL ours lost "):
                 self.bad += 1
         for _ in range(self.asked.arrivals):
             for arm in self.arms:
-                if arm != "again":
+                if arm != "again" and arm not in CAUSES and arm not in APART:
                     made = self.arrival(arm)
                     self.note({"arrival": made})
                     self.say(f"INFO {arm} comes while the game runs: the longest hour {made['longest']:.1f} ms, usual {made['usual']:.1f}; {made['longer']:.1f} ms lost in long hours in all")
@@ -496,6 +596,7 @@ def judge_one(where, stretches):
     for what, words in (("hour", "costs the game less time"), ("longest", "makes the longest hour less long")) if of["ours"] and of["today"] else ():
         both = found.get(("ours", "today", what), nothing)
         lines.append(f"{'PASS' if both[2] < 0 else 'FAIL' if both[1] > 0 else 'NOT SHOWN'} ours {words} than today's: {both[0]:+.2f} ms, {both[1]:+.2f} to {both[2]:+.2f}")
+    lines += table_of_causes(rounds) if any(of[arm] for arm in CAUSES) else []
     ours, today = found.get(("ours", "none", "hour"), nothing), found.get(("today", "none", "hour"), nothing)
     if of["ours"] and of["none"]:
         plain = sum(one["hour"] for one in of["none"]) / len(of["none"])
@@ -504,6 +605,40 @@ def judge_one(where, stretches):
     if of["ours"] and of["today"] and of["none"]:
         goal = [max(0.0, one) / 100 for one in today]
         lines.append(f"{'PASS' if ours[2] <= goal[1] and goal[1] > 0 else 'FAIL' if ours[1] > goal[2] else 'NOT SHOWN'} ours costs a hundredth of today's: ours {ours[0]:+.2f} ms an hour, {ours[1]:+.2f} to {ours[2]:+.2f}; a hundredth is {goal[0]:.3f}, {goal[1]:.3f} to {goal[2]:.3f}")
+    return lines
+
+
+def let_go_there(process, event):
+    """Closes the handles that another program still has of an event of ours: the library that was in the game may have gone without closing its own, and the event would live on by its name."""
+    k, base = c.WinDLL("kernel32", use_last_error=True), c.WinDLL("kernelbase")
+    k.OpenProcess.restype = k.GetCurrentProcess.restype = w.HANDLE
+    k.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+    k.GetProcessHandleCount.argtypes, k.CloseHandle.argtypes, base.CompareObjectHandles.argtypes = [w.HANDLE, c.POINTER(w.DWORD)], [w.HANDLE], [w.HANDLE, w.HANDLE]
+    there, count, own, closed = k.OpenProcess(0x0440, False, process), w.DWORD(), k.GetCurrentProcess(), 0
+    k.GetProcessHandleCount(there, c.byref(count))
+    for number in range(4, 16 * count.value + 0x4000, 4):
+        here = w.HANDLE()
+        if k.DuplicateHandle(there, number, own, c.byref(here), 0, False, 2):
+            is_it = base.CompareObjectHandles(here, event)
+            k.CloseHandle(here)
+            closed += bool(is_it and k.DuplicateHandle(there, number, None, None, 0, False, 1))
+    k.CloseHandle(there)
+    return closed
+
+
+def table_of_causes(rounds):
+    """What each part of our work costs an hour. Only rounds that hold every arm of the sum and in which others wanted about as much all the while: so the lines add up, whatever a round was like."""
+    arms = ["none", *(a for a, _, _ in STEPS)]
+    whole = [one for one in rounds.values() if all(arm in one for arm in arms)]
+    good = [one for one in whole if all(usable(one[a], one["none"]) for a in arms)]
+    if not good:
+        return [f"NOT SHOWN what slows the game: none of {len(rounds)} rounds holds every arm of the sum under the same load"]
+    lines = [f"TABLE of causes, ms an hour, {len(good)} of {len(whole)} whole rounds; `works`: the deciding thread, `game`: all of the game's own threads"]
+    for a, b, what in (*STEPS, ("ours", "none", "ALL OF IT"), *ASIDE):
+        some = [one for one in good if a in one and b in one and usable(one[a], one[b])]
+        if some:
+            (mean, low, high), works, game = spread([one[a]["hour"] - one[b]["hour"] for one in some]), statistics.fmean(one[a]["deciding"] - one[b]["deciding"] for one in some), statistics.fmean(one[a]["game"] - one[b]["game"] for one in some)
+            lines.append(f"TABLE {mean:+6.2f} ({low:+.2f} to {high:+.2f}), works {works:+.2f}, game {game:+.2f}   {what} ({a} - {b}, {len(some)} rounds)")
     return lines
 
 
@@ -551,6 +686,9 @@ def shared_hours(run):
         if not any(ARMS[one["arm"]] for one in plays):
             run.say("INFO control stretches only, no recording requested")
             return first_runs.Outcome.PASS
+        if any(one["arm"] in CAUSES for one in plays):
+            run.say("INFO arms that leave hours out on purpose: no shared hours are compared")
+            return first_runs.Outcome.PASS
         if not (run.out / "sessions").is_dir():
             raise Stop("missing pace sessions")
         pairs = whole_game.discover_shared_pairs(run.out, lambda path: whole_game.read_span(parity, path, run.say))
@@ -581,6 +719,72 @@ while True:
 """
 
 
+KEEPS = """import ctypes
+k = ctypes.WinDLL("kernel32"); k.OpenEventW.restype = ctypes.c_void_p
+print(bool(k.OpenEventW(2, False, "Local\\\\battleplan-check")), flush=True)
+input()
+"""
+
+
+def lets_go(job):
+    k = c.WinDLL("kernel32", use_last_error=True)
+    k.CreateEventW.restype, k.OpenEventW.restype, k.OpenEventW.argtypes, k.CloseHandle.argtypes = w.HANDLE, w.HANDLE, [w.DWORD, w.BOOL, w.LPCWSTR], [w.HANDLE]
+    name = "Local\\battleplan-check"
+    event = k.CreateEventW(None, True, False, name)
+    child = subprocess.Popen([sys.executable, "-c", KEEPS], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    job.assign(int(child._handle))
+    has = child.stdout.readline().strip() == "True"
+    closed = let_go_there(child.pid, event)
+    k.CloseHandle(event)
+    gone = not k.OpenEventW(0x100000, False, name)
+    child.kill()
+    return has and closed == 1 and gone
+
+
+FOUR = """import sys, threading
+def run():
+    while True: sum(range(2000))
+for _ in range(3): threading.Thread(target=run, daemon=True).start()
+print(threading.get_native_id(), flush=True)
+run()
+"""
+
+
+def keeps_apart(job):
+    """Another program's threads on two halves of the computer: one that counts as ours runs only on the other half, also when it has asked for processors of the game's by itself."""
+    k = c.WinDLL("kernel32", use_last_error=True)
+    child = subprocess.Popen([sys.executable, "-c", FOUR], stdout=subprocess.PIPE, text=True)
+    job.assign(int(child._handle))
+    first = int(child.stdout.readline())
+    fence(child.pid, 4)
+    seen = Load(child.pid, lambda: {os.getpid()}, None)
+    apart = Apart(child.pid, [], 4, lambda thread: thread == first)
+    apart.find(seen.look()[1])
+    k.OpenThread.restype = w.HANDLE
+    k.SetThreadSelectedCpuSets.argtypes, k.GetThreadGroupAffinity.argtypes = [w.HANDLE, c.c_void_p, w.ULONG], [w.HANDLE, c.c_void_p]
+    handle, sets = k.OpenThread(0x0C60, False, first), (w.ULONG * 1)(0x100 + apart.own.bit_length() - 1)
+    asked = k.SetThreadSelectedCpuSets(handle, sets, 1)
+    before = seen.busy()
+    time.sleep(1.0)
+    busy = [b - a for a, b in zip(before, seen.busy())]
+    masks = {}
+    for thread in seen.look()[1]:
+        held, one = (c.c_uint64 * 2)(), k.OpenThread(0x0040, False, thread)
+        k.GetThreadGroupAffinity(one, held)
+        masks[thread] = held[0]
+    cycles = c.c_uint64()
+    k.QueryThreadCycleTime(handle, c.byref(cycles))
+    ran = cycles.value
+    time.sleep(0.5)
+    k.QueryThreadCycleTime(handle, c.byref(cycles))
+    apart.end()
+    after = fence(child.pid, None)
+    child.kill()
+    return [(f"our threads are held to others than the game's: {[hex(one) for one in masks.values()]}", masks.get(first) == apart.others and sum(one == apart.own for one in masks.values()) >= 3 and not apart.failed),
+            (f"and ours goes on although it asked for a processor of the game's (asked: {asked}); the other half was busy for {max(busy[i] for i in range(len(busy)) if apart.others >> i & 1):.2f} s of 1", cycles.value > ran and max(busy[i] for i in range(len(busy)) if apart.others >> i & 1) > 0.5),
+            ("at the end the game has its own again", after == apart.own)]
+
+
 def check(_=None):
     import random
     chance = random.Random(5)
@@ -599,6 +803,12 @@ def check(_=None):
         return found
 
     says = lambda lines, start, words: any(line.startswith(start) and words in line for line in lines)
+    costs = {"hooks": 1, "told": 3.5, "ours": 5.6, "open": 4, "read-level": 4.5, "read-low": 3, "lines": 2, "stream": 1.5, "marks": 1, "apart": 2, "apart-recorder": 5}
+    causes = judge(made(costs, 0.2, count=8, arms=("none", *CAUSES, *APART, "ours"), wanted=lambda number, place: 40.0 if (number, place) in ((2, 0), (3, 1)) else 20.0))
+    told = {line.split("(")[-1].split(",")[0]: float(line.split()[1]) for line in causes if line.startswith("TABLE ") and " - " in line}
+    adds_up = len(told) == 1 + len(STEPS) + len(ASIDE) and abs(sum(told[f"{a} - {b}"] for a, b, _ in STEPS) - told["ours - none"]) < 0.03 and all(abs(told[f"{a} - {b}"] - (costs.get(a, 0) - costs.get(b, 0))) < 0.6 for a, b, _ in (*STEPS, *ASIDE))
+    cases.append((f"the causes are told apart and add up, without the round whose load changed: {told}", adds_up and any("7 of 8 whole rounds" in line for line in causes) and any("(ours - open, " in line for line in causes)))
+    cases.append(("a run without such arms has no table of causes", not any(line.startswith("TABLE") for line in judge(made({"ours": 5}, 0.2)))))
     less, share = "ours costs the game less time than today's", "ours costs a hundredth of today's"
     fine, slow, dear = judge(made({"ours": 0.03, "today": 70}, 0.05)), judge(made({"ours": 90, "today": 7}, 3)), judge(made({"ours": 2, "today": 70}, 0.5))
     wrongly = sum(says(judge(made({"ours": 7, "today": 7}, noise)), "PASS", less) for noise in (1, 9) for _ in range(500)) / 1000
@@ -635,6 +845,8 @@ def check(_=None):
     reckoned = [{**one, "families": {"a": [100 * i, i, 0, 500_000 * i]}} for i, one in enumerate((early, late), 1)]
     cases.append(("ours reckons its own time in hooks", said_between(*reckoned)["hooks_ms"] == 0.05))
     job = first_runs.ends_with_us()
+    cases.append(("an event that another program has kept is gone when we let go of it", lets_go(job)))
+    cases += [(what, ok) for what, ok in keeps_apart(job)]
     child = subprocess.Popen([sys.executable, "-c", PRETENDS], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         job.assign(int(child._handle))
@@ -690,6 +902,7 @@ def main(words):
     played.add_argument("--hours", type=int, default=5 * DAY)
     played.add_argument("--arrivals", type=int, default=0)
     played.add_argument("--fresh", action="store_true")
+    played.add_argument("--raised", action="store_true")
     played.add_argument("--cdb")
     played.add_argument("--limit", type=float, default=60)
     played.set_defaults(other_save=None, clicks=None, steps=None, patience=45)

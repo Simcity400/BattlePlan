@@ -115,12 +115,30 @@ struct Army { slot: u32, handle: u64 }
 @inline
 fn army_key(country: u32, group: u32) -> u64 { (country.to_u64() << 32) | group.to_u64() }
 
-/// The armies in the log whose country holds one of the slots, by country and the lower number of the army.
+/// A disbanded army can still own a combat log. Only a known army group is excluded.
+priv fn is_army_group(orders: facts.kit.TableAt, handle: u64) -> bool {
+    let .Some(order) = orders.find(0, handle) else { return false }
+    (orders.number(IS_GROUP, order) ?? 0) != 0
+}
+
+/// Each log is keyed by country and the army number shared with its loss rows.
 fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope) -> Map<u64, Army> {
     let groups: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_GROUPS)
     let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     let active: Map<u64, Army> = Map.new()
+    if scope.slots is .Some(only) {
+        for country in countries_of(tables, only) {
+            let .Some(of) = facts.kit.slot_of(links, country) else { continue }
+            if !has(held, of) || !has(only, of) { continue }
+            for row in groups.rows_between(record.file.Key { high: country.to_u64(), low: 0 }, record.file.Key { high: country.to_u64(), low: std.u64.MAX }) {
+                let key = groups.key(row)
+                if is_army_group(orders, key.low) { continue }
+                active.insert(army_key(country, (key.low >> 32).to_u32()), Army { slot: of, handle: key.low })
+            }
+        }
+        return active
+    }
     let country: Option<u32> = .None
     let slot: Option<u32> = .None
     for row in groups.named_rows() {
@@ -128,10 +146,10 @@ fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope) -> Map<u64
         if country != .Some(key.high.to_u32()) {
             country = .Some(key.high.to_u32())
             slot = facts.kit.slot_of(links, key.high.to_u32())
-            if slot is .Some(of) && (!has(held, of) || (scope.slots is .Some(only) && !has(only, of))) { slot = .None }
+            if slot is .Some(of) && !has(held, of) { slot = .None }
         }
         let .Some(of) = slot else { continue }
-        if orders.find(0, key.low) is .Some(order) && (orders.number(IS_GROUP, order) ?? 0) != 0 { continue }
+        if is_army_group(orders, key.low) { continue }
         active.insert(army_key(key.high.to_u32(), (key.low >> 32).to_u32()), Army { slot: of, handle: key.low })
     }
     active

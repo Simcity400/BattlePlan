@@ -468,6 +468,13 @@ const STATE_AMOUNT_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(STA
 
 /// What the state window shows using only `STATE_AMOUNT_READS`, without the map-mode origin, oil, route, rights or temporary tables.
 pub fn state_amounts(frame: record.derive.Frame, run: u32, content_: ResourceContent, words: ResourceWords, state: u32) -> Vec<(ResourceDefinition, i64)> fails { record.Invalid } {
+    let sources = state_operands(frame, run, content_, words, state)?
+    [(definition.clone(), content.tables.state_resources.state_resource_amount(operands)) for (definition, operands) in sources]
+}
+
+/// The amount and its explanation use the same building grants, route and
+/// resource pool, including the controller's origin when it has one.
+pub fn state_operands(frame: record.derive.Frame, run: u32, content_: ResourceContent, words: ResourceWords, state: u32) -> Vec<(ResourceDefinition, content.tables.state_resources.ResourceOperands)> fails { record.Invalid } {
     frame.check_reads(STATE_AMOUNT_NEEDS)?
     if words.run != run { fail record.Invalid { why: "hour ${frame.hour} is of run $run, but the names of its resources were looked up in run ${words.run}" } }
     let links = record.derive.Links.read(frame)?
@@ -487,11 +494,11 @@ pub fn state_amounts(frame: record.derive.Frame, run: u32, content_: ResourceCon
     let yields = yields_of(healthy, links, try overrides_of(frame), words, state, holder)?
     let (stored_span, base_span) = (span_of(stored.pool, state), span_of(base, state))
     let active = [is_active(numbers, own.token) for own in definitions]
-    let amounts: Vec<(ResourceDefinition, i64)> = []
+    let amounts: Vec<(ResourceDefinition, content.tables.state_resources.ResourceOperands)> = []
     for at in 0..definitions.len() {
         let token = definitions[at].token
         let operands = content.tables.state_resources.resource_operands(base_span.number(base, token) ?? 0, stored_values(stored_span, stored, token), inputs.gate.number(input) != 0, inputs.global_factor.number(input), origin, content_.bonuses, grants_for(words, token, active[at], state, yields)?)
-        amounts.push((definitions[at].clone(), content.tables.state_resources.state_resource_amount(operands)))
+        amounts.push((definitions[at].clone(), operands))
     }
     amounts
 }

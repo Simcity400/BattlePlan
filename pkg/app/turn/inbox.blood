@@ -20,22 +20,26 @@ pub const CONTROLS: window.Id = window.Id { number: 3 }
 /// `std.hot`; without it that list would close for good when the desktop lets go of the last one, and nobody could wake the task any more.
 /// `order`: whether something of the screen is still missing, for whoever works ahead.
 /// `walks`: for the two who mount the game's files at an opening, the campaign's keeper and the map.
+/// `cards`: one or none, a hand on the card for whoever makes something on it beside the turns and wasn't given one.
+/// `files`: one or none, a share of what the map has read of the game's files, for whoever makes a window of the game.
 /// `now`: pieces for the very next turn, also for one that moves the hour; `made`: all others.
-pub struct Inbox { priv told: std.sync.Channel<window.Told>, priv now: std.sync.Channel<Made>, priv made: std.sync.Channel<Made>, priv held: std.sync.Channel<window.Told>, priv is_awake: std.sync.Atomic<bool>, priv is_rung: std.sync.Atomic<bool>, priv keeper: u64, pub marks: sys.marks.Marks, pub order: sys.order.Order, pub holds: std.sync.Shared<MapHolds>, pub walks: content.layers.Walks }
+pub struct Inbox { priv told: std.sync.Channel<window.Told>, priv now: std.sync.Channel<Made>, priv made: std.sync.Channel<Made>, priv held: std.sync.Channel<window.Told>, priv is_awake: std.sync.Atomic<bool>, priv is_rung: std.sync.Atomic<bool>, priv keeper: u64, pub marks: sys.marks.Marks, pub order: sys.order.Order, pub holds: std.sync.Shared<MapHolds>, pub walks: content.layers.Walks, pub cards: sys.turns.One<Vec<wgpu.Card>>, pub files: sys.turns.One<Vec<app.details.MapFiles>>, read_delay_ms: std.sync.Atomic<u64> }
 /// Tests and whoever measures nothing.
 pub fn Inbox.new() -> Inbox { Inbox.marked(false) }
 /// `is_on`: whether what took how long is written down (`sys.marks`).
 pub fn Inbox.marked(is_on: bool) -> Inbox {
     let told = std.sync.Channel.unbounded<window.Told>()
     let keeper: u64 = match move std.hot.try_box_new_shared<std.sync.Sink<window.Told>>(told.sink()) { .Ok(key) => key, .Err(sink) => { sink.release(); 0 } }
-    Inbox { told, now: std.sync.Channel.unbounded<Made>(), made: std.sync.Channel.unbounded<Made>(), held: std.sync.Channel.unbounded<window.Told>(), is_awake: std.sync.Atomic.new(false), is_rung: std.sync.Atomic.new(false), keeper, marks: sys.marks.Marks.new(is_on), order: sys.order.Order.new(), holds: std.sync.Shared.new(MapHolds.new()), walks: content.layers.Walks.new() }
+    Inbox { told, now: std.sync.Channel.unbounded<Made>(), made: std.sync.Channel.unbounded<Made>(), held: std.sync.Channel.unbounded<window.Told>(), is_awake: std.sync.Atomic.new(false), is_rung: std.sync.Atomic.new(false), keeper, marks: sys.marks.Marks.new(is_on), order: sys.order.Order.new(), holds: std.sync.Shared.new(MapHolds.new()), walks: content.layers.Walks.new(), cards: sys.turns.One.new(Vec.new_linear<wgpu.Card>()), files: sys.turns.One.new(Vec.new_linear<app.details.MapFiles>()), read_delay_ms: std.sync.Atomic.new(0u64) }
 }
 /// After all tasks have ended. What still lies in it is thrown away, with what it holds of the card.
 pub fn Inbox.close(move inbox: Inbox) needs { std.sys.Fs, wgpu.Gpu } {
-    let Inbox { told, now, made, held, keeper, marks, holds, walks, .. } = move inbox
+    let Inbox { told, now, made, held, keeper, marks, holds, walks, cards, files, .. } = move inbox
     marks.close()
     holds.release()
     walks.close()
+    cards.close { move left => left.drain_with { move one => one.close() } }
+    files.close { move left => left.drain_with { move one => one.close() } }
     now.close_drain { move one => one.discard() }
     made.close_drain { move one => one.discard() }
     held.release()
@@ -44,6 +48,25 @@ pub fn Inbox.close(move inbox: Inbox) needs { std.sys.Fs, wgpu.Gpu } {
         own.release()
     }
     told.release()
+}
+/// Another card is there: whoever asks for a hand on it gets one on this.
+fn Inbox.lend_card(inbox: Inbox, card: wgpu.Card) needs { wgpu.Gpu } {
+    let left = inbox.cards.with { mut held =>
+        let fresh = Vec.new_linear<wgpu.Card>()
+        fresh.push_linear(card.again())
+        std.mem.replace(mut held, move fresh)
+    }
+    left.drain_with { move one => one.close() }
+}
+/// From here on, as long as the map is drawn from them, windows of the game can have a share.
+fn Inbox.lend_files(inbox: Inbox, installation: u64, basis: map.world.Basis) {
+    let fresh = app.details.MapFiles.of(installation, basis)
+    inbox.files.with { mut held => std.mem.swap(mut held, mut fresh) }
+    fresh.drain_with { move one => one.close() }
+}
+fn Inbox.take_files_back(inbox: Inbox) {
+    let left = inbox.files.with { mut held => std.mem.replace(mut held, Vec.new_linear<app.details.MapFiles>()) }
+    left.drain_with { move one => one.close() }
 }
 /// For `window.Desk.open`, which fills it.
 pub fn Inbox.told(inbox: Inbox) -> view std.sync.Channel<window.Told> from { inbox } { inbox.told }
@@ -78,7 +101,7 @@ pub fn Inbox.pass_on(inbox: Inbox, bell: std.sync.Channel<bool>) {
         inbox.ring()
     }
 }
-fn Inbox.ring(inbox: Inbox) { if !inbox.is_rung.swap(true, std.sync.Ordering.AcqRel) { let _ = inbox.told.send(.Redraw(BELL)) } }
+pub fn Inbox.ring(inbox: Inbox) { if !inbox.is_rung.swap(true, std.sync.Ordering.AcqRel) { let _ = inbox.told.send(.Redraw(BELL)) } }
 fn Inbox.has_bell(inbox: Inbox) -> bool { inbox.is_rung.load(std.sync.Ordering.Acquire) }
 /// Before whoever rang is asked what he wants: from here on he rings anew. What else was heard meanwhile stays in its order; says whether somebody waits for the answer to any of it.
 fn Inbox.hear_bell(inbox: Inbox) -> bool {
@@ -98,6 +121,14 @@ fn Inbox.hear_bell(inbox: Inbox) -> bool {
 /// `pace.wait` stands around it: it counts for no picture.
 pub fn Inbox.wait(inbox: Inbox, seconds: Option<f64>) -> bool {
     if inbox.has_news() { return true }
+    inbox.sleep(seconds)
+}
+/// The same for whoever takes only what the desktop says: what others have made and nobody takes yet doesn't keep him awake.
+pub fn Inbox.wait_told(inbox: Inbox, seconds: Option<f64>) -> bool {
+    if inbox.told.len() != 0 || inbox.held.len() != 0 { return true }
+    inbox.sleep(seconds)
+}
+priv fn Inbox.sleep(inbox: Inbox, seconds: Option<f64>) -> bool {
     let came: Option<window.Told> = match seconds {
         .None => try inbox.told.recv()
         .Some(limit) => inbox.told.recv_timeout(nanoseconds(limit)).ok()
@@ -107,13 +138,15 @@ pub fn Inbox.wait(inbox: Inbox, seconds: Option<f64>) -> bool {
     true
 }
 /// Sleeps for so many nanoseconds, though something has come, until something comes that somebody waits for the answer to (`is_awaited`), and says whether it has. What came stays in its order.
-pub fn Inbox.wait_out(inbox: Inbox, left: u64) -> bool needs { std.sys.Clock } {
+///
+/// `heeds_bell`: also whoever only rang. Not while his command is being answered: he has rung for the very turn that this sleep stands behind.
+pub fn Inbox.wait_out(inbox: Inbox, left: u64, heeds_bell: bool = true) -> bool needs { std.sys.Clock } {
     let end = std.sys.Clock.now().saturating_add(left)
     // What `wait` has taken out lies in the other list already.
     let count = inbox.held.len()
     let is_over = false
     for _ in 0..count { if inbox.held.try_recv() is .Ok(told) {
-        is_over = is_over || is_awaited(told)
+        is_over = is_over || is_awaited(told) && (heeds_bell || !is_bell(told))
         let _ = inbox.held.send(told)
     } }
     while !is_over {
@@ -121,11 +154,12 @@ pub fn Inbox.wait_out(inbox: Inbox, left: u64) -> bool needs { std.sys.Clock } {
         // What lies there once the time is over is looked at all the same.
         let next: Option<window.Told> = if now < end { inbox.told.recv_timeout(end - now).ok() } else { inbox.told.try_recv().ok() }
         let .Some(told) = next else { return false }
-        is_over = is_awaited(told)
+        is_over = is_awaited(told) && (heeds_bell || !is_bell(told))
         let _ = inbox.held.send(told)
     }
     true
 }
+priv fn is_bell(told: window.Told) -> bool { told is .Redraw(whose) && whose == BELL }
 /// A day at most: whoever waits longer asks again, and no wish is too large for the clock.
 fn nanoseconds(seconds: f64) -> u64 { if seconds > 0.0 { (seconds.min(86_400.0) * 1e9).to_u64() } else { 0 } }
 /// Whether something lies in it. 20 ns: asked between two pieces of work that can wait.

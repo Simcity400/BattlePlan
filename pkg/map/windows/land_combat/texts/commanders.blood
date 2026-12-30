@@ -33,11 +33,23 @@ pub struct Commanders {
     units: Result<content.script.sub_units.SubUnits, str>
 }
 
+priv enum TraitsRead { Leaders(Result<content.names.unit_leader.Leaders, content.Failure>), Advisors(Result<content.military.leader_traits.LeaderTraits, content.Failure>) }
 /// Reads them. With definitions it is settled at once.
 pub fn Commanders.read(files: CommanderFiles, definitions: Option<view Definitions>, mut notes: Vec<str>) -> Commanders needs { content.Reading } fails { content.Failure } {
-    let leaders = read_leaders(files, { _ => .None })?
-    let units = told(try content.names.unit_leader.sub_units.sub_units(files.layers))
-    let advisor_traits = told(try read_advisor_traits(files))
+    let read: Vec<TraitsRead> = std.tasks.par_map_dynamic([true, false], 1) { is_leaders =>
+        if is_leaders { .Leaders(try read_leaders(files, { _ => .None })) } else { .Advisors(try read_advisor_traits(files)) }
+    }
+    let (leaders_read, advisors_read): (Vec<content.names.unit_leader.Leaders>, Result<content.military.leader_traits.LeaderTraits, str>) = ([], .Err(""))
+    for one in move read {
+        match move one {
+            .Leaders(own) => leaders_read.push((move own)?)
+            .Advisors(own) => advisors_read = told(move own)
+        }
+    }
+    let leaders = leaders_read.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the traits of commanders were not read") }
+    let advisor_traits = move advisors_read
+    // Whoever has the names of the game's keys has read these with them.
+    let units: Result<content.script.sub_units.SubUnits, str> = if files.names.sub_units is .Some(own) { .Ok(own.clone()) } else { told(try content.names.unit_leader.sub_units.sub_units(files.layers)) }
     for line in leaders.skills.warnings() { notes.push(line.clone()) }
     note_files(leaders, units, mut notes)
     let commanders = Commanders {

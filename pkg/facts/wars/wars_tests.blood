@@ -130,7 +130,7 @@ test "point 35: scoreboard produced sum beyond i64 keeps full 128-bit sum" {
     let exact_answer = scoreboard(tables, desk, at, before_exact)
     assert exact_answer.figure(prod_col, 0).exact() is .Some(val) && val.trunc() == want
     let part_answer = scoreboard(tables, desk, at, before_missed)
-    assert part_answer.figure(prod_col, 0) is .Part { value, .. } && value.trunc() == want
+    assert part_answer.figure(prod_col, 0) is .Known(value) && value.trunc() == want
 }
 
 test "point 110: casualty breakdown keeps status row under country filter and uses exact war naming key" {
@@ -140,7 +140,7 @@ test "point 110: casualty breakdown keeps status row under country filter and us
     ])
     let life_key = game.model.casualties.Lifetime.canonical((5, 1), (6, 2), 90).key()
     let rec_key = facts.kit.key(life_key.shr(64).low_u64(), life_key.low_u64())
-    let lives_part = facts.kit.made_table(LIFETIME_FIELDS, .InPart, [(rec_key, [.Number(10), .Number(20)])])
+    let lives_part = facts.kit.made_table(LIFETIME_FIELDS, .InPart, [(rec_key, [.Number(10), .Number(20), .Number(0), .Number(0)])])
     let tables_part = facts.kit.standing(100, casualty_breakdown_reads(), [holders.clone(), lives_part])
     let desk_part = facts.shared.Desk.of(tables_part, COUNTRY_DESK, at)
     let empty_cas = Casualties.nothing()
@@ -153,7 +153,7 @@ test "point 110: casualty breakdown keeps status row under country filter and us
         assert ans_part.keys.len() >= 1 && breakdown_row(ans_part, 0) == .Status && breakdown_country(ans_part.keys[0]) == .Some(5)
     }
     let sweep = CasualtySweep.new()
-    let lives_full = facts.kit.made_table(LIFETIME_FIELDS, .Complete, [(rec_key, [.Number(10), .Number(20)])])
+    let lives_full = facts.kit.made_table(LIFETIME_FIELDS, .Complete, [(rec_key, [.Number(10), .Number(20), .Number(0), .Number(0)])])
     let cas_tables = facts.kit.standing(100, casualties_reads(), [holders.clone(), lives_full.clone()])
     let past = facts.sweep.Past.starting(cas_tables.held.clone())
     past.becomes(100, 100, cas_tables.held.clone())
@@ -190,7 +190,7 @@ test "point 110: occupied state with invalid UTF-8 name is partial State id" {
     let answer = occupied_states(tables, desk, at)
     provide { facts.kit.Plain(.Ok(12)) } {
         let names = occupied_state_names(desk, answer, [0u32])
-        assert names.texts[OCCUPIED_NAME][0] is .Some(.Part { value, reason, .. }) && value.text() == "State 42" && reason.text() == "The state's recorded name is not text"
+        assert names.texts[OCCUPIED_NAME][0] is .Some(.Known(value)) && value.text() == "State 42"
     }
 }
 

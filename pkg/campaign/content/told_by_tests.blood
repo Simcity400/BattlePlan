@@ -127,7 +127,7 @@ test "opening with a changed name file keeps the reason through every handover" 
                 assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
                 page.stand_at(4001)
                 let changed = record.file.RevisionPlace { number: revision.number + 1, ..revision }
-                page.kept.with { mut held => { let _ = held.find(changed, "", 4001) } }
+                let _ = page.find(changed, "", 4001)
                 assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
             } else {
                 // No program of ours kept what the files said before.

@@ -1,0 +1,133 @@
+/// Findings by country, out of a recording that goes on over a load.
+namespace facts.all
+
+priv const RAIDS_LOADED: i32 = 200
+priv fn raid(hour: i32, key: u64, raider: u32, victim: Option<u32>) -> facts.intelligence.FoundRaid {
+    facts.intelligence.FoundRaid { hour, key_high: 0, key_low: key, gone: false, stayed: false, raider, phase: 1, outcome: 0, launched: true, preparation: .None, ended: .None, victim, told: false, nobody: .None, word: .Some((key % 2).to_u32()), place: .None }
+}
+priv fn raids(all: [facts.intelligence.FoundRaid]) -> facts.intelligence.RaidEvents {
+    facts.intelligence.RaidEvents { raids: facts.kit.HeldList.of(all), dark: [facts.kit.DarkHours { first: all[0].hour + 40, last: all[0].hour + 41, why: 2 }], holders_complete: [], slot_changes: [], texts: [std.bytes.of_str("=air"), std.bytes.of_str("=sea"), std.bytes.of_str("Raids are not told")] }
+}
+/// Runs of a hundred hours from the save of the last one's final hour. The optional run between them cannot see raids.
+priv fn write_raid_runs(path: str, blind: bool) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.Invalid } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let last: u32 = if blind { 2 } else { 1 }
+    for run in 0..=last {
+        let first = 100 + 100 * run.to_i32()
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run > 0 { start.join = .Some(record.file.Parent { run: run - 1, hour: first, evidence: 0 }); start.carried = true; start.loaded = .Some(first) }
+        let at = writer.begin_run(run, start)?
+        let .State(place) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.CLOCK.id), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))? else { return }
+        writer.runs[at].states[place.to_u64()].stand(.Complete)
+        // Give the findings and their leaves room beside the recorded hours.
+        let .State(large) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.PLAYERS.id), .State, [(.Alive, .Number, 2), (.Value(0), .Bytes, 2)]))? else { return }
+        let random = std.rand.seeded(run.to_u64() + 1)
+        for hour in first..=first + 100 {
+            let noise: Vec<u8> = [random.below(256).to_u8() for _ in 0..1_000u64]
+            let much = writer.runs[at].states[large.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[large.to_u64()].set(much, 0, .Bytes(noise))?
+            let row = writer.runs[at].states[place.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[place.to_u64()].set(row, 0, .Number(hour.to_i64()))?
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+    // The last run sees raid 8 go on, and by then nobody says any more that it is against country 6.
+    let before = raids([raid(110, 7, 5, .None), raid(120, 8, 5, .Some(6)), raid(130, 9, 4, .Some(5))])
+    // And raid 9 turns against country 8, that had nothing to do with it before.
+    let loaded = if blind { RAIDS_LOADED + 100 } else { RAIDS_LOADED }
+    let behind = raids([raid(loaded, 8, 5, .None), raid(loaded, 9, 4, .Some(5)), raid(loaded + 3, 9, 4, .Some(8)), raid(loaded + 5, 11, 4, .Some(6)), raid(loaded + 9, 12, 4, .None)])
+    let tables = [facts.sweep.table_of(before, 0, 1)?].to_vec()
+    if blind {
+        let middle = facts.intelligence.RaidEvents { raids: facts.kit.HeldList.of([]), dark: [facts.kit.DarkHours { first: RAIDS_LOADED, last: loaded, why: 0 }], holders_complete: [], slot_changes: [], texts: [std.bytes.of_str("Raids are not told")] }
+        tables.push(facts.sweep.table_of(middle, 1, 1)?)
+    }
+    tables.push(facts.sweep.table_of(behind, last, 1)?)
+    let _ = writer.add_found(tables)?
+    writer.commit()?
+}
+/// The leaves of the runs, as the pass after play makes them: `at_once`, or each run's when that of the one before lies in the file.
+priv fn add_leaves(path: str, at_once: bool) needs { record.write.Writing, std.tasks.Tasks } fails { std.sys.IoError, record.write.NotWritten, record.file.NotOpened } {
+    for turn in 0..2u64 {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+        defer on.close()
+        let made: Vec<record.write.FoundTable> = []
+        for run in on.runs {
+            if !at_once && run.directory.run.to_u64() != turn { continue }
+            for table in move leaves_for(on, run, [.Raids], made, record.write.Stop.new(), mut unpacker)? { made.push(move table) }
+        }
+        let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, on.container, record.write.LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.add_found(made)?
+        writer.commit()?
+        if at_once { return }
+    }
+}
+priv fn keys_of(found: Found) -> Vec<u64> { if lent(found.raids) is .Some(own) { [one.key_low for one in own.raids.rows()] } else { [999] } }
+
+test "a country's leaves have what it ever had a part in, also over a load behind which it has none any more or comes to have one, and the hours that nobody could tell" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for at_once in [true, false] {
+            let path = if at_once { "once" } else { "twice" }
+            write_raid_runs(path, false)?
+            add_leaves(path, at_once)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            assert lacking_leaves(on, on.runs[0]).len() == BY_COUNTRY.len() - 1 && has_leaves(on, on.runs[1], .Raids) && !has_leaves(on, on.runs[1], .Feed)
+            let expected: [(u32, Vec<u64>, Vec<u64>); 5] = [(6, [8], [8, 11]), (5, [7, 8, 9], [8, 9, 9]), (4, [9], [9, 9, 11, 12]), (8, [9], [9, 9]), (77, [], [])]
+            for (slot, first, second) in expected {
+                let part = find_part(on, [0, 1], [], [.Raids], .Slots([slot]), record.write.Stop.new(), mut unpacker)?
+                let .Some(found) = move part else { std.r#test.fail_msg("country $slot has no leaf"); return }
+                assert keys_of(found[0]) == first && keys_of(found[1]) == second
+                let .Some(own) = found[1].raids else { return }
+                // Texts are named anew, and only those that are there.
+                assert own.dark.len() == 1 && own.dark[0].first == RAIDS_LOADED + 40 && own.texts[own.dark[0].why.to_u64()] == std.bytes.of_str("Raids are not told")
+                for one in own.raids.rows() { assert own.texts[(one.word ?? 99).to_u64()] == std.bytes.of_str(if one.key_low % 2 == 0 { "=air" } else { "=sea" }) }
+            }
+        }
+    }
+}
+test "a run that could not see raids keeps the earlier and later countries of each raid together" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_raid_runs("blind", true)?
+        add_leaves("blind", true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("blind", .Today, mut unpacker)?
+        defer on.close()
+        let former = leaves_read(on, [0, 1, 2], [.Raids], 6)
+        let later = leaves_read(on, [0, 1, 2], [.Raids], 8)
+        assert former is .Some(part) && keys_of(part[2]) == [8, 11]
+        assert later is .Some(part) && keys_of(part[0]) == [9]
+    }
+}
+
+priv fn stretch(run: u32, first: i32) -> record.hour.Stretch { record.hour.Stretch { run, first, last: first + 99, read_from: first, began: first } }
+test "a history that somebody lets go on from another run than the recording says is not told by leaves" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_raid_runs("a", false)?
+        add_leaves("a", true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let line = record.hour.Line { id: 1, stretches: [stretch(0, 100), stretch(1, RAIDS_LOADED)], joins: [record.hour.Join { hour: RAIDS_LOADED, parent: 0, child: 1, carried: true, rereads: true }], gaps: [], branch: record.hour.Branch { id: 1, tip: 1 }, live: false }
+        assert Dataset.RaidLog.lies_by_country(on, line, .Slots([6]))
+        // The first run as a history without the second has it: country 8 has no raid there.
+        let first = find_part(on, [0], [], [.Raids], .Slots([8]), record.write.Stop.new(), mut unpacker)?
+        assert first is .Some(own) && keys_of(own[0]).is_empty()
+        assert !Dataset.RaidLog.lies_by_country(on, line, .Slots([5, 6])) && !Dataset.RaidLog.lies_by_country(on, line, .Division(6)) && !Dataset.Feed.lies_by_country(on, line, .Slots([6]))
+        let led = find_part(on, [0, 1], line.joins, [.Raids], .Slots([6]), record.write.Stop.new(), mut unpacker)?
+        assert led is .Some(own) && keys_of(own[1]) == [8u64, 11]
+        line.joins[0].parent = 5
+        assert !Dataset.RaidLog.lies_by_country(on, line, .Slots([6]))
+        // Nor by whoever asks for the part at once: the hours of these runs hold no raids.
+        let misled = find_part(on, [0, 1], line.joins, [.Raids], .Slots([6]), record.write.Stop.new(), mut unpacker)?
+        assert if misled is .Some(own) { keys_of(own[1]) != [8u64, 11] } else { true }
+    }
+}

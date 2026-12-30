@@ -10,7 +10,7 @@ pub struct Reader {
     pub unknown: Vec<(str, str)>
 }
 pub fn Reader.new(words: content.script.Vocabulary, move lexed: content.script.native.Lexed) -> Reader from { words } {
-    Reader { native: content.script.native.Reader.new(lexed.tokens), words, read_ok: true, unknown: [] }
+    Reader { native: content.script.native.Reader.new(move lexed), words, read_ok: true, unknown: [] }
 }
 
 pub fn read_string(text: [u8]) -> Vec<u8> { content.parser.read_string(text) }

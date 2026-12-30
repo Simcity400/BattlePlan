@@ -152,7 +152,7 @@ fn step_glides(
 }
 priv fn keep_grounds(mut grounds: Vec<app.pages.GroundPicture>, names: Vec<str>) { grounds.retain({ held => names.contains(held.name) }) }
 priv fn has_ground(grounds: [app.pages.GroundPicture], name: str) -> bool { grounds.any({ held => held.name == name }) }
-priv fn box_of(arrangement: settings.pages.Arrangement, boxes: [draw.marks.Rect], id: settings.pages.PlacementId) -> draw.marks.Rect { if arrangement.widgets.find_index({ own => own.id == id }) is .Some(at) { boxes[at] } else { draw.marks.Rect {} } }
+fn box_of(arrangement: settings.pages.Arrangement, boxes: [draw.marks.Rect], id: settings.pages.PlacementId) -> draw.marks.Rect { if arrangement.widgets.find_index({ own => own.id == id }) is .Some(at) { boxes[at] } else { draw.marks.Rect {} } }
 priv fn place_of_glide(glides: [Glide], id: settings.pages.PlacementId) -> Option<u64> { glides.find_index({ own => own.id == id }) }
 priv fn between(from: draw.marks.Rect, to: draw.marks.Rect, share: f32) -> draw.marks.Rect {
     draw.marks.Rect.of(from.x0 + (to.x0 - from.x0) * share, from.y0 + (to.y0 - from.y0) * share, from.x1 + (to.x1 - from.x1) * share, from.y1 + (to.y1 - from.y1) * share)
@@ -170,7 +170,8 @@ fn App.show_page(mut a: App) needs { Drawing } {
     }
     let opened: Option<(settings.pages.PlacementId, widget.core.Control)> = .None
     if a.state.frames().state() is .Open { placement, popover } { opened = .Some((placement, control_of(popover))) }
-    put_on_page(mut a.page, a.state, a.kinds, a.said, a.dress, a.design, a.drawings, role, expanded, opened)
+    put_on_page(mut a.page, a.state, a.kinds, a.said, a.dress, a.design, a.drawings, role, expanded, opened, a.ui.scrolls.offset_of(a.state.pages().shown()))
+    throw_left(a.page.take_left())
     let most = a.page.most_offset()
     let gap = a.state.page_room().metrics.gap
     let seen = shrunk(a.said.laid.area, a.dress.scale)
@@ -189,18 +190,22 @@ fn App.show_page(mut a: App) needs { Drawing } {
     a.said.page_bar = if a.said.page_way is .Some(own) { .Some(app.bars.PageBar.of(a.ui.page_bar, own, bar_look)) } else { .None }
     a.said.is_page_gliding = is_gliding
 }
+/// What the campaigns have let go of since the last turn: columns of hours that nobody is near any more, some MB with each jump.
+fn App.throw_unwanted(mut a: App) needs { Errands } { for at in 0..a.own.held.len() { throw_left(a.own.held[at].campaign.take_left()) } }
+/// What was let go of is freed beside the turns.
+fn throw_left(move left: campaign.open.Left) needs { Errands } { if !left.is_empty() { Errands.throw_away(.Left(Box.new(left))) } }
 /// Apart from `show_page`, because the compiler takes a call with `mut a.page` in a function that has a closure as one that may change all of `a`.
 priv fn is_among(placements: [settings.pages.Placement], id: settings.pages.PlacementId) -> bool { placements.any({ placement => placement.id == id }) }
 /// Its parts one by one, so that the page is seen to be none of what it is lent.
 priv fn put_on_page(
     mut page: dash.page.Page, state: settings.app.App, kinds: dash.kinds.Kinds, said: Said, dress: app.pages.Dress, design: draw.style.Design, drawings: draw.icons.Drawings, role: settings.campaigns.Role, expanded: Option<dash.page.Expanded>
-    opened: Option<(settings.pages.PlacementId, widget.core.Control)>,
+    opened: Option<(settings.pages.PlacementId, widget.core.Control)>, offset: f32,
 ) {
     let place = state.pages().place()
     let laid: view Laid = said.laid
     let shown = dash.page.Shown {
         kinds, place, catalogue: state.pages().catalogue(), role, placements: laid.placements, rects: laid.rects, area: laid.area, height: laid.height, icons: state.settings().value().widget_icons, around: said.around
-        previews: said.shown_previews, expanded, opened, is_editing: is_arranging(state), expand_keys: said.expand_keys.clone(), map_widget: said.map_widget.clone(), held: carried(laid.glides)
+        previews: said.shown_previews, expanded, opened, is_editing: is_arranging(state), expand_keys: said.expand_keys.clone(), map_widget: said.map_widget.clone(), held: carried(laid.glides), offset: .Some(offset)
     }
     page.show(shown, dress.look(design, drawings, .Full).cx)
 }

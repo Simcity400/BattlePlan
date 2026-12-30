@@ -155,8 +155,6 @@ priv fn recorded(mut d: Draws) -> value.Value<value.number.Fixed> {
     let x = a_figure(mut d)
     let why = a_reason(mut d)
     match d.below(8) {
-        0 => value.part(x, why, .Partial)
-        1 => value.part(x, why, .AtLeast)
         2 => value.not_recorded(why)
         3 => value.not_applicable(why)
         4 => if d.one_in(4) { value.pending(why) } else { .Known(x) }
@@ -169,7 +167,6 @@ priv fn vr(x: value.Value<value.number.Ratio>) -> str { "${std.arena.Ordinal.ind
 priv fn vt(x: value.Value<value.Text>) -> str {
     match x {
         .Known(text) => "0:${text.text()}:-"
-        .Part { value: text, reason, bound } => "${if bound is .Partial { "2" } else { "3" }}:${text.text()}:${why_of(reason)}"
         .Absent { gap, reason } => "${match gap { .NotRecorded => "4", .NotApplicable => "5", .Pending => "6" }}::${why_of(reason)}"
     }
 }
@@ -177,10 +174,8 @@ priv fn a_text(mut d: Draws) -> value.Value<value.Text> {
     let words = said(mut d)
     let why = a_reason(mut d)
     let held = value.text_or(.Some(words), why)
-    let .Known(text) = held else { return held }
+    let .Known(_) = held else { return held }
     match d.below(6) {
-        0 => .Part { value: text.clone(), reason: why, bound: .Partial }
-        1 => .Part { value: text.clone(), reason: why, bound: .AtLeast }
         2 => value.not_applicable(why)
         3 => value.pending(why)
         _ => held.clone()

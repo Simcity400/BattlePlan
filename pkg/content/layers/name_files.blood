@@ -64,6 +64,7 @@ struct NameSources {
 
 /// How much of the scripts and texts is looked through before somebody else has his turn.
 priv const NAMES_AT_ONCE: u64 = 4 << 20
+priv const FILES_AT_ONCE: u64 = 512
 
 priv fn name_index(folder: str, hash: [u8; 32], kind: NameKind, language: str) -> (str, [u8; 32]) {
     index_path(folder, hash, kind, language, false)
@@ -130,7 +131,7 @@ priv fn definitions_in(kind: NameKind, path: [u8], bytes: [u8], language: str) -
 /// The pack hashes the game's own layers without their descriptors.
 fn Layer.name_hash(layer: Layer) -> Option<[u8; 32]> {
     if layer.installed_hash is .None { return .None }
-    if layer.role is .Builtin | .AboveMods { return .Some(layer_hash(layer.inventory.digests())) }
+    if layer.role is .Builtin | .AboveMods { return (try layer.inventory.layer_hash_with(.None)).ok() }
     layer.installed_hash
 }
 /// An index that nobody has yet, its files with their digests and lengths, and what is made of it.
@@ -161,14 +162,14 @@ fn Layer.read_prior(layer: Layer, name_caches: [str], language: str) -> Option<P
     .Some(PriorNames { scripts, texts })
 }
 /// The indexes that neither the asker's folder nor the recorder's has, one for each state of a mod or of the game. Only of layers that were compared.
-fn Mount.forgotten_names(mount: Mount, language: str) -> Remembering needs { content.Reading } {
+fn Mount.forgotten_names(mount: Mount, language: str) -> Remembering needs { content.Reading } { mount.forgotten_names_of(mount.layers, language) }
+fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Remembering needs { content.Reading } {
     let out = Remembering { language: language.clone(), folder: if mount.name_caches.is_empty() { "" } else { mount.name_caches[0].clone() } }
     if out.folder.is_empty() { return out }
-    out.rules_key = mount.missing_defines()
-    out.targets = mount.extra_targets()
-    let layers = mount.layers()
-    for at in 0..layers.count() {
-        let layer: view Layer = layers.layer(at)
+    out.rules_key = missing_defines_of(mount.name_caches, hashed)
+    out.targets = mount.extra_targets_of(hashed)
+    for at in 0..hashed.len() {
+        let layer: view Layer = hashed[at]
         if layer.facts == .Carried || layer.role is .UserDirectory | .Visual || layer.withheld is .Some(_) || !layer.hashed { continue }
         let .Some(hash) = layer.name_hash() else { continue }
         for kind in [NameKind.Texts, NameKind.Scripts] {
@@ -390,9 +391,15 @@ fn NameDoubts.unread(mut out: NameDoubts, path: [u8]) {
 
 /// Nothing is read while all layers are the campaign's, and otherwise once.
 ///
-/// Ask behind `Layers.kept`, never inside: a kept piece says what the installed files say, for every campaign.
+/// Ask behind `Layers.kept`, never inside: a kept piece says what the installed files say, for every campaign. What was made with a doubt inside is this campaign's alone and is not kept.
+/// Where a reader can't be parted from its doubts, `Layers.kept_where_sure` asks before.
 pub fn Layers.name_doubts(layers: Layers) -> NameDoubts needs { content.Reading } {
-    if layers.mount.definition_gap() is .Some(why) {
+    let own = layers.doubts_told()
+    if !own.is_empty() { layers.asks(.Campaign) }
+    own
+}
+priv fn Layers.doubts_told(layers: Layers) -> NameDoubts needs { content.Reading } {
+    if layers.definition_gap() is .Some(why) {
         return NameDoubts { missing: .Some("Definitions are withheld: $why"), ..NameDoubts.default() }
     }
     if layers.mount.names_withheld is .None { return NameDoubts.default() }
@@ -469,6 +476,12 @@ fn Layers.names_as(layers: Layers, layer: u64, path: [u8], role: [u8]) -> Option
     let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
     .Some(script_definitions(role, bytes))
 }
+fn Layers.names_as_digest(layers: Layers, layer: u64, path: [u8], role: [u8], digest: [u8; 32]) -> Option<Definitions> needs { content.Reading } {
+    let lower = content.parser.lower(role)
+    if topology_file(lower) { return .Some(graph_source(lower, digest)) }
+    let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
+    .Some(script_definitions(role, bytes))
+}
 
 fn NameDoubts.under(doubts: NameDoubts, folders: [str], path: [u8]) -> bool {
     if content.layers.reach.under(folders, path) { return true }
@@ -506,7 +519,11 @@ fn NameDoubts.changed_names(doubts: NameDoubts, folders: [str]) -> Vec<(str, str
 
 /// The names in these folders whose definitions may be others than the campaign's, for either reason: a layer that the game did not prove it loaded, or a file
 /// that changed since. For whoever reads definitions himself; like `name_doubts` not inside of a kept piece.
-pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } { content.layers.reach.of(layers).catalogue(folders).with(layers.name_doubts().catalogue(folders)) }
+pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
+    let own = content.layers.reach.of(layers).catalogue(folders).with(layers.name_doubts().catalogue(folders))
+    if !own.is_clear() { layers.asks(.Campaign) }
+    own
+}
 /// The names in these folders for which today's definitions do not stand.
 pub fn NameDoubts.catalogue(doubts: NameDoubts, folders: [str]) -> content.layers.reach.Catalogue {
     let names: Map<str, str> = Map.new()

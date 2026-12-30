@@ -1,0 +1,45 @@
+/// The columns that layers have named, for a view whose camera goes up and down. On the way from the world to the ground it comes past a dozen heights at which another layer is shown. To ask all forty for their columns there,
+/// and to look each of them up among eight hundred, took half a millisecond of a picture; asked for once it takes a look.
+namespace map.layers.run
+
+/// What was named with these options and limits. Others forget all of it.
+struct ReadsKnown { options: Vec<MapOptions> = [], limits: Vec<Limits> = [], rows: Vec<LayerReads> = [] }
+/// `is_near`: on which side of its height the camera stood (`Layer.reads_near`). `has_room`: whether the view has room for the columns.
+struct LayerReads { layer: Layer, is_near: bool, wanted: map.hour.Wanted, has_room: bool }
+
+/// Whether the camera stands below the height at which a layer names more columns than from afar. For every other layer they hang on the options and limits alone.
+fn Layer.reads_near(layer: Layer, camera: Heights, limits: Limits) -> bool {
+    match layer {
+        .Snow => camera.below(limits.snow_grade)
+        .Ships => camera.height < limits.ships
+        _ => false
+    }
+}
+
+/// Where the columns of a layer lie among those that are known. It is asked for them once.
+priv fn ReadsKnown.place(mut known: ReadsKnown, layer: Layer, options: MapOptions, camera: Heights, limits: Limits) -> u64 {
+    let is_near = layer.reads_near(camera, limits)
+    if known.rows.find_index({ row => row.layer == layer && row.is_near == is_near }) is .Some(at) { return at }
+    let wanted = map.hour.Wanted.nothing()
+    layer.reads(options, camera, limits, mut wanted)
+    wanted.rules = limits.looks
+    known.rows.push(LayerReads { layer, is_near, wanted, has_room: false })
+    known.rows.len() - 1
+}
+
+/// `LayerSet.of`, and the columns among them for which there may be no room yet.
+fn LayerSet.of_known(options: MapOptions, camera: Heights, limits: Limits, mut known: ReadsKnown) -> (LayerSet, map.hour.Wanted) {
+    if !(known.options.len() == 1 && known.options[0] == options && known.limits[0] == limits) { known = ReadsKnown { options: [options.clone()], limits: [limits.clone()] } }
+    let (set, news) = (LayerSet { report: options.report, camera, ships_limit: .Some(limits.ships), ..LayerSet.nothing() }, map.hour.Wanted.nothing())
+    let is_first = known.rows.is_empty()
+    for layer in layers_shown(options, camera, limits) {
+        let at = known.place(layer, options, camera, limits)
+        if !known.rows[at].has_room { news.add_all(known.rows[at].wanted) }
+        known.rows[at].has_room = true
+        set.layers.push(layer)
+        set.reads.push(known.rows[at].wanted.clone())
+        set.refused.push(layer.refuses(options))
+    }
+    if is_first && options.report { news.add_all(report_reads()) }
+    (set, news)
+}

@@ -22,24 +22,6 @@ priv fn build_same(mut w: Widget, given: WidgetGiven, mut laid: Option<SameLaid>
     })
     drawn
 }
-test "a marked hour changes the heading and its tip even when the values stay the same" {
-    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
-        let kit = Kit.new()
-        let given = live_given()
-        let (w, laid) = (Widget.new(), Option<SameLaid>.None)
-        given.frame.title = "Oil"
-        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
-        given.frame.hour_note = .Some(("Read late", "Some values may be too new."))
-        assert given.frame.shown_title() == "Read late · Oil"
-        assert build_same(mut w, given, mut laid, 1, 11, kit) == 1
-        let .Some(title) = w.kept.sheet.extent(control_key(.Title)) else { assert false; return }
-        let _ = w.move_to(given, title.centre())
-        assert w.card(given, .None) is .Own(tip) && tip.title == "Oil" && tip.sub == .Some("Some values may be too new.")
-        let _ = w.leave(given)
-        given.frame.hour_note = .None
-        assert build_same(mut w, given, mut laid, 1, 12, kit) == 1 && given.frame.shown_title() == "Oil"
-    }
-}
 test "a body that says it is the same picture is drawn again only for another reason" {
     provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
         let kit = Kit.new()

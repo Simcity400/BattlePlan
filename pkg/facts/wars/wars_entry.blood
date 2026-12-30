@@ -3,9 +3,9 @@
 /// then only asks which look it shows.
 namespace facts.wars
 
-/// The row of a member of a war as of the last hour in which the war was seen. `attacks`: whether its side began the war. `unknown`: why it
-/// has no figures, or nothing.
-struct ShareRow { slot: u32, side: u8, attacks: Option<bool>, participants: u32, as_of: i32, outside: u32, tag: str, shared: bool, figures: [i64; 12], unknown: str }
+/// The row of a member of a war as of the last hour in which the war was seen. `attacks`: whether its side began the war. `unknown`: the
+/// reason for the missing figures. A withheld lend-lease rule affects only measures that depend on the deliveries.
+struct ShareRow { slot: u32, side: u8, attacks: Option<bool>, participants: u32, as_of: i32, outside: u32, tag: str, shared: bool, figures: [i64; 12], missing: [bool; 12], unknown: str }
 /// A war as it was in the last hour in which it was seen. `ends`: who began it against whom. `members`: by slot.
 struct NotedWar { hour: i32, view: u32, attacks: Option<bool>, ends: Option<(u32, u32)>, label: value.Value<value.Text>, members: Vec<ShareRow> }
 /// A war that the line has seen by the end of the run. `known`: how earlier runs left it, one or none. `notes`: how it was before it went or
@@ -54,18 +54,115 @@ priv fn WarsEntry.follow_run(mut entry: WarsEntry, found: WarOverview, wanted: W
     if wanted.labels || wanted.shares { entry.take_notes(found, wanted) }
     if wanted.labels { entry.take_falls(found) }
 }
+priv struct OpenIds { index: u64, id: WarId, relations: Vec<u32> }
+priv struct FollowIds { wars: u64, view: Option<(u32, u32)>, open: Vec<OpenIds>, stamp: Vec<u32>, gen: u32 }
+priv fn FollowIds.of(came: Following, found: WarOverview) -> FollowIds {
+    let total = found.relations.len()
+    let open: Vec<OpenIds> = []
+    if !came.open.is_empty() {
+        let map: Map<WarRelation, u32> = Map.new()
+        for at in 0..found.relations.len() { map.insert(found.relations[at], at.to_u32()) }
+        for war in came.open {
+            let rels: Vec<u32> = Vec.with_capacity(war.relations.len())
+            for rel in war.relations {
+                let id = if map.get_cloned(rel) is .Some(at) { at } else {
+                    let next = total.to_u32()
+                    map.insert(rel, next)
+                    total += 1
+                    next
+                }
+                rels.push(id)
+            }
+            open.push(OpenIds { index: war.index, id: war.id, relations: rels })
+        }
+    }
+    FollowIds { wars: came.wars, view: came.view, open, stamp: Vec.filled(total, 0u32), gen: 0 }
+}
+priv fn FollowIds.dedup_group(mut follow: FollowIds, rels: [u32]) -> Vec<u32> {
+    follow.gen += 1
+    let g = follow.gen
+    let out: Vec<u32> = Vec.with_capacity(rels.len())
+    for rel in rels {
+        let at = rel.to_u64()
+        if follow.stamp[at] != g {
+            follow.stamp[at] = g
+            out.push(rel)
+        }
+    }
+    out
+}
+priv fn FollowIds.see(mut follow: FollowIds, view: (u32, u32), found: WarOverview, sights: [u32], hour: i32) -> Vec<WarGroups> {
+    if follow.view != .Some(view) { follow.open.clear() }
+    follow.view = .Some(view)
+    if sights.is_empty() {
+        follow.open.clear()
+        return []
+    }
+    if sights.len() == 1 && follow.open.len() <= 1 {
+        let rels: [u32] = found.group_of(sights[0]).relations.view_of()
+        let matched = false
+        if follow.open.len() == 1 {
+            follow.gen += 1
+            let g = follow.gen
+            for rel in follow.open[0].relations { follow.stamp[rel.to_u64()] = g }
+            for rel in rels { if follow.stamp[rel.to_u64()] == g { matched = true; break } }
+        }
+        let next_rels = follow.dedup_group(rels)
+        if matched {
+            let own = WarGroups { index: follow.open[0].index, id: follow.open[0].id, groups: [0] }
+            follow.open[0].relations = next_rels
+            return [own]
+        }
+        let index = follow.wars
+        follow.wars += 1
+        let id = WarId { first_hour: hour, number: 0 }
+        follow.open = [OpenIds { index, id, relations: next_rels }]
+        return [WarGroups { index, id, groups: [0] }]
+    }
+    let groups: Vec<game.model.war_overview.SeenGroup<u32>> = Vec.with_capacity(sights.len())
+    for place in sights {
+        let sight = found.sights[place.to_u64()]
+        groups.push(game.model.war_overview.SeenGroup { relations: found.groups[sight.group.to_u64()].relations.clone(), representative: sight.named })
+    }
+    let open: Vec<game.model.war_overview.OpenWar<u32>> = [game.model.war_overview.OpenWar { id: war.index, relations: war.relations.clone() } for war in follow.open]
+    let assigned = game.model.war_overview.assignment(follow.wars, open, groups)
+    let seen: Vec<WarGroups> = []
+    for group in 0..assigned.len() {
+        if seen.find_index({ war => war.index == assigned[group] }) is .Some(place) { seen[place].groups.push(group) } else { seen.push(WarGroups { index: assigned[group], id: WarId { first_hour: hour, number: 0 }, groups: [group] }) }
+    }
+    let born: u32 = 0
+    let next: Vec<OpenIds> = []
+    for war in mut seen {
+        if follow.open.find_index({ held => held.index == war.index }) is .Some(place) { war.id = follow.open[place].id } else {
+            follow.wars += 1
+            war.id = WarId { first_hour: hour, number: born }
+            born += 1
+        }
+        follow.gen += 1
+        let g = follow.gen
+        let relations: Vec<u32> = []
+        for group in war.groups {
+            for rel in groups[group].relations {
+                let at = rel.to_u64()
+                if follow.stamp[at] != g { follow.stamp[at] = g; relations.push(rel) }
+            }
+        }
+        next.push(OpenIds { index: war.index, id: war.id, relations })
+    }
+    follow.open = next
+    seen
+}
 fn WarsEntry.follow_scenes(mut entry: WarsEntry, found: WarOverview) {
-    let following = entry.came.clone()
+    let following = FollowIds.of(entry.came, found)
     let (places, last_roster): (Map<u64, u32>, Map<u32, u32>) = (Map.new(), Map.new())
     for at in 0..entry.wars.len() { places.insert(entry.wars[at].index, at.to_u32()) }
     for at in 0..found.scenes.len() {
         let scene: view FoundScene = found.scenes[at]
         let end: i32 = if at + 1 < found.scenes.len() { found.scenes[at + 1].hour } else { std.i32.MAX }
-        let groups = found.seen_groups(scene)
         let hour = scene.hour
         let before: Vec<WarGroups> = []
         loop {
-            let seen = following.see((scene.slot, scene.country), groups, hour)
+            let seen = following.see((scene.slot, scene.country), found, scene.sights.view_of(), hour)
             // Once they are the wars that they were nothing changes any more, however often somebody looks.
             if hour > scene.hour && seen == before { break }
             entry.looks.push(Look { hour, scene: at.to_u32(), first: entry.seats.len().to_u32(), wars: following.wars })
@@ -199,18 +296,29 @@ fn share_rows(roster: Roster, sides: [SideNow], attacks: Option<bool>, hour: i32
         let unknown = now.unknown.clone()
         if (unknown == AMBIGUOUS_LEDGER || unknown == MISSING_LEDGER) && factors is .Err(why) { unknown = why.clone() }
         let figures: Vec<[i64; 12]> = []
-        if unknown.is_empty() {
-            match factors {
-                .Ok(held) => figures = side_figures(now.sums, held)
-                .Err(why) => unknown = why.clone()
+        if now.unknown.is_empty() {
+            if factors is .Err(why) && now.sums.any({ one => one.unpriced_sent() || one.unpriced_received() }) {
+                // The side's denominator depends on every delivery. The eight ledger entries of each member do not.
+                unknown = why.clone()
+                figures = [figures_of(one.scores, 0) for one in now.sums]
+            } else {
+                let scores = [if factors is .Ok(held) { one.weighed(held) } else { one.scores } for one in now.sums]
+                figures = side_figures(scores)
             }
         }
         for at in 0..own.len() {
             if !met.insert(own[at]) { continue }
             let (tag, shared): (str, bool) = if at < now.tags.len() { now.tags[at].clone() } else { ("", false) }
+            let missing = [!now.unknown.is_empty(); 12]
+            if now.unknown.is_empty() && !unknown.is_empty() {
+                missing[0] = true
+                missing[9] = now.sums[at].unpriced_sent()
+                missing[10] = now.sums[at].unpriced_received()
+                missing[11] = missing[9] || missing[10]
+            }
             rows.push(ShareRow {
                 slot: own[at], side, attacks: attacks_of(attacks, side), participants: roster.participants, as_of: hour, outside: roster.outside, tag, shared
-                figures: if unknown.is_empty() { figures[at] } else { [0; 12] }, unknown: unknown.clone()
+                figures: if now.unknown.is_empty() { figures[at] } else { [0; 12] }, missing, unknown: unknown.clone()
             })
         }
     }

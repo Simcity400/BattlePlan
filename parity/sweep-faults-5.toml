@@ -1,0 +1,167 @@
+[[allowed]]
+where = "Power breakdown without the focus modifier, Political Power Spending for Ireland at 60760385, fixture8"
+ours = "The table lists 41 points of daily costs including upkeep and one direct payment for focus. The labels identify exactly what each group includes at all four widths."
+rust = "Splits 42 points into 41 for daily costs and 1 for national focus with the modifier unavailable."
+why = "The split needs gain_focus political_power_cost from the recorded stack. Rust uses zero for the daily focus price on a failed read (native-politics/src/power_spending.rs:2506). With the files installed both apps returned the same 790 rows at 60759709 on damaged-fixture8 (points-6, E613)."
+approved = true
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Air kills and losses without installed names, the two countries at 60760385 in fixture8"
+ours = "The two list items say ITA and IRE."
+rust = "Both country names are empty."
+why = "The recorded tags identify whose aircraft were lost. All 12 timed rows at four widths match in order, values and hour. The country with four losses is ITA, the one with zero is IRE."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48 after look-app-24 checked all four pairs at 00:18, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded names in the absence of translations, division templates and aircraft and ship types at 60760385 on fixture8"
+ours = "Line Battalions appears in Composition. The six displayed templates have 9, 6, 6, 9, 6 and 9 infantry battalions. Aircraft and ships use the recorded type keys."
+rust = "Hides Line Battalions, so Support Companies fits in the last visible row. Calls every aircraft type and ship class unavailable."
+why = "The template grid supplies the unit type and count even without a translation (facts/land/templates.blood, composition). The two narrower widths expose only the changed group count. The same 27 aircraft and ship rows keep their values and hours."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48, notes/for/lead-astra.md. See also decisions.md:403."
+
+[[allowed]]
+where = "Navy Size top ten with Ireland selected, mix, race and Fleet By Class at 60760385 on fixture8"
+ours = "Ten rows including Ireland. The last fleet before Ireland is Spain with 31 ships, including 2 battleships, 12 destroyers, 5 light cruisers and 12 submarines."
+rust = "Nine rows including Ireland. Spain is missing."
+why = "A single selected entry takes one of ten places. All nine common rows keep their totals, class counts, shares and hours. The classes use their recorded names in the absence of translations."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Earlier recordings read through the market, agency and raid extensions in data-states/every-dataset-of-old-ones"
+ours = "Market ledger version 11, agencies version 5 with Completed Operations empty, raid log version 8 with Risk, Automatic launch and Launch threshold empty."
+rust = "Versions 10, 4 and 7 with the earlier sets of columns."
+why = "Those recordings predate the additional readings. The twelve market replies change only their version. Four agency and nine raid replies add only empty cells for the newer fields. Verified every earlier field in the approved replies after the plain readings rule in W4.toml."
+approved = true
+agreed = "The lead, 2026-12-30 at 02:46, notes/for/lead-astra.md:9219. Independent comparison by look-app-25 at 02:36."
+
+[[allowed]]
+where = "Market, agency and raid extensions in commands on rich and long8"
+ours = "Market ledger version 11, agencies version 5 with Completed Operations empty, raid log version 8 with Risk, Automatic Launch and Launch Threshold empty."
+rust = "Versions 10, 4 and 7 with the earlier sets of columns."
+why = "The recordings predate those fields. Four market replies change only version. Two agency and four raid replies add only the empty cells and their column headings after applying W4's plain readings."
+approved = true
+agreed = "The lead, 2026-12-30 at 07:49, notes/for/lead-astra.md. Checked by look-app-27 at 06:39."
+
+[[allowed]]
+where = "Technology choices in commands on rich and long8"
+ours = "The one completed technology at all three hours on rich. On long8 at 60820000 the first 200 of 273 entries with the next page at r200."
+rust = "Empty on rich, 194 entries on long8."
+why = "Completed technologies count even before a research assignment (b609a98720). All 194 earlier rows are present in the full 273, each key once."
+approved = true
+agreed = "The lead, 2026-12-30 at 07:49, notes/for/lead-astra.md. Checked by look-app-27 at 06:39."
+
+[[allowed]]
+where = "Air loss choices in commands on long8 at 60820000"
+ours = "Three causes and 50 regions."
+rust = "Two causes and five regions."
+why = "A loss from earlier in the recording still belongs in the choices (facts/air/choices.blood). All seven previous entries and all 369 country totals agree."
+approved = true
+agreed = "The lead, 2026-12-30 at 07:49, notes/for/lead-astra.md. Checked by look-app-27 at 06:39."
+
+[[allowed]]
+where = "Empty Territory Transfers in rich at hours 24 and 48"
+ours = "No Territory Transfers Yet"
+rust = "No Transfers Observed"
+why = "W4 removed the partial marker that selected the old empty status (368cce9464). Only the empty label changes in all six views."
+approved = true
+agreed = "The lead, 2026-12-30 at 07:49, notes/for/lead-astra.md. Checked by look-app-27 at 06:39."
+
+[[allowed]]
+where = "Air kills and losses since the first hour on rich, lines at hours 24 and 48"
+ours = "Zedland has measured zero kills and zero losses since hour 0 in each of the three sizes."
+rust = "Each line reads 0 or more from the hour of the chart end, 24 or 48."
+why = "The time on a series is when its value began (widget/chart/said.blood). All nine recorded fields for both countries at 0, 24 and 48 are zero. Under W4 an unplaced loss leaves measured totals alone, so a change in partial status no longer starts a new value (368cce9464). The chart ends at the selected hour."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:09, notes/for/lead-astra.md. Checked by look-app-27 at 08:08."
+
+[[allowed]]
+where = "Saved land results in the long8 logs for Germany and Spain at 60820000"
+ours = "All 6897 keyed battles of 44c and 231 additional saved results. The same 11 German rows carry the resulting ordinals. Spain has 707, with Amiens, Loire, Normandy and Loire first."
+rust = "The same 11 German keys with earlier ordinals. The prior Spanish table after accounting for late participants had 703 battles."
+why = "Army logs preserve results across a load even when the recorder missed the start (b69a3915a2 and 56d9184a8b). The four additional Spanish battles became visible at 60819936, so they lead the newest-seen list with their own dates. The rule on countries entering after the first hour in datasets.toml still applies."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:21, order included. Checked by look-app-27 at 08:20, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Naval battles by IC for Germany in long8 at 60820000"
+ours = "All 15 visible rows have measured losses, led by 223291.625, 84401.5 and 60486.5 IC."
+rust = "Six of those first 15 places have nonzero combined IC using the same country rule."
+why = "The log uses the final recorded course with its ship and convoy losses and variant prices. All 500 battle keys agree. Checked each key against its own last course on all three builds. For Germany, including later participants per datasets.toml, all 15 places, summed IC and both sides' ship counts agree with the corrected courses."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:21 after look-app-27 at 08:20, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Spain's world tension events in long8 at 60820000"
+ours = "Seven distinct events. The justification against Portugal from 60779069 remains through 60816503."
+rust = "Twelve events including six copies of that justification."
+why = "A load can carry an existing event into the next session. The recorded origin, country, reason, amount and target identify the same seven events in both histories. Across the six copies the first appearance and final end hour are retained."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:21 after look-app-27 at 08:20, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Production tables by country and ship type for long8 at 60820000"
+ours = "81 countries with military production and 44 with dockyard production. The three Spanish ship types have no refit column."
+rust = "102 and 48 countries respectively including 21 and 4 with only lower bounds of zero. Refit IC for the Spanish types is zero with a partial flag."
+why = "Under W4 measured zeros count as zeros and the table omits all-zero rows and columns. All 968 military and 237 dockyard models give the same IC sums by country in both programs. Totals are 18090268.02695 and 1941558.50766. All 582 convoys, 7 light hulls and 2 cruisers for Spain are new."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:33, checked by look-app-27 at 08:34, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Monthly military and dockyard spending for Spain in long8 at 60820000"
+ours = "In month 23315 the new equipment reading is 951.45917, conversion is empty, new ships are empty and repairs are zero. The two totals are 434122.36381 and 34296.37111."
+rust = "Shows lower bounds for measured parts and reports a minimum of zero even when no production figure was available."
+why = "Under W4 a missing part has an empty cell, while a measured zero remains zero. The new equipment figure survives the missing part in that month (980385ad04). Checked every displayed series and total against the production readings."
+approved = true
+agreed = "The lead, 2026-12-30 at 08:33, checked by look-app-27 at 08:34, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Raid cards for the Chinese Soviet Republic in long8 at 60771500"
+ours = "The active raid offers a click for details. The Shanxi card offers a click to plan the raid."
+rust = "Also offers a right click to find the assigned unit and a shift click to launch immediately."
+why = "Neither shortcut has an action in the viewer. The other words, figures and titles match. Command power and the ceiling are both 100 at this hour, above the cost of 25. Compare map/raids/raid_cards.blood with the two prompts in viewer-raids/src/map/raids/tooltips/rules.rs."
+approved = true
+agreed = "The lead, 2026-12-25 at 16:56 and 2026-12-30 at 08:41, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded factories in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The recorded design flags identify the factory even when the installed files cannot identify a category."
+rust = "Withholds both factory and category when the definition is unavailable."
+why = "Only the factory label changed on 1030 and 206 rows respectively. Every production payload matches the previous reading."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded stores in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The stored quantities include the convoy pool identified by the recorded designs. Germany has 200 convoys at 60759371."
+rust = "Leaves the quantity unavailable when it cannot identify convoy types from the installed files."
+why = "Restored 1330 and 381 quantities respectively. The 1040 and 209 design rows agree with their parent sums. The 375 and 10 omitted rows contained only zeros and empty quantities."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded political payments in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The recorded focus payments and raw daily payments have their own keys when the price of daily focus upkeep is unavailable."
+rust = "Groups the payments as if the missing upkeep cost were zero."
+why = "All 879 renamed rows of six keep their amount, hour and depth. The 1500 restored rows in damaged explain 297 country totals without guessing the cost."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded production at four widths in fixture8 at 60760385"
+ours = "Equipment Produced shows 25,496.18109 IC and Ships Produced 16,417.78563 IC. Ireland has 224 units for 111.87386 IC."
+rust = "Shows 0 and 3,231.36526 IC respectively, with no production for Ireland."
+why = "The recorded domain assigns 223 designs to military factories and 109 to dockyards, even when the installed game cannot supply a category. The totals and the top eight agree with the design payments at each width."
+approved = true
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Stock and ship tables without definitions at four widths in fixture8 at 60760385"
+ours = "Ireland has 10 convoys, zero infantry equipment in store and one train. Its current convoy design costs 70 IC with 80% reliability."
+rust = "Shows two equipment types with unknown stores and no ship designs."
+why = "Recorded classifier flags identify both the convoy type that owns the pool and the design that belongs to the navy. The missing production category no longer hides them."
+approved = true
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."

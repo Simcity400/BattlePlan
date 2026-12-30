@@ -2,8 +2,7 @@
 
     python apps/parity/M18/compare.py --rust VIEWER --blood OURS --game GAME --stack STACK --work WORK --recording FILE HOUR ASKS
 
-VIEWER is what reference.py builds, OURS `python tools/blood.py build parity_m18.main -o OURS`, with wgpu_native.dll, dxcompiler.dll and
-dxil.dll beside both. ASKS is the independent list of NAME, tab, QUESTION lines in hover order.
+VIEWER is what reference.py builds, OURS `python tools/blood.py build parity_m18.main -o OURS`, with wgpu_native.dll beside both. ASKS is the independent list of NAME, tab, QUESTION lines in hover order.
 Use --survey to expand Rust camera requests into a draft list for inspection before comparison:
 
     at X,Z,HEIGHT                                   the cards of all counters that the app shows from there
@@ -46,7 +45,7 @@ def blood(args, work, *asks):
     (work / "ours.bin").unlink(missing_ok=True)
     program = work / "ours.exe"
     shutil.copy(args.blood, program)
-    run([program, "cards", args.game, args.stack, work / "cache", work / "ours.bin", "dxcompiler.dll", args.recording, args.hour, *asks], work, "ours")
+    run([program, "cards", args.game, args.stack, work / "cache", work / "ours.bin", args.recording, args.hour, *asks], work, "ours")
     data, at, texts = (work / "ours.bin").read_bytes(), 0, []
     while at < len(data):
         (size,) = struct.unpack_from("<I", data, at)
@@ -114,8 +113,7 @@ def main():
     args = parser.parse_args()
     work = args.work
     (work / "home").mkdir(parents=True, exist_ok=True)
-    for name in ("wgpu_native.dll", "dxcompiler.dll", "dxil.dll"):
-        shutil.copy(next(place for place in (args.blood.with_name(name), args.rust.with_name(name)) if place.is_file()), work / name)
+    shutil.copy(args.blood.with_name("wgpu_native.dll"), work / "wgpu_native.dll")
     if args.survey:
         if args.survey.exists():
             raise ValueError(f"{args.survey} already exists")

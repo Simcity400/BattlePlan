@@ -129,13 +129,6 @@ pub fn draw_state(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, body: value.b
     let y = (rect.centre().y - total * 0.5).round().max(rect.y0)
     let middle = rect.centre().x
 
-    if body is .NotRecorded { span: .Some(_), .. } {
-        let radius = cx.radius(.Control)
-        out.hatch(draw.marks.Key.of(("state", "hatch")), rect, cx.missing_hatch(radius))
-        let half = width.max(row.width) * 0.5
-        let plate = draw.marks.Rect.of(middle - half - f.plate_pad, y - f.plate_pad, middle + half + f.plate_pad, y + total + f.plate_pad)
-        out.rect(draw.marks.Key.of(("state", "plate")), plate.rounded(), draw.marks.RectStyle.filled(cx.ink(f.state_plate)).with_radius(radius))
-    }
     let disc = draw.marks.Rect.from_size((middle - f.state_icon_disc * 0.5).round(), y, f.state_icon_disc, f.state_icon_disc)
     if is_failed {
         draw_failure(mut out, disc, cx)
@@ -160,7 +153,7 @@ pub fn draw_state(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, body: value.b
         y += line
     }
     let spoken: Vec<str> = []
-    if text.title is .Some(said) { spoken.push(said.clone()) }
+    if text.title is .Some(said) && !said.is_empty() { spoken.push(said.clone()) }
     if text.detail is .Some(said) { spoken.push(said.clone()) }
     if !spoken.is_empty() {
         let role: draw.acts.Role = if text.alert { .Alert } else { .Status }

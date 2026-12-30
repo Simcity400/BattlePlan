@@ -61,6 +61,18 @@ impl facts.sweep.Lasting for EquipmentLosses {
         found.own.is_sound(found.parts.len(), first, through) && found.enemy.is_sound(found.parts.len(), first, through)
             && facts.sweep.in_hours(gone, first, through) && facts.sweep.in_hours(starts, first, through)
     }
+    fn joined(mut parts: Vec<EquipmentLosses>) -> Option<EquipmentLosses> {
+        let all = EquipmentLosses { own: FoundSide.nothing(), enemy: FoundSide.nothing(), gone: [], parts: [], starts: [] }
+        for part in move std.mem.take(mut parts) {
+            let EquipmentLosses { own, enemy, gone, parts: named, starts } = part
+            all.own.go_on(own)
+            all.enemy.go_on(enemy)
+            all.gone.append_move(gone)
+            all.parts.append_move(named)
+            all.starts.append_move(starts)
+        }
+        .Some(all)
+    }
     fn memory(found: EquipmentLosses) -> u64 {
         let bytes = found.own.memory() + found.enemy.memory() + facts.sweep.list_bytes(found.gone) + facts.sweep.list_bytes(found.parts) + facts.sweep.list_bytes(found.starts)
         for one in found.gone { if one.name is .Some(name) { bytes += name.cap() } }
@@ -71,6 +83,20 @@ impl facts.sweep.Lasting for EquipmentLosses {
 fn EquipmentLosses.start_at(found: EquipmentLosses, from: i32, before: Option<i32>, hour: i32) -> Option<i32> {
     let at = found.starts.view_of().partition_point({ own => own.hour <= hour })
     if at > 0 && found.starts[at - 1].hour >= from { found.starts[at - 1].start } else { before }
+}
+fn FoundSide.nothing() -> FoundSide { FoundSide { stretches: [], marks: [], ends: [], months: [] } }
+priv fn FoundSide.go_on(mut side: FoundSide, move more: FoundSide) {
+    let FoundSide { stretches, marks, ends, months } = more
+    side.stretches.append_move(stretches)
+    side.marks.append_move(marks)
+    side.ends.append_move(ends)
+    side.months.append_move(months)
+}
+/// Takes out what nothing changes any more: all but the stretch that goes on.
+priv fn Watch.shed(mut watch: Watch) -> FoundSide {
+    let part = std.mem.replace(mut watch.found, FoundSide.nothing())
+    if watch.whole { if part.stretches.try_pop() is .Some(open) { watch.found.stretches.push(open) } }
+    part
 }
 priv fn FoundSide.memory(side: FoundSide) -> u64 {
     let bytes = facts.sweep.list_bytes(side.stretches) + facts.sweep.list_bytes(side.marks) + facts.sweep.list_bytes(side.ends) + facts.sweep.list_bytes(side.months)
@@ -133,7 +159,7 @@ priv struct Watch {
 }
 priv fn Watch.new(books: [Booked]) -> Watch {
     Watch {
-        books: books.to_vec(), found: FoundSide { stretches: [], marks: [], ends: [], months: [] }, whole: false
+        books: books.to_vec(), found: FoundSide.nothing(), whole: false
         live: [std.BTreeSet.new() for _ in books], closed: [Set.new() for _ in books], marked: Set.new(), marked_in: .None, marked_held: [], marked_logged: [], marked_known: false, looked: .None
     }
 }
@@ -166,16 +192,17 @@ priv fn held_of(asked: Option<facts.sweep.CountriesAsked>, tables: facts.kit.Tab
 }
 
 /// Goes through a run for `EquipmentLosses`, or for the men (`MenLost`). `asked`: only what is lost by those who hold some slots; the finding then says of them what the whole one says, and nothing of others.
-pub struct LossSweep { asked: Option<facts.sweep.CountriesAsked> = .None, watches: Vec<Watch>, of_men: bool, memory: ArmyMemory, waiting: Vec<u32>, gone: Vec<FoundGone>, parts: Parts, starts: Vec<FoundStart>, start_read: bool, recorded_start: Option<i32>, held: Vec<u32>, first: i32, wake: i32 }
+/// `given_parts`: so many of `parts` were given out already (`shed`).
+pub struct LossSweep { asked: Option<facts.sweep.CountriesAsked> = .None, watches: Vec<Watch>, of_men: bool, memory: ArmyMemory, waiting: Vec<u32>, gone: Vec<FoundGone>, parts: Parts, starts: Vec<FoundStart>, start_read: bool, recorded_start: Option<i32>, held: Vec<u32>, first: i32, wake: i32, given_parts: u64 }
 pub fn LossSweep.new() -> LossSweep {
     LossSweep.over([Watch.new([.Equipment(.Combat), .Equipment(.Attrition), .Equipment(.Recovered)]), Watch.new([.Equipment(.Enemy)])], false)
 }
 pub fn LossSweep.of_men() -> LossSweep { LossSweep.over([Watch.new([.Men])], true) }
-priv fn LossSweep.over(move watches: Vec<Watch>, of_men: bool) -> LossSweep { LossSweep { watches: move watches, of_men, memory: ArmyMemory.nothing(), waiting: [], gone: [], parts: Parts.nothing(), starts: [], start_read: false, recorded_start: .None, held: [], first: 0, wake: std.i32.MIN } }
+priv fn LossSweep.over(move watches: Vec<Watch>, of_men: bool) -> LossSweep { LossSweep { watches: move watches, of_men, memory: ArmyMemory.nothing(), waiting: [], gone: [], parts: Parts.nothing(), starts: [], start_read: false, recorded_start: .None, held: [], first: 0, wake: std.i32.MIN, given_parts: 0 } }
 pub fn LossSweep.found(move sweep: LossSweep) -> EquipmentLosses {
-    let LossSweep { watches, gone, parts, starts, .. } = move sweep
-    let enemy = if watches.len() > 1 { watches[1].found.clone() } else { FoundSide { stretches: [], marks: [], ends: [], months: [] } }
-    EquipmentLosses { own: watches[0].found.clone(), enemy, gone, parts: [FoundPart.of(part) for part in parts.list], starts }
+    let LossSweep { watches, gone, parts, starts, given_parts, .. } = move sweep
+    let enemy = if watches.len() > 1 { watches[1].found.clone() } else { FoundSide.nothing() }
+    EquipmentLosses { own: watches[0].found.clone(), enemy, gone, parts: [FoundPart.of(parts.list[at]) for at in given_parts..parts.list.len()], starts }
 }
 
 impl facts.sweep.Sweep for LossSweep {
@@ -212,9 +239,31 @@ impl facts.sweep.Sweep for LossSweep {
     }
     fn wake(sweep: LossSweep) -> i32 { sweep.wake }
     fn remembers(sweep: LossSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn goes_back(_sweep: LossSweep) -> bool { true }
     fn end(mut sweep: LossSweep, through: i32) {
         for watch in mut sweep.watches { if watch.whole { watch.end_stretch(through) } }
     }
+    fn shed(mut sweep: LossSweep) -> Option<Vec<u8>> {
+        if sweep.weight() < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = sweep.shed_all()
+        if sweep.of_men { facts.sweep.part_of(MenLost { log: part }) } else { facts.sweep.part_of(part) }
+    }
+}
+/// A month and what it leads to, about.
+priv const MONTH_BYTES: u64 = 256
+/// The memory that a part would give back, about.
+priv fn LossSweep.weight(sweep: LossSweep) -> u64 {
+    let bytes = sweep.gone.len() * std.mem.size_of<FoundGone>()
+    for watch in sweep.watches { bytes += watch.found.months.len() * MONTH_BYTES + watch.found.marks.len() * std.mem.size_of<FoundMark>() }
+    bytes
+}
+/// The names of the parts are looked for again, so the sweep keeps them and gives out the new ones.
+fn LossSweep.shed_all(mut sweep: LossSweep) -> EquipmentLosses {
+    let own = sweep.watches[0].shed()
+    let enemy = if sweep.watches.len() > 1 { sweep.watches[1].shed() } else { FoundSide.nothing() }
+    let parts: Vec<FoundPart> = [FoundPart.of(sweep.parts.list[at]) for at in sweep.given_parts..sweep.parts.list.len()]
+    sweep.given_parts = sweep.parts.list.len()
+    EquipmentLosses { own, enemy, gone: std.mem.take(mut sweep.gone), parts, starts: std.mem.take(mut sweep.starts) }
 }
 
 priv fn LossSweep.read_start(mut sweep: LossSweep, past: facts.sweep.Past) {

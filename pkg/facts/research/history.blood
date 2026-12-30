@@ -1,7 +1,7 @@
 /// `research.history`: what each research slot worked on from when until when, how it ended, since when the slot is open, and what its
-/// readings said. `research.technologies`: every technology that a line has seen in work.
+/// readings said. `research.technologies`: every technology seen in work or in a country's researched list.
 ///
-/// Both rest on one finding, `ResearchFound`, which goes through `ResearchAssignments` once; the Rust app goes through it for each.
+/// The researched list supplies names. Only a recorded assignment supplies a slot and dates.
 namespace facts.research
 
 /// What a span of the history is about. The key of a span says it (`spot`).
@@ -80,7 +80,7 @@ pub struct ResearchFound { pub spans: facts.kit.HeldRows, pub technologies: Vec<
 pub fn ResearchFound.nothing() -> ResearchFound { ResearchFound { spans: facts.kit.HeldRows.nothing(), technologies: [], texts: [] } }
 impl facts.sweep.Lasting for ResearchFound {
     fn name() -> str { "research" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: ResearchFound, first: i32, through: i32) -> bool {
         for at in 1..found.technologies.len() { if found.technologies[at].id < found.technologies[at - 1].id { return false } }
         found.spans.is_sound(first, through) && found.technologies.all({ one => first <= one.hour && one.hour <= through && one.token.to_u64() < found.texts.len() })
@@ -100,13 +100,17 @@ impl facts.sweep.Lasting for ResearchFound {
     fn rest(mut found: ResearchFound) { found.spans.pack() }
     fn memory(found: ResearchFound) -> u64 { found.spans.memory() + facts.sweep.list_bytes(found.technologies) + facts.sweep.texts_bytes(found.texts) }
 }
-priv fn ResearchFound.put_in_order(mut found: ResearchFound) { found.technologies.sort_by_key { one => (one.id, one.hour) } }
+fn ResearchFound.put_in_order(mut found: ResearchFound) { found.technologies.sort_by_key { one => (one.id, one.hour) } }
 
 const ASSIGNED_HANDLE: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle")
 const ASSIGNED_ENDED: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("ended_by_hour")
 const ASSIGNED_LAST: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("last_observed_hour")
 const COVERED_SINCE: facts.kit.Field = facts.kit.RESEARCH_COVERAGE.field("since")
-const HISTORY_FIELDS: [facts.kit.Field; 17] = [
+priv const RESEARCHED: facts.kit.Field = facts.kit.RESEARCH_TECHNOLOGIES.field("researched")
+priv const DEFINED_HANDLE: facts.kit.Field = facts.kit.TECHNOLOGY_DEFINITIONS.field("technology_handle")
+priv const DEFINED_NAME: facts.kit.Field = facts.kit.TECHNOLOGY_DEFINITIONS.field("id")
+const HISTORY_FIELDS: [facts.kit.Field; 20] = [
+    RESEARCHED, DEFINED_HANDLE, DEFINED_NAME
     ASSIGNED_HANDLE, ASSIGNED_INDEX, ASSIGNED_TOKEN, ASSIGNED_FIRST, ASSIGNED_AFTER, ASSIGNED_ENDED, ASSIGNED_OUTCOME, ASSIGNED_LAST, COVERED_SINCE, LINKED_TO, READ_AT
     INPUT_PRESENT, INPUT_PROGRESS, INPUT_COST, INPUT_COST_SCALE, INPUT_COST_DEBUG, INPUT_BANKED
 ]
@@ -181,6 +185,7 @@ impl facts.sweep.Sweep for ResearchSweep {
         ranges
     }
     fn hour(mut sweep: ResearchSweep, mut past: facts.sweep.Past) {
+        sweep.note_completed(past)
         sweep.note_technologies(past)
         let dark = history_refused(past.tables)
         // Nothing was known before the first hour of a run either.
@@ -203,6 +208,11 @@ impl facts.sweep.Sweep for ResearchSweep {
     fn end(mut sweep: ResearchSweep, through: i32) {
         sweep.found.spans = facts.kit.HeldRows.of(sweep.book.finish(through))
         sweep.found.put_in_order()
+    }
+    /// Nearly all of it are the spans of readings. The technologies are few, and their words are looked for again.
+    fn shed(mut sweep: ResearchSweep) -> Option<Vec<u8>> {
+        if sweep.book.weight() < facts.sweep.WORTH_SHEDDING { return .None }
+        facts.sweep.part_of(ResearchFound { spans: facts.kit.HeldRows.loose(sweep.book.shed()), technologies: [], texts: [] })
     }
 }
 priv fn history_refused(tables: facts.kit.Tables) -> Option<str> {
@@ -334,6 +344,26 @@ priv fn reading_in(table: facts.kit.TableAt, row: u32) -> SlotReading {
     if progress_thousandths(table.number(INPUT_PROGRESS, row) ?? 0, cost) is .Some(part) { .Progress(part) } else { .NotRecorded }
 }
 
+/// A completed technology can have left the research slot before the recording.
+priv fn ResearchSweep.note_completed(mut sweep: ResearchSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.RESEARCH_TECHNOLOGIES)
+    let definitions: view facts.kit.TableAt = past.at(facts.kit.TECHNOLOGY_DEFINITIONS)
+    if !table.complete() || !definitions.complete() { return }
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.RESEARCH_TECHNOLOGIES)
+    let names: view facts.sweep.Moves = past.moves(facts.kit.TECHNOLOGY_DEFINITIONS)
+    let all = past.whole || moves.stood || names.stood || !names.touched.is_empty()
+    let rows = if all { table.rows() } else { moves.touched.clone() }
+    let seen: Set<u32> = Set.new()
+    for row in rows {
+        if table.number(RESEARCHED, row) != .Some(1) { continue }
+        let index = table.key(row).low.to_u32()
+        if !seen.insert(index) { continue }
+        let .Some(at) = definitions.find(0, index.to_u64()) else { continue }
+        let .Some(handle) = facts.intelligence.fit_u32_in(definitions, DEFINED_HANDLE, at) else { continue }
+        let .Some(token) = definitions.bytes(DEFINED_NAME, at) else { continue }
+        sweep.note_technology(past.hour, index.to_i32(), handle, token)
+    }
+}
 /// Writes down each technology that is new in an hour, or another than its number stood for.
 priv fn ResearchSweep.note_technologies(mut sweep: ResearchSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.RESEARCH_ASSIGNMENTS)
@@ -343,23 +373,23 @@ priv fn ResearchSweep.note_technologies(mut sweep: ResearchSweep, past: facts.sw
     for row in rows {
         let .Some(handle) = facts.intelligence.fit_u32_in(table, ASSIGNED_HANDLE, row) else { continue }
         let .Some(index) = table.small_number(ASSIGNED_INDEX, row) else { continue }
-        let id = known_by(index, handle)
-        let bytes = table.bytes(ASSIGNED_TOKEN, row) ?? []
-        let token: [u8] = if (try std.text.from_utf8_slice(bytes)) is .Ok(_) { bytes } else { [] }
-        let known: Option<u32> = if index > 0 { .Some(index.to_u32()) } else { .None }
-        // Most rows that move are of one that is known: only then nothing is looked for among all words.
-        if sweep.seen.get_cloned(id) is .Some(held) && held.0 == known && sweep.found.texts[held.1.to_u64()].view_of() == token { continue }
-        let place = facts.sweep.place_of(mut sweep.found.texts, std.text.from_utf8_lossy(token))
-        sweep.seen.insert(id, (known, place))
-        sweep.found.technologies.push(FoundTechnology { id, hour: past.hour, index: known, token: place })
+        sweep.note_technology(past.hour, index, handle, table.bytes(ASSIGNED_TOKEN, row) ?? [])
     }
+}
+priv fn ResearchSweep.note_technology(mut sweep: ResearchSweep, hour: i32, index: i32, handle: u32, bytes: [u8]) {
+    let id = known_by(index, handle)
+    let token: [u8] = if (try std.text.from_utf8_slice(bytes)) is .Ok(_) { bytes } else { [] }
+    let known: Option<u32> = if index > 0 { .Some(index.to_u32()) } else { .None }
+    if sweep.seen.get_cloned(id) is .Some(held) && held.0 == known && (token.is_empty() || sweep.found.texts[held.1.to_u64()].view_of() == token) { return }
+    let place = facts.sweep.place_of(mut sweep.found.texts, std.text.from_utf8_lossy(token))
+    sweep.seen.insert(id, (known, place))
+    sweep.found.technologies.push(FoundTechnology { id, hour, index: known, token: place })
 }
 
 pub fn research_history_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.history", version: 2, choices: "", shape: .History, title: "Research history", columns: []
         key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded"
-        missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried"
     }
 }
 
@@ -441,8 +471,7 @@ pub fn numbered_key(key: facts.kit.RowKey) -> str { "#${key.low}" }
 pub fn technologies_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.technologies", version: 2, choices: "", title: "Research technologies", needs_content: true
-        key: "#{tech_id} for every technology observed in ResearchAssignments along the whole line through the hour"
-        missing: "Rows gather along the whole line, across gaps and loads, so a technology named in an earlier run keeps its name; the hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key"
+        key: "#{tech_id} for every technology seen assigned or already researched along the line through this hour"
         columns: [
             facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
             facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }

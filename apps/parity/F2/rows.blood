@@ -76,7 +76,6 @@ priv fn figure_text(answer: facts.kit.Answer, column: u64, row: u64) -> str {
     let units = answer.figures[column].units[row]
     match answer.figure(column, row) {
         .Known(_) => "$units"
-        .Part { reason, bound, .. } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|$units|${reason.text()}"
         .Absent { gap, reason } => "${if gap == .NotRecorded { "notRecorded" } else if gap == .Pending { "pending" } else { "notApplicable" }}|${reason.text()}"
     }
 }

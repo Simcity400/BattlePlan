@@ -134,7 +134,6 @@ pub struct Bars { pub hour: i32, pub spec: Spec, pub rows: Vec<BarRow> }
 
 pub const NO_NAME: str = "This recording does not hold this name"
 pub const NO_PARTS: str = "The breakdown is not recorded: no parts are declared for it."
-pub const LOWER_BOUND: str = "known only as a lower bound"
 priv const NOT_SUBTRACTED: str = "The figures left after hiding parts could not be summed."
 /// So many parts are drawn on their own; the rest are one part together.
 pub const PARTS_SHOWN: u64 = 7
@@ -150,23 +149,6 @@ pub fn Bars.position(bars: Bars, key: value.RowKey) -> Option<u64> { bars.rows.f
 /// What the row at `hint` was in another hour, or wherever it is there.
 priv fn bars_row_of(bars: Bars, hint: u64, key: value.RowKey) -> Option<u64> { if hint < bars.rows.len() { if bars.rows[hint].key == key { return .Some(hint) } }; bars.position(key) }
 pub fn incomplete(n: u64, why: str) -> str { "The ranking is incomplete: ${value.format.counted(n.to_i64(), "contender is", "contenders are")} $why." }
-
-/// How many figures are only lower bounds and could be more than they seem beside the largest.
-pub fn lower_bounds(figures: [value.Value<value.number.Fixed>]) -> u64 {
-    let top: Option<(value.number.Fixed, u64)> = .None
-    for figure in figures {
-        let .Some(own) = figure.figure() else { continue }
-        if top is .Some(most) {
-            if own < most.0 { continue }
-            if own == most.0 { top = .Some((own, most.1 + 1)); continue }
-        }
-        top = .Some((own, 1))
-    }
-    let .Some(most) = top else { return 0 }
-    let n: u64 = 0
-    for figure in figures { if figure is .Part { value: own, bound: .AtLeast, .. } { if own < most.0 || most.1 > 1 { n += 1 } } }
-    n
-}
 
 /// Why rows cannot be bars. `row` and `column` say where.
 @derive(Eq)
@@ -344,13 +326,6 @@ priv fn rank_rows(mut bars: Bars, direction: value.Direction) {
     let unread: u64 = 0
     for row in bars.rows { if !row.is_section && (is_known_as(row.figure, .NotRecorded) || is_known_as(row.figure, .Pending)) { unread += 1 } }
     if bars.spec.unranked is .None && unread > 0 { bars.spec.unranked = .Some(incomplete(unread, "not recorded")) }
-    let open: u64 = 0
-    let held: Vec<value.Value<value.number.Fixed>> = []
-    for row in bars.rows {
-        if row.is_section { open += lower_bounds(held); held = [] } else if row.figure is .Some(own) { held.push(own.clone()) }
-    }
-    open += lower_bounds(held)
-    if bars.spec.unranked is .None && open > 0 { bars.spec.unranked = .Some(incomplete(open, LOWER_BOUND)) }
     if bars.spec.ranks && bars.spec.unranked is .None && !bars.spec.form.is_shares() { number_rows(mut bars.rows) }
 }
 /// Leaves only the rows that have a place in a ranking; the followed one stays.

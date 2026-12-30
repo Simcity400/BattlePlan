@@ -379,7 +379,7 @@ fn Scene.draw_field(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, room
     let look = ui.field.Look { ground: cx.ink(c.row_selected_band), caret, width: thick, active: (thick, caret), inactive: (thick, caret.faded(0.5)) }
     if has_keys { field.draw_ground(mut out, key, line, look, { at => cx.width(letters_before(field.text, at), role) }) }
     if !field.text.is_empty() {
-        out.text(key.child("written"), draw.marks.Point { x: line.x0.round(), y: (draw.marks.midpoint(line.y0, line.y1) + (shaped.ascent - shaped.descent) * 0.5).round() }, shaped, cx.ink(c.row_ink))
+        out.text(key.child("written"), ui.field.letters_origin(line, shaped.ascent), shaped, cx.ink(c.row_ink))
     }
     if has_keys { field.draw_caret(mut out, key, line, look, { at => cx.width(letters_before(field.text, at), role) }) }
     out.set_clip(draw.marks.ClipId.SHEET)

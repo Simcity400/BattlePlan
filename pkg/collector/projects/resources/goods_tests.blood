@@ -166,3 +166,64 @@ priv fn plays(is_known: bool) fails { engine.memory.Refused } {
     }
     assert whole > 60 && broken > 20 && bad > 100 && quiet > 20
 }
+
+test "a recording that takes in what is told of the trade has the rows of a reading of everything, and an hour without a change puts nothing together" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let made = trading()
+        let trade = Trade.new()
+        let stretch = collector.sorties.since(1)
+        let origins: Map<uint.U128, record.tables.domains.economy.ResourceOriginRow> = Map.new()
+        let clients: Map<uint.U128, record.tables.domains.economy.ConvoyClientRow> = Map.new()
+        let routes: Map<uint.U128, record.tables.domains.economy.TradeRouteRow> = Map.new()
+        let fares: Map<uint.U128, record.tables.domains.economy.RegionalConvoyEfficiencyRow> = Map.new()
+        let seed: u64 = 11
+        let (still, whole, behind): (u64, u64, u64) = (0, 0, 0)
+        let had_routes = false
+        for hour in 1i32..240 {
+            for _ in 0u64..(if hour % 3 == 1 { 2u64 } else { 0 }) {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                change(mut made, seed >> 20)
+            }
+            // The convoys fare worse, and nothing else is another.
+            if hour % 12 == 5 { for area in 0..COUNTRIES * AREAS { made.i64(NAVY + (1 + area / AREAS) * 0x1000 + 0x400 + area % AREAS * NAVY_AREA_STRIDE + NAVY_AREA_EFFICIENCY, hour.to_i64()) } }
+            // A frame was lost.
+            if hour % 71 == 70 { trade.forget() }
+            let at = collector.sorties.hour_of(hour)
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                trade.each_picture { mut picture => picture.compare_by_reading() }
+                trade.read(at, false)
+                let is_still = trade.is_still(at, stretch)
+                let told = trade.tell(at, stretch)
+                if is_still {
+                    still += 1
+                    if had_routes { behind += 1 }
+                    // Whose routes the hour before has read counts as read in that one alone.
+                    assert trade.selection().hour == hour && !trade.selection().reads_any()
+                }
+                had_routes = trade.selection().reads_any()
+                let read = engine.production.ResourceMapOutputs.new()
+                let ends = engine.production.ResourceMap.walk(collector.sorties.GAME, mut read)
+                assert collector.sorties.take_in(told.origins, mut origins) == (ends.origins is .Rows(_)) && collector.sorties.has_all(origins, [origin_row(one) for one in read.origins])
+                assert collector.sorties.take_in(told.clients, mut clients) == (ends.clients is .Rows(_)) && collector.sorties.has_all(clients, [client_row(one) for one in read.clients])
+                let has_names = ends.origins is .Rows(_) && ends.clients is .Rows(_)
+                assert collector.sorties.take_in(told.routes, mut routes) == has_names && collector.sorties.take_in(told.efficiency, mut fares) == has_names
+                if has_names {
+                    whole += 1
+                    let ways: Vec<record.tables.domains.economy.TradeRouteRow> = []
+                    for way in all_ways(read)? {
+                        let path: Vec<u32> = []
+                        let row = engine.production.ResourceMap.read_route(way.key, way.address, .None, mut path)?
+                        ways.push(route_row(row, path))
+                    }
+                    assert collector.sorties.has_all(routes, ways)
+                    let regional: Vec<engine.production.RegionalRow> = []
+                    engine.production.ResourceMap.walk_regional(collector.sorties.GAME, read.origins, read.clients, mut regional)?
+                    assert collector.sorties.has_all(fares, [record.tables.domains.economy.RegionalConvoyEfficiencyRow { country: one.country, area: one.area, efficiency: one.efficiency } for one in regional])
+                }
+            }
+            trade.each_picture { mut picture => picture.settled() }
+            trade.settled()
+        }
+        assert still > 40 && whole > 60 && behind > 4
+    }
+}

@@ -259,6 +259,65 @@ test "live recording: a scan reads nothing again that the one before found whole
     }
 }
 
+test "damaged_since checks go_on inside tables so yielding stops mid-table and resumes" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let whole = Container.open("r", .Today)?
+        defer whole.close()
+        let tables: u64 = 0
+        for run in whole.runs { tables += whole.run_directory(run, mut unpacker)?.tables.len() }
+        let (full, calls) = (Sound.nothing(), std.sync.Atomic.new(0u64))
+        assert whole.damaged_since(mut full, { => let _ = calls.fetch_add(1, .AcqRel); true }, mut unpacker)? == .Some([])
+        assert calls.load(.Acquire) > tables
+    }
+}
+
+test "DamageScan resumes at exact cursor and preserves damage across 1-step slices" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let hurt = file.clone()
+        let corrupted: u64 = 0
+        {
+            let base = Container.open("r", .Today)?
+            defer base.close()
+            let run = base.run_directory(base.runs[0], mut unpacker)?
+            for table in run.tables {
+                if corrupted >= 2 { break }
+                if table.columns.is_empty() { continue }
+                let col = table.columns[table.columns.len() - 1]
+                let list = base.epochs_of_year(col, run.first, 0, mut unpacker)?
+                if list.entries.is_empty() { continue }
+                let parts = list.parts_of(list.entries[0])
+                if parts.is_empty() { continue }
+                hurt[parts[0].section.extent.offset] ^= 1
+                corrupted += 1
+            }
+        }
+        assert corrupted == 2
+        std.sys.Fs.write("hurt", hurt)?
+        let on = Container.open("hurt", .Today)?
+        defer on.close()
+        let full_sound = Sound.nothing()
+        let expected = on.damaged_since(mut full_sound, { => true }, mut unpacker)? ?? []
+        assert expected.len() == 2
+        let (scan, sound, slices) = (DamageScan.new(), Sound.nothing(), 0u64)
+        let found: Option<Vec<DamagedPart>> = .None
+        while found is .None {
+            let calls = std.sync.Atomic.new(0u64)
+            found = scan.step(on, mut sound, { => calls.fetch_add(1, .AcqRel) < 1 }, mut unpacker)?
+            slices += 1
+            assert slices < 500
+        }
+        assert found == .Some(expected) && slices > 4 && sound.len() == full_sound.len()
+    }
+}
+
 test "damage to later changes spares the hour before they begin" {
     let file = provide { std.sys.Host } { vector("revisions")? }
     provide { std.sys.MemFs, codec.zstd.Library } {

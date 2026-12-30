@@ -46,37 +46,70 @@ priv fn changes(table: record.tables.Table, column: str, kind: str) -> bool {
     let mission = kind == "CStratAirSetMissionCommand" || retarget
     let transfer = kind is "CStratAirTransferCommand" | "CStratAirCancelTransferCommand"
     let formed = kind is "CStratAirSplitCommand" | "CDeployAirWingCommand"
+    // Moves planes between the wings of one country (1419d50d0, CAirWing::AddEquipmentPool).
+    let levelled = kind == "CStratAirConsolidateCommand"
+    // The importer and the exporter are recounted with all their subjects, and every exchange of the exporter is dealt out anew (1416ddf50, 140d17390, 140ed8b30).
     let trade = kind == "CCreateTradeCommand"
+    // Orders come and go with their neighbours' links (1418d9010, 1418dc720, 1418ddb80); an edit lays the span and the path anew (1418d9a60).
+    let drawn = kind is "COrderDeleteAllCommand" | "COrderDeleteCommand" | "COrderNewFrontCommand" | "COrderReplaceRootCommands" | "COrderNewRootCommand"
+    let edited = kind == "COrderEditRootCommand"
+    // The old army of the leader and the new one, and how long he is on his way (1418de9e0).
+    let led = kind == "CSetArmyLeaderCommand"
+    let marched = kind is "CMoveCommand" | "CMassMoveCommand" | "CCancelMovementCommand" | "CMassCancelMovementCommand" | "CStrategicRedeploymentCommand"
+    // A task force that gets another mission stops where it is (1413ea490, CUnit::CancelMovement) and sets out again in the next hour.
+    let sailed = kind is "CNavalMissionSetTypeCommand" | "CNavalMissionSetRegionsCommand"
     let row = column == "added" || column == "removed"
     match table {
         .Divisions => (column == "orders_group" && (assigned || deployed)) || (column == "added" && deployed)
         .OrdersGroupMembers => (assigned || deployed) && (row || column == "unit")
         .ArmyGroupMembers => assigned && (row || column == "child")
-        .OrdersGroups => (row && assigned) || (column == "leader" && kind == "CSetArmyLeaderCommand")
-        .ArmyOrderPlans => assigned && (row || column == "assigned_divisions")
-        .OrdersGroupPlans => assigned && (row || column == "primary_orders")
+        .OrdersGroups => ((row || column == "parent" || column == "theatre_ordinal") && assigned) || (column == "leader" && led)
+        .ArmyOrders => (row && (drawn || assigned)) || (column == "path" && edited) || (column == "active" && kind == "COrderExecuteCommand")
+        .ArmyOrderPlans => (assigned && (row || column == "assigned_divisions")) || (drawn && (row || column == "successors" || column == "predecessors"))
+            || (edited && (column == "segment_start" || column == "segment_end"))
+        .OrdersGroupPlans => (assigned && (row || column == "primary_orders")) || (drawn && column == "primary_orders")
+        .OrdersGroupCounterInputs => (assigned && row) || (led && (column is "leader_enroute_days" | "commander_attack" | "commander_movement"))
+        .Fronts => row && drawn
+        .UnitLeaders => led && column == "formation_reference"
         .DivisionCensus => (assigned || deployed) && (column == "grouped" || column == "ungrouped")
-        .DivisionStatus => assigned && (column == "has_order" || column == "panel_source")
+        .DivisionStatus => (assigned && (column is "has_order" | "panel_source" | "invalid_orders" | "invalid_orders_reason")) || (drawn && column == "has_order")
         .DivisionMovement => match column {
-            "strategic_redeployment" | "strategic_action" => kind == "CToggleStrategicDeploymentCommand"
-            "path" | "path_total" | "numerator" | "target" | "movement_priority" => kind is "CMoveCommand" | "CMassMoveCommand" | "CCancelMovementCommand" | "CMassCancelMovementCommand"
+            "strategic_redeployment" | "strategic_action" => kind is "CToggleStrategicDeploymentCommand" | "CStrategicRedeploymentCommand" | "CCancelMovementCommand" | "CMassCancelMovementCommand"
+            "path" | "path_total" | "numerator" | "target" | "movement_priority" => marched
+            "order_transport" => assigned
             _ => false
         }
+        // What nobody asks for is no longer told. What is asked for now is held against the division that asks (first_look.blood).
+        .MovementStateTerms | .RiverRelations => column == "removed" && marched
+        .DivisionPanelSources => (row && led) || (column == "removed state" && marched)
         .AirWings => match column {
             "mission_mask" => mission || kind == "CStratAirTransferCommand" || formed
             "mission_region" => retarget || transfer || formed
             "base_override" => transfer
-            "pool_ordinal" | "planes" | "acquired_manpower" | "added" => formed
+            "planes" | "acquired_manpower" => formed || levelled
+            "pool_ordinal" | "added" => formed
             "removed" => kind == "CDeleteAirWingCommand"
             _ => false
         }
+        .WingEquipment => column == "amount_raw" && levelled
+        .AirWingGameScoreStats => column == "planes" && levelled
+        .TaskForces => column == "route_count" && sailed
+        .TaskForceMapMotion => (column == "path" || column == "movement_numerator") && sailed
+        .NavalRepairBases => column == "priority" && kind == "CChangeNavalBaseRepairPriorityCommand"
+        .OperativeMissions => column == "target_state" && kind == "CSetOperativeMissionCommand"
+        .OperationAssignments => column == "operative" && kind == "CReserveOperativeForOperationCommand"
+        .CountryMarket => column == "inventory" && kind == "NInternationalMarket::CMarketStockpileEquipmentTransferCommand"
+        .DivisionTemplateIcons => column == "settings" && kind == "CSetObsoleteDivisionTemplateCommand"
+        // The game adds up the trucks at its next supply update. Until then its number and the hubs' new settings disagree, and a fresh look withholds it.
+        .TrainInventory => column == "required_trucks_raw" && kind == "CUpdateSupplyNodeCountrySettingsCommand"
+        .RaidCountryInputs => column == "convoy_reservations" && trade
         .AirRegionalMissions => (retarget || transfer || formed) && (row || column == "ordinal" || column == "active_order")
         .AirTransferInputs => transfer && row
-        .AirMissionInputs => (retarget || transfer || formed) && (row || column == "reassignment_penalty_raw")
+        .AirMissionInputs => ((retarget || transfer || formed) && (row || column == "reassignment_penalty_raw")) || (levelled && column == "reassignment_penalty_raw")
         .States => (column == "manpower_available" || column == "manpower_locked") && (deployed || kind is "CRemoveConveyorLineCommand" | "CRemoveConveyorCommand" | "CAddConveyorLineCommand" | "CCreateConveyorCommand")
-        .ResourceExchanges => trade && (row || column == "export_ordinal" || column == "import_ordinal")
+        .ResourceExchanges => trade && (row || (column is "export_ordinal" | "import_ordinal" | "delivered" | "no_resources" | "no_trade_influence"))
         .TradeRoutes | .ConvoyClients => trade && row
-        .CountryResources => trade && column == "exported"
+        .CountryResources => (trade && column == "exported") || (column == "production_demand" && (kind is "CChangeProductionLinePriorityCommand" | "CSetProductionLinePriorityCommand"))
         .CountryFactories => trade && (column is "civilian_used" | "civilian_unavailable" | "consumer_goods" | "sinks" | "civilian_total_raw" | "civilian_trade_exports" | "trade_imports")
         .ResearchTechnologies => (column is "classifier" | "applied_bonus_count" | "progress_raw") && kind == "CSetResearchCommand"
         .ResearchInputs | .ResearchModifiers | .ResearchAppliedBonuses => kind == "CSetResearchCommand"
@@ -85,12 +118,21 @@ priv fn changes(table: record.tables.Table, column: str, kind: str) -> bool {
 }
 
 /// Who owns what: divisions, wings, army groups by their references, and the trades that only one of the two has, with both countries.
-struct Owners { objects: Map<u64, u32>, partners: Map<u32, Vec<u32>>, departures: Map<u64, Vec<u32>>, attackers: Map<u64, Vec<u64>>, left: Map<u64, u64>, missions: Map<u64, Option<u32>>, reassigned: Set<u64>, losses: Losses }
-fn Owners.nobody() -> Owners { Owners { objects: Map.new(), partners: Map.new(), departures: Map.new(), attackers: Map.new(), left: Map.new(), missions: Map.new(), reassigned: Set.new(), losses: Losses.new() } }
+struct Owners { objects: Map<u64, u32>, partners: Map<u32, Vec<u32>>, departures: Map<u64, Vec<u32>>, attackers: Map<u64, Vec<u64>>, left: Map<u64, u64>, missions: Map<u64, Option<u32>>, reassigned: Set<u64>, losses: Losses, fronts: Map<u64, u32>, harbours: Map<u32, u32>, armies: Map<u64, u64>, regrouped: Map<u32, Vec<u32>> }
+fn Owners.nobody() -> Owners { Owners { objects: Map.new(), partners: Map.new(), departures: Map.new(), attackers: Map.new(), left: Map.new(), missions: Map.new(), reassigned: Set.new(), losses: Losses.new(), fronts: Map.new(), harbours: Map.new(), armies: Map.new(), regrouped: Map.new() } }
 /// `side` has all tables of one recording's hour, by number.
 fn Owners.add_objects(mut owners: Owners, side: [Result<record.hour.TableRows, record.hour.TableRefused>], hour: i32) fails { Problem } {
     let (divisions, armies, wings) = (record.tables.Table.Divisions.id().to_u64(), record.tables.Table.OrdersGroups.id().to_u64(), record.tables.Table.AirWings.id().to_u64())
-    if side[divisions].is_ok() { for row in typed<record.tables.domains.land.DivisionRow>(side[divisions], hour)? { let _ = owners.objects.insert(row.id, row.roster_owner) } }
+    if side[divisions].is_ok() { for row in typed<record.tables.domains.land.DivisionRow>(side[divisions], hour)? {
+        let _ = owners.objects.insert(row.id, row.roster_owner)
+        // A division that is lent counts for the country that has it, and its owner puts it into an army.
+        if row.expeditionary_owner != 0 && owners.armies.lookup(row.id) is .Some(old) && old != row.orders_group {
+            let lenders = owners.regrouped.lookup(row.expeditionary_owner) ?? []
+            lenders.push(row.roster_owner)
+            let _ = owners.regrouped.insert(row.expeditionary_owner, lenders)
+        }
+        let _ = owners.armies.insert(row.id, row.orders_group)
+    } }
     if side[armies].is_ok() { for row in typed<record.tables.domains.land.OrdersGroupRow>(side[armies], hour)? { let _ = owners.objects.insert(row.handle, row.country) } }
     if side[wings].is_ok() {
         for row in typed<record.tables.domains.air.AirWingRow>(side[wings], hour)? {
@@ -98,6 +140,22 @@ fn Owners.add_objects(mut owners: Owners, side: [Result<record.hour.TableRows, r
             if owners.missions.lookup(row.id) is .Some(old) && old != row.mission_region { let _ = owners.reassigned.insert(row.id) }
             let _ = owners.missions.insert(row.id, row.mission_region)
         }
+    }
+    let (forces, leaders, operatives) = (record.tables.Table.TaskForces.id().to_u64(), record.tables.Table.UnitLeaders.id().to_u64(), record.tables.Table.OperativeMissions.id().to_u64())
+    if side[forces].is_ok() { for row in typed<record.tables.domains.naval.TaskForceRow>(side[forces], hour)? { let _ = owners.objects.insert(row.id, row.roster_owner) } }
+    if side[leaders].is_ok() { for row in typed<record.tables.domains.intelligence.UnitLeaderRow>(side[leaders], hour)? { let _ = owners.objects.insert(row.id.to_u64() << 32 | row.reference_type.to_u64(), row.owner) } }
+    if side[operatives].is_ok() { for row in typed<record.tables.domains.intelligence.OperativeMissionRow>(side[operatives], hour)? { let _ = owners.objects.insert(row.id, row.owner_country) } }
+    // Nobody owns a front, but an order that stands on it has a country.
+    let (plans, bases, provinces) = (record.tables.Table.ArmyOrderPlans.id().to_u64(), record.tables.Table.NavalRepairBases.id().to_u64(), record.tables.Table.Provinces.id().to_u64())
+    if side[plans].is_ok() {
+        for row in typed<record.tables.domains.land.ArmyOrderPlanRow>(side[plans], hour)? {
+            if row.front != 0 && owners.objects.lookup(row.owner_group) is .Some(country) { let _ = owners.fronts.insert(row.front, country) }
+        }
+    }
+    if side[bases].is_ok() && side[provinces].is_ok() {
+        let harbours: Set<u32> = Set.new()
+        for row in typed<record.tables.domains.naval.NavalRepairBaseRow>(side[bases], hour)? { let _ = harbours.insert(row.province) }
+        for row in typed<record.tables.domains.world.ProvinceRow>(side[provinces], hour)? { if harbours.contains(row.id) { let _ = owners.harbours.insert(row.id, row.controller) } }
     }
 }
 fn Owners.add_trades(mut owners: Owners, here: [record.tables.domains.economy.ResourceExchangeRow], there: [record.tables.domains.economy.ResourceExchangeRow]) {
@@ -118,8 +176,8 @@ priv fn names_country(column: str) -> bool { column == "country" || column == "o
 /// Where a key that begins with a country has it. The other tables name it in a column, or an object of it.
 priv fn country_shift(table: record.tables.Table) -> Option<u64> {
     match table {
-        .Countries | .CountryFactories | .RaidCountryInputs | .Politics | .Capitulation | .CountryAppearance | .CountryCounterInputs | .CountryGameScoreInputs | .DivisionCensus => .Some(0)
-        .CountryResources | .PoliticalParties | .ActiveIdeas => .Some(32)
+        .Countries | .CountryFactories | .RaidCountryInputs | .Politics | .Capitulation | .CountryAppearance | .CountryCounterInputs | .CountryGameScoreInputs | .DivisionCensus | .CountryMarket => .Some(0)
+        .CountryResources | .PoliticalParties | .ActiveIdeas | .MovementStateTerms | .RiverRelations => .Some(32)
         _ => .None
     }
 }
@@ -132,16 +190,22 @@ priv fn owners_in(table: record.tables.Table, names: [record.rows.Column], rows:
     // The row of a trade's route names the other one as well.
     if table == .TradeRoutes { found.push((key.low & 0xffff_ffff).to_u32()) }
     let reference: Option<u64> = match table {
-        .Divisions | .DivisionStatus | .DivisionMovement | .OrdersGroupPlans | .AirWings | .AirRegionalMissions | .AirMissionInputs | .AirTransferInputs => .Some(key.low)
-        .ArmyOrderPlans | .OrdersGroupMembers | .ArmyGroupMembers => .Some(key.high << 32 | key.low >> 32)
+        .Divisions | .DivisionStatus | .DivisionMovement | .OrdersGroupPlans | .AirWings | .AirRegionalMissions | .AirMissionInputs | .AirTransferInputs | .AirWingGameScoreStats | .OrdersGroupCounterInputs | .TaskForceMapMotion | .OperativeMissions => .Some(key.low)
+        .ArmyOrderPlans | .OrdersGroupMembers | .ArmyGroupMembers | .WingEquipment => .Some(key.high << 32 | key.low >> 32)
+        // The first kind of source is a leader, the fourth a state for a country.
+        .DivisionPanelSources if key.high >> 32 == 1 => .Some(key.high << 32 | key.low >> 32)
         _ => .None
     }
     if reference is .Some(id) && owners.objects.lookup(id) is .Some(country) { found.push(country) }
+    if table == .DivisionPanelSources && key.high >> 32 == 4 { found.push((key.low >> 32).to_u32()) }
+    if table == .DivisionCensus { for owner in owners.regrouped.lookup(key.low.to_u32()) ?? [] { found.push(owner) } }
+    if table == .Fronts && owners.fronts.lookup(key.low) is .Some(country) { found.push(country) }
+    if table == .NavalRepairBases && owners.harbours.lookup(key.low.to_u32()) is .Some(country) { found.push(country) }
     for i in 0..names.len() {
         if rows.columns[i].kind != .Number || rows.columns[i].state(at) != .Value { continue }
         let number = rows.columns[i].numbers[at]
         if names_country(names[i].name) && number > 0 && number <= 0xffff_ffff { found.push(number.to_u32()) }
-        if table == .ArmyGroupMembers && names[i].name == "child" && owners.objects.lookup(number.to_u64()) is .Some(country) { found.push(country) }
+        if ((table == .ArmyGroupMembers && names[i].name == "child") || (table == .OperationAssignments && names[i].name == "operative")) && owners.objects.lookup(number.to_u64()) is .Some(country) { found.push(country) }
     }
     found
 }

@@ -124,7 +124,8 @@ priv fn ProducedShown.over_period(mut shown: ProducedShown, options: views.share
     if produced_measure(options) == .Total || shown.by_units || !shown.reworks { return }
     let .Kind(kind) = shown.level.node else { return }
     let own: view ProducedKind = produced.kinds[kind.to_u64()]
-    let .Some(token) = types.exact_token(own.key, own.category) else { return }
+    let of_type = if own.group.category is .Some(category) { types.exact_token(own.key, category) } else { types.token(own.key, if own.is_naval() { .OtherShips } else { .Land }) }
+    let .Some(token) = of_type else { return }
     let rows: Vec<ProducedFigures> = []
     let all: Vec<value.Value<value.number.Fixed>> = []
     for row in 0..series.keys.len() {
@@ -240,12 +241,12 @@ priv fn merged_colours(before: widget.core.Kept, now: [(str, u8)]) -> Vec<(str, 
     for held in before.colours { if !now.any({ own => own.0 == held.0 }) { out.push(held.clone()) } }
     out
 }
-/// "1,234", "1,234+" for at least so many, and nothing for a figure that is missing.
+/// "1,234" or nothing for a figure that is missing.
 fn written(figure: value.Value<value.number.Fixed>) -> Option<str> {
     let .Some(x) = figure.figure() else { return .None }
     let digits = whole_number(x)
     if digits.is_empty() { return .None }
-    .Some(if figure is .Part { bound: .AtLeast, .. } { "$digits${value.format.AT_LEAST}" } else { digits })
+    .Some(digits)
 }
 
 /// The race, or with `is_mix` the bars whose parts are shares.
@@ -393,8 +394,8 @@ priv fn lacks_totals(lines: facts.kit.Lines) -> bool {
     for at in 0..lines.open.len() {
         let part = lines.open[at].key.to_u32()
         if part != facts.production.EVERY_TYPE && part != facts.production.MILITARY_TYPES && part != facts.production.DOCKYARD_TYPES { continue }
-        // A line is asked for by its place among the open ones, not by its key.
-        if lines.reading(at, lines.frame.last) is .Absent { continue }
+        // As in Window.values_at, only measured values establish a total.
+        if lines.reading(at, lines.frame.last) is .Absent | .Missing(_) { continue }
         if part == facts.production.EVERY_TYPE { has_whole = true } else { has_totals = true }
     }
     has_whole && !has_totals

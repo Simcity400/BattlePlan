@@ -9,12 +9,17 @@ priv fn tool(id: u64, name: str, args: Vec<(str, std.json.Value)>) -> str {
 priv fn read_at(id: u64, dataset: str, hour: i32) -> str {
     tool(id, "data_read", [("recording", game.json.of_text("copy.battleplan")), ("dataset", game.json.of_text(dataset)), ("hour", game.json.of_text("$hour"))])
 }
-/// A client that says its next lines, all in one, only when everything before was answered.
-priv layer Client(steps: Vec<Vec<str>>, answers: std.sync.Channel<(u64, str)>, answered: std.sync.Channel<bool>): std.sys.Stdio needs { std.sys.Clock } {
+/// A client that says its next lines, all in one, only when everything before was answered, or once `started` signals that the first step is running.
+priv layer Client(steps: Vec<Vec<str>>, answers: std.sync.Channel<(u64, str)>, answered: std.sync.Channel<bool>, wait_second: bool, started: std.sync.WaitFlag): std.sys.Stdio needs { std.sys.Clock } {
     let step: Atomic<u64> = Atomic.new(0u64)
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
         let at = step.fetch_add(1, std.sync.Ordering.AcqRel)
-        if at > 0 { for _ in 0..steps[at - 1].len() { if answered.recv_timeout(60_000_000_000) is .Err(_) { return 0 } } }
+        if at == 1 && wait_second {
+            if !started.wait_timeout(60_000_000_000) { return 0 }
+        } else if at > 0 {
+            let wait_for = if at == 2 && wait_second { steps[0].len() + steps[1].len() } else { steps[at - 1].len() }
+            for _ in 0..wait_for { if answered.recv_timeout(60_000_000_000) is .Err(_) { return 0 } }
+        }
         if at >= steps.len() { return 0 }
         let input = std.text.join(steps[at], "\n")
         input.push("\n")
@@ -31,11 +36,16 @@ priv layer Client(steps: Vec<Vec<str>>, answers: std.sync.Channel<(u64, str)>, a
 }
 /// Serves such a client. Gives the answers in the order in which they came, each with its time, and how often a recording was opened.
 priv fn served(folder: str, steps: Vec<Vec<str>>) -> (Vec<(u64, str)>, u64) needs { Outside, Films } {
+    let unused = std.sync.WaitFlag.new()
+    defer unused.close()
+    served_with(folder, steps, false, unused)
+}
+priv fn served_with(folder: str, steps: Vec<Vec<str>>, wait_second: bool, started: std.sync.WaitFlag) -> (Vec<(u64, str)>, u64) needs { Outside, Films } {
     let (answers, answered) = (std.sync.Channel.unbounded<(u64, str)>(), std.sync.Channel.unbounded<bool>())
     let (readings, labs) = (app.data.OpenRecordings.new(), app.agent.simulator.OpenLabs.new())
     let opens = readings.opens()
     let setup = agent.mcp.Setup { groups: ["data"], build: "1", folder: folder.clone(), data: .Some(game.text.join_path(folder, "data")) }
-    let ended = provide { Client(steps, answers, answered) } { provide { Commands("1", move readings, move labs) } { try agent.mcp.serve(setup) } }
+    let ended = provide { Client(steps, answers, answered, wait_second, started) } { provide { Commands("1", move readings, move labs) } { try agent.mcp.serve(setup) } }
     let has_ended = ended.is_ok()
     let told: Vec<(u64, str)> = []
     while answers.try_recv() is .Ok(answer) { told.push(answer) }
@@ -62,7 +72,22 @@ test "reads of an MCP client at the same time open a recording once, and a refus
     }
 }
 
-/// The export is asked first, in one write with the reads. Each of them is answered before it, and all ten together open the recording once more, for the export has the first one.
+/// Advances monotonically without letting wall-clock pauses expire `OpenRecordings`' wait window.
+priv layer SteadyClock: std.sys.Clock needs { std.sys.Clock } {
+    let ticks: Atomic<u64> = Atomic.new(1_000_000u64)
+    fn now() -> u64 { ticks.fetch_add(1_000, std.sync.Ordering.AcqRel) }
+    ..
+}
+/// Signals once the export has opened the recording and begun writing rows.
+priv layer ExportWriting(started: std.sync.WaitFlag): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        started.notify_all()
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+/// The export starts writing first, then all ten reads arrive in one write while it runs. Each of them is answered before it, and all ten together open the recording once more, for the export has the first one.
 test "ten reads of an MCP client are answered while a long export of the same recording still runs" {
     provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
         let folder = std.r#test.TempDir.with_prefix("agent-beside")?
@@ -74,10 +99,14 @@ test "ten reads of an MCP client are answered while a long export of the same re
             ("recording", game.json.of_text("copy.battleplan")), ("dataset", game.json.of_text("air.bombing-totals")), ("from", game.json.of_text("0")), ("to", game.json.of_text("$last"))
             ("out", game.json.of_text("all.csv"))
         ])
-        let asked: Vec<str> = [export]
-        for id in 1..11u64 { asked.push(read_at(id, "air.bombing-totals", id.to_i32() * 100)) }
-        let began = std.sys.Clock.now()
-        let (told, opens) = served(folder.path(), [asked])
+        let reads: Vec<str> = [read_at(id, "air.bombing-totals", id.to_i32() * 100) for id in 1..11u64]
+        let started = std.sync.WaitFlag.new()
+        defer started.close()
+        let (began, told, opens) = provide { SteadyClock, ExportWriting(started) } {
+            let began = std.sys.Clock.now()
+            let (told, opens) = served_with(folder.path(), [[export], reads], true, started)
+            (began, told, opens)
+        }
         for answer in told { std.sys.Stdio.eprintln("${(answer.0 - began) / 1_000_000} ms: ${answer.1.len()} bytes, export ${answer.1.contains("all.csv")} ${if answer.1.contains("\"isError\":false") { "" } else { answer.1 }}") }
         std.sys.Stdio.eprintln("$opens opens")
         assert told.len() == 11
@@ -168,13 +197,12 @@ priv fn after_load(path: str) needs { record.write.Writing } fails { record.writ
     }
 }
 
-test "a real load without carried totals reports the measured value and its partial history in both formats" {
+test "a real load without carried totals reports just the new run's measured damage in both formats" {
     provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
         let folder = std.r#test.TempDir.with_prefix("agent-load")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = game.text.join_path(folder.path(), "load.battleplan")
         after_load(path)?
-        let reason: str = "Bombing damage totals by country counts from the start of this session, not of the branch"
         for format in ["json", "csv"] {
             let request = agent.request.Request.new(command_of("data read"), game.json.object([
                 ("recording", game.json.of_text(path)), ("dataset", game.json.of_text("air.bombing-totals")), ("hour", game.json.of_text("2"))
@@ -185,11 +213,13 @@ test "a real load without carried totals reports the measured value and its part
             let text = sys.json.text(result)
             std.sys.Stdio.eprintln(text)
             if format == "json" {
-                assert text.contains("\"branch\":7") && text.contains("1.25")
-                assert text.contains("\"missing\":{\"partial\":null,\"reason\":") && text.contains(reason)
+                assert text.contains("\"branch\":7") && text.contains("\"hour\":2") && text.contains("\"shows\":2")
+                assert text.contains("\"rows\":[[\"GER#3\",") && text.contains("\"quality\":\"exact\"") && text.contains(",1.25]]")
+                assert text.contains("\"reasons\":[]") && !text.contains("\"missing\"")
             } else {
                 let csv = game.json.text_at(result, "csv") ?? ""
-                assert csv.contains(",dealt,1.25,recorded") && csv.contains(",*,*,missing,,") && csv.contains("partial: $reason")
+                assert csv.contains(",2,GER#3,") && csv.contains(",dealt,1.25,recorded\n") && !csv.contains(",*,*,missing")
+                assert !csv.contains(",dealt,9,") && !csv.contains("partial:")
             }
         }
     }

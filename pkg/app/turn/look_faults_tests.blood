@@ -1,0 +1,250 @@
+/// Regression tests for look faults in app.turn (E639, E632, N121, E386).
+namespace app.turn
+
+priv layer LfCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    fn send(move work: Work) { let _ = works.send(move work) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+
+priv const LF_FILE: str = "r.battleplan"
+priv const LF_ROLE: settings.campaigns.Role = settings.campaigns.Role { number: 0 }
+
+priv fn lf_app(folder: str, move catalogue: settings.pages.Catalogue) -> App needs { Drawing } {
+    let places = app.base.Places {
+        config: folder.clone(), lasting: folder.clone(), data: folder.clone(), content_cache: folder.clone(), documents: settings.files.Documents.under(folder), roots: [folder.clone()], is_own_data: true, recorder: "$folder/recorder.json"
+        shared: record.settings.FolderStore { path: "$folder/folders.json", recorder: "$folder/recorder.json", default_recordings: "$folder/recordings" }
+    }
+    let start = settings.app.Start {
+        catalogue: move catalogue, pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .Some("off"), content_ready: false, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: if std.os.target() is .Windows { .Windows } else { .Unix }, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    }
+    let ready = Ready.of(
+        start, move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
+        Beginning { size: window.Size { width: 1500, height: 950 }, scale: 1.0, version: "1.0.0", shared: SharedNow { stamp: .None, folders: .None } },
+    )
+    App.open(move ready, false)
+}
+
+priv fn lf_last_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
+    let last: Option<OpeningAsk> = .None
+    while move works.try_recv() is .Ok(work) { if move work is .Campaign(ask) { last = .Some(ask.take()) } }
+    last
+}
+
+priv fn lf_open(mut own: App, path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> Option<(settings.machine.Token, u64)> needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let rec = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, record.write.Stop.new()) catch { _ => return .None }
+    let _ = own.act(.Open(settings.paths.Path.of(path)))
+    let .Some(ask) = lf_last_opening(works) else {
+        rec.close()
+        return .None
+    }
+    let (stops, lists) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
+    let q0: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: LF_ROLE, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut q0)
+    lists.close()
+    stops.release()
+    let about = Box.new(rec.about(campaign.open.ToldByContent {}))
+    let line = rec.lines[0].id
+    own.take_piece(Piece { of: LF_ROLE, token: ask.token, what: .Started(CampaignStarted { campaign: move rec, about, line: .Some(line), is_rewritten: false, begun: [] }) }, mut q0)
+    own.drain(move q0)
+    .Some((ask.token, line))
+}
+
+priv fn lf_finish_open(mut own: App, token: settings.machine.Token, line: u64) needs { Drawing } {
+    let qn: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: LF_ROLE, token, what: .NoContent("none") }, mut qn)
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Names { line, countries: campaign.content.Countries.unknown("$line") } }, mut qn)
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Listed { line, countries: dash.countries.Countries.of([], std.BTreeMap.new()) } }, mut qn)
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Settled }, mut qn)
+    own.drain(move qn)
+}
+
+priv fn lf_case_e639(mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let .Some((token, line)) = lf_open(mut own, LF_FILE, works, orders, making) else { return false }
+    let qn: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Names { line, countries: campaign.content.Countries.unknown("$line") } }, mut qn)
+    own.follow_campaigns()
+    let _ = own.act(.Go(.Analytics))
+    for _ in 0..60 { let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none()) }
+    if own.page.widgets().is_empty() { return false }
+    let .Some(menu_px) = own.page.place_of(0, .Menu) else { return false }
+    let .Some(expand_px) = own.page.place_of(0, .Expand) else { return false }
+    let id = own.page.widgets()[0].placement
+    let zoom = settings.choices.interface_zoom(own.state.interface_scale())
+    let menu_pt = own.ui.surfaces.in_points(menu_px).centre()
+    let expand_pt = own.ui.surfaces.in_points(expand_px).centre()
+    let menu_at = window.input.Point { x: menu_pt.x, y: menu_pt.y }
+    let expand_at = window.input.Point { x: expand_pt.x, y: expand_pt.y }
+    let _ = own.turn(Turn { seconds: 0.01, input: [.Moved(window.input.Point { x: -5.0, y: -5.0 })] }, MapStill.none())
+    for _ in 0..10 { let _ = own.turn(Turn { seconds: 0.05 }, MapStill.none()) }
+    own.clock.is_due = false
+    own.clock.due_at = .None
+    let before_menu = own.counted.frames
+    let _ = own.turn(Turn { input: [as_the_window(.Moved(menu_at), zoom)] }, MapStill.none())
+    let menu_drew = own.counted.frames == before_menu + 1
+    let menu_tip = draw.marks.Key.of(("header tip", id.number, "menu")).child("hover tip")
+    let menu_initial = own.ui.surfaces.opacity_of(menu_tip)
+    for _ in 0..4 { let _ = own.turn(Turn { seconds: 0.05 }, MapStill.none()) }
+    let menu_settled = own.ui.surfaces.opacity_of(menu_tip)
+    let before_expand = own.counted.frames
+    let _ = own.turn(Turn { input: [as_the_window(.Moved(expand_at), zoom)] }, MapStill.none())
+    let expand_drew = own.counted.frames == before_expand + 1
+    let card_surface = card_key().child("hover card")
+    let card_initial = own.ui.surfaces.opacity_of(card_surface)
+    for _ in 0..4 { let _ = own.turn(Turn { seconds: 0.05 }, MapStill.none()) }
+    let card_settled = own.ui.surfaces.opacity_of(card_surface)
+    let r = ui.route.Router.new()
+    r.inner = .Some(draw.acts.DetailAct.Body.key(1))
+    let inner_shows = shows([.Moved(menu_at)], false, r)
+    menu_drew && menu_initial >= draw.style.SEEN_FROM && menu_initial < 1.0 && menu_settled == 1.0 && expand_drew && card_initial >= draw.style.SEEN_FROM && card_initial < 1.0 && card_settled == 1.0 && inner_shows
+}
+
+priv fn lf_case_e632(mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let .Some((token, line)) = lf_open(mut own, LF_FILE, works, orders, making) else { return false }
+    lf_finish_open(mut own, token, line)
+    let _ = own.act(.Go(.Analytics))
+    own.asked.is_game_read = true
+    let _ = own.act(.Pages(.Picker))
+    let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+    own.clock.is_due = false
+    let cold_wants = own.own.maps.is_for_films && own.own.maps.wants_begin()
+    let cold_leaves = own.leaves_round(MapStill.none())
+    let cold_busy = !own.has_all()
+    let cold_awaited = own.is_catalogue_drawing()
+    let second_reloads = false
+    if own.state.campaigns().shown().is_some() {
+        let signs = MapSigns.new(own.own.maps.load)
+        own.own.maps.begun = own.own.maps.load
+        own.own.maps.loaded_of = .Some(settings.campaigns.RecordingId { text: "earlier-recording" })
+        let _ = own.act(.Campaign(LF_ROLE, .Close))
+        if lf_open(mut own, "r2.battleplan", works, orders, making) is .Some((token2, line2)) {
+            lf_finish_open(mut own, token2, line2)
+            own.follow_export(MapStill { signs: .Some(signs) })
+            second_reloads = own.own.maps.load > signs.load && !own.wants_load(signs.load)
+        }
+        signs.close()
+    }
+    own.map_has_failed(app.bars.NO_GAME)
+    let failed_stops = !own.own.maps.is_for_films && own.own.films.stills.is_idle() && !own.leaves_round(MapStill.none())
+    cold_wants && cold_leaves && cold_busy && cold_awaited && second_reloads && failed_stops
+}
+
+priv fn lf_case_n121(mut own: App, inbox: Inbox, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let .Some((token, line)) = lf_open(mut own, LF_FILE, works, orders, making) else { return false }
+    lf_finish_open(mut own, token, line)
+    let _ = own.act(.Go(.Map))
+    own.asked.is_game_read = true
+    own.show_bars()
+    // Let the turn ask for the map's datasets, then deliver the maker's reply.
+    let _ = own.turn(Turn { seconds: 0.01, draws: false }, MapStill.none())
+    let settled: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Settled }, mut settled)
+    own.drain(move settled)
+    own.clock.is_due = false
+    let has_all_waits = own.own.maps.is_wanted() && own.map_box().is_some() && own.own.maps.box.is_none() && !own.has_all()
+    own.clock.settle_until = .Some(std.sys.Clock.now().saturating_add(2_000_000_000))
+    let settle_rests_before_load = own.settle_round(inbox, MapStill.none(), false) is .Rests
+    let signs = MapSigns.new(own.own.maps.load)
+    own.own.maps.begun = own.own.maps.load
+    let active_load_waits = !own.has_all() && signs.load == own.own.maps.load
+    signs.close()
+    has_all_waits && settle_rests_before_load && active_load_waits
+}
+
+priv fn lf_case_e386(mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let .Some((token, line)) = lf_open(mut own, LF_FILE, works, orders, making) else { return false }
+    lf_finish_open(mut own, token, line)
+    let _ = own.act(.Go(.Analytics))
+    for _ in 0..20 { let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none()) }
+    own.hold_previews()
+    let _ = own.act(.ExportOf(.Map))
+    let _ = own.act(.Export(.Viewport([800, 600])))
+    let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+    let held_blocks = own.state.export().configuring() is .Some(open) && open.preview is .Stale
+    let mem = sys.process.memory()
+    let stale_look = own.pictured_look()
+    let m1 = ActiveMeasure.begin("stale", 0, 1.0, PeakMemory.of(mem))
+    let stale_pending = own.export_preview_pending() && stale_look.pending is .Some(count) && count > 0 && m1.advance(10_000_000, mem, stale_look, false) is .Continue
+    let _ = own.act(.Export(.Preview))
+    let rend_look = own.pictured_look()
+    let m2 = ActiveMeasure.begin("rendering", 0, 1.0, PeakMemory.of(mem))
+    let rendering_pending = own.export_preview_pending() && rend_look.pending is .Some(count) && count > 0 && m2.advance(10_000_000, mem, rend_look, false) is .Continue
+    let failed_pending = false
+    if own.own.films.preview is .Some(ptoken) {
+        let _ = own.act(.Export(.PreviewFailed(settings.campaigns.Failed { token: ptoken, why: "No game folder" })))
+        own.own.films.preview = .None
+        let fail_look = own.pictured_look()
+        let m3 = ActiveMeasure.begin("failed", 0, 1.0, PeakMemory.of(mem))
+        failed_pending = own.export_preview_pending() && fail_look.pending is .Some(count) && count > 0 && m3.advance(10_000_000, mem, fail_look, false) is .Continue
+    }
+    let _ = own.act(.Export(.Dismiss))
+    let closed_ready = !own.export_preview_pending()
+    let _ = own.act(.Pages(.Picker))
+    let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+    let held_catalogue = own.own.films.catalogue.is_empty() && own.own.films.stills.is_idle()
+    held_blocks && stale_pending && rendering_pending && failed_pending && closed_ready && held_catalogue
+}
+
+priv fn lf_case_71(mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let .Some((token, line)) = lf_open(mut own, LF_FILE, works, orders, making) else { return false }
+    lf_finish_open(mut own, token, line)
+    let _ = own.act(.Go(.Map))
+    let .Some(mtoken) = own.state.map().awaited() else { return false }
+    let _ = own.act(.Map(own.map_surface(), .Changed(settings.map.Changed { token: mtoken, generation: own.state.map().generation(), change: .ProjectionScale(.Some(607.0f32 / 1080.0f32)) })))
+    let _ = own.act(.ExportOf(.Map))
+    let kept_on_drag = own.reframe_export(.Refix(settings.map.Place { x: 40.0f32, z: 50.0f32, height: 150.0f32 })) is .Done && own.state.export().configuring() is .Some(dragged) && dragged.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
+    let cleared_on_refix = own.act(.Export(.Refix(settings.map.Place { x: 32.0f32, z: 32.0f32, height: 120.0f32 }))) is .Done && own.state.export().configuring() is .Some(explicit) && explicit.job.framed.projection_scale is .None
+    kept_on_drag && cleared_on_refix
+}
+
+priv fn lf_run_with(which: u32, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>, inbox: Inbox) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let own = lf_app("nowhere", dash.kinds.Kinds.new().built())
+    let ok = if which == 1 { lf_case_e639(mut own, works, orders, making) }
+        else if which == 2 { lf_case_e632(mut own, works, orders, making) }
+        else if which == 3 { lf_case_n121(mut own, inbox, works, orders, making) }
+        else if which == 4 { lf_case_e386(mut own, works, orders, making) }
+        else { lf_case_71(mut own, works, orders, making) }
+    own.close()
+    ok
+}
+
+test "look faults in app.turn: E639, E632, N121, 71, and E386" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(LF_FILE, file.clone())?
+        std.sys.Fs.write("r2.battleplan", file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        let inbox = Inbox.new()
+        let (ok_e639, ok_e632, ok_n121, ok_e386, ok_71) = (false, false, false, false, false)
+        provide { LfCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            ok_e639 = lf_run_with(1, works, orders, making, inbox)
+            ok_e632 = lf_run_with(2, works, orders, making, inbox)
+            ok_n121 = lf_run_with(3, works, orders, making, inbox)
+            ok_e386 = lf_run_with(4, works, orders, making, inbox)
+            ok_71 = lf_run_with(5, works, orders, making, inbox)
+        } }
+        inbox.close()
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+        assert ok_e639
+        assert ok_e632
+        assert ok_n121
+        assert ok_e386
+        assert ok_71
+    }
+}

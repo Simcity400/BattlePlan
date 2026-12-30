@@ -31,6 +31,8 @@ enum What {
     /// A decision's result, and behind it what is told when nobody has seen the decision before.
     Result, Reactivated
     Power, PowerLost
+    /// One target more in a list, without a note: grown.blood says what its numbers are.
+    Grown
 }
 
 /// What a hook that sees the game may use.

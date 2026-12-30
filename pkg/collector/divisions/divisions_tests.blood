@@ -11,7 +11,68 @@ priv fn hour(mut divisions: Divisions, move image: engine.memory.Image, hour: i3
     divisions.tell(at, since_ten())
 }
 priv fn row(id: u64, owner: u32, province: u32, group: u64) -> record.tables.domains.land.DivisionRow {
-    record.tables.domains.land.DivisionRow { id, roster_owner: owner, logical_owner: owner, expeditionary_owner: 0, province, template: reference(6, 52), hit_points: 150_000, organisation: 200_000, orders_group: group, reveal_skip: 1, theatre: .Value(.Some(0)) }
+    record.tables.domains.land.DivisionRow { id, roster_owner: owner, logical_owner: owner, expeditionary_owner: 0, province, template: reference(6, 52), hit_points: 150_000, organisation: 200_000, orders_group: group, reveal_skip: 1, theatre: .Value(.Some(0)), standing_turn: .Value(.None), figure_clock: .Value(.None) }
+}
+
+test "the displayed division alone gets the current state's age, clip position and chosen alternative" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        let (census, divisions) = (CensusReader.new(), Divisions.new())
+        let (idler, delegate, map_at, graphics) = (FREE, FREE + 0x1000, FREE + 0x2000, FREE + 0x3000)
+        let (figure, definition, states) = (FREE + 0x5000, FREE + 0x6000, FREE + 0x7000)
+        world.global(engine.parts.InGameIdler.SINGLETON_A_RVA, [idler])
+        world.table(idler, engine.parts.InGameIdler.VTABLE_RVA)
+        world.u64(idler + engine.parts.InGameIdler.MAP_DELEGATE.offset, delegate)
+        world.u64(delegate + engine.parts.InGameIdler.GRAPHICAL_MAP.offset, map_at)
+        world.pointers(map_at + 0x68, map_at + 0x400, [0, graphics, 0])
+        // The defending slot has a figure, the idle slot still has a stale pointer.
+        world.u64(graphics + 0xd30, 1 << 10)
+        world.u64(graphics + 0x20, A3)
+        world.u64(graphics + 0xc00, figure)
+        world.u64(graphics + 0x20 + 10 * 0x50, A1)
+        world.u64(graphics + 0xc00 + 10 * 8, figure)
+        world.u64(figure + 0x40, definition)
+        world.u64(figure + 0x48, states + 2 * 0x278)
+        world.u64(figure + 0x68, 0x3fe0_0000_0000_0000)
+        world.u64(figure + 0x70, 0x4022_0000_0000_0000)
+        world.list(definition + 0x138, states, 3)
+        world.u64(states, 58)
+        world.u64(states + 0x278, 61)
+        world.u64(states + 2 * 0x278, 61)
+        let (_, first) = compared(mut census, mut divisions, world, [], 10, false)
+        let clock = record.tables.domains.land.FigureClock { name: 61, variation: 1, age: 0x4022_0000_0000_0000, position: 0x3fe0_0000_0000_0000 }
+        assert first.divisions is .Whole(rows) && rows[2].figure_clock == .Value(.Some(clock)) && rows[0].figure_clock == .Value(.None)
+        world.u64(figure + 0x70, 0x4024_0000_0000_0000)
+        let (_, next) = compared(mut census, mut divisions, world, [], 11, false)
+        clock.age = 0x4024_0000_0000_0000
+        assert next.divisions is .Changed { rows: fresh, .. } && fresh.len() == 1 && fresh[0].figure_clock == .Value(.Some(clock))
+        world.u64(figure + 0x48, states + 3 * 0x278)
+        let (_, gone) = compared(mut census, mut divisions, world, [], 12, false)
+        assert gone.divisions is .Changed { rows: missing, .. } && missing[0].figure_clock == .Value(.None)
+    }
+}
+
+test "a standing division turns without changing its orders and loses its angle when the entity is reused" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        let (census, divisions) = (CensusReader.new(), Divisions.new())
+        world.u64(A1 + engine.army.Unit.MAP_ENTITY.offset, FREE)
+        world.u64(FREE, A1)
+        world.u32(FREE + 0x50, std.u32.MAX)
+        world.u32(FREE + 0x3c, 0x3f80_0000)
+        let (_, first) = compared(mut census, mut divisions, world, [], 10, false)
+        assert first.divisions is .Whole(rows) && rows[2].standing_turn == .Value(.Some(0x3f80_0000))
+        world.u32(FREE + 0x3c, 0xbf00_0000)
+        let (_, next) = compared(mut census, mut divisions, world, [], 11, false)
+        assert next.divisions is .Changed { rows: moved, .. } && moved.len() == 1 && moved[0].standing_turn == .Value(.Some(0xbf00_0000))
+        world.u64(FREE, A2)
+        let (_, lost) = compared(mut census, mut divisions, world, [], 12, false)
+        assert lost.divisions is .Changed { rows: missing, .. } && missing[0].standing_turn == .Value(.None)
+        world.u64(FREE, A1)
+        world.u32(FREE + 0x14, 1)
+        let (_, moving) = compared(mut census, mut divisions, world, [], 13, false)
+        assert moving.divisions is .Same { .. }
+    }
 }
 priv fn count(country: u32, grouped: u32, ungrouped: u32) -> record.tables.domains.land.DivisionCensusRow { record.tables.domains.land.DivisionCensusRow { country, grouped, ungrouped } }
 
@@ -148,7 +209,7 @@ test "what is kept of the divisions says in every hour what a reader finds who s
         for hour in 10i32..310 {
             for _ in 0..dice.below(4) { happens(mut world, mut dice) }
             // Now and then a place can't be read, or the frame of an hour is lost.
-            let holes: Vec<u64> = if dice.below(12) == 0 { [[A2 + engine.army.Army.FUEL.offset, A1 + engine.army.Unit.HANDLE.offset, FIRST_ROSTER, G1 + engine.army.OrdersGroup.LEADER.offset, P1 + engine.world.Province.ID.offset, FREE][dice.below(6)]] } else { [] }
+            let holes: Vec<u64> = if dice.below(12) == 0 { [[A2 + engine.army.Army.FUEL.offset, A1 + engine.army.Unit.HANDLE.offset, FIRST_ROSTER, G1 + engine.army.OrdersGroup.LEADER.offset, T1 + engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.offset, FREE][dice.below(6)]] } else { [] }
             let is_lost = dice.below(15) == 0
             let (kept, told) = compared(mut census, mut divisions, world, holes, hour, is_lost)
             let (new, whole, own) = afresh(world, holes, hour)
@@ -172,6 +233,51 @@ test "what is kept of the divisions says in every hour what a reader finds who s
         }
         // Most hours don't look at every division.
         assert quiet > 20 && told_quiet > 20
+    }
+}
+
+test "a row is made anew only when it is made of something else, and a province is looked at once in a world" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        let (census, divisions) = (CensusReader.new(), Divisions.new())
+        let (first, _) = compared(mut census, mut divisions, world, [], 10, false)
+        census.takes_back(move first)
+        // It sets out: the census calls it another one, and its row is what it was, however wrong somebody has made it here.
+        world.list(A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, FREE, 1)
+        world.u32(FREE, 2)
+        let own = divisions.rows[0].template
+        divisions.rows[0].template = 77
+        let (still, _) = compared(mut census, mut divisions, world, [], 11, false)
+        assert still.others is .Some(others) && others == [0u32]
+        census.takes_back(move still)
+        assert divisions.rows[0].template == 77 && divisions.rows[0].province == 1
+        // It arrives in a province that was met before, of which nothing can be read any more.
+        world.u64(A1 + engine.army.Unit.LOCATION.offset, P2)
+        let (there, _) = compared(mut census, mut divisions, world, [P2 + engine.world.Province.ID.offset], 12, false)
+        census.takes_back(move there)
+        assert divisions.outcome() == .Rows(3) && divisions.rows[0].province == 2 && divisions.rows[0].template == 77
+        // Another owner makes all of it anew.
+        world.u32(A1 + engine.army.Unit.LOGICAL_OWNER.offset, 2)
+        let _ = compared(mut census, mut divisions, world, [], 13, false)
+        assert divisions.rows[0].template == own && divisions.rows[0].logical_owner == 2
+        // Whoever forgets looks at the provinces again.
+        divisions.forget()
+        let _ = compared(mut census, mut divisions, world, [P2 + engine.world.Province.ID.offset], 14, false)
+        assert divisions.outcome() is .Unavailable(_)
+    }
+}
+
+test "a division made anew where another one lay has a row of its own" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        let (census, divisions) = (CensusReader.new(), Divisions.new())
+        let (first, _) = compared(mut census, mut divisions, world, [], 10, false)
+        census.takes_back(move first)
+        // Everything else of it is what the other one had.
+        world.u64(A1 + engine.army.Unit.HANDLE.offset, reference(77, 51))
+        let (_, told) = compared(mut census, mut divisions, world, [], 11, false)
+        assert divisions.rows[0].id == reference(77, 51) && divisions.sources()[0].division == reference(77, 51)
+        assert told.divisions is .Changed { gone, .. } && gone == [uint.U128.from_u64(reference(9, 51))]
     }
 }
 

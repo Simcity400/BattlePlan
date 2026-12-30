@@ -121,10 +121,16 @@ pub struct Costs {
     priv last_ns: u64
     /// The dearest hour that wasn't read whole. Without units before the first.
     priv slowest: Slowest
+    /// Of all hours.
+    priv rest: Rested
+    /// How many pieces of each picture were in doubt since the recording began, by its name. Only those that had any.
+    priv doubts: std.BTreeMap<str, u64>
+    /// The same by the place in the game's object.
+    priv doubted_at: std.BTreeMap<str, DoubtStatus>
 }
 priv struct Slowest { hour: i32, held_ns: u64, pass_ns: u64, units: Vec<UnitCost> }
 pub fn Costs.new() -> Costs {
-    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] } }
+    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] }, rest: Rested { divisions_read: 0, divisions: 0, woken: [0; 21], pieces: [0; 8], wrong: [], since: .None, parts: [0; 5] }, doubts: std.BTreeMap.new(), doubted_at: std.BTreeMap.new() }
 }
 
 /// Runs what a unit reads behind the gate, and counts its time.
@@ -147,6 +153,21 @@ fn Costs.add_reading(mut costs: Costs, times: collector.timing.TableTimes, units
 fn Costs.note_dealt(mut costs: Costs, took: u64) { costs.dealt_ns += took }
 /// The pass over all kept pictures, and what each of them had in it.
 fn Costs.note_pass(mut costs: Costs, took: u64) { costs.pass_ns += took }
+/// How many divisions were read in the hour and how many there are.
+fn Costs.note_rest(mut costs: Costs, read: u64, all: u64, woken: [u64; 21], pieces: [u64; 8]) {
+    costs.rest.divisions_read += read
+    costs.rest.divisions += all
+    for i in 0..woken.len() { costs.rest.woken[i] += woken[i] }
+    for i in 0..pieces.len() { costs.rest.pieces[i] += pieces[i] }
+}
+/// Something that rested had said something wrong: the table, or the picture and the piece of it that changed without a word of the hooks. `hour`: when that was found.
+fn Costs.note_wrong(mut costs: Costs, what: str, hour: i32) {
+    if costs.rest.wrong.any({ one => one == what }) { return }
+    costs.rest.wrong.push(what.clone())
+    if costs.rest.since.is_none() { costs.rest.since = .Some(hour) }
+}
+/// In how many hours so far each part has rested as a whole.
+fn Costs.note_parts(mut costs: Costs, rested: [u64; 5]) { costs.rest.parts = rested }
 /// Before the pass of an hour: what it took to bring the list up to date behind the hour before, and what stood in it then.
 fn Costs.note_list(mut costs: Costs, upkeep_ns: u64, facts: collector.raw.ListFacts) {
     costs.list = ListCost { upkeep_ns, compared: facts.compared, differed: facts.differed, gone: facts.gone, entries: facts.entries, chunks_made: facts.chunks_made, doubted: facts.doubted, bytes: facts.bytes }
@@ -159,6 +180,26 @@ fn Costs.note_picture(mut costs: Costs, unit: Unit, cost: collector.raw.PictureC
     costs.units[at].copied += cost.copied
     costs.units[at].unseen += cost.unseen
     costs.units[at].kept += cost.kept
+    if cost.doubted != 0 { costs.doubts.insert(cost.name.clone(), (costs.doubts.get_cloned(cost.name) ?? 0) + cost.doubted) }
+    for place in cost.places {
+        let name = "${cost.name}: ${named_place(place)}"
+        let all = costs.doubted_at.get_cloned(name) ?? DoubtStatus { times: 0, key: hex(place.key), address: hex(place.address), found: hex(place.found), read: hex(place.read) }
+        all.times += 1
+        costs.doubted_at.insert(move name, move all)
+    }
+}
+priv fn hex(number: u64) -> str { "0x${std.text.fmt_hex_u64(number, 0)}" }
+/// Further away than this no place belongs to the object itself.
+priv const NEAR: u64 = 0x4000
+/// Behind the piece's key when it lies near it, for that is where the object begins, or else by the read of the walk.
+priv fn named_place(place: collector.raw.DoubtedPlace) -> str {
+    let what = match place.why {
+        0 => "read otherwise"
+        1 => "put back"
+        2 => "two readings"
+        _ => "no place of the game"
+    }
+    if place.address >= place.key && place.address - place.key < NEAR { "+${hex(place.address - place.key)}, $what" } else { "read ${place.read_number} of ${place.reads} +${hex(place.offset)}, $what" }
 }
 /// The same for what a unit tells when the gate is open, on the thread that has `costs`. What others tell comes in by `Costs.add`.
 ///
@@ -288,7 +329,33 @@ pub struct ReadingStatus {
     /// The hooked calls of each unit since the hooks stand, by `Unit.name`.
     pub notes: sys.json.Sorted<str, u64>
     pub events_unheard: UnheardStatus
+    pub rest: RestStatus
+    /// `doubted` of `list` since the recording began, by the picture that the pieces belong to: the tables into which somebody writes while the gate is shut.
+    pub doubted: sys.json.Sorted<str, u64>
+    /// Where that was: by the picture and the place behind the game's object, or by the number of the read with which the object is walked. So the field has a name, and whoever writes it can be looked up.
+    pub doubted_at: sys.json.Sorted<str, DoubtStatus>
 }
+/// How often somebody wrote there, and the first of those times: the object, the place, what stood there in the hour before and what the piece was read with.
+@derive(std.Json)
+pub struct DoubtStatus { pub times: u64, pub key: str, pub address: str, pub found: str, pub read: str }
+/// Rows that rest: nobody reads them while nothing that they are made of can be another one (`collector.divisions.panels`, rest.blood). In every comparison and scenario any name in `wrong` is a failure.
+@derive(Eq, std.Json)
+pub struct RestStatus {
+    /// Sums over all hours.
+    pub divisions_read: u64
+    pub divisions: u64
+    /// Why those that were read were read, and how many rested: the same sums by the reason (`collector.divisions.panels.Waking`).
+    pub woken: sys.json.Sorted<str, u64>
+    /// How many times each piece of a division was read (`collector.divisions.panels.PIECE_NAMES`).
+    pub pieces: sys.json.Sorted<str, u64>
+    /// Tables of which a row that rested had said something else than what was found, and since when they are read whole again. The row that was found out is right.
+    pub wrong: Vec<str>
+    pub since: Option<i32>
+    /// In how many hours a whole part wasn't called, because nothing that it goes by was another one (`Sleeper`, resting.blood).
+    pub parts: sys.json.Sorted<str, u64>
+}
+/// The same while the hours are counted.
+priv struct Rested { divisions_read: u64, divisions: u64, woken: [u64; 21], pieces: [u64; 8], wrong: Vec<str>, since: Option<i32>, parts: [u64; 5] }
 /// Events of families that no unit plays, and which families told them. In every comparison and scenario any count above 0 is a failure.
 @derive(Eq, std.Json)
 pub struct UnheardStatus { pub count: u64, pub hooks: Vec<str> }
@@ -298,6 +365,9 @@ pub fn Costs.status(costs: Costs, unheard: UnheardStatus) -> ReadingStatus {
     ReadingStatus {
         ordinary: costs.sums[ORDINARY].shown(), midnight: costs.sums[MIDNIGHT].shown(), whole: costs.sums[WHOLE].shown(), notes: notes_of([])
         events_unheard: UnheardStatus { count: unheard.count, hooks: unheard.hooks.clone() }
+        rest: RestStatus { divisions_read: costs.rest.divisions_read, divisions: costs.rest.divisions, woken: named(collector.divisions.panels.WAKINGS, costs.rest.woken), pieces: named(collector.divisions.panels.PIECE_NAMES, costs.rest.pieces), wrong: costs.rest.wrong.clone(), since: costs.rest.since, parts: named(sleeper_names(), costs.rest.parts) }
+        doubted: sys.json.Sorted { map: costs.doubts.clone() }
+        doubted_at: sys.json.Sorted { map: costs.doubted_at.clone() }
     }
 }
 /// `hour_stages` in `status.json`, in the form in which tools/bench_analyze.py reads it. In Rust a stage is a worker's job behind the closed gate; here it is what a unit reads there, once an hour, and `pass` is the comparison of all kept pictures before that. A unit that has read nothing isn't in it.
@@ -343,6 +413,11 @@ priv fn Sums.shown(sums: Sums) -> HoursCost {
         if record.tables.Table.of(i.to_u16()) is .Some(table) { tables.insert(table.name(), cost) }
     }
     HoursCost { hours: sums.hours, pass_ns: sums.pass_ns, dealt_ns: sums.dealt_ns, list: sums.list, units: sys.json.Sorted { map: move units }, tables: sys.json.Sorted { map: move tables } }
+}
+priv fn named(names: [str], counts: [u64]) -> sys.json.Sorted<str, u64> {
+    let all: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..counts.len() { all.insert(names[i].clone(), counts[i]) }
+    sys.json.Sorted { map: move all }
 }
 /// Adds the calls of the families up by unit (`collector.core.calls_by_family`).
 fn notes_of(calls: [(collector.timing.Family, u64)]) -> sys.json.Sorted<str, u64> {

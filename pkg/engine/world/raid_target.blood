@@ -28,9 +28,9 @@ pub struct RaidTargetRow {
 /// Whether the leader is asked: only when nothing before him is named.
 pub fn RaidTarget.reads_leader(building: bool, province: u32, state: u32) -> bool { !building && province == 0 && state == 0 }
 
-/// The country that captured a leader: `.Some(.None)` when the leader is gone, `.None` when he cannot be read.
+/// The country that captured a leader: `.Some(.None)` when the leader is gone, `.None` when he cannot be read. In the paused game.
 pub fn RaidTarget.leader_captor(handle: u64) -> Option<Option<i32>> needs { engine.memory.Game } {
-    let found = (try engine.equipment.ReferenceRegistry.resolve(handle)).ok()?
+    let found = (try engine.equipment.ReferenceRegistry.resolve_in_pass(handle)).ok()?
     let .Some(leader) = found else { return .Some(.None) }
     let own = engine.memory.read<u64>(leader)?
     if exe.sites.at(engine.army.ArmyLeader.VTABLE_RVA) != .Some(own) { return .None }

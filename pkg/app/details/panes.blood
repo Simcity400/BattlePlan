@@ -7,6 +7,33 @@
 /// tooltip a step of its own in the same way.
 namespace app.details
 
+/// A share of what the map has read of the game's files, for windows of the game that stand by themselves: they are made with the same interface and models, so nobody reads these twice. `installation`: which files these are, by the count
+/// that goes up when a keeper finds other ones under the same paths (`DetailWindows.know_files`).
+pub linear struct MapFiles {
+    installation: u64
+    source: content.layers.FileSource
+    drawings: app.details.games.Drawings
+}
+/// A window may outlive the map. It needs the pictures and their size but never the mount or the rest of the map.
+pub fn MapFiles.of(installation: u64, basis: map.world.Basis) -> Vec<MapFiles> {
+    let out = Vec.new_linear<MapFiles>()
+    if !basis.mount.shown.is_empty() || !basis.interface.guis().fits_viewport(map.windows.host.VIEWPORT) { return out }
+    let size = basis.size()
+    let models: Result<map.world.Models, str> = match (try basis.models()) {
+        .Ok(own) => .Ok(own.to_owned())
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let read = app.details.games.OwnDrawings { interface: basis.interface.clone(), models: app.details.games.HeldModels.of(move models), map_size: [size.width, size.height] }
+    let drawings = app.details.games.Drawings { held: std.sync.Shared.new(read), is_of_map: true }
+    out.push_linear(MapFiles { installation, source: basis.mount.source_for_windows(), drawings: move drawings })
+    out
+}
+pub fn MapFiles.close(move own: MapFiles) {
+    let MapFiles { source, drawings, .. } = move own
+    source.close()
+    drawings.release()
+}
+
 /// `Map` and `Battle` are drawn by others: the campaign's map, and the game's window of a battle (`BattleAsk`). `Game` and `Tip` are a window of
 /// the game that stands by itself and its tooltip, which `DetailWindows.paint` draws.
 @derive(Copy, Eq)

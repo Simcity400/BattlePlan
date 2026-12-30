@@ -69,6 +69,10 @@ test "a run over years reads back from its finished file and from commits part w
         assert directory.through == 19_999 && directory.finished
         // The hours of a year that is over are named by a page of its own.
         assert directory.tables[0].columns[1].years.len() >= 2 && directory.tables[0].columns[1].recent.entries.len() <= 2
+        // Whoever looks only at its last hours reads no epoch that ended before them.
+        let (all, late) = (container.verify_runs({ _ => std.i32.MIN }, mut unpacker)?, container.verify_runs({ _ => 19_900 }, mut unpacker)?)
+        assert late.sections > 0 && late.sections < all.sections && late.raw_bytes < all.raw_bytes / 2
+        assert container.verify_runs({ _ => std.i32.MAX }, mut unpacker)?.sections == 0
     }
 }
 
@@ -173,6 +177,82 @@ test "an epoch that grew far too long is cut, and reads as before" {
         let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
         assert treated.kappa >= record.layout.KAPPA
         assert first_wrong("b", hours, 400) { key, hour => busy(key, hour) }? == .None
+    }
+}
+
+/// A number that packs badly, always the same for a key.
+@overflow(wrap)
+priv fn scattered(key: u64) -> i64 { ((key + 1) * 0x9e37_79b9_7f4a_7c15 >> 20).to_i64() }
+/// What a run says of a key that begins as every run does and then goes its own way.
+priv fn own_way(run: u32, key: u64, hour: i32) -> i64 { if key % 50 == (hour / 10).to_u64() && hour > 0 { (hour / 10).to_i64() * (run.to_i64() + 2) } else { scattered(key) } }
+
+test "each hour tells of the numbers and the texts that changed, and of no others" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(0, table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Bytes, 0)]))?
+        writer.runs[0].follow([Followed { table: .Recorded(3), columns: [0, 1], once: [] }])
+        for hour in 0..4i32 {
+            let text = "text $hour"
+            for key in 0..5u64 {
+                let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key })?
+                writer.runs[0].states[0].set(row, 0, .Number(if key == 1 { hour.to_i64() } else { 7 }))?
+                writer.runs[0].states[0].set(row, 1, .Bytes(if key == 2 { std.bytes.of_str(text) } else { std.bytes.of_str("still") }))?
+            }
+            writer.end_hour(0, hour)?
+            let told = writer.runs[0].take_told()
+            assert told.through == hour && told.tables.len() == 1 && told.tables[0].columns.len() == 2
+            for own in told.tables[0].columns {
+                let rows: Vec<u32> = [change.row for change in own.1.list if change.hour == hour]
+                assert rows == (if hour == 0 { [0u32, 1, 2, 3, 4] } else { [own.0.to_u32() + 1] })
+                if own.0 == 0 { assert own.1.list.view_of().any({ change => change.row == 1 && change.number == hour.to_i64() && change.state == .Value }) }
+            }
+        }
+    }
+}
+
+test "a run that begins as an earlier one did takes little room while it is written, and reads as it was told" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let lengths: Vec<u64> = []
+        {
+            let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+            defer writer.close()
+            for run in 0..3u32 {
+                let _ = writer.begin_run(run, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+                let _ = writer.declare(0, table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))?
+                for hour in 0..300i32 {
+                    for key in 0..6_000u64 {
+                        if hour > 0 && own_way(run, key, hour) == own_way(run, key, hour - 1) { continue }
+                        let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key * 7_919 })?
+                        writer.runs[0].states[0].set(row, 0, .Number(own_way(run, key, hour)))?
+                    }
+                    writer.end_hour(0, hour)?
+                    if hour % 100 != 99 { continue }
+                    writer.commit()?
+                    if writer.begin_compaction(0, false)? is .Some(begun) {
+                        let image = writer.lay_out_here("a", begun, Manner { ends: false, groups: .ByReader, budget: PIECES })?
+                        assert writer.compact(image, 0)? is .Installed { .. }
+                    }
+                }
+                writer.finish_run(run, [])?
+                lengths.push(writer.len())
+            }
+        }
+        // 6,000 keys and numbers that don't pack are 40 KB, and only the first run needs them.
+        assert lengths[0] > 40_000 && lengths[1] - lengths[0] < lengths[0] / 2 && lengths[2] - lengths[1] < lengths[0] / 2
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let _ = container.verify(mut unpacker)?
+        for run in 0..3u32 {
+            let directory = container.run_directory(container.runs[run.to_u64()], mut unpacker)?
+            for hour in [0i32, 1, 99, 100, 101, 250, 299] {
+                let numbers = record.write.hours.cells_at(container, directory, 0, .Value(0), hour, mut unpacker)?
+                for key in 0..6_000u64 { assert numbers.numbers[key] == own_way(run, key, hour) }
+            }
+        }
     }
 }
 
@@ -306,6 +386,43 @@ test "when rows go, the epoch of a column that they never had a cell in ends as 
     }
 }
 
+test "a compaction step commits only sections that fit across the hole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for fits in [true, false] {
+            let path = if fits { "one-step" } else { "no-step" }
+            let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+            defer writer.close()
+            let from = writer.len()
+            writer.put_named("first", big_value(0, 0, 72_000))?
+            let dead = writer.len()
+            let first = big_value(0, 1, if fits { 8_000 } else { 96_000 })
+            let second = big_value(0, 2, 96_000)
+            writer.put_named("first", first)?
+            writer.put_named("second", second)?
+            let moving = record.file.Moving { from, dead, image: dead, finals: writer.len(), pieces: writer.len() }
+            writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: from, pieces: from, hours: 0, revision: writer.newest.number + 1, moving: .Some(moving) }.encode())?
+            writer.commit()?
+            let before = writer.newest
+            assert !(writer.settle(from)?)
+            let .Some(placed) = writer.named_extent("first") else { assert false; return }
+            if fits {
+                assert placed.offset == from && writer.newest.number == before.number + 1
+            } else {
+                assert placed.offset == dead && writer.newest.number == before.number && writer.len() == before.length
+            }
+            let on = record.file.Container.open(path, .Today)?
+            defer on.close()
+            let unpacker = on.unpacker()
+            defer unpacker.close()
+            // Container.named returns the kind byte along with the body.
+            let .Some(one) = on.named("first", mut unpacker)? else { assert false; return }
+            let .Some(two) = on.named("second", mut unpacker)? else { assert false; return }
+            assert one[1..].to_vec() == first
+            assert two[1..].to_vec() == second
+        }
+    }
+}
+
 test "an installed image stays where it is when a floor lies above its new place" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_first("a", 5_000, false)?
@@ -383,5 +500,86 @@ test "what a compaction writes over was written anew and is not damaged, also be
         assert old.still_holds()
         assert (try old.section(extent, mut unpacker)) is .Err(.Superseded { .. }) && (try old.section_start(extent, 1, mut unpacker)) is .Err(.Superseded { .. }) && (try old.answered(since)) is .Err(_)
         assert writer.settle(begun.from)? && !old.still_holds() && (try old.section(extent, mut unpacker)) is .Err(.Superseded { .. })
+    }
+}
+
+test "regrouping packs large sibling columns of the same reader and span together" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let id = record.tables.Table.Characters.id()
+        let _ = writer.declare(0, table_of(.Recorded(id), .State, [(.Alive, .Number, 2), (.Value(4), .Bytes, 0), (.Value(5), .Bytes, 0)]))?
+        for key in 0..2_500u64 {
+            let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key })?
+            let shared = big_value(key, 0, 32)
+            let left = std.bytes.of_str("n:").to_vec()
+            left.push_bytes(shared)
+            let right = std.bytes.of_str("t:").to_vec()
+            right.push_bytes(shared)
+            writer.runs[0].states[0].set(row, 4, .Bytes(left))?
+            writer.runs[0].states[0].set(row, 5, .Bytes(right))?
+        }
+        for hour in 1_000..1_010i32 { writer.end_hour(0, hour)? }
+        writer.finish_run(0, [])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        tells_the_same(container, laid, Stop.new())?
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        let directory = laid.run_directory(laid.runs[0], mut unpacker)?
+        let table = directory.tables[0]
+        let left_sec = table.columns[1].recent.parts_of(table.columns[1].recent.entries[0])[0].section
+        let right_sec = table.columns[2].recent.parts_of(table.columns[2].recent.entries[0])[0].section
+        assert left_sec.slot is .Some(_) && right_sec.slot is .Some(_) && left_sec.extent.offset == right_sec.extent.offset
+        assert left_sec.extent.stored.to_u64() < 110_000
+    }
+}
+
+test "regrouping does not cut a growing or short column when remaining hours cannot pay for a new state" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let id = record.tables.Table.Characters.id()
+        let _ = writer.declare(0, table_of(.Recorded(id), .State, [(.Alive, .Number, 2), (.Value(4), .Bytes, 0)]))?
+        let next_key: u64 = 0
+        for hour in 1_000..1_026i32 {
+            let add: u64 = if hour == 1_000 { 1 } else { 80 }
+            for _ in 0..add {
+                let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: next_key })?
+                writer.runs[0].states[0].set(row, 4, .Bytes(if hour == 1_000 { std.bytes.of_str("a").to_vec() } else { big_value(next_key, hour, 64) }))?
+                next_key += 1
+            }
+            writer.end_hour(0, hour)?
+        }
+        writer.finish_run(0, [])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let cuts = plan_cuts(container, directory, record.layout.KAPPA, Stop.new())?
+        let .Some(planned) = cuts.of(.Recorded(id), .Value(4)) else { assert false; return }
+        assert planned.len() == 1
+    }
+}
+
+test "tight packing uses zstd on short sections instead of forcing lz4" {
+    provide { codec.zstd.Library } {
+        let raw = std.bytes.Bytes.new()
+        for row in 0..400u64 { raw.push_str("country_${row % 37}_state_${row % 89}_value_${row * 7}\n") }
+        let bytes = raw.into_vec()
+        assert bytes.len() > 4_000 && bytes.len() <= QUICK_BYTES
+        let presses = Presses.new()
+        let settled = presses.press(.Settled, bytes.clone())?
+        assert settled.codec == .Lz4
+        let tight = presses.press_tight(bytes.clone(), Stop.new())?
+        assert tight.codec == .Zstd && tight.bytes.len() < settled.bytes.len()
+        let shrunk = smaller(settled.clone(), bytes, mut presses, Stop.new())?
+        assert shrunk.codec == .Zstd && shrunk.bytes.len() < settled.bytes.len()
     }
 }

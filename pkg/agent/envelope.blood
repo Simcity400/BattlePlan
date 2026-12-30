@@ -1,7 +1,7 @@
 /// What a command answers: a result, or a failure with a code that agents know. Every reply is one JSON object.
 namespace agent
 
-pub const SCHEMA_VERSION: u32 = 3
+pub const SCHEMA_VERSION: u32 = 4
 
 /// What went wrong, as the exit code says it.
 @derive(Copy, Eq)
@@ -131,43 +131,8 @@ pub fn Reasons.index(mut reasons: Reasons, reason: str) -> u64 {
 pub fn Reasons.to_json(reasons: Reasons) -> std.json.Value { game.json.of_texts(reasons.texts) }
 pub fn Reasons.is_empty(reasons: Reasons) -> bool { reasons.texts.is_empty() }
 
-/// Why a cell holds no plain value.
-@derive(Copy, Eq)
-pub enum State { Partial, AtLeast, NotRecorded, NotApplicable, Pending }
-
-pub const STATES: [State; 5] = [.Partial, .AtLeast, .NotRecorded, .NotApplicable, .Pending]
-
-pub fn State.name(state: State) -> str {
-    match state {
-        .Partial => "partial"
-        .AtLeast => "atLeast"
-        .NotRecorded => "notRecorded"
-        .NotApplicable => "notApplicable"
-        .Pending => "pending"
-    }
-}
-pub fn State.rank(state: State) -> u8 {
-    match state {
-        .Partial => 1
-        .AtLeast => 2
-        .NotRecorded => 3
-        .NotApplicable => 4
-        .Pending => 5
-    }
-}
-
-/// `{"partial":5,"reason":2}`, or `{"pending":2}` where there is no value.
-pub fn cell(state: State, move value: Option<std.json.Value>, reason: u64) -> std.json.Value {
-    if state == .Partial || state == .AtLeast {
-        if move value is .Some(value) { return game.json.object([(state.name(), value), ("reason", game.json.of_u64(reason))]) }
-    }
-    game.json.object([(state.name(), game.json.of_u64(reason))])
-}
-pub fn state_of(cell: std.json.Value) -> Option<State> {
-    for state in STATES { if cell.get_view(state.name()).is_some() { return .Some(state) } }
-    .None
-}
-pub fn rank(cell: std.json.Value) -> u8 { if state_of(cell) is .Some(state) { state.rank() } else { 0 } }
+/// A value still being read, with its place among the pending requests.
+pub fn pending(reason: u64) -> std.json.Value { game.json.object([("pending", game.json.of_u64(reason))]) }
 
 pub fn reply_too_large() -> Failure {
     Failure.failed("session.replyTooLarge", "The reply exceeds the session's 256 MiB message limit.").with_hint("Read smaller pages with --limit and --after, or use data export to write the full result to a file.")

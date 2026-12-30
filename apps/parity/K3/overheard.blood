@@ -24,17 +24,32 @@ layer Overheard(): collector.observe.events.notes.Telling, Overhearing {
 /// Whoever takes them for something that `before` has written is seen by the comparison.
 const LEFT_OVER: [u64; 2] = [0x14cb7000000005, 2]
 
-/// A hook of the feed as its callback does it: what can be seen without the lock first.
-fn play_hook(spot: collector.observe.events.feed.Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs {
+/// A hook of the feed as its callback does it: what can be seen without the lock first. True when that was all.
+fn play_hook(spot: collector.observe.events.feed.Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) -> bool needs {
     engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling
 } {
-    if collector.observe.events.feed.act_alone(spot, is_after, mut seen) { return }
+    if collector.observe.events.feed.act_lightly(spot, is_after, mut seen) { return true }
     let kept = collector.observe.events.feed.AIDS.with { mut aids =>
         let at = seen
         collector.observe.events.feed.act(spot, is_after, mut at, mut aids)
         at.kept
     }
     if kept is .Some(words) { seen.kept = words }
+    false
+}
+
+/// The memory of a trace, which copies one place at a time, for hooks that copy several in one go.
+layer OneByOne(): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool { engine.memory.Memory.copy(address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 {
+        for i in 0..spans.len() {
+            let (start, length) = (spans[i].start.to_u64(), spans[i].length.to_u64())
+            if !engine.memory.Memory.copy(spans[i].address, mut to[start..start + length]) { return i }
+        }
+        spans.len()
+    }
 }
 
 fn number_of(hook: collector.timing.Hook) -> u32 { std.arena.Ordinal.index(hook).to_u32() }

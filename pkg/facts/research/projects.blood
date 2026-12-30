@@ -228,7 +228,6 @@ pub fn project_history_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.project-history", version: 2, choices: "", shape: .History, title: "Special project history", columns: []
         key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded"
-        missing: "An hour the recording does not cover, or covers with Projects, CountryLinks, SliceReads or who holds each tag not complete, ends every run unseen and is a gap in the history"
     }
 }
 
@@ -478,7 +477,6 @@ pub fn projects_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.projects", version: 4, choices: "", title: "Special projects", needs_content: true
         key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour"
-        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, SliceReads or Projects is not complete; a country with no Projects slice read by this hour carries a country-level refusal row; missing ProjectPrograms, Characters, CharacterPortraits, ProjectHistory or LexicalTokens withholds only the fields they supply"
         columns: [
             facts.all.Column { key: "owner", label: "Owner", kind: .Figure, meaning: "The project's raw owner country id; empty on a country-level refusal row" }
             facts.all.Column { key: "local", label: "Project ID", kind: .Figure, meaning: "The project's local id within its owner; empty on a country-level refusal row" }
@@ -532,7 +530,6 @@ pub fn project_definitions_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.project-names", version: 3, choices: "", title: "Special project names", needs_content: true
         key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour"
-        missing: "The hour is refused while Projects is not complete; definitions whose token is absent from LexicalTokens or unlocalised in the recording's names carry their reason"
         columns: [
             facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
             facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }

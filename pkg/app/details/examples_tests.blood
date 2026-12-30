@@ -11,11 +11,14 @@ priv layer Letters: draw.text.Measure {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { sys.missing() }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { sys.missing() }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { sys.missing() }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { sys.missing() }
 }
 priv layer PlainLetters: draw.text.Plain {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { sys.missing() }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { sys.missing() }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { sys.missing() }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { sys.missing() }
+    fn shape_number(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { sys.missing() }
 }
 priv layer Pictures: draw.icons.Atlas {
     fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { sys.missing() }

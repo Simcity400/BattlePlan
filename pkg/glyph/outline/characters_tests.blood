@@ -67,3 +67,39 @@ test "legacy Arabic symbol fonts cover Arabic letters through their OS/2 font pa
     assert simp.layout_glyph(0xf141) == .Some(45) && trad.layout_glyph(0xf241) == .Some(65)
     assert plain.layout_glyph(0x0041) == .Some(34) && hebrew.layout_glyph(0x0041) == .Some(34)
 }
+
+/// One last-resort map pointing every printable character at glyph 1.
+/// When present the lower priority BMP map only knows A, as glyph 2.
+priv fn last_resort_font(with_bmp: bool) -> Vec<u8> {
+    let cmap = std.bytes.Bytes.new()
+    put(mut cmap, 2, 0)
+    put(mut cmap, 2, if with_bmp { 2 } else { 1 })
+    if with_bmp {
+        for n in [3u32, 1] { put(mut cmap, 2, n) }
+        put(mut cmap, 4, 48)
+    }
+    for n in [3u32, 10] { put(mut cmap, 2, n) }
+    put(mut cmap, 4, if with_bmp { 20 } else { 12 })
+    for n in [13u32 << 16, 28, 0, 1, 32, 0x10ffff, 1] { put(mut cmap, 4, n) }
+    if with_bmp {
+        for n in [4u32, 32, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, 0xffc1, 1, 0, 0] { put(mut cmap, 2, n) }
+    }
+    let out = std.bytes.Bytes.new()
+    for n in [TRUE_TYPE, 1u32 << 16, 0, 0x636d_6170, 0, 28, cmap.len().to_u32()] { put(mut out, 4, n) }
+    out.push_bytes(cmap.into_vec())
+    out.into_vec()
+}
+
+test "a constant glyph map can shape a run without claiming every character for the dashboard" {
+    let bytes = last_resort_font(false)
+    let font = Font.read(bytes, 0)?
+    assert font.glyph(65) == .Some(1)
+    assert font.layout_glyph(65) is .None
+}
+
+test "layout keeps the BMP map even if a full constant map wins for shaping" {
+    let bytes = last_resort_font(true)
+    let font = Font.read(bytes, 0)?
+    assert font.glyph(65) == .Some(1) && font.glyph(66) == .Some(1)
+    assert font.layout_glyph(65) == .Some(2) && font.layout_glyph(66) is .None
+}

@@ -85,27 +85,6 @@ class Check(Fixture):
         for wanted in ("New.dll beside our programs, but no Windows package", "linux-deb-amd64 doesn't ship usr/lib/battleplan/proton/New.dll", "linux-appimage-x86_64 doesn't ship usr/lib/battleplan/libnew.so"):
             self.assertIn(wanted, found)
 
-    def test_a_graphics_library_whose_patches_changed_behind_its_pin_is_named(self):
-        pin = 'commit = "c"\npatches = ["a.patch"]\n[cargo]\nfeatures = ["dx12"]\n'
-        self.write("libs/wgpu-native.toml", pin)
-        self.write("libs/wgpu-native/a.patch", "one\n")
-        self.write("rust-toolchain.toml", '[toolchain]\nchannel = "1.2.3"\n')
-        made = packages.made_of(self.root)
-        self.assertIn(f"source_build {made}", self.said(packages.graphics)[0])
-        held = packages.manifest(packages.WINDOWS, self.root)
-        self.change("packaging/windows/shipped.json", next(entry["source_build"] for entry in held["entries"] if "source_build" in entry), made)
-        self.assertEqual(self.said(packages.graphics), [])
-        (self.root / "rust-toolchain.toml").unlink()
-        self.write("libs/wgpu-native.toml", pin + 'toolchain = "1.2.3"\n')
-        self.assertEqual(self.said(packages.graphics), [], "the switch moves the release of Rust and changes nothing of the library")
-        self.write("libs/wgpu-native/a.patch", "two\n")
-        self.assertIn("one of its patches has changed", self.said(packages.graphics)[0])
-
-    def test_the_pin_of_this_repository_is_of_its_own_patches(self):
-        entry = next(entry for entry in packages.json.loads(today("packaging/windows/shipped.json").read_text(encoding="utf-8"))["entries"] if entry["path"] == "wgpu_native.dll")
-        mock.patch.stopall()
-        self.assertEqual(entry["source_build"], packages.made_of(packages.ROOT))
-
     def test_a_file_that_setup_forgets_somewhere_is_named(self):
         nsi, _, nsh = packages.SETUP
         self.change(nsi, '  !insertmacro ${action} "${BP_SDL_DLL}"\n', "")
@@ -171,6 +150,10 @@ class Gather(Fixture):
             self.write(path, path)
         for name in ("battleplan.exe", "battleplan-recorder.exe", "battleplan-cli.exe", "collector.dll", "battleplan", "battleplan-linux-recorder", "libbattleplan_collector.so"):
             self.write(f"build/release/{name}", name)
+        self.write("pkg/wgpu/lib/.pinned", "of wgpu-native")
+        with self.assertRaisesRegex(packages.Refused, "is wgpu-native, and the packages ship our own"):
+            packages.gather("windows", self.root / "other", root=self.root)
+        self.write("pkg/wgpu/lib/.pinned", "of wgpu-native bgpu-windows-0123")
         self.assertEqual(sorted(packages.gather("windows", self.root / "w", root=self.root)), ["SDL3.dll", "battleplan-cli.exe", "battleplan-recorder.exe", "battleplan.exe", "collector.dll", "wgpu_native.dll"])
         self.assertEqual((self.root / "w" / "wgpu_native.dll").read_text(encoding="utf-8"), "pkg/wgpu/lib/wgpu_native.dll")
         self.assertEqual(sorted(packages.gather("linux", self.root / "l", root=self.root)), ["battleplan", "battleplan-linux-recorder", "libbattleplan_collector.so", "libwgpu_native.so"])

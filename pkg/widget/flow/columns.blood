@@ -21,7 +21,7 @@ priv fn short_figure(text: value.format.Formatted, amount: Option<value.number.F
     let .Some(x) = amount else { return text.drawn.clone() }
     let forms = value.format.shorter_forms(x, format)
     let .Some(short) = forms.try_pop() else { return text.drawn.clone() }
-    if text.drawn.ends_with(value.format.AT_LEAST) && !short.ends_with(value.format.AT_LEAST) { "$short${value.format.AT_LEAST}" } else { short }
+    short
 }
 
 /// A name beside a flag: the room it needs so that it can be told from the others, and what stands beside it with the figure

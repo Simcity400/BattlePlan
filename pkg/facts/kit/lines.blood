@@ -100,6 +100,13 @@ fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
     let place = lines.block_from(at, shift)
     place < lines.blocks.len() && lines.blocks[place].at == at && lines.blocks[place].shift == shift
 }
+/// Whether all whole steps up to `edge` are there that a frame shows.
+fn Lines.has_steps(lines: Lines, frame: Frame, edge: i32) -> bool {
+    if edge <= frame.first { return true }
+    let across = frame.shift + BLOCK_STEPS
+    for at in step_of(frame.first, across)..=step_of(edge, across) { if !lines.has_block(at, frame.shift) { return false } }
+    true
+}
 /// Takes in whole steps that were drawn, from block `from` on. Their reasons get the numbers that they have here.
 pub fn Lines.take_blocks(mut lines: Lines, move points: Points, from: i64) {
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
@@ -152,7 +159,6 @@ fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
 fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
     match reading {
         .Missing(reason) => .Missing(numbers[reason.to_u64()])
-        .AtLeast { units, why } => .AtLeast { units, why: numbers[why.to_u64()] }
         _ => reading
     }
 }
@@ -174,6 +180,27 @@ fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> b
         return true
     }
     false
+}
+/// Some of the lines alone, those whose keys `takes` says yes to, with the whole steps that a frame needs: they are gone on from as if nobody had ever drawn the others.
+fn Lines.only(lines: Lines, frame: Frame, takes: u64 -> bool) -> Lines {
+    let own = Lines.nothing(lines.hour)
+    let across = (frame.shift + BLOCK_STEPS).to_i64()
+    let (low, high) = (frame.first.to_i64() >> across, frame.last.to_i64() >> across)
+    for block in lines.blocks { if block.shift == frame.shift && block.at >= low && block.at <= high { own.blocks.push(block.only(takes)) } }
+    for line in lines.open { if takes(line.key) { own.open.push(line.clone()) } }
+    own.frame = lines.frame
+    own.version = 1
+    own.missing = lines.missing.clone()
+    own.edge = lines.edge
+    own.steps = lines.steps
+    own.began = lines.began
+    own.lights = lines.lights.clone()
+    own.open_for = lines.open_for
+    own.unread = lines.unread.clone()
+    own.is_damaged = lines.is_damaged
+    own.asked = lines.asked
+    own.reasons = lines.reasons.clone()
+    own
 }
 /// Lets go of everything that was read of the hours from `from` on, for the next question to read it anew. A block that begins before it
 /// goes as a whole, also one that ended where the campaign did. Where something was damaged everything goes: the file may be whole again.

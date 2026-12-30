@@ -79,6 +79,13 @@ pub fn Recording.open_until(path: str, place: RevisionPlace, mut unpacker: Unpac
     whole(move container, .Saved, true)?
 }
 
+/// The same without unpacking the recorder's records, for second hands that already have the records from the first opening.
+pub fn Recording.open_until_runs(path: str, place: RevisionPlace, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let _ = unpacker
+    let container = Container.open_at_place(path, place) catch { refused => fail .File(refused) }
+    whole(move container, .Saved, false)?
+}
+
 /// Reads all runs and, if they are wanted, the recorder's records.
 priv fn whole(move container: Container, revision: Revision, has_records: bool) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
     errdefer container.close()

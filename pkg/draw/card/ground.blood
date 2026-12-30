@@ -21,7 +21,7 @@ pub struct GroundLook {
     pub pattern: Option<GroundPattern> = .None
     pub image: Option<GroundImage> = .None
     pub main: Option<MainGround> = .None
-    /// How far the glass of the page blurs it: that of a widget's panel.
+    /// Blur for a ground lent to another picture when this one has no panes of its own.
     pub glass_blur: f32
 }
 priv const LIGHT_BOXES: [[f32; 4]; 2] = [[-0.06f32, -0.18f32, 0.56f32, 0.52f32], [0.50f32, 0.50f32, 1.08f32, 1.22f32]]
@@ -72,7 +72,7 @@ struct Ground {
     blur: Option<Blur>
     /// Which of the store's blurred grounds that is, or 0.
     number: u64
-    /// How far the last look asks for it to be blurred.
+    /// How far the panes of the last picture asked for it to be blurred.
     glass_blur: f32
     /// For the page and for its main part, none or one each.
     images: Vec<Vec<HeldImage>>
@@ -99,13 +99,14 @@ fn Ground.bytes(ground: Ground) -> u64 {
 /// What glass of the page shows: one black texel while no ground was blurred, and no glass shows it then.
 fn Ground.blurred(ground: Ground, tools: Tools) -> wgpu.TextureView { if ground.blur is .Some(blur) { blur.out } else { tools.blank } }
 
-/// Brings the ground up to date for a picture of this size, and blurred if `has_glass`. `true` when it looks different. `grounds`
+/// Brings the ground up to date for a picture of this size, and blurred if the page has glass. `true` when it looks different. `grounds`
 /// is the store's count of blurred ones.
-fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut grounds: u64, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut grounds: u64, look: GroundLook, blur: Option<f32>, width: u32, height: u32) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let is_new = if ground.seen is .Some(seen) { ground.width != width || ground.height != height || !seen.is(look) } else { true }
     if is_new { ground.generate(card, mut ring, mut frame, tools, look, width, height)? }
-    ground.glass_blur = look.glass_blur
-    let is_blurred_now = if has_glass { ground.blur_for_glass(card, mut frame, tools, mut grounds)? } else { false }
+    let .Some(sigma) = blur else { ground.glass_blur = look.glass_blur; return is_new }
+    ground.glass_blur = sigma
+    let is_blurred_now = ground.blur_for_glass(card, mut frame, tools, mut grounds)?
     is_new || is_blurred_now
 }
 /// Blurs the ground as its last look asks, where that has not been done. `true` when it was done now.

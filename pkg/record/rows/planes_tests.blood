@@ -1,0 +1,121 @@
+/// Rows straight out of planes: the same rows, and the same words for one that can't be made, as cell by cell.
+namespace record.rows
+
+@derive(Eq, Copy, std.arena.Ordinal, Cell)
+@Cell(kind: .U8, refusal: "unknown Tide")
+priv enum Tide { Low, High }
+
+@derive(Eq, Value)
+priv struct Berth { ship: u32, crew: i64 }
+
+/// A column of every kind of cell.
+@derive(Eq, Row)
+@Row(key_bits: 128)
+priv struct QuayRow {
+    @Row(key_shift: 64) port: u64
+    @Row(key_shift: 8) quay: u32
+    @Row(key_shift: 0) side: u8
+    a: u8, b: i8, c: u16, d: i16, e: u32, f: i32, g: u64, h: i64
+    is_open: bool
+    j: Option<i32>, k: Option<u32>, l: Option<i64>, m: Option<u64>
+    raw: Vec<u8>
+    name: str
+    few: Vec<u32>
+    many: Vec<u64>
+    tide: Tide
+    @Row(step: 1000, rounding: .TowardZero) depth: i64
+    known: Recorded<i32>
+    old: Retired<u32>
+    gone: RetiredText
+    @Row(nested: true) berth: Berth
+    @Row(nested: true) perhaps: Recorded<Option<Vec<u32>>>
+}
+
+/// Planes with a row in every place: each column in turn holds what no writer wrote in one of them.
+priv fn quays() -> (Vec<record.file.Plane>, Vec<record.file.Key>) fails { record.Invalid } {
+    let described = Row.columns<QuayRow>()
+    let planes: Vec<record.file.Plane> = [record.file.Plane.with_capacity(if column.kind.is_number() { .Number } else { .Bytes }, 0) for column in described]
+    let keys: Vec<record.file.Key> = []
+    for place in 0u64..5 * described.len() + 9 {
+        keys.push(record.file.Key { high: place * 7, low: place << 8 | 1 })
+        let row = QuayRow {
+            port: 0, quay: 0, side: 0, a: 200, b: -3, c: 60_000, d: -9, e: 4_000_000_000, f: -5, g: std.u64.MAX, h: std.i64.MIN + 9, is_open: true, j: .Some(-1), k: .None, l: .Some(5), m: .Some(std.u64.MAX)
+            raw: b"\x00\xff".to_vec(), name: "Kai $place", few: [1, 2, 3], many: [std.u64.MAX, 0], tide: .High, depth: 5_000, known: .Value(7), old: Retired { value: 3 }, gone: RetiredText { value: .None }
+            berth: Berth { ship: place.to_u32(), crew: -4 }, perhaps: .Value(.Some([9, 8]))
+        }
+        let cells = Cells.new()
+        put_row_cells(row, std.u64.MAX, mut cells)?
+        for column in 0..described.len() {
+            let (state, number, bytes) = (cells.states[column], cells.numbers[column], cells.bytes(column).to_vec())
+            if place / 5 == column {
+                match place % 5 {
+                    0 => state = .Missing
+                    1 => state = .Unrecorded
+                    2 => state = .Absent
+                    // Of a number one that no case has, of bytes some that are no value.
+                    3 => { number = std.i64.MAX; bytes = b"\xff\xfe\x01".to_vec() }
+                    _ => { number = 0; bytes = [] }
+                }
+            }
+            planes[column].set(place, state, number, bytes) catch { why => fail record.Invalid { why: why.text() } }
+        }
+    }
+    (planes, keys)
+}
+
+test "rows out of planes are those that cells give, and so are the words for a row that can't be made" {
+    let (planes, keys) = quays()?
+    let count = planes.len()
+    let all = all_columns<QuayRow>()
+    let refused: u64 = 0
+    for place in 0u32..keys.len().to_u32() + 2 {
+        // Behind the last row no plane has a cell.
+        let key = if place.to_u64() < keys.len() { keys[place.to_u64()] } else { record.file.Key { high: 1, low: 1 } }
+        for mask in [all, all & ~(1u64 << (place.to_u64() / 5 % count)), 1u64 << (place.to_u64() / 5 % count), 0] {
+            let cells = Cells.new()
+            for column in 0..count { if mask >> column & 1 == 1 { cells.push_from(planes[column], place.to_u64()) } else { cells.push(.Absent, 0) } }
+            let alone: Result<QuayRow, record.Invalid> = try row_from_cells(uint.U128.from_halves(key.high, key.low), mask, cells)
+            let among: Result<Vec<QuayRow>, record.Invalid> = try rows_from_planes(columns_among<QuayRow>(planes, mask), [place], { _ => key })
+            let some = [planes[column].clone() for column in 0..count if mask >> column & 1 == 1]
+            let read: Result<Vec<QuayRow>, record.Invalid> = try rows_from_planes(columns_read<QuayRow>(some, mask), [place], { _ => key })
+            match alone {
+                .Ok(row) => { assert among is .Ok(own) && own.len() == 1 && own[0] == row; assert read is .Ok(other) && other.len() == 1 && other[0] == row }
+                .Err(record.Invalid { why }) => {
+                    assert among is .Err(own) && own.why == why
+                    assert read is .Err(other) && other.why == why
+                    refused += 1
+                }
+            }
+        }
+    }
+    assert refused > 60
+    // Many at once, in the order that is asked, and the first that can't be made refuses them.
+    let last = keys.len().to_u32() - 1
+    let order: Vec<u32> = [last, last - 3, last - 1]
+    let rows: Vec<QuayRow> = rows_from_planes(columns_among<QuayRow>(planes, all), order, { at => keys[order[at].to_u64()] })?
+    assert [row.berth.ship for row in rows] == order && rows[0].port == last.to_u64() * 7 && rows[0].quay == last && rows[0].side == 1
+    order.push(1)
+    let lost: Result<Vec<QuayRow>, record.Invalid> = try rows_from_planes(columns_among<QuayRow>(planes, all), order, { at => keys[order[at].to_u64()] })
+    assert lost is .Err(record.Invalid { why }) && why.contains("column a: uncatalogued absent row field")
+}
+
+/// Only some of the columns, by their places in the table.
+@derive(Eq, Row)
+@Row(key_bits: 128)
+priv struct NarrowQuayRow {
+    @Row(key_shift: 64) port: u64
+    @Row(key_shift: 8) quay: u32
+    @Row(key_shift: 0) side: u8
+    name: str
+    f: i32
+}
+
+priv fn number_of(name: str) -> u16 { (Row.columns<QuayRow>().find_index({ column => column.name == name }) ?? 99).to_u16() }
+
+test "a row with some of the columns takes those alone" {
+    let (planes, keys) = quays()?
+    let good = keys.len().to_u32() - 1
+    // The first five rows have something else in another column, which nobody asks for.
+    let rows: Vec<NarrowQuayRow> = rows_from_planes(columns_of(planes, [number_of("name"), number_of("f")]), [good, 1, 2], { at => keys[at] })?
+    assert [row.name.clone() for row in rows] == ["Kai $good", "Kai 1", "Kai 2"] && std.slice.all(rows, { row => row.f == -5 })
+}

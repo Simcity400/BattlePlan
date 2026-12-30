@@ -53,7 +53,6 @@ NEW = FOLDER + "new/"
 LATER = "tools/blood/gone-later.txt"
 OWN = ("tools/blood/switch.py", "tools/blood/switch_test.py")
 KEPT = {
-    "pkg/agent/schema-v3.json": "crates/app-agent/schema-v3.json",
     "pkg/record/schema-v1.json": "crates/recording-format/schema-v1.json",
     "tools/blood/apart.py": "blood/apps/parity/X7/apart.py",
     "tools/blood/recorder_standin.c": "blood/parity/Z4/standin/program.c",

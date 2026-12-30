@@ -6,27 +6,28 @@
   {"check": [
     "answer_of = lambda reply_: bare({'result': reply_.result, 'error': reply_.error, 'warnings': [each for each in reply_.warnings or [] if each.code != 'recording.refreshed']}, 'build')",
     "answers = {}",
-    "reads = []"]},
+    "refused_ = {}",
+    "spans = {}"]},
   {"check": [
-    "refused_ = 0",
     "files = {'six': six, 'seven': seven, 'lowest': lowest, 'joined': joined, 'unfinished': unfinished, 'damaged': damaged}"]},
   [["data", "datasets"], "datasets = it.datasets"],
-  {"serve": "mcp", "words": ["--groups", "data"]},
   {"for": "given", "in": ["six", "seven", "lowest", "joined", "unfinished", "damaged"], "do": [
     {"check": [
       "file = files[given]"]},
-    [["recording", "info", "$(file)"], "span_ = it.span", "middle_ = (span_.first.hour + span_.last.hour) // 2"],
-    {"for": "read", "in": "$([[offered, {}] for offered in datasets])", "do": [
-      {"for": "span", "in": "$([{'hour': hour} for hour in (span_.first.hour, middle_, span_.last.hour)] if read[0].kind in ('log', 'history') else [{'from': span_.first.hour, 'to': span_.last.hour, 'every': max(1, (span_.last.hour - span_.first.hour) // 3)}])", "do": [
-        {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': file, 'dataset': read[0].name, 'limit': 0, **span, **({'param': read[1]} if read[1] else {})})"}}},
+    [["recording", "info", "$(file)"], "span_ = it.span", "middle_ = (span_.first.hour + span_.last.hour) // 2",
+      "spans = {**spans, given: {'points': [{'hour': hour} for hour in (span_.first.hour, middle_, span_.last.hour)], 'whole': [{'from': span_.first.hour, 'to': span_.last.hour, 'every': max(1, (span_.last.hour - span_.first.hour) // 3)}]}}"]]},
+  {"for": "read", "in": "$([[given_, offered.name, span_] for given_ in files for offered in datasets for span_ in spans[given_]['points' if offered.kind in ('log', 'history') else 'whole']])", "lanes": 6, "joins": ["answers", "refused_"],
+   "first": [{"serve": "mcp", "words": ["--groups", "data"]}],
+   "last": [{"close": "mcp"}],
+   "do": [
+        {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': files[read[0]], 'dataset': read[1], 'limit': 0, **read[2]})"}}},
         {"answer": "mcp",
          "so": [
           "told.ok is True or told.error.code in ('data.notRecorded', 'data.unreadable', 'data.notUpToDate', 'facts.notGiven')",
-          "answers = {**answers, f\"{given} {read[0].name} {compact(span)}\": answer_of(told)}",
-          "refused_ = refused_ + (told.ok is not True)"]}]}]}]},
-  {"close": "mcp"},
+          "answers = {**answers, f\"{read[0]} {read[1]} {compact(read[2])}\": digest_of(answer_of(told))}",
+          "refused_ = refused_ if told.ok is True else {**refused_, f\"{read[0]} {read[1]} {compact(read[2])}\": told.error.code}"]}]},
   {"check": [
-    "refused_ < len(answers)"]},
+    "len(refused_) < len(answers)"]},
   {"kept": "every-dataset-of-old-ones", "is": "$(answers)", "digest": true}
  ]
 }

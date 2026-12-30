@@ -502,7 +502,41 @@ pub struct StateResourceInputRow {
     pub recruitment_factor: record.rows.Recorded<Option<i64>>
 }
 
-@derive(Eq, Copy, record.rows.Row)
+/// Modifier keys come from the resource database. Each tree belongs to the
+/// state's base accumulator, independently of the country that holds it.
+@derive(Eq, record.rows.Value)
+pub struct ResourceTrees {
+    pub token: u32
+    pub keys: [u32; 3]
+    pub addition: Vec<game.values.modifier_breakdown.Node>
+    pub factor: Vec<game.values.modifier_breakdown.Node>
+    pub cost: Vec<game.values.modifier_breakdown.Node>
+}
+@derive(Eq, record.rows.Value)
+pub struct StateResourceTrees {
+    pub global_factor: Vec<game.values.modifier_breakdown.Node>
+    pub resources: Vec<ResourceTrees>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct PopulationTrees {
+    /// Local manpower, non-core access, recruitment addition and recruitment factor.
+    pub local: [Vec<game.values.modifier_breakdown.Node>; 4]
+    pub has_factor: bool
+    /// State holding the national part of this controller's daily sample.
+    pub national_state: u32
+    pub national: Option<NationalPopulation>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NationalPopulation {
+    /// National non-core access, conscription, conscription factor and growth.
+    pub trees: [Vec<game.values.modifier_breakdown.Node>; 4]
+    pub has_factor: bool
+    pub faction_share: Option<i64>
+}
+
+@derive(Eq, record.rows.Row)
 @record.rows.Row(key_bits: 32)
 pub struct StateBuildingInputRow {
     @record.rows.Row(key_shift: 0) pub state: u32
@@ -518,6 +552,13 @@ pub struct StateBuildingInputRow {
     pub local_factory_energy_consumption_per_infrastructure: Option<i64>
     pub factory_energy_consumption: Option<i64>
     pub factory_energy_factor: Option<i64>
+    /// Sources in game display order. The country tree is empty for zero national consumption modifiers.
+    @record.rows.Row(nested: true) pub energy_sources: record.rows.Recorded<Option<[Vec<game.values.modifier_breakdown.Node>; 3]>>
+    /// State and national slot additions and factors for the owner. The empty slot also names the category.
+    @record.rows.Row(nested: true) pub slot_sources: record.rows.Recorded<Option<[Vec<game.values.modifier_breakdown.Node>; 4]>>
+    @record.rows.Row(nested: true) pub slot_category: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub resource_sources: record.rows.Recorded<Option<StateResourceTrees>>
+    @record.rows.Row(nested: true) pub population_sources: record.rows.Recorded<Option<PopulationTrees>>
 }
 
 @derive(Eq, Copy, record.rows.Row)
@@ -849,6 +890,8 @@ pub struct MarketContractTermsRow {
     @record.rows.Row(name: "runtime.history_collected_raw") pub runtime_history_collected_raw: i64
     @record.rows.Row(nested: true) pub variables: Vec<MarketVariable>
     pub variable_state: u64
+    /// Whole pieces already transferred. No bytes means no reading, a written empty pool means zero.
+    @record.rows.Row(nested: true) pub delivered: record.rows.Recorded<record.rows.Witnessed<MarketPool>>
 }
 
 /// The columns `runtime` as one value.

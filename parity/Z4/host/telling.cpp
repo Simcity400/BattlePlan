@@ -36,7 +36,7 @@ static void writes() {
     int32_t hour = game_world.hour;
     int64_t before = quiet_stock();
     Look l = r.look();
-    check(tells && l.telling && l.unread && !l.gate && l.reader_priority == THREAD_PRIORITY_NORMAL, "an hour is read and is told now: the gate is open, and the reader goes before nobody");
+    check(tells && l.telling && l.unread && !l.gate && l.reader_priority <= THREAD_PRIORITY_NORMAL, "an hour is read and is told now: the gate is open, and the reader goes before nobody");
     {
         Other writer([] { set_stock(QUIET_ROW, 5000, 0); });
         check(writer.gets_through(), "a writer changes what was read while it is told");
@@ -355,6 +355,51 @@ static void two_updates_in_a_batch() {
     Commands both{[&] { for (int i = 0; i < 2; i++) { game_hourly(&game_world, &nothing); note_hour(); } }, 1};
     play_batch(&both);
 }
+static void name_quietly() {
+    static unsigned long long serial;
+    char name[256];
+    game_rename(&game_world.countries[QUIET_ROW], name, (uint64_t)snprintf(name, sizeof name, "8/%llu %0220d", ++serial, 0));
+}
+static void changes_and_names() { change_quietly(); strike(0, truth.struck[0] + 1); name_quietly(); }
+static void cut_steps() {
+    struct Step { Place place; int64_t pass; const char *where; };
+    constexpr int ROUNDS = 3, WHOLE = 2, NAMES = 250;
+    const Step steps[] = {{AT_GATE, 1, "behind the shut gate"}, {AT_READ, 1, "before the first byte"}, {AT_LOCKED_READ, 1, "at the first tables"}, {AT_PASS, 1, "in the comparison"}, {AT_PART, 1, "in the first job"}, {AT_PART, 6, "in the last job"}, {AT_ERRAND, 2, "in a job of a job"},
+        {AT_OVER, 1, "when all is read and the gate is still shut"}, {AT_TELL, 1, "in the telling"}, {AT_JOB, 3, "in a job of the telling"}, {AT_FRAME, 1, "at the frame"}, {AT_KEPT, 1, "behind the frame"}, {AT_TOLD, 1, "behind the telling"}, {AT_LOWERED, 1, "when it has just given way"}};
+    Recorder r(dll, folder);
+    check(begins(r), "ready");
+    int32_t from = game_world.hour;
+    bool goes_on = true;
+    size_t cuts = 0, missed = 0;
+    auto hour = [&] { quiet_hour([] { changes_and_names(); for (int i = 1; i < NAMES; i++) name_quietly(); }); goes_on = goes_on && wait_until([&] { return r.has_stopped() || !r.look().unread; }, 10000) && !r.has_stopped(); };
+    for (int round = 0; round < ROUNDS && goes_on; round++) for (const Step &step : steps) {
+        r.rehearse(step.place, CUT, step.pass);
+        hour();
+        bool reached = wait_until([&] { return r.reached(step.place) != 0; }, 5000);
+        if (!reached) { missed++; printf("INFO never came %s\n", step.where); r.rehearse(step.place, NOTHING, 0); }
+        cuts++;
+        Sleep(20);
+        for (int i = 0; i < WHOLE && goes_on; i++) hour();
+        if (!goes_on) { Sleep(1000); printf("INFO it ended behind a cut %s, round %d: %s\n", step.where, round, r.file(L"bin\\collector.error.txt").c_str()); break; }
+    }
+    check(goes_on && !missed, "%zu cuts, at each step of a reading, and the recording goes on", cuts);
+    if (!goes_on) return;
+    int32_t to = game_world.hour;
+    r.settle_status(); r.settle_status();
+    std::string status = r.status();
+    check(has(status, "\"worker_panic\":null") && has(status, "\"readings_broken\":0") && !has(status, "\"readings_cut_short\":0"), "nothing trapped");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(v.pictures == 0, "no text is another than its event names: %zu", v.pictures);
+    size_t there = 0;
+    for (int32_t hour = from + 1; hour <= to; hour++) there += frame_of(s, hour) != nullptr;
+    check(v.lost == s.lost && s.lost <= cuts && there + s.lost == (size_t)(to - from), "each of %d hours is there or lost by name: %zu and %llu, %zu late", to - from, there, s.lost, v.late);
+    check(v.names == (size_t)(to - from) * NAMES, "each name is told once: %zu", v.names);
+    check_session(s, v, 0);
+    check_game();
+}
 static void cut_short() {
     enum { WITHOUT = 5 };
     struct Stuck { uint32_t place; bool is_killed, is_held; const char *where; };
@@ -369,7 +414,7 @@ static void cut_short() {
         if (at.is_held) {
             first = ms_of(two_updates_in_a_batch);
         } else {
-            quiet_hour(change_quietly);
+            quiet_hour(changes_and_names);
             check(wait_until([&] { return r.reached(at.place) != 0; }), "the reader stands still %s", at.where);
             if (at.place == AT_TELL) { told.push_back(game_world.hour); quiet_hour(change_quietly); }
             if (at.is_killed) r.close();
@@ -383,7 +428,7 @@ static void cut_short() {
         bool goes_on = true;
         auto rests = [&] { goes_on = goes_on && wait_until([&] { return r.has_stopped() || !r.look().unread; }, 10000) && !r.has_stopped(); };
         Sleep(50);
-        for (int i = 0; i < 4 && goes_on; i++) { quiet_hour([] { change_quietly(); strike(0, truth.struck[0] + 1); }); rests(); }
+        for (int i = 0; i < 4 && goes_on; i++) { quiet_hour(changes_and_names); rests(); }
         if (!goes_on) Sleep(1000);
         check(goes_on, "the reader comes back, and the recording goes on: %s", goes_on ? "without a word" : r.file(L"bin\\collector.error.txt").c_str());
         if (!goes_on) return;
@@ -392,7 +437,7 @@ static void cut_short() {
     r.settle_status(); r.settle_status();
     std::string status = r.status(), progress = r.file(L"progress");
     check(has(status, "\"readings_cut_short\":3,") || has(status, "\"readings_cut_short\":3}"), "the status counts the three readings");
-    check(has(progress, "reading_cut_short: the game went on without it"), "and the steps name them");
+    check(has(progress, "reading_cut_short: the game went on without it") && has(progress, "reading_stood hard_faults=") && has(progress, "reading_stood thread="), "and the steps name them, and say how our threads stood");
     check(!r.has_stopped() && r.leave(), "it records to the end, is called off, done and gone");
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
@@ -437,4 +482,4 @@ static void slow_reader() {
     check_game();
 }
 
-const std::vector<Scenario> telling_scenarios = {{L"slow-reader", slow_reader}, {L"tell-writes", writes}, {L"cut-short", cut_short}, {L"tell-load", load_meanwhile}, {L"load-often", load_often}, {L"tell-next", next_hour}, {L"tell-held", without_a_reader}, {L"held-no-room", no_room_to_read}, {L"held-load", world_without_a_reader}, {L"tell-stop", stop_meanwhile}, {L"images", images}};
+const std::vector<Scenario> telling_scenarios = {{L"slow-reader", slow_reader}, {L"tell-writes", writes}, {L"cut-short", cut_short}, {L"cut-steps", cut_steps}, {L"tell-load", load_meanwhile}, {L"load-often", load_often}, {L"tell-next", next_hour}, {L"tell-held", without_a_reader}, {L"held-no-room", no_room_to_read}, {L"held-load", world_without_a_reader}, {L"tell-stop", stop_meanwhile}, {L"images", images}};

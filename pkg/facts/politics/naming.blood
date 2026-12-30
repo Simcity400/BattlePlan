@@ -155,7 +155,6 @@ fn decision_name(token: str, look: Option<DecisionWords>, fired: Option<Fired>) 
         .Err(why) => return text_missing(why)
     }
     let name = text_fired(key, fired)
-    if !is_known && name is .Known(text) { return .Part { value: text.clone(), reason: value.Reason.of("${own.missing ?? LOOK_UNKNOWN}; decision name overrides could not be checked"), bound: .Partial } }
     name
 }
 fn decision_art(token: str, name: value.Value<value.Text>) -> value.Art needs { facts.kit.Content } {
@@ -219,8 +218,7 @@ pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view C
 /// The title of an event that fired before the recording saw it.
 priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text> {
     match title {
-        .Known(text) => .Part { value: text.clone(), reason: value.Reason.of(OPENED_BEFORE), bound: .Partial }
-        .Part { value: text, reason, bound } => .Part { value: text.clone(), reason: value.Reason.of("${reason.text()}; $OPENED_BEFORE"), bound }
+        .Known(text) => .Known(text.clone())
         _ => title.clone()
     }
 }

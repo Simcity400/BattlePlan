@@ -16,16 +16,16 @@ test "each installation takes its own package" {
     assert (try (Target.Windows { folder: "x" }).package(update.Made { version: "1.2.3", releases: .None, min_native: "x" })).is_err()
 }
 
-test "a Debian package is installed by hand" {
+test "a Debian package downloads before the system asks to install it" {
     let release = update.feed.Release { version: "1.2.3", releases: [], unlisted: false, older: false, url: "https://a/b/battleplan_1.2.3.deb", signature: "", sha256: .Some([255, 1, 0]), bytes: .Some(3) }
-    assert Target.Debian.manual(release) == .Some("BattlePlan 1.2.3 is installed from a Debian package, so it does not replace itself. Close BattlePlan, download https://a/b/battleplan_1.2.3.deb (SHA-256 ff0100), verify its detached .sig with minisign, and install it with: sudo apt install ./battleplan_1.2.3.deb")
+    assert Target.Debian.manual(release) == .None
     assert (Target.Windows { folder: "x" }).manual(release) == .None
 }
 
 /// Where the text for a Debian installation sends people, and the file that its last line names.
 priv fn by_hand(url: str) -> (str, str) {
     let release = update.feed.Release { version: "1", releases: [], unlisted: false, older: false, url: url.clone(), signature: "", sha256: .Some([1]), bytes: .Some(1) }
-    let text = Target.Debian.manual(release) ?? ""
+    let text = Target.DebianByHand.manual(release) ?? ""
     let (from, to) = (text.split(", download "), text.split("sudo apt install ./"))
     assert from.len() == 2 && to.len() == 2
     ("${from[1].split(" (SHA-256 01)")[0]}", to[1].clone())

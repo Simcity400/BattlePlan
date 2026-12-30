@@ -170,6 +170,21 @@ priv fn write_landing_recording(path: str) needs { record.write.Writing } fails 
     writer.finish_run(0, [])?
 }
 
+test "a held vision still sees the right units after the rows change places" {
+    let held = Vision.nothing()
+    held.seen.fog = true
+    held.seen.levels = [(10, 3), (20, 0)]
+    held.land_levels = [3, 0]
+    held.navy_levels = [3, 0]
+    held.landing_at = [0, 0]
+    held.land_settled = true
+    held.navy_settled = true
+    assert held.land_sight(0, 10, 2, 1) == .Full && held.navy_byte(0, 10, 2) == 250
+    held.use_unit_numbers()
+    assert held.land_sight(0, 20, 2, 1) == .None && held.navy_byte(0, 20, 2) == 0
+    assert held.land_sight(1, 10, 2, 1) == .Full && held.navy_byte(1, 10, 2) == 250
+}
+
 test "sea-division landings match a fresh walk across removal, id reuse and a new chapter" {
     provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-l067")?
@@ -231,6 +246,11 @@ test "sea-division landings match a fresh walk across removal, id reuse and a ne
             assert fresh.is_plain
             assert folded.seen.landing == expected[hour_num.to_u64()]
             assert folded.seen.landing == fresh.seen.landing && folded.landing_at == fresh.landing_at
+            // What goes to another thread answers alike, and brings nothing of what the next hour is worked out from.
+            let asked = folded.to_ask()
+            assert asked.seen.landing == folded.seen.landing && asked.seen.levels == folded.seen.levels && asked.seen.provinces == folded.seen.provinces && asked.seen.controllers == folded.seen.controllers && asked.landing_at == folded.landing_at && asked.land_levels == folded.land_levels && asked.navy_levels == folded.navy_levels && asked.sides == folded.sides
+            assert (asked.land_settled, asked.navy_settled, asked.is_plain) == (folded.land_settled, folded.navy_settled, folded.is_plain) && asked.doubt() == folded.doubt()
+            assert folded.fold.friends.version > 0 && folded.fold.levels.version > 0 && asked.fold.friends.version == 0 && asked.fold.levels.version == 0
         }
     }
 }

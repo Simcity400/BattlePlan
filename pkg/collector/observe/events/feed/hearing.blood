@@ -115,13 +115,13 @@ struct Known { at: Result<Standing, engine.memory.Refused>, picture: Option<Pict
 enum Otherwise { Nothing, Told(Told), Refused(engine.memory.Refused) }
 
 /// Takes one event apart, for whoever wants to know no more than what it says without its texts.
-fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory.Keeping } {
+fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory.Keeping, engine.memory.Memory } {
     let note = collector.observe.events.notes.Written.blank()
     let kept = Kept.new()
     hear_into(fields, mut pages, mut note, mut kept)
 }
 /// Takes an event apart. The pages of its note go into `pages`, to be let go once the frame is staged, and its texts and scopes into `kept`.
-fn hear_into(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Heard needs { collector.memory.Keeping } {
+fn hear_into(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Heard needs { collector.memory.Keeping, engine.memory.Memory } {
     let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
     let list = (fields[0] >> 8 & 0xff).to_u8()
     let flags = (fields[0] >> 16 & 0xff).to_u8()
@@ -215,6 +215,7 @@ fn hear_into(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.
         }
         .Power => .Power { country: object, number: ordinal, before: fields[3].to_i64(), after: fields[4].to_i64() }
         .PowerLost => .PowerLost
+        .Grown => hear_grown(fields, mut kept)
     }
 }
 

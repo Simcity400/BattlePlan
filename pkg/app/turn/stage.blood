@@ -95,7 +95,7 @@ fn App.turn_stage(mut a: App) needs { Drawing } {
     a.lay_stage()
     a.send_for_stage()
 }
-fn StageKept.has_any(own: StageKept) -> bool { !own.theatre.is_empty() || !own.kit.is_empty() || own.job is .Some(_) || !own.fault.is_empty() }
+fn StageKept.has_any(own: StageKept) -> bool { !own.theatre.is_empty() || !own.kit.is_empty() || own.job is .Some(_) || !own.staged.is_empty() || !own.fault.is_empty() }
 /// Another page is open.
 priv fn App.leave_stage(mut a: App) needs { Drawing } {
     if a.own.stage.is_resting { return }
@@ -257,11 +257,11 @@ priv fn App.lay_stage(mut a: App) needs { sys.maths.C, sys.maths.C64 } {
 }
 /// `kit`: the list with the one, for an element of it would be copied beside a theatre that changes.
 priv fn laid(mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.host.WindowKit], pictures: map.windows.simulated.Pictures, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
-    kit[0].words.with { texts => laid_with(mut theatre, kit[0].host, pictures, texts, scale) }
+    kit[0].words.with { texts => laid_with(mut theatre, kit[0].interface, kit[0].host, pictures, texts, scale) }
 }
-priv fn laid_with(mut theatre: map.windows.simulated.Theatre, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
+priv fn laid_with(mut theatre: map.windows.simulated.Theatre, interface: map.gui.files.Interface, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let art = host.window_art(pictures.flags(), scale)
-    let given = host.given(texts, art)
+    let given = host.given(interface, texts, art)
     theatre.turn(given, pictures, scale)
 }
 
@@ -277,14 +277,14 @@ fn App.point_stage(mut a: App) needs { sys.maths.C } {
 priv fn pointed(
     mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.host.WindowKit], pictures: map.windows.simulated.Pictures, place: Option<map.windows.simulated.StagePlace>, screen: [u32; 2], now: u64, scale: f32,
 ) -> bool needs { sys.maths.C } {
-    kit[0].words.with { texts => pointed_with(mut theatre, kit[0].host, pictures, texts, place, screen, now, scale) }
+    kit[0].words.with { texts => pointed_with(mut theatre, kit[0].interface, kit[0].host, pictures, texts, place, screen, now, scale) }
 }
 priv fn pointed_with(
-    mut theatre: map.windows.simulated.Theatre, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, place: Option<map.windows.simulated.StagePlace>, screen: [u32; 2]
+    mut theatre: map.windows.simulated.Theatre, interface: map.gui.files.Interface, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, place: Option<map.windows.simulated.StagePlace>, screen: [u32; 2]
     now: u64, scale: f32,
 ) -> bool needs { sys.maths.C } {
     let art = host.window_art(pictures.flags(), scale)
-    let given = host.given(texts, art)
+    let given = host.given(interface, texts, art)
     theatre.point(host, given, place, screen, now)
 }
 /// The clock of the turns in nanoseconds, so that a script that holds it holds the tooltip's delay too.
@@ -346,7 +346,7 @@ priv fn filled(mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.h
 }
 priv fn filled_with(mut theatre: map.windows.simulated.Theatre, kit: app.simulator.host.WindowKit, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, card: wgpu.Card, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let art = kit.host.window_art(pictures.flags(), scale)
-    let given = kit.host.given(texts, art)
+    let given = kit.host.given(kit.interface, texts, art)
     // The pipelines are there already: whoever has read the files has made them.
     theatre.follow(card, kit.passes, kit.host.art)
     theatre.fill(card, kit.passes, given)?

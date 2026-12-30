@@ -33,7 +33,7 @@ priv fn longs_of(list: [u64]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); fo
 priv fn shorts_of(list: [u32]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); for own in list { bytes.push_u32_le(own) }; bytes.into_vec() }
 
 /// `left`: a run that doesn't say that it goes on from the one before.
-priv fn write_battles(path: str, left: Option<u32>) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn write_battles(path: str, left: Option<u32>, omitted: Option<u64> = .None) needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
@@ -68,7 +68,7 @@ priv fn write_battles(path: str, left: Option<u32>) needs { record.write.Writing
             }
             for division in [111u64, 112, 116, 121, 151, 211, 221, 251] { put(mut writer, at, divisions, division, [(facts.kit.DIVISIONS.field("roster_owner"), if division < 200 { 1 } else { 2 }), (facts.kit.DIVISIONS.field("expeditionary_owner"), 0)])? }
             for own in fought_in(run) {
-                if own.began > hour || own.ended < hour { continue }
+                if omitted == .Some(own.combat) || own.began > hour || own.ended < hour { continue }
                 // The recorder dates a battle that it finds going on by its own first hour.
                 let dated = std.num.max(own.began, first)
                 let there = divisions_of(own, hour)
@@ -123,6 +123,91 @@ priv fn line_over(opened: Campaign, runs: [u32]) -> u64 { opened.lines.find_inde
 priv fn how_stands(page: facts.kit.Page, place: u64) -> facts.land.BattleState { facts.land.battle_state(page.answer, page.rows[place].first.to_u64()) }
 priv fn figure_of(page: facts.kit.Page, place: u64, column: u64) -> i64 { page.answer.figures[column].units[page.rows[place].first.to_u64()] }
 priv const EVERY: facts.kit.PageAsk = facts.kit.PageAsk { limit: std.u32.MAX }
+
+priv layer SilentLog: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(.TimedOut, "")
+    }
+    ..
+}
+
+test "a failed first log read asks again for every run including battles before the load" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        let line = line_over(opened, [0, 1, 2])
+        assert line < opened.lines.len()
+        opened.prepare([.LandBattlesLog])?
+        let board = Board.nothing()
+        board.search_beside()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .LandBattlesLog, ask: EVERY }] } }])
+        let now = PageHour { hour: 1_155 }
+        assert opened.turn(line, now, mut board) == .Answered
+        // The worker starts cold. Do not lend it the sweeps the foreground used to lay out this page.
+        opened.swept.clear()
+        let .Some(job) = move board.search_job(opened, false) else { assert false; return }
+        let (first, stop) = (Searcher.nothing(), record.write.Stop.new())
+        let asked = opened.recording.container.asked()
+        let failed = provide { SilentLog } { try first.search(opened.recording, move job, stop, { => true }) }
+        assert (try opened.recording.container.answered(asked)) is .Err(_)
+        assert failed is .Err(_)
+        board.lose_search()
+        let .Some(retry) = move board.search_job(opened, false) else { assert false; return }
+        let fresh = Searcher.nothing()
+        let found = fresh.search(opened.recording, move retry, stop, { => true })?
+        assert board.take_search(opened, move found)
+        assert opened.turn(line, now, mut board) == .Answered && board.waiting().is_empty()
+        let whole = log_at(opened, line, now.hour, .LandBattlesLog, EVERY)
+        assert board.given.pages[0].page.total == 4
+        assert battles_on(board.given.pages[0].page) == battles_on(whole.pages[0].page)
+    }
+}
+
+test "a filtered second page follows the hour and a replacement of the history" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        let (board, searcher) = (Board.nothing(), Searcher.nothing())
+        board.search_beside()
+        let log = facts.all.Dataset.LandBattlesLog
+        let .Some(place) = log.sift_columns().find_index({ column => column is .Text(_) }) else { assert false; return }
+        let sift = facts.kit.Sift { order: .Some(facts.kit.LogOrder { column: place.to_u8(), descending: false }) }
+        let ask = facts.kit.PageAsk { offset: 1, limit: 1, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [7])), sift }
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask: ask.clone() }] } }])
+        for (hour, replace, count) in [(1_136i32, false, 2u64), (1_144, false, 3), (1_144, true, 2)] {
+            if replace {
+                write_battles("new", .None, .Some(15))?
+                std.sys.Fs.write("battles", std.sys.Fs.read("new")?)?
+                let newer = Campaign.of(record.file.Recording.open_runs("battles", .Today, mut unpacker)?, mut unpacker)?
+                let old = opened.change_to(move newer)
+                old.close()
+            }
+            opened.prepare([log])?
+            let line = line_over(opened, [0, 1, 2])
+            let now = PageHour { hour }
+            let _ = opened.turn(line, now, mut board)
+            if move board.search_job(opened, false) is .Some(job) {
+                let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?
+                assert board.take_search(opened, move found)
+                let _ = opened.turn(line, now, mut board)
+            }
+            assert board.waiting().is_empty() && board.searching.named.is_empty()
+            let fresh = Campaign.of(record.file.Recording.open_runs("battles", .Today, mut unpacker)?, mut unpacker)?
+            defer fresh.close()
+            fresh.prepare([log])?
+            let given = log_at(fresh, line_over(fresh, [0, 1, 2]), hour, log, ask)
+            let page = given.pages[0].page
+            assert page.total == count && page.offset == 1 && page.rows.len() == 1
+            assert board.given.pages[0].page.shows_the_same(page)
+        }
+    }
+}
 
 test "a battle that was on at two loads is one row from its first hour to its end" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {

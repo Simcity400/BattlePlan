@@ -98,6 +98,8 @@ test "a run that goes on at the next hour or from an older save misses nothing e
     let (next, older) = ("100 then 101, 100 101 100", "59 then 60, 100 60 59")
     assert passages(into_the_next(101, 101, false, true)) == "anew; $next; $next; $next; $next"
     assert passages(into_the_next(60, 60, false, true)) == "anew; $older; $older; $older; $older"
+    let threats = facts.all.Dataset.ThreatEvents.carry()
+    assert passage(threats, into_the_next(60, 60, false, true), 1, directory(0, 0, 100), false) is .Over(over) && over.at.hour == 59 && over.counted_from == 60
 }
 
 test "hours that no run read are told as missed, whichever way a dataset is carried" {
@@ -163,20 +165,42 @@ test "columns are held near the shown hour alone, the hours that come are added,
         let run = opened.lines[0].stretches[0].run
         assert opened.hours_wanted().len() == opened.recording.runs.len()
         let _ = opened.look_at(0, 20_000)
-        assert opened.hours_wanted() == [record.hour.RunSpan { run, first: 20_000 - HELD_AROUND, last: 20_000 + HELD_AROUND }]
+        // Forward trajectory: holds only [hour ..= hour + HELD_AROUND], zero hours behind the hand.
+        assert opened.hours_wanted() == [record.hour.RunSpan { run, first: 20_000, last: 20_000 + HELD_AROUND }]
         hold(mut opened, columns)
         assert opened.columns_due(columns).is_empty()
-        // Within half of it nothing moves. Behind that the hours in front are lacking, and only they.
+        // Within half of it forward nothing moves for held columns; a fresh column added there starts at the current hour and a second call after putting it on the shelf asks nothing behind the hand.
         assert !opened.look_at(0, 20_000 + HELD_AROUND / 2) && opened.columns_due(columns).is_empty()
+        let fresh_col = record.file.Column { table: .Recorded(facts.kit.CLOCK.id), field: .Alive }
+        let fresh_due = opened.columns_due([fresh_col])
+        assert fresh_due.len() == 1 && !fresh_due[0].goes_on && fresh_due[0].hours == [record.hour.RunSpan { run, first: 20_000 + HELD_AROUND / 2, last: 20_000 + HELD_AROUND }]
+        for own in fresh_due { opened.put_on_shelf(own) }
+        assert opened.columns_due([fresh_col]).is_empty() && opened.columns_due(columns).is_empty()
+        opened.keep_only(columns)
+        // Past halfway the hours in front are lacking, and passed hours behind are dropped.
         let _ = opened.look_at(0, 20_000 + HELD_AROUND / 2 + 1)
         let due = opened.columns_due(columns)
         assert due.len() == 1 && due[0].goes_on && due[0].hours == [record.hour.RunSpan { run, first: 20_000 + HELD_AROUND + 1, last: 20_000 + HELD_AROUND + HELD_AROUND / 2 + 1 }]
+        for row in opened.shelf.rows { assert row.hours == [record.hour.RunSpan { run, first: 20_000 + HELD_AROUND / 2 + 1, last: 20_000 + HELD_AROUND }] }
+        // Reversing backward switches strictly to [hour - HELD_AROUND ..= hour], zero hours ahead of the hand.
+        let _ = opened.look_at(0, 19_900)
+        assert opened.hours_wanted() == [record.hour.RunSpan { run, first: 19_900 - HELD_AROUND, last: 19_900 }]
+        hold(mut opened, columns)
+        assert !opened.look_at(0, 19_900 - HELD_AROUND / 2) && opened.columns_due(columns).is_empty()
+        let _ = opened.look_at(0, 19_900 - HELD_AROUND / 2 - 1)
+        let back_due = opened.columns_due(columns)
+        assert back_due.len() == 1 && back_due[0].goes_on && back_due[0].hours == [record.hour.RunSpan { run, first: 19_900 - HELD_AROUND - HELD_AROUND / 2 - 1, last: 19_900 - HELD_AROUND - 1 }]
         // Hours that were made for a place where nobody looks any more are not taken for others.
         let _ = opened.look_at(0, 90_000)
+        assert opened.hours_wanted() == [record.hour.RunSpan { run, first: 90_000, last: 90_000 + HELD_AROUND }]
         for own in due { opened.put_on_shelf(own) }
         assert opened.columns_due(columns).len() == 1 && opened.columns_due(columns)[0].hours == opened.hours_wanted() && !opened.columns_due(columns)[0].goes_on
         hold(mut opened, columns)
         for row in opened.shelf.rows { assert row.hours == opened.hours_wanted() }
+        // A bounded playback end caps the window strictly at that end hour.
+        let _ = opened.hold_playback(true, .Some(90_001))
+        assert opened.hours_wanted() == [record.hour.RunSpan { run, first: 90_000, last: 90_001 }]
+        let _ = opened.hold_playback(false)
     }
 }
 
@@ -239,6 +263,45 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         let same = given.of[0].answer.version
         opened.answers(line, hour, facts.all.Questions.of([other, losses]), mut given)?
         assert given.of[0].answer.version == same && given.of[1].answer.version > second
+    }
+}
+
+test "a load uses the nearest complete army log either side of a missed reading" {
+    let made = directory(0, 90, 120)
+    for id in [facts.kit.COMBAT_LOG_EQUIPMENT.id, facts.kit.COUNTRY_LINKS.id, facts.kit.TAG_HOLDERS.id] {
+        let from: i32 = if id == facts.kit.COMBAT_LOG_EQUIPMENT.id { 100 } else { 103 }
+        made.tables.push(record.file.TableDirectory {
+            table: .Recorded(id), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: []
+            standings: [record.file.StandingRun { from, standing: .Unavailable { reason: 0 } }, record.file.StandingRun { from: from + 4, standing: .Complete }]
+            columns: [], log_blocks: [], amendments: []
+        })
+    }
+    assert log_boundary(made, 104, false) == 99
+    assert log_boundary(made, 100, true) == 107
+    assert log_boundary(made, 113, true) == 113
+}
+
+test "an older recording without regional days or combat logs opens the totals and both air filters" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("old.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let losses = facts.all.Dataset.EquipmentLost { source: .CombatLog }
+        let opened = Campaign.open("old.battleplan", [.AirLossCauses, .AirLossRegions, losses], mut unpacker)?
+        defer opened.close()
+        let path = opened.lines[0].id
+        let .Some(causes) = opened.entry(path, 0, .AirLossCauses) else { assert false; return }
+        assert opened.entry(path, 0, .AirLossRegions) == .Some(causes)
+        let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+        let run = opened.recording.runs[0].directory
+        let over = facts.kit.Handover { at: record.file.RunHour { run: run.run, hour: run.first }, counted_from: run.first, whole: true, joined: true, seam: .None }
+        for dataset in [facts.all.Dataset.AirLosses, losses] {
+            let before = dataset.begins(run.run, run.first, false, opened.found.view_of())
+            let leaving = Leaving.nothing([dataset])
+            let next = ground.handed_on(dataset, over, run.run, run, before.brought, mut leaving)?
+            assert next is .Some(_)
+        }
     }
 }
 
@@ -331,6 +394,11 @@ priv fn damaged(opened: Campaign, number: u16, file: [u8]) -> Vec<u8> {
     bytes
 }
 const LOSSES: facts.all.Dataset = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+
+test "monthly loss totals consult combat log retention at a load" {
+    assert needs_content_at_join(enter_canon(.MenLostMonthTotals { split: .Source }, .None))
+    assert needs_content_at_join(enter_canon(LOSSES, .None))
+}
 
 test "a page keeps what it shows while the recorder writes the recording anew, and goes on when that is opened" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
@@ -433,7 +501,7 @@ test "names last no longer than the tables that they are made from" {
     }
 }
 
-test "a count is taken over from the last hour in which its own table is whole, and the hours since are told" {
+test "a count is sought in the last whole table and damage there is reported" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("r", file)?
@@ -446,15 +514,16 @@ test "a count is taken over from the last hour in which its own table is whole, 
         // The table is not there from hour 7,000 to 7,009, and the first hour of the new run is not whole either. In no hour of the run is any other that the lines need. The parent
         // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time. The third time only the earlier hour
         // can show that: the recorder itself has no table for the first one.
-        for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours"), (7_005, 7_005, true, [7_005, 6_999], "2 hours")] {
+        for (hour, last, is_damaged, hours) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999]), (10_000, 10_050, true, [10_000, 9_999]), (7_005, 7_005, true, [7_005, 6_999])] {
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, counted_from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
             let leaving = Leaving.nothing([lines])
             let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
             let brought = ground.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
-            let .Some(.Lines(totals)) = brought else { assert false; return }
-            assert (totals.view().not_counted() ?? "nothing").starts_with(said)
+            assert brought is .Some(.Lines(_))
+            assert !leaving.read[0].1.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete()
+            assert leaving.read[1].1.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete() == !is_damaged
         }
     }
 }

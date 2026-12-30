@@ -119,7 +119,6 @@ pub fn coverage_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "intelligence.coverage", version: 2, choices: "", title: "Intel network coverage"
         key: "A held country's canonical slot (from) for its coverage row, or from>to for a witnessed directed intel network between distinct held slots"
-        missing: "The hour is refused, naming why, while who holds each tag is not known or IntelNetworkSummaries is not recorded or unavailable; when IntelNetworkSummaries is read only in part (truncated), witnessed networks keep their readings and owner coverage rows mark unlisted pairs not recorded naming why; networks whose owner or target no slot holds are counted as not placed"
         columns: [
             facts.all.Column { key: "from", label: "Owner", kind: .Figure, meaning: "The network owner's canonical holder slot, matching the #slot suffix in world.countries" }
             facts.all.Column { key: "to", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot on a network pair row; empty on an owner coverage row" }

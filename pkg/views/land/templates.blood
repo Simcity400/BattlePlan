@@ -52,7 +52,6 @@ priv const RULES: [(str, str, str, u64); 4] = [
 fn permission(flag: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     match flag {
         .Known(x) => own_words(if x.is_zero() { "No" } else { "Yes" })
-        .Part { reason, .. } => value.not_recorded(reason)
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }

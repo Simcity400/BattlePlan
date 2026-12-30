@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 import uuid
-import zipfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -234,22 +233,6 @@ def build_synthetic_pe(
     return bytes(header + raw_blobs)
 
 
-def create_synthetic_dxc_zip(dest: Path) -> Path:
-    dxc = build_synthetic_pe(
-        is_dll=True,
-        direct_imports=["KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "ucrtbase.dll"],
-    )
-    dxil = build_synthetic_pe(
-        is_dll=True,
-        direct_imports=["KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"],
-    )
-    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("bin/x64/dxcompiler.dll", dxc)
-        zf.writestr("bin/x64/dxil.dll", dxil)
-        zf.writestr("bin/x64/dxc.exe", b"unused-cli-tool")
-    return dest
-
-
 def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2, app_description: str | None = None) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     def resources(file_name, description, product=None):
@@ -283,14 +266,14 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
     )
     (dest / "battleplan.exe").write_bytes(w1)
     (dest / "battleplan-recorder.exe").write_bytes(w2)
-    w11 = build_synthetic_pe(
+    cli = build_synthetic_pe(
         is_dll=False,
         subsystem=3,
         direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
         resources=resources("battleplan-cli.exe", f"BattlePlan CLI ({label})"),
     )
     (dest / "collector.dll").write_bytes(w3)
-    (dest / "battleplan-cli.exe").write_bytes(w11)
+    (dest / "battleplan-cli.exe").write_bytes(cli)
     for library in ("SDL3.dll", "wgpu_native.dll"):
         (dest / library).write_bytes(build_synthetic_pe(is_dll=True, direct_imports=["KERNEL32.dll"]))
     return dest
@@ -351,16 +334,17 @@ class ReleasePackWindowsTests(unittest.TestCase):
     def test_segment_heap_is_for_the_app_alone_during_packing_and_default_smoke(self):
         version = "0.1.2"
         binaries = create_synthetic_prebuilt(self.root / "bin", version, "Alpha")
-        dxc = create_synthetic_dxc_zip(self.root / "dxc.zip")
-        inputs = dict(version=version, prebuilt_dir=binaries, dxc_archive=dxc,
+        inputs = dict(version=version, prebuilt_dir=binaries,
                       stage_only=True, allow_unpinned_fixtures=True)
         out = self.root / "good"
         manifest = rpw.pack_windows(out_dir=out, **inputs)
         self.assertTrue(rpw.inspect_pe(out / "stage" / "battleplan.exe")["resources"]["manifest"]["segment_heap"])
-        for name, encoding in (("battleplan-recorder.exe", "utf-8"), ("collector.dll", "utf-16")):
+        for name, encoding in (("battleplan.exe", "utf-8"), ("battleplan-recorder.exe", "utf-8"),
+                               ("battleplan-cli.exe", "utf-8"), ("collector.dll", "utf-16")):
             with self.subTest(name):
+                manifest_text = stamp.SETTINGS if name == "battleplan.exe" else stamp.manifest(stamp.LOOKS["battleplan"])
                 bad = build_synthetic_pe(is_dll=name.endswith(".dll"), direct_imports=["KERNEL32.dll"],
-                                         resources=[(rpw.RT_MANIFEST, 1, "<heapType>SegmentHeap</heapType>".encode(encoding))])
+                                         resources=[(rpw.RT_MANIFEST, 1, manifest_text.encode(encoding))])
                 (binaries / name).write_bytes(bad)
                 with self.assertRaisesRegex(rpw.PackError, name + ".*SegmentHeap"):
                     rpw.pack_windows(out_dir=self.root / name, **inputs)
@@ -373,7 +357,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
     def test_notices_generation_excludes_retired_web_components_and_includes_native_inter_and_lucide(self):
         spec = rpw.load_shipped_spec()
         text, sources = rpw.generate_notices(ROOT, spec)
-        self.assertIn("Microsoft DirectX Shader Compiler", text)
+        self.assertNotIn("Microsoft DirectX Shader Compiler", text)
         self.assertIn("SIL OPEN FONT LICENSE Version 1.1", text)
         self.assertIn("egui and eframe", text)
         self.assertIn("Lucide Icons and Contributors", text)
@@ -382,32 +366,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
         paths = [entry["path"] for entry in sources]
         self.assertIn("pkg/glyph/fonts/files/LICENSE-Inter.txt", paths)
 
-    def test_missing_dxc_archive_fails_by_name_without_downloading(self):
-        prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1", "Alpha")
-        with self.assertRaises(rpw.PackError) as ctx:
-            rpw.pack_windows(
-                version="0.1.1",
-                out_dir=self.root / "out",
-                prebuilt_dir=prebuilt,
-                stage_only=True,
-            )
-        self.assertIn("dxc_2026_07_29.zip", str(ctx.exception))
-        self.assertIn("a1dfb116ba3eeae6a1582291b53a8e7bf65ad760676bd3194685c8f7367cd241", str(ctx.exception))
-
-    def test_unpinned_dxc_archive_is_refused_unless_fixture_mode(self):
-        prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1", "Alpha")
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc.zip")
-        with self.assertRaises(rpw.PackError) as ctx:
-            rpw.pack_windows(
-                version="0.1.1",
-                out_dir=self.root / "out-strict",
-                prebuilt_dir=prebuilt,
-                dxc_archive=dxc_zip,
-                stage_only=True,
-                allow_unpinned_fixtures=False,
-            )
-        self.assertIn("SHA-256 mismatch", str(ctx.exception))
-
     def test_forbidden_webview2_import_is_refused(self):
         prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1", "Alpha")
         bad_recorder = build_synthetic_pe(
@@ -415,13 +373,11 @@ class ReleasePackWindowsTests(unittest.TestCase):
             direct_imports=["KERNEL32.dll", "WebView2Loader.dll"],
         )
         (prebuilt / "battleplan-recorder.exe").write_bytes(bad_recorder)
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc.zip")
         with self.assertRaises(rpw.PackError) as ctx:
             rpw.pack_windows(
                 version="0.1.1",
                 out_dir=self.root / "out-bad",
                 prebuilt_dir=prebuilt,
-                dxc_archive=dxc_zip,
                 stage_only=True,
                 allow_unpinned_fixtures=True,
             )
@@ -429,19 +385,19 @@ class ReleasePackWindowsTests(unittest.TestCase):
 
     def test_stage_only_produces_exactly_the_approved_payload_and_a_valid_manifest(self):
         prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1-nightly.20261202.1", "Nightly")
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc.zip")
+        for name in ("dxcompiler.dll", "dxil.dll"):
+            (prebuilt / name).write_bytes(b"unused comparison library")
         out_dir = self.root / "pack-stage"
         manifest = rpw.pack_windows(
             version="0.1.1-nightly.20261202.1",
             out_dir=out_dir,
             prebuilt_dir=prebuilt,
-            dxc_archive=dxc_zip,
             stage_only=True,
             allow_unpinned_fixtures=True,
         )
-        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 16)])
-        self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Nightly).lnk")
-        self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Nightly).lnk")
+        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 14)])
+        self.assertEqual(manifest["entries"][6]["path"], "BattlePlan (Nightly).lnk")
+        self.assertEqual(manifest["entries"][7]["path"], "BattlePlan Recorder (Nightly).lnk")
         self.assertEqual([(e["location"], e["target"]) for e in manifest["entries"] if e["type"] == "shortcut"],
                          [(where, exe) for where in ("start_menu_programs", "desktop") for exe in ("battleplan.exe", "battleplan-recorder.exe")])
         staged_files = sorted(p.name for p in (out_dir / "stage").iterdir())
@@ -455,8 +411,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "battleplan-recorder.exe",
                 "battleplan.exe",
                 "collector.dll",
-                "dxcompiler.dll",
-                "dxil.dll",
                 "wgpu_native.dll",
             ],
         )
@@ -467,7 +421,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 10)
+        self.assertEqual(report["verified_payload_count"], 8)
 
     def test_full_nsis_pack_and_coordination_seam_on_synthetic_inputs(self):
         makensis = find_local_makensis()
@@ -476,7 +430,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.skipTest("makensis.exe or 7z.exe not present on this machine")
 
         prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1-nightly.20261202.7", "Nightly")
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc.zip")
         coord = self.root / "fixture_coordination.nsh"
         coord.write_text(
             '!macro BP_HOOK_PREINSTALL\n  DetailPrint "fixture coordination preinstall"\n!macroend\n',
@@ -487,7 +440,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
             version="0.1.1-nightly.20261202.7",
             out_dir=out_dir,
             prebuilt_dir=prebuilt,
-            dxc_archive=dxc_zip,
             makensis=makensis,
             seven_zip=seven_zip,
             allow_unpinned_fixtures=True,
@@ -497,8 +449,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
         installer = out_dir / manifest["installer"]["filename"]
         self.assertTrue(installer.is_file())
         self.assertTrue(manifest["tools"]["nsis"]["pinned"])
-        w8 = next(e for e in manifest["entries"] if e["id"] == "W8")
-        self.assertTrue(w8.get("generated_at_install"))
+        uninstaller = next(e for e in manifest["entries"] if e["id"] == "W6")
         internal_paths = sorted(item["path"] for item in manifest["nsis_internals"])
         self.assertEqual(
             internal_paths,
@@ -519,8 +470,17 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 10)
-        self.assertTrue(report["w8_synthesized_at_install"])
+        self.assertEqual(report["verified_payload_count"], 8)
+        extracted = self.root / "smoke-nsis" / "extracted"
+        visible = list(extracted.rglob("uninstall.exe"))
+        self.assertLessEqual(len(visible), 1)
+        self.assertEqual(report["verified_uninstaller"], bool(visible))
+        self.assertEqual(report["uninstaller_synthesized_at_install"], not visible)
+        self.assertEqual(uninstaller["generated_at_install"], not visible)
+        if report["verified_uninstaller"]:
+            self.assertEqual(report["pe_audit"]["W6"]["machine"], "x86")
+            self.assertGreater(uninstaller["size"], 0)
+            self.assertRegex(uninstaller["sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(report["pe_audit"]["W1"]["subsystem"], "gui")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductName"], "BattlePlan (Nightly)")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductVersion"], "0.1.1-nightly.20261202.7")
@@ -533,14 +493,12 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.skipTest("makensis.exe or 7z.exe not present on this machine")
 
         prebuilt = create_synthetic_prebuilt(self.root / "bin-alpha", "0.2.0", "Alpha")
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc-alpha.zip")
 
         with self.assertRaises(rpw.PackError) as bad_pin:
             rpw.pack_windows(
                 version="0.2.0",
                 out_dir=self.root / "pack-bad-nsis",
                 prebuilt_dir=prebuilt,
-                dxc_archive=dxc_zip,
                 makensis=makensis,
                 makensis_sha256="0" * 64,
                 seven_zip=seven_zip,
@@ -553,7 +511,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
             "--version", "0.2.0",
             "--out", str(out_dir),
             "--prebuilt-dir", str(prebuilt),
-            "--dxc-archive", str(dxc_zip),
             "--makensis", str(makensis),
             "--seven-zip", str(seven_zip),
             "--allow-unpinned-fixtures",
@@ -571,8 +528,8 @@ class ReleasePackWindowsTests(unittest.TestCase):
         manifest = json.loads((out_dir / "windows-package-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["channel"], "stable")
         self.assertEqual(manifest["channel_label"], "Alpha")
-        self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Alpha).lnk")
-        self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Alpha).lnk")
+        self.assertEqual(manifest["entries"][6]["path"], "BattlePlan (Alpha).lnk")
+        self.assertEqual(manifest["entries"][7]["path"], "BattlePlan Recorder (Alpha).lnk")
 
     def test_real_setup_coordination_compiles_clean_with_only_the_named_plugins(self):
         makensis = find_local_makensis()
@@ -597,13 +554,11 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.assertIn(f"!macro {hook}", coord_text)
 
         prebuilt = create_synthetic_prebuilt(self.root / "bin-coord", "0.2.0-nightly.20261202.9", "Nightly")
-        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc-coord.zip")
         out_dir = self.root / "pack-coord"
         manifest = rpw.pack_windows(
             version="0.2.0-nightly.20261202.9",
             out_dir=out_dir,
             prebuilt_dir=prebuilt,
-            dxc_archive=dxc_zip,
             makensis=makensis,
             seven_zip=seven_zip,
             allow_unpinned_fixtures=True,

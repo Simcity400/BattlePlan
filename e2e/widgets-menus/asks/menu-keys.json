@@ -1,0 +1,26 @@
+{
+ "about": "Arrow keys enter a country menu opened with the pointer. Escape returns to the same widget on the scrolled page.",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"ideas": [
+    {"view": "factories/race", "cell": ["0", 0, "2/3", 5]},
+    {"view": "army-size/table", "cell": ["0", 6, "2/3", 7]},
+    {"view": "factories/race", "cell": ["0", 15, "1/2", 10]}]}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"settled": "top"},
+    {"wheel": {"x": 1100, "y": 189, "unit": "line", "dy": -6}}, 40,
+    {"press": "Army Size: choose countries"}, 3, {"snapshot": "clicked"},
+    {"key": "Home"}, 5, {"snapshot": "home"},
+    {"key": "ArrowDown"}, 5, {"snapshot": "first"},
+    {"key": "ArrowDown"}, 5, {"snapshot": "second"},
+    {"key": "Escape"}, 5],
+   "points": true, "size": "1280x800",
+   "so": [
+    "widget(top, 2).shown[1] > widget(clicked, 2).shown[1]",
+    "all(widget(seen, 2).shown == widget(clicked, 2).shown for seen in (home, first, second, it))",
+    "all(seen.popover == 2 for seen in (clicked, home, first, second))",
+    "node(home, 'Top', 'RadioButton').focused and node(first, 'Choose', 'RadioButton').focused and node(second, 'Groups', 'RadioButton').focused",
+    "it.popover is None and it.focus == clicked.focus == 'Widget(PlacementId(2))' and node(it, 'Army Size · Table', 'Group').focused"]}
+ ]
+}

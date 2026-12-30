@@ -62,7 +62,8 @@ pub fn Page.input(mut page: Page, at: u64, what: ui.route.Inner, time_ms: u64, c
         if page.hovered is .Some(before) && before != id { page.leave_hovered(cx, mut handled) }
         page.hovered = .Some(id)
     }
-    if what is .Left { page.hovered = .None }
+    // One that was away hears it late, when the pointer may be on another one.
+    if what is .Left && page.hovered == .Some(id) { page.hovered = .None }
     let inputs: Vec<Told> = page.read_input(what, time_ms, line)
     for input in inputs {
         let tile_at = page.leaves[own].tiles.find_index({ tile => tile.id == id }) ?? at
@@ -139,6 +140,7 @@ priv fn Page.leave_hovered(mut page: Page, cx: widget.core.Cx, mut handled: Hand
     let .Some(id) = std.mem.replace(mut page.hovered, .None) else { return }
     let own = page.at
     let .Some(at) = page.leaves[own].tiles.find_index({ tile => tile.id == id }) else { return }
+    if page.leaves[own].tiles[at].is_out() { page.leaves[own].tiles[at].late.leaves = true; return }
     let changes = std.mem.replace(mut page.changes, [])
     let done = page.leaves[own].tiles[at].take(.Leave, mut changes, cx.styles.frame, cx)
     page.changes = changes

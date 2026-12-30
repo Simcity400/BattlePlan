@@ -32,8 +32,8 @@ fn other_side(side: u64) -> u64 { if side == 0 { 1 } else { 0 } }
 
 /// Why a table has no row for something (Rust: `absence`).
 fn absence(frame: record.derive.Frame, table: record.tables.Table) -> str {
-    let .Some(held) = frame.table(table) else { return "the table is unavailable: ${record.derive.NOT_SELECTED}" }
-    match held.stand {
+    let .Some(stand) = frame.stand(table) else { return "the table is unavailable: ${record.derive.NOT_SELECTED}" }
+    match stand {
         .Complete => "the complete table lacks it"
         .Truncated { missing } => "the table is truncated, $missing rows unread"
         .Unavailable { reason } => "the table is unavailable: $reason"
@@ -65,8 +65,8 @@ struct Battle {
     members: map.reads.combat.Members
     /// The members by side and division, each once. Of two rows of one division the last counts.
     order: Vec<u64>
-    /// The modifiers of the divisions of each side, as `read_modifiers` has read them, or why they cannot be.
-    modifiers: [Result<Vec<DivisionModifiers>, str>; 2]
+    /// Recorded breakdowns by side. A division's stats and scales come from the member rows.
+    modifiers: [Vec<DivisionModifiers>; 2]
 }
 /// What modifies a division in a battle.
 struct DivisionModifiers { division: u64, entries: Vec<record.tables.domains.land.CombatModifierValue> }
@@ -78,7 +78,7 @@ const BATTLE_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .LandCombatModifiers, columns: "border_values" }
 ]
 fn Battle.read(frame: record.derive.Frame, id: u64) -> Battle fails { record.Invalid } {
-    let out = Battle { id, combats: [], details: [], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members.read(frame, id)?, order: [], modifiers: [.Err("not read"), .Err("not read")] }
+    let out = Battle { id, combats: [], details: [], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members.read(frame, id)?, order: [], modifiers: [[], []] }
     if move frame.find_available<record.tables.domains.land.LandCombatRow>(id)? is .Some(row) { out.combats.push(row) }
     if move frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(id)? is .Some(row) { out.details.push(row) }
     if move frame.find_available<record.tables.domains.land.LandCombatSideRow>(id)? is .Some(row) { out.sides.push(row) }
@@ -91,16 +91,21 @@ fn Battle.read(frame: record.derive.Frame, id: u64) -> Battle fails { record.Inv
     out
 }
 /// Reads what modifies the divisions, for all of them at once. The window asks it for each division, its card and that of the battle for none.
-fn Battle.read_modifiers(mut battle: Battle, frame: record.derive.Frame) { for side in 0u64..2 { battle.modifiers[side] = (try battle.modifiers_of(frame, side)).map_err({ move refused => refused.why }) } }
+fn Battle.read_modifiers(mut battle: Battle, frame: record.derive.Frame) {
+    for side in 0u64..2 {
+        // Invalid modifiers leave this side without a breakdown. The member rows still supply its stats.
+        battle.modifiers[side] = battle.modifiers_of(frame, side) catch { record.Invalid { .. } => [] }
+    }
+}
 priv fn Battle.modifiers_of(battle: Battle, frame: record.derive.Frame, side: u64) -> Vec<DivisionModifiers> fails { record.Invalid } {
     let rows: Vec<record.tables.domains.land.LandCombatDivisionModifierRow> = rows_between(frame, .LandCombatDivisionModifiers, member_key(battle.id, side.to_u8(), 0), member_key(battle.id, side.to_u8(), std.u32.MAX), { row => row.combat == battle.id && row.side.to_u64() == side })?
     let out: Vec<DivisionModifiers> = Vec.with_capacity(rows.len())
     for row in rows { if row.division_in(battle.members.rows) is .Some(division) { out.push(DivisionModifiers { division, entries: row.entries.clone() }) } }
     out
 }
-/// The modifiers that the recording tells of a division. None: it has no row for it.
-fn Battle.division_modifiers(battle: Battle, side: u64, division: u64) -> Option<view Vec<record.tables.domains.land.CombatModifierValue>> from { battle } fails { content.Refused } {
-    let all = read_of(battle.modifiers[side])?
+/// Only the individual entries that the recording supplies for this division.
+fn Battle.division_modifiers(battle: Battle, side: u64, division: u64) -> Option<view Vec<record.tables.domains.land.CombatModifierValue>> from { battle } {
+    let all = battle.modifiers[side].view_of()
     let .Some(at) = all.find_index({ own => own.division == division }) else { return .None }
     .Some(all[at].entries)
 }

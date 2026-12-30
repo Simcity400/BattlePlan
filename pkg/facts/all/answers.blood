@@ -10,7 +10,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
 /// `is_new`: the last question had to be worked out; what stood there did not answer it. `is_waiting`: it does not answer it still, because the turn
 /// that asks had no time left (`answers_among`). `of_part`: a part of a finding told it (`PartHeld`), of the line with this id.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width>, kept: AnswerKept, of_part: Option<u64> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<u64> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
 pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
@@ -45,11 +45,33 @@ fn Answers.make_room(mut answers: Answers, hour: u64) {
 
 /// Lets go of the tables that were read for the questions and of what was made of them, for a page that nobody looks at any more. What was given stays
 /// and goes on answering; a question or a name that needs a table again reads it.
-pub fn Answers.let_go_of_tables(mut answers: Answers) {
-    answers.hours = []
-    answers.desks = []
+pub fn Answers.let_go_of_tables(mut answers: Answers) { let _ = answers.part_with_tables() }
+/// The same, and gives them to whoever has the time to free them: some MB in ten thousands of pieces.
+pub fn Answers.part_with_tables(mut answers: Answers) -> TablesLeft {
+    let left = TablesLeft { hours: std.mem.replace(mut answers.hours, []), desks: std.mem.replace(mut answers.desks, []) }
     for given in mut answers.pages { if given.aside is .Some(_) { given.aside = .Some(Laid.nothing()) } }
     for given in mut answers.spans { given.let_go() }
+    left
+}
+/// Tables that nobody asks any more.
+pub struct TablesLeft { priv hours: Vec<facts.kit.Tables>, priv desks: Vec<facts.shared.Desk> }
+/// Drops only entries in cached log indices that were named while something of the game's files was lacking; whole names stay.
+pub fn Answers.keep_whole_index(mut answers: Answers) {
+    for own in mut answers.index { own.book.keep_whole() }
+}
+/// Lets go of per-hour row answers, search indices, read plans and private histories while keeping drawn charts and log pages.
+pub fn Answers.let_go_of_rows(mut answers: Answers) {
+    answers.of.clear()
+    answers.index.clear()
+    answers.known.of.clear()
+    answers.searches.due.clear()
+    answers.searches.found.clear()
+    answers.drawn.due.clear()
+    answers.drawn.drawn.clear()
+    for given in mut answers.spans {
+        given.own.clear()
+        given.let_go()
+    }
 }
 /// How many tables are held, desks and histories among them.
 pub fn Answers.tables_held(answers: Answers) -> u64 {
@@ -83,7 +105,6 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32, stays: (Dataset) -> S
         if stays(given.dataset) == .All { continue }
         given.answer.held = facts.kit.no_hour(given.answer.at.hour)
         given.book = facts.kit.NameBook.new()
-        given.widths.clear()
         given.kept = .Nothing
     }
     for given in mut answers.pages {
@@ -128,6 +149,13 @@ priv fn with_all(move fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) -> 
     all
 }
 priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
+/// What its figures and the names of its rows are read from.
+priv fn Known.all_shown(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> {
+    let at = known.place(dataset)
+    let fields = known.of[at].figures.clone()
+    for table in known.of[at].names { for field in table.fields { if !fields.contains(field) { fields.push(field) } } }
+    fields
+}
 
 /// The figures of all asks. What they read at one hour is read together, each section once, and only the columns that may be
 /// others than at the hour before. `out` holds what was given before, for these questions or for others, of the same recording: an
@@ -137,6 +165,7 @@ priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field
 pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], of_line: LineFacts, asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let every: Vec<u64> = [place for place in 0..asks.len()]
     answers_among(on, kept, found, entries, of_line, asks, every, mut out)?
+    out.keep_hours(hours_of(asks).len())
 }
 /// Settles which of the asks are answered by what stands there already, and notes that the others wait. Reads nothing.
 pub fn settle_answers(asks: [Ask], mut out: Answers) {
@@ -154,7 +183,7 @@ pub fn settle_answers(asks: [Ask], mut out: Answers) {
 priv fn Given.nothing(ask: Ask, hour: u64) -> Given {
     let answer = facts.kit.Answer.new(ask.at, [])
     answer.held = facts.kit.no_hour(ask.at.hour)
-    Given { dataset: ask.dataset, which: .All, lists: [], entry: .None, hour, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing }
+    Given { dataset: ask.dataset, which: .All, lists: [], entry: .None, hour, answer, book: facts.kit.NameBook.new(), kept: .Nothing }
 }
 /// The hours in the order in which they are first asked for: the page's own comes first, and its tables stay with it.
 priv fn hours_of(asks: [Ask]) -> Vec<record.file.RunHour> {
@@ -182,8 +211,6 @@ pub fn answers_among(on: record.file.Recording, kept: record.hour.Kept, found: [
         if asked { out.hours[hour].bring(on, kept, facts.kit.wanted(fields), hours[hour])? }
     }
     // From here on nothing fails.
-    out.hours.truncate(std.num.max(hours.len(), 1))
-    out.desks.truncate(std.num.max(hours.len(), 1))
     out.of.truncate(asks.len())
     for place in places {
         let ask: view Ask = asks[place]
@@ -223,19 +250,70 @@ pub fn answers_among(on: record.file.Recording, kept: record.hour.Kept, found: [
         out.of[place].is_waiting = false
     }
 }
-/// Reads what these asks look at in one go, each section once and on all threads, so that whoever answers them one after the other (`answers_among`) reads nothing any more. From hour to hour
-/// each table goes on by its changes instead, and nothing is read here. `places`: those that wait.
-pub fn read_together(on: record.file.Recording, kept: record.hour.Kept, asks: [Ask], places: [u64], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    if places.len() < 2 { return }
+/// Reads what these asks look at in one go, each section once and on all threads, so that whoever answers them one after the other (`answers_among`) and names their rows (`names`) reads nothing any more. From hour to hour
+/// each table goes on by its changes instead, and nothing is read here. Over a jump the tables of the same run go on as well, and only those columns are read that say something else there. `places`: those that wait. `coming`: the
+/// datasets of the page, each with its hour, that something else is still made for: their tables come in the same wave, and are there when that is. An hour that the page only passes reads nothing for them.
+pub fn read_together(on: record.file.Recording, kept: record.hour.Kept, asks: [Ask], places: [u64], coming: [(Dataset, record.file.RunHour)], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let hours = hours_of(asks)
+    for (_, at) in coming { if !hours.contains(at) { hours.push(at) } }
+    out.stand_by_hour(hours)
+    let fresh: Vec<HourDue> = []
+    let batch = places.len() + coming.len() >= 2
     for hour in 0..hours.len() {
         out.make_room(hour)
-        if out.hours[hour].goes_on_to(hours[hour]) { continue }
+        let is_held = out.hours[hour].are_of_run(hours[hour].run)
+        if is_held {
+            let kept_fields: Vec<facts.kit.Field> = []
+            for ask in asks { if ask.at == hours[hour] || ask.looks_back_to(hours[hour]) { kept_fields.append_copy(out.known.all_shown(ask.dataset)) } }
+            for (dataset, at) in coming { if at == hours[hour] { kept_fields.append_copy(out.known.all_shown(dataset)) } }
+            out.hours[hour].keep_only(facts.kit.wanted(kept_fields))
+        }
+        if !batch || out.hours[hour].goes_on_to(hours[hour]) { continue }
+        let is_passing = is_held && !out.hours[hour].is_of(hours[hour])
         let fields: Vec<facts.kit.Field> = []
-        for place in places { if asks[place].at == hours[hour] || asks[place].looks_back_to(hours[hour]) { fields.append_copy(out.known.figures(asks[place].dataset)) } }
-        if !fields.is_empty() { out.hours[hour].bring(on, kept, facts.kit.wanted(fields), hours[hour])? }
+        for place in places {
+            if asks[place].at != hours[hour] && !asks[place].looks_back_to(hours[hour]) { continue }
+            // Most rows are the ones that were there before, and have their names.
+            let dataset = asks[place].dataset
+            fields.append_copy(if is_passing { out.known.figures(dataset) } else { out.known.all_shown(dataset) })
+        }
+        for (dataset, at) in coming { if !is_passing && at == hours[hour] { fields.append_copy(out.known.all_shown(dataset)) } }
+        if fields.is_empty() { continue }
+        let wanted = facts.kit.wanted(fields)
+        if is_held { out.hours[hour].bring(on, kept, wanted, hours[hour])? } else { fresh.push(HourDue { place: hour, at: hours[hour], wanted }) }
+    }
+    // Widgets with hours of their own wait for no other hour.
+    let read = std.tasks.par_map(fresh) { own => try facts.kit.read_tables(on, kept, own.wanted, own.at) }
+    let next: u64 = 0
+    for one in move read {
+        let place = fresh[next].place
+        next += 1
+        match move one {
+            .Ok(own) => { let (tables, _) = move own; out.hours[place] = move tables }
+            .Err(why) => fail why
+        }
     }
 }
+/// Puts the tables that are there where their hour stands now, for the page may ask its hours in another order than before, and lets go of those that nobody asks.
+priv fn Answers.stand_by_hour(mut answers: Answers, hours: [record.file.RunHour]) {
+    for hour in 0..hours.len() {
+        answers.make_room(hour)
+        if answers.hours[hour].is_of(hours[hour]) { continue }
+        // Also at a place before this one: the hour that stands there now has none of its own.
+        let .Some(at) = answers.hours.find_index({ held => held.is_of(hours[hour]) }) else { continue }
+        let (tables, desk) = (std.mem.replace(mut answers.hours[at], facts.kit.Tables.none()), std.mem.replace(mut answers.desks[at], facts.shared.Desk.empty()))
+        answers.hours[at] = std.mem.replace(mut answers.hours[hour], move tables)
+        answers.desks[at] = std.mem.replace(mut answers.desks[hour], move desk)
+    }
+    answers.keep_hours(hours.len())
+}
+/// The first of them, and one in any case.
+priv fn Answers.keep_hours(mut answers: Answers, count: u64) {
+    answers.hours.truncate(std.num.max(count, 1))
+    answers.desks.truncate(std.num.max(count, 1))
+}
+/// What has to be read at an hour of which nothing is there, by its place among the hours of the page.
+priv struct HourDue { place: u64, at: record.file.RunHour, wanted: Vec<facts.kit.Wanted> }
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
 /// Out of the whole findings, or as long as they are not there out of the part that tells of those whom the question is about.
 priv fn answer_of(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { facts.kit.Content } {
@@ -296,7 +374,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => return not_ready(ask)
         .ProductionLines => {
             let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
-            facts.production.lines(tables, ask.at, totals.view())
+            facts.production.lines(tables, ask.at, totals.view(), ask.which)
         }
         .ProductionSpending { scope, refits } => {
             let .ProductionSpent(totals) = entries[place].brought else { return not_ready(ask) }
@@ -359,7 +437,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .SpendingMonthTotals { scope } => {
             let .MonthsShown(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = spent_months_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.production.month_totals(tables, ask.at, own, entry.view(), scope, ask.which)
+            facts.production.month_totals(tables, ask.at, found, own, entry.view(), scope, ask.which)
         }
         .BuildingTypes => facts.production.building_types(ask.at)
         .EquipmentTypeNames => {
@@ -370,7 +448,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
+            facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack, ask.which)
         }
         .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
         .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
@@ -390,7 +468,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .MenLostMonthTotals { split } => {
             let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = men_lost_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split)
+            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split, ask.which)
         }
         .DivisionChoices => {
             let .Divisions(entry) = entries[place].brought else { return not_ready(ask) }
@@ -400,7 +478,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .LeaderChoices | .LeaderCareer => {
             let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
-            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
+            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view(), ask.which) }
         }
         .LeaderCommandNames => {
             let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }

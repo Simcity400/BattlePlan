@@ -12,6 +12,15 @@ pub struct Held<N> {
     /// How long the heap may get before what no row uses any more is thrown out.
     priv heap_room: u64
     priv last: Last
+    /// Which rows of the next hour may be others, empty when nobody can say (`expects`), and of which of them only what runs on (`only_runs`).
+    priv others: Vec<bool>
+    priv only_runs: Vec<bool>
+    /// What runs on in each row (`tell_running`).
+    priv ran: Ran
+    /// The rows in the order of their keys, made when it is asked for. Empty when it isn't known.
+    priv by_key: Vec<u32>
+    /// Room for what an hour tells.
+    priv room: Vec<ToTell>
 }
 @derive(Copy)
 struct Place { start: u64, length: u64 }
@@ -48,13 +57,20 @@ pub fn Record.numbers(mut record: Record, numbers: [i64]) {
     record.number(numbers.len())
     for number in numbers { record.number(number.to_u64()) }
 }
+/// A list is mostly the one that lies there, so it is held against it in one go.
 pub fn Record.ids(mut record: Record, ids: [u32]) {
     record.number(ids.len())
-    let word: [u8; 4] = [0; 4]
-    for id in ids {
-        std.bytes.store_u32_le_slice(mut word, 0, id)
-        record.bytes(word)
+    let same: u64 = 0
+    if record.is_same {
+        let at = record.before.start + record.same
+        let there: [u8] = record.heap[at..record.before.start + record.before.length]
+        let most = std.num.min(there.len() / 4, ids.len())
+        while same < most && std.bytes.load_u32_le(there, same * 4) == ids[same] { same += 1 }
+        record.same += same * 4
     }
+    if same == ids.len() { return }
+    record.goes_apart()
+    for id in ids[same..] { record.new.push_u32_le(id) }
 }
 priv fn Record.bytes(mut record: Record, bytes: [u8]) {
     if record.is_same && record.before.length - record.same >= bytes.len() {
@@ -96,8 +112,18 @@ fn Record.keep(mut record: Record) -> Place {
     record.heap.push_bytes(record.new)
     place
 }
+/// The same where the row's record before it lay, which nobody needs any more. Mostly it is as long as that one, and then the heap doesn't grow.
+fn Record.keep_in(mut record: Record, place: Place) -> Place {
+    record.goes_apart()
+    let length = record.new.len()
+    if length == 0 || length > place.length { return record.keep() }
+    let new = std.mem.take(mut record.new)
+    sys.bytes.copy(mut record.heap[place.start..place.start + length], new)
+    record.new = move new
+    Place { start: place.start, length }
+}
 
-pub fn Held.new<N>() -> Held<N> { Held { keys: [], notes: [], records: [], lists: Record.empty(), heap_room: LEAST_ROOM, last: Last.never() } }
+pub fn Held.new<N>() -> Held<N> { Held { keys: [], notes: [], records: [], lists: Record.empty(), heap_room: LEAST_ROOM, last: Last.never(), others: [], only_runs: [], ran: Ran.nothing(), by_key: [], room: [] } }
 
 /// Nothing that was told counts any more. The core says so when a world was lost.
 pub fn Held.forget<N>(mut held: Held<N>) {
@@ -105,6 +131,8 @@ pub fn Held.forget<N>(mut held: Held<N>) {
     held.notes.clear()
     held.records.clear()
     held.lists.heap.clear()
+    held.ran.clear()
+    held.by_key.clear()
     held.last = Last.never()
 }
 pub fn Held.len<N>(held: Held<N>) -> u64 { held.notes.len() }
@@ -114,11 +142,18 @@ pub fn Held.len<N>(held: Held<N>) -> u64 { held.notes.len() }
 pub fn Held.carried<N>(mut held: Held<N>, at: Moment, witness: [u64]) -> Option<i32> {
     held.last.carried(at, witness)
 }
+/// As for `Rows`: whether what was told last still stands, and that it is told on.
+pub fn Held.stands<N>(held: Held<N>, at: Moment) -> bool { held.last.on(at).is_some() }
+pub fn Held.goes_on<N, R>(mut held: Held<N>, at: Moment) -> Option<Told<R>> { held.last.goes_on(at) }
 /// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
 pub fn Held.missed<N, R>(mut held: Held<N>, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
     if table.should_walk(at.hour, is_forced) { held.forget() }
     whole_missed(table, at.hour, is_forced, why)
 }
+/// The next hour gives the same rows in the same order as the one that was told last, and only these may say something else: nobody asks for the note of any other. `.None`: nobody can say, and all are asked for. Behind a row that turns out to be another one all are asked for as well.
+pub fn Held.expects<N>(mut held: Held<N>, move others: Option<Vec<bool>>) { held.others = move others ?? [] }
+/// Of those that `expects` names, the ones of which only the numbers that run on may be others. Beside `expects`, for `tell_running`; any other way of telling asks for all of such a row.
+pub fn Held.only_runs<N>(mut held: Held<N>, move rows: Vec<bool>) { held.only_runs = move rows }
 /// Notes what vouches for the rows that were just told.
 pub fn Held.vouch<N>(mut held: Held<N>, witness: [u64]) { held.last.witness = witness.to_vec() }
 
@@ -137,44 +172,69 @@ pub fn Held.tell_masked<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut hel
     held.tell_rows(at, move hour, source, convert)
 }
 /// The same, and what changed is told as cells: none of the rows lies beside the others in full, and the recording's writer compares no more than these cells. For a table that no frame of the spool holds.
-pub fn Held.tell_cells<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, keep: (N, N, bool) -> u64, convert: (T, u64) -> R from {}) -> Told<R> from {} {
+///
+/// Every row has a note here, and `convert` is given it, so that nobody makes it twice.
+pub fn Held.tell_cells<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, N) from {}, keep: (N, N, bool) -> u64, convert: (T, N, u64) -> R from {}) -> Told<R> from {} {
+    held.tell_running(at, outcome, source, [], { _one, mut _running => () }, note, keep, convert)
+}
+/// The same for rows of which some numbers run on in most hours while the rest stays. `columns` are theirs, rising, and `run` says them of a row, in this order. They don't stand in the note, and `keep` isn't asked for them; `convert` fills them
+/// in like all others. Of a row that `only_runs` has named nothing else is asked, and one of which only they are others is told without making it.
+pub fn Held.tell_running<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], columns: [u64], run: (T, mut Running) -> () from {}, note: (T, mut Record) -> (uint.U128, N) from {}, keep: (N, N, bool) -> u64, convert: (T, N, u64) -> R from {}) -> Told<R> from {} {
     let hour: Hour<N> = held.begin(at, outcome, source.len())
-    held.find(mut hour, source, note, keep)
+    let running = Running.of<R>(columns)
+    held.find_running(mut hour, source, mut running, run, note, keep)
     if hour.on.is_some() {
         // A row that breaks a rule is told as a row, so that the writer refuses it in its own words.
-        if cells_of(source, hour.told, convert) is .Some(cells) {
+        if cells_of(source, held.notes, held.ran, running, hour.told, convert) is .Some(cells) {
             let on = hour.on
             let gone = held.close(at, move hour) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
             let .Some(on) = on else { return .Unavailable(NOTHING_STANDS) }
             return if cells.len() == 0 && gone.is_empty() { .Same { on } } else { .ChangedCells { on, cells: move cells, gone } }
         }
     }
-    held.tell_rows(at, move hour, source, convert)
+    let made: Vec<R> = Vec.with_capacity(hour.told.len())
+    for one in hour.told { if held.notes[one.row.to_u64()] is .Some(now) { made.push(convert(source[one.row.to_u64()], now, one.kept)) } }
+    held.end(at, move hour, move made)
 }
 priv const NOTHING_STANDS: str = "nothing stands that a part could be told behind"
 /// The rows as cells, without what is as it was. `.None` when one of them can't be recorded.
-priv fn cells_of<T, R: record.rows.Row>(source: [T], told: [ToTell], convert: (T, u64) -> R from {}) -> Option<record.columnar.writer.Batch> {
+priv fn cells_of<T, N, R: record.rows.Row>(source: [T], notes: [Option<N>], ran: Ran, running: Running, told: [ToTell], convert: (T, N, u64) -> R from {}) -> Option<record.columnar.writer.Batch> {
     let kinds = [column.kind for column in record.rows.Row.columns<R>()]
     let all = record.rows.all_columns<R>()
     let bits = record.rows.Row.key_bits<R>()
     // Texts are numbered column by column where the writer is told what is as it was, as for rows with a mask.
     let batch = record.columnar.writer.Batch.new(kinds, told.any({ one => one.kept != 0 }))
     let cells = record.rows.Cells.with_capacity(kinds.len())
+    cells.only_asked = true
+    let dense = all
+    let runs = running.mask()
     for i in 0..told.len() {
-        let row = convert(source[told[i].row.to_u64()], told[i].kept)
+        let only = all & ~told[i].kept
+        // Its key and all else that it says were recorded before.
+        if only & ~runs == 0 && only != all {
+            if i != 0 && !told[i - 1].key.lt(told[i].key) { return .None }
+            if (try ran.put(told[i].row.to_u64(), running, told[i].key, only, mut batch, mut dense)).is_err() { return .None }
+            continue
+        }
+        let .Some(now) = notes[told[i].row.to_u64()] else { return .None }
+        let row = convert(source[told[i].row.to_u64()], now, told[i].kept)
         record.rows.Row.round(mut row)
         let asked = all & ~told[i].kept
         let key = record.rows.Row.key(row)
         let is_right = key == told[i].key && (i == 0 || told[i - 1].key.lt(key)) && (bits >= 128 || key.shr(bits).is_zero()) && record.rows.Row.unrecorded(row) & asked == 0
         if !is_right || (try record.rows.Row.check_read(row, all)).is_err() { return .None }
         cells.clear()
-        if (try record.rows.put_row_cells(row, asked, mut cells)).is_err() || (try batch.push(key, cells)).is_err() { return .None }
+        if (try record.rows.put_row_cells(row, asked, mut cells)).is_err() || (try batch.push_asked(key, asked, cells, mut dense)).is_err() { return .None }
     }
     .Some(move batch)
 }
 /// Goes through what the reader gave and notes it. What isn't as it was stands in `told`, by key.
 priv fn Held.find<T, N: std.Eq + std.Storable>(mut held: Held<N>, mut hour: Hour<N>, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, keep: (N, N, bool) -> u64) {
+    let others = std.mem.take(mut held.others)
+    held.only_runs = []
+    let are_known = others.len() == hour.count && hour.stands == hour.count
     for row in 0..hour.count {
+        if are_known && !hour.is_anew && !others[row] && held.notes[row].is_some() { continue }
         held.lists.begin(if row < hour.stands { held.records[row] } else { hour.old.record() })
         let (key, now) = note(source[row], mut held.lists)
         if row < hour.stands && held.keys[row] == key && held.lists.is_as_before() && now.is_some() && held.notes[row] == now { continue }
@@ -182,8 +242,58 @@ priv fn Held.find<T, N: std.Eq + std.Storable>(mut held: Held<N>, mut hour: Hour
         let kept: u64 = if was.note is .Some(before) && held.notes[row] is .Some(after) { keep(before, after, was.is_same) } else { 0 }
         hour.told.push(ToTell { key, row: row.to_u32(), kept })
     }
-    if !hour.told_in_order() { hour.told.sort_by { a, b => a.key.cmp(b.key) } }
+    held.put_by_key(mut hour)
 }
+/// The same with the numbers that run on.
+priv fn Held.find_running<T, N: std.Eq + std.Storable>(mut held: Held<N>, mut hour: Hour<N>, source: [T], mut running: Running, run: (T, mut Running) -> () from {}, note: (T, mut Record) -> (uint.U128, N) from {}, keep: (N, N, bool) -> u64) {
+    let others = std.mem.take(mut held.others)
+    let only_runs = std.mem.take(mut held.only_runs)
+    let are_known = others.len() == hour.count && hour.stands == hour.count
+    let can_run = are_known && only_runs.len() == hour.count
+    let runs = running.mask()
+    for row in 0..hour.count {
+        if are_known && !hour.is_anew && !others[row] { continue }
+        running.clear()
+        run(source[row], mut running)
+        assert running.said == running.columns.len()
+        if can_run && !hour.is_anew && only_runs[row] {
+            let moved = held.ran.renew(row, running)
+            if moved != 0 { hour.told.push(ToTell { key: held.keys[row], row: row.to_u32(), kept: ~moved }) }
+            continue
+        }
+        held.lists.begin(if row < hour.stands { held.records[row] } else { hour.old.record() })
+        let (key, own) = note(source[row], mut held.lists)
+        let now: Option<N> = .Some(move own)
+        let is_here = row < hour.stands && held.keys[row] == key
+        if is_here && held.lists.is_as_before() && held.notes[row] == now {
+            let moved = held.ran.renew(row, running)
+            if moved != 0 { hour.told.push(ToTell { key, row: row.to_u32(), kept: ~moved }) }
+            continue
+        }
+        let was = held.take(mut hour, row, key, move now)
+        let moved = if is_here { held.ran.renew(row, running) } else { held.ran.push(hour.old.ran, hour.old.found, running) }
+        if was is .None && moved == 0 { continue }
+        let kept: u64 = ~moved
+        if was is .Some(was) { kept = if was.note is .Some(before) && held.notes[row] is .Some(after) { (keep(before, after, was.is_same) | runs) & ~moved } else { 0 } }
+        hour.told.push(ToTell { key, row: row.to_u32(), kept })
+    }
+    held.put_by_key(mut hour)
+}
+/// Brings what is told into the order of the keys. The rows of a large table mostly stand in the same other order hour after hour, so theirs is worked out once.
+priv fn Held.put_by_key<N>(mut held: Held<N>, mut hour: Hour<N>) {
+    if hour.told_in_order() { return }
+    if hour.told.len() * 16 < hour.count {
+        hour.told.sort_by { a, b => a.key.cmp(b.key) }
+        return
+    }
+    if held.by_key.len() != hour.count { held.by_key = record.rows.order_of(held.keys[..hour.count]) }
+    let places: Vec<u32> = Vec.filled(hour.count, NOT_TOLD)
+    for i in 0..hour.told.len() { places[hour.told[i].row.to_u64()] = i.to_u32() }
+    let told: Vec<ToTell> = Vec.with_capacity(hour.told.len())
+    for row in held.by_key { if places[row.to_u64()] != NOT_TOLD { told.push(hour.told[places[row.to_u64()].to_u64()]) } }
+    hour.told = move told
+}
+priv const NOT_TOLD: u32 = std.u32.MAX
 /// A row can be wide, so each is made once, in its place.
 priv fn Held.tell_rows<T, N, R: record.rows.Row>(mut held: Held<N>, at: Moment, move hour: Hour<N>, source: [T], convert: (T, u64) -> R from {}) -> Told<R> from {} {
     let made: Vec<R> = Vec.with_capacity(hour.told.len())
@@ -220,15 +330,17 @@ priv struct Old<N> {
     order: Vec<u32>
     is_ordered: bool
     seen: Vec<bool>
-    /// The row that most likely comes next.
+    ran: Ran
+    /// The row that most likely comes next, and where the one that was looked for last stood, if it did.
     next: u64
+    found: Option<u64>
 }
-priv fn Old.nothing<N>() -> Old<N> { Old { keys: [], notes: [], records: [], order: [], is_ordered: true, seen: [], next: 0 } }
+priv fn Old.nothing<N>() -> Old<N> { Old { keys: [], notes: [], records: [], order: [], is_ordered: true, seen: [], ran: Ran.nothing(), next: 0, found: .None } }
 @inline
 priv fn Old.record<N>(old: Old<N>) -> Place { if old.next < old.records.len() { old.records[old.next] } else { NOWHERE } }
 priv fn Old.find<N>(mut old: Old<N>, key: uint.U128) -> u64 {
     if old.next < old.keys.len() && old.keys[old.next] == key { return old.next }
-    if !old.is_ordered && old.order.is_empty() { old.order = ordered(old.keys) }
+    if !old.is_ordered && old.order.is_empty() { old.order = record.rows.order_of(old.keys) }
     place_of(old.keys, old.order, key)
 }
 /// What a row had before that is to be told. `note` is `.None` for a new one.
@@ -241,7 +353,7 @@ priv fn Held.begin<N>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outc
     if !(end is .All) { on = .None }
     if on is .None { held.forget() }
     let count = if end is .Refused(_) { 0 } else { outcome.count() }
-    Hour { end, on, count, stands: std.num.min(count, held.notes.len()), is_anew: false, old: Old.nothing(), has_twice: false, told: [] }
+    Hour { end, on, count, stands: std.num.min(count, held.notes.len()), is_anew: false, old: Old.nothing(), has_twice: false, told: std.mem.take(mut held.room) }
 }
 
 /// Takes the note of a row that isn't what stands there. Answers what it had before if it is to be told.
@@ -249,14 +361,16 @@ priv fn Held.take<N: std.Eq + std.Storable>(mut held: Held<N>, mut hour: Hour<N>
     if row < hour.stands && held.keys[row] == key {
         let is_same = held.lists.is_as_before()
         let note = std.mem.replace(mut held.notes[row], move now)
-        if !is_same { held.records[row] = held.lists.keep() }
+        if !is_same { held.records[row] = held.lists.keep_in(held.records[row]) }
         return .Some(Was { note, is_same })
     }
     if !hour.is_anew { held.lay_anew(mut hour, row) }
     let place = hour.old.find(key)
     let was: Option<Was<N>> = .Some(Was { note: .None, is_same: false })
     let record: Option<Place> = .None
+    hour.old.found = .None
     if place < hour.old.keys.len() {
+        hour.old.found = .Some(place)
         if hour.old.seen[place] { hour.has_twice = true }
         hour.old.seen[place] = true
         hour.old.next = place + 1
@@ -279,6 +393,9 @@ priv fn Held.lay_anew<N>(mut held: Held<N>, mut hour: Hour<N>, row: u64) {
     let records = held.records[row..].to_vec()
     held.keys.truncate(row)
     held.records.truncate(row)
+    held.by_key.clear()
+    let columns = if held.ran.there.is_empty() { 0 } else { held.ran.numbers.len() / held.ran.there.len() }
+    let ran = held.ran.split(row, columns)
     let more = hour.count - row
     held.keys.reserve(more)
     held.notes.reserve(more)
@@ -286,7 +403,7 @@ priv fn Held.lay_anew<N>(mut held: Held<N>, mut hour: Hour<N>, row: u64) {
     let last = keys.len()
     if last == 0 { hour.told.reserve(more) }
     let is_ordered = rises(keys)
-    hour.old = Old { keys: move keys, notes: move notes, records: move records, order: [], is_ordered, seen: Vec.filled(last, false), next: 0 }
+    hour.old = Old { keys: move keys, notes: move notes, records: move records, order: [], is_ordered, seen: Vec.filled(last, false), ran: move ran, next: 0, found: .None }
     hour.stands = row
     hour.is_anew = true
 }
@@ -297,7 +414,9 @@ priv fn Held.close<N>(mut held: Held<N>, at: Moment, move hour: Hour<N>) -> Vec<
         let count = hour.count
         held.lay_anew(mut hour, count)
     }
-    let Hour { end, is_anew, old, has_twice, .. } = move hour
+    let Hour { end, is_anew, old, has_twice, told, .. } = move hour
+    told.clear()
+    held.room = move told
     if end is .Refused(why) { fail engine.memory.Refused { why: why.clone() } }
     if is_anew && (has_twice || !are_single(held.keys)) {
         held.forget()
@@ -317,26 +436,19 @@ priv fn Held.end<N, R: record.rows.Row>(mut held: Held<N>, at: Moment, move hour
     record.rows.round_rows(mut made)
     // A note's key is the row's own, so they mostly stand in order.
     if !are_rising(made) {
-        if kept.is_empty() { made.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } } else { sort_both(mut made, mut kept) }
+        sort_both(mut made, mut kept)
     }
     if missing is .Some(count) { return .Partial { rows: move made, missing: count } }
     let .Some(on) = on else { return .Whole(move made) }
     if made.is_empty() && gone.is_empty() { return .Same { on } }
     .Changed { on, rows: move made, gone, kept }
 }
-/// Brings rows into the order of their keys, each with its mask.
-fn sort_both<R: record.rows.Row>(mut rows: Vec<R>, mut kept: Vec<u64>) {
-    let both: Vec<(u64, R)> = []
-    for i in 0..kept.len() {
-        let row = rows.pop() catch { std.NotFound { .. } => break }
-        both.push((kept[kept.len() - 1 - i], move row))
-    }
-    both.sort_by { a, b => record.rows.Row.key(a.1).cmp(record.rows.Row.key(b.1)) }
-    kept.clear()
-    for (mask, row) in move both {
-        kept.push(mask)
-        rows.push(move row)
-    }
+/// Brings rows into the order of their keys, each with its mask, if there are masks.
+priv fn sort_both<R: record.rows.Row>(mut rows: Vec<R>, mut kept: Vec<u64>) {
+    let keys: Vec<uint.U128> = [record.rows.Row.key(row) for row in rows]
+    let order = record.rows.order_of(keys)
+    if !kept.is_empty() { record.rows.put_in_order(mut kept, order.clone()) }
+    record.rows.put_in_order(mut rows, move order)
 }
 
 /// Throws out the records that no row uses any more, once they are more than those in use.
@@ -352,12 +464,6 @@ priv fn Held.tidy<N>(mut held: Held<N>) {
     held.lists.heap = move heap
 }
 
-/// The places of the keys, by key.
-fn ordered(keys: [uint.U128]) -> Vec<u32> {
-    let order = Vec.from_fn(keys.len()) { i => i.to_u32() }
-    order.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
-    order
-}
 /// Where a key stands, or the number of keys. `order` is empty when the keys themselves rise.
 fn place_of(keys: [uint.U128], order: [u32], key: uint.U128) -> u64 {
     let low: u64 = 0

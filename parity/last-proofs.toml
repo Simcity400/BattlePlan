@@ -1,0 +1,31 @@
+[[allowed]]
+where = "Names recorded without translations in naval.repairs and world.nuclear-types on fixture6 and damaged-fixture8"
+ours = "Use the saved ship class, the policy key for the recorded dockyard or ship policy and the two recorded nuclear type keys."
+rust = "Empty class or policy cells and the same unavailable label for both nuclear types."
+why = "facts/naval/yards.blood distinguishes NAVY_DOCKYARD_REPAIR_POLICY_ from NAVY_REPAIR_POLICY_. This accounts for 4,808 policy names. Two ship rows carry submarine. Both pairs of nuclear headings identify nuclear_bomb and thermonuclear_bomb. All other cells agree."
+approved = true
+agreed = "The lead, 2026-12-30 at 06:50 in notes/for/lead-astra.md, after look-app-27 compared the saved replies at 06:48."
+
+[[allowed]]
+where = "Research already completed in fixture6, damaged-fixture8, main7 and lowest6"
+ours = "Also list recorded technologies that a country had finished before the first observation of an assignment."
+rust = "Lists the technologies seen in research slots only."
+why = "facts/research/history.blood reads researched entries through recorded definitions. Every old choice is present with the same key and fields. The lists on fixture6 grow from 103 to 108, those on the damaged file from 101 to 106. The two small fixtures each supply one token."
+approved = true
+agreed = "The lead, 2026-12-30 at 06:50 in notes/for/lead-astra.md, after look-app-27 compared the saved replies at 06:48."
+
+[[allowed]]
+where = "Causes and regions of earlier aircraft losses in the unfinished recording open8"
+ours = "The choices include both recorded causes and all four regions from the opening hour."
+rust = "The first three readings give no choices. The next two give one cause and one region."
+why = "facts/air/choices.blood includes keys from the retained losses. The recorded causes are aircraft combat and accidents. The recorded regions are 24, 34, 205 and 246. All prior choices agree."
+approved = true
+agreed = "The lead, 2026-12-30 at 06:50 in notes/for/lead-astra.md, after look-app-27 compared the saved replies at 06:48."
+
+[[allowed]]
+where = "First missing hour in the requested time span of joined7 world.threat-events at hour 24"
+ours = "The gap starts and ends at hour 24."
+rust = "The gap starts at hour 0 and ends at hour 24."
+why = "The request covers hour 24 alone. The combined threat log clips its missing span to that hour. All other fields agree."
+approved = true
+agreed = "The lead, 2026-12-30 at 06:50 in notes/for/lead-astra.md, after look-app-27 compared the saved replies at 06:48."

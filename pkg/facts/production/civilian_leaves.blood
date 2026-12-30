@@ -1,0 +1,32 @@
+/// The use of civilian factories cut by country (`facts.sweep.Leafy`). The names of projects and buildings are few and everybody's.
+namespace facts.production
+
+impl facts.sweep.Leafy for CivilianFound {
+    fn nothing() -> CivilianFound { CivilianFound.nothing() }
+    fn say(mut found: CivilianFound, move texts: Vec<Vec<u8>>, move _spans: facts.kit.SpanRows) { found.texts = texts }
+    /// Each part has all texts of those before it.
+    fn remember(mut named: CivilianFound, mut _open: facts.sweep.OpenSpans, part: CivilianFound) { named.texts = part.texts.clone() }
+    fn share(part: CivilianFound, named: CivilianFound, _open: facts.sweep.OpenSpans, mut leaves: facts.sweep.Leaves<CivilianFound>) {
+        for one in part.taken {
+            let at = leaves.of(one.slot)
+            leaves.all[at].found.taken.push(one)
+        }
+        for one in part.power {
+            let at = leaves.of(one.slot)
+            let why = leaves.all[at].text_behind(named.texts, one.why)
+            leaves.all[at].found.power.push(FoundPower { why, ..one })
+        }
+        if part.projects.is_empty() && part.buildings.is_empty() && part.dark.is_empty() { return }
+        let at = leaves.of_all()
+        for one in part.projects { leaves.all[at].found.projects.push(one.clone()) }
+        for one in part.buildings {
+            let why = leaves.all[at].text_behind(named.texts, one.why)
+            leaves.all[at].found.buildings.push(FoundBuildingWord { why, ..one.clone() })
+        }
+        for one in part.dark {
+            let why = leaves.all[at].text(named.texts, one.why)
+            leaves.all[at].found.dark.push(facts.kit.DarkHours { why, ..one })
+        }
+    }
+    fn settle(mut found: CivilianFound) { found.put_in_order() }
+}

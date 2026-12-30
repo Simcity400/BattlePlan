@@ -1,0 +1,175 @@
+"""Whether the recorder writes the findings that the app reads. A finding of another version is one that the app does not take: every page
+of a new campaign then sweeps the whole campaign for it, and nothing says so.
+
+    python tools/blood/same_findings.py APP RECORDER
+    python tools/blood/same_findings.py --steps EARLIER NOW
+
+APP, RECORDER, EARLIER, NOW: a branch or commit of this repository, or `.` for the files of this worktree. Reads source text alone, in about a second.
+
+Refused (exit code 1), by name:
+- a finding whose version is another in the one than in the other, or that only one of them has;
+- the marks of battles and the looks of the map, likewise;
+- the same versions, but another source: `pkg/facts` is one folder for both programs, and a rule that changed in only one of them
+  gives other bytes under the same version.
+
+--steps: the whole steps of charts lie in recordings for good, and all plain series have one version (`facts.all.STEPS_VERSION`). EARLIER is
+the source that recorders were last given out with. Refused is a declaration that such a series is drawn by and that changed since under the
+same version, by its file and name: raise the version, and every recording gets its steps anew behind the next session. What a plain series
+rests on is found by the names in its source, from the drawings that say `is_plain` and from the lines that stand in columns on; a finding
+has a version of its own and is no part of it. Records and spaces make no difference.
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FACTS = "pkg/facts"
+STEPS = f"{FACTS}/all/steps.blood"
+STEPS = f"{FACTS}/all/steps.blood"
+OTHERS = {"map-engaged": ("pkg/record/derive/engaged/stored.blood", "FOUND_VERSION"), "map-looks": ("pkg/record/looks/section.blood", "VERSION"), "chart-steps": (STEPS, "STEPS_VERSION")}
+LASTING = re.compile(r"^impl (?:[\w.]+\.)?Lasting for [^\n]*\{\n(.*?)^\}", re.S | re.M)
+NAME = re.compile(r"fn name\(\) -> str \{ \"([a-z0-9-]+)\" \}")
+VERSION = re.compile(r"fn version\(\) -> u32 \{ (\d+) \}")
+
+DECLARED = re.compile(r"^(?:@[^\n]*\n)*(?:pub |priv )?(?:linear )?(?:(fn|struct|enum|const|trait|bundle) ([\w.]+)|(impl)(?:<[^\n]*?>)? ([\w.]+)(?:<[^\n]*?>)? for ([\w.]+))", re.M)
+WORD = re.compile(r"(?<![\w.])(?:facts\.(\w+)\.)?([A-Za-z_]\w*)(?:\.([a-z_]\w*))?")
+CALLED = re.compile(r"\.([a-z_]\w*)")
+SPOKEN = re.compile(r'("(?:[^"\\\n]|\\.)*")|//[^\n]*')
+
+
+class Refused(Exception):
+    """Why nothing can be compared."""
+
+
+def git(*words):
+    done = subprocess.run(["git", *words], cwd=ROOT, capture_output=True)
+    if done.returncode: raise Refused(done.stderr.decode(errors="replace").strip())
+    return done.stdout
+
+
+def sources(side):
+    """The source of one side by its path: that of the findings, and of what else is written as one."""
+    wanted = [FACTS, *(path for path, _ in OTHERS.values())]
+    if side == ".":
+        paths = git("ls-files", "-co", "--exclude-standard", "--", *wanted).decode().splitlines()
+        return {path: (ROOT / path).read_bytes().replace(b"\r\n", b"\n") for path in paths if path.endswith(".blood") and (ROOT / path).is_file()}
+    named = {}
+    for line in git("ls-tree", "-r", side, "--", *wanted).decode().splitlines():
+        kind, path = line.split("\t")
+        if path.endswith(".blood"): named[path] = kind.split()[2]
+    held = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, input="\n".join(named.values()).encode(), capture_output=True, check=True).stdout
+    out, at = {}, 0
+    for path in named:
+        end = held.index(b"\n", at)
+        size = int(held[at:end].split()[2])
+        out[path] = held[end + 1:end + 1 + size]
+        at = end + 2 + size
+    return out
+
+
+def versions(files):
+    """The version of each finding by its name."""
+    found = {}
+    for path, raw in files.items():
+        if not path.startswith(FACTS + "/") or path.endswith("_tests.blood"): continue
+        for body in LASTING.findall(raw.decode()):
+            name, version = NAME.search(body), VERSION.search(body)
+            if not name or not version: raise Refused(f"{path}: a finding whose name or version is not written on one line")
+            if name[1] in found: raise Refused(f"{path}: a second finding is called {name[1]}")
+            found[name[1]] = int(version[1])
+    if not found: raise Refused(f"no finding in {FACTS}")
+    for name, (path, called) in OTHERS.items():
+        number = re.search(rf"^pub const {called}: u\d+ = (\d+)$", files.get(path, b"").decode(), re.M)
+        if not number: raise Refused(f"{path}: {called} is not there")
+        found[name] = int(number[1])
+    return found
+
+
+def differences(app, recorder):
+    """What keeps the app from taking what the recorder writes, a line for each."""
+    ours, theirs = versions(app), versions(recorder)
+    said = lambda own: "none" if own is None else f"version {own}"
+    lines = [f"{name}: the app reads {said(ours.get(name))}, the recorder writes {said(theirs.get(name))}" for name in sorted({*ours, *theirs}) if ours.get(name) != theirs.get(name)]
+    if lines: return lines
+    paths = sorted(path for path in {*app, *recorder} if path.startswith(FACTS + "/") and app.get(path) != recorder.get(path))
+    return [f"{path}: another source under the same versions" for path in paths]
+
+
+def declarations(files):
+    """What each folder of the findings declares, by (folder, name): the texts without records and spaces, and where they stand. An `impl` is named by its type and trait."""
+    found = {}
+    for path, raw in files.items():
+        if not path.startswith(FACTS + "/") or path.endswith("_tests.blood"): continue
+        text, folder = SPOKEN.sub(lambda own: own[1] or "", raw.decode()), path[len(FACTS) + 1:].split("/")[0]
+        begins = [*DECLARED.finditer(text)]
+        for own, after in zip(begins, [*begins[1:], None]):
+            body = " ".join(text[own.start():after.start() if after else len(text)].split())
+            name = f"{own[5].split('.')[-1]} as {own[4].split('.')[-1]}" if own[3] else own[2]
+            held = found.setdefault((folder, name), [path, ""])
+            held[1] += body
+    return found
+
+
+def drawn_by(files):
+    """All that the steps of plain series rest on, by (folder, name). Of the folder `all`, which names every dataset, only the steps themselves and what says how lines are made."""
+    all_of = declarations(files)
+    first = lambda key: (key[0], re.split(r"\.| as ", key[1])[0])
+    plain = {first(key) for key, (_, body) in all_of.items() if key[1].endswith(" as Drawing") and "fn is_plain(" in body}
+    apart = {first(key) for key in all_of if key[1].endswith((" as Lasting", " as Drawing"))} - plain
+    ways, types = {}, {}
+    for key in all_of:
+        if first(key) != key: (types if " as " in key[1] else ways).setdefault(first(key), []).append(key)
+    words = lambda text: set(re.findall(r"\w+", text))
+    makes = lambda key, body: words(body.split("{")[0].partition("->")[2]) & {name for folder, name in plain if folder == key[0]}
+    own = {key for key, (path, _) in all_of.items() if path == STEPS} | {("all", "Dataset.columns"), ("all", "LinesQuestion.columns")}
+    asked, reached, called, seen = [*own, *plain, *(key for key, (_, body) in all_of.items() if makes(key, body))], set(), set(), set()
+    if len(own) == 2: raise Refused(f"{STEPS} is not there")
+    while asked:
+        while asked:
+            key = asked.pop()
+            if key in seen: continue
+            seen.add(key)
+            if key not in all_of or first(key) in apart or (key[0] == "all" and key not in own): continue
+            reached.add(key)
+            body = all_of[key][1]
+            called |= set(CALLED.findall(body))
+            asked += types.get(first(key), [])
+            for folder, name, more in WORD.findall(body): asked += [(folder or key[0], name), *([(folder or key[0], f"{name}.{more}")] if more else [])]
+        for owner in {first(key) for key in reached}: asked += [key for key in ways.get(owner, []) if key not in seen and key[1].split(".")[-1] in called]
+    return {key: all_of[key] for key in {*reached, *(key for key in all_of if key[0] == "all" and key[1].endswith("over_time"))}}
+
+
+def changed_steps(earlier, now):
+    """The declarations that the steps of charts rest on and that changed while their version did not, a line for each."""
+    version = lambda files: versions(files)["chart-steps"]
+    if version(earlier) != version(now): return []
+    before, after = drawn_by(earlier), drawn_by(now)
+    keys = sorted({*before, *after}, key=lambda key: ((after.get(key) or before[key])[0], key[1]))
+    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and STEPS_VERSION is {version(now)} as before" for key in keys if before.get(key, ["", None])[1] != after.get(key, ["", None])[1]]
+
+
+def main(words):
+    is_steps = words[:1] == ["--steps"]
+    if len(words) != 2 + is_steps: sys.exit(__doc__)
+    if is_steps:
+        try:
+            lines = changed_steps(*(sources(side) for side in words[1:]))
+        except Refused as why:
+            print(f"REFUSED: {why}")
+            return 2
+        for line in lines: print(line)
+        print(f"REFUSED: {len(lines)} changes to what the steps of charts tell, without another version" if lines else "ok: the steps of charts tell what they told, or have another version")
+        return 1 if lines else 0
+    try:
+        app, recorder = (sources(side) for side in words)
+        lines = differences(app, recorder)
+    except Refused as why:
+        print(f"REFUSED: {why}")
+        return 2
+    for line in lines: print(line)
+    print(f"REFUSED: {len(lines)} differences between what the app reads and what the recorder writes" if lines else f"ok: {len(versions(app))} findings, one source")
+    return 1 if lines else 0
+
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

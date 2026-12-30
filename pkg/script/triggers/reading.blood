@@ -77,6 +77,8 @@ pub fn columns_of(tables: TableSet) -> Vec<record.file.Column> {
 
 /// Every table complete and empty: what a small made-up world starts from.
 pub fn Rows.empty(hour: i32) -> Rows { Rows { hour, standings: Vec.filled(TABLES.len(), TableState.Complete), moving: Vec.filled(MOVING.len(), TableState.Complete), held: Vec.filled(PLACES, record.hour.Held.at(hour)), read: TableSet.ALL, ..Rows.default() } }
+/// An hour of which no table was read yet: whoever probes a text with it sees every table that it looks at in `World.unread`.
+pub fn Rows.unread(hour: i32) -> Rows { Rows { hour, standings: Vec.filled(TABLES.len(), TableState.Unavailable { reason: record.derive.NOT_SELECTED }), moving: Vec.filled(MOVING.len(), TableState.Unavailable { reason: record.derive.NOT_SELECTED }), held: Vec.filled(PLACES, record.hour.Held.NEVER), read: TableSet {}, ..Rows.default() } }
 
 pub fn Rows.state(rows: Rows, table: record.tables.Table) -> view TableState from { rows } { rows.standings[place_of(table)] }
 pub fn Rows.is_complete(rows: Rows, table: record.tables.Table) -> bool { rows.state(table) is .Complete }
@@ -125,21 +127,7 @@ fn are_same_rows<T: record.rows.Row>(rows: [T], others: [T]) -> bool {
 }
 
 fn typed<T: record.rows.Row>(cut: Cut) -> Vec<T> fails { record.Invalid } {
-    let cells = record.rows.Cells.new()
-    let rows: Vec<T> = Vec.with_capacity(cut.rows.len())
-    for place in cut.rows {
-        cells.clear()
-        let next: u64 = 0
-        for column in 0..record.rows.Row.columns<T>().len() {
-            if cut.mask >> column & 1 == 0 { cells.push(.Absent, 0); continue }
-            cells.push_from(cut.columns[next], place.to_u64())
-            next += 1
-        }
-        let key = cut.keys[place.to_u64()]
-        let row: T = record.rows.row_from_cells(uint.U128.from_halves(key.high, key.low), cut.mask, cells)?
-        rows.push(move row)
-    }
-    rows
+    record.rows.rows_from_planes(record.rows.columns_read<T>(cut.columns, cut.mask), cut.rows, { at => cut.keys[cut.rows[at].to_u64()] })?
 }
 
 /// A run, and what its directory looked like: no two runs of any recording share that.

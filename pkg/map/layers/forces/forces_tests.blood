@@ -8,6 +8,80 @@ priv fn member(province: u32, owner: u32, next: Option<[u32; 2]>, id: u64) -> Me
 }
 priv const NO_WAY: u32 = 0xffff_ffff
 
+test "only a complete roster can settle a loss before the movement rows arrive" {
+    let units: [map.base.Unit; 3] = [.Division(7), .TaskForce(7), .RailwayGun(7)]
+    let tables: [record.tables.Table; 3] = [.Divisions, .TaskForces, .RailwayGunCounterInputs]
+    let cuts: [record.derive.Stand; 3] = [.Unavailable { reason: "pending" }, .Truncated { missing: 1 }, .Complete]
+    for at in 0..tables.len() {
+        let which = tables[at]
+        let glides = map.reads.routes.Glides.new()
+        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: true })
+        for cut in cuts {
+            let frame = record.derive.Frame.empty(107)
+            frame.put(record.derive.Held.without(which, cut))
+            let shown = map.hour.FrameHour.of(frame, [record.derive.Reads { table: which, columns: "" }])?
+            let hour = shown.look()
+            if rows_of(hour, which)? is .Some(table) {
+                let rows: Vec<(map.base.Unit, u64)> = []
+                roster(hour, units, which, table, mut glides, mut rows)?
+                assert rows.is_empty()
+            }
+            for unit in units { assert glides.is_absent(unit) == (cut == .Complete && unit == units[at]) }
+        }
+    }
+}
+
+test "a displayed division stands for its stack and an absent or torn clock confers no preference" {
+    let clock = record.tables.domains.land.FigureClock { name: 88, variation: 2, age: 7, position: 13 }
+    let stored: record.rows.Recorded<Option<record.tables.domains.land.FigureClock>> = .Value(.Some(clock))
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(stored, mut bytes)?
+    assert figure_clock(bytes.view_of()) == .Some(clock)
+    assert figure_clock([]).is_none()
+    bytes.push_byte(1)
+    assert figure_clock(bytes.view_of()).is_none()
+    let units = Units.nothing()
+    let chosen = Member { unshown: 0, ..member(5, 1, .None, 20) }
+    units.members = [member(5, 1, .None, 7), chosen, member(5, 2, .None, 3)]
+    units.stack_up()
+    assert units.stacks.len() == 2 && units.stacks[0].oldest == 20 && units.stacks[0].row == 20
+}
+
+test "a replaced standing division loses its turn without acquiring a legacy heading" {
+    provide { sys.maths.C } {
+        let room = map.reads.routes.WayRoom.new()
+        let stack = map.units.LandStack { province: 5, owner: 1, oldest: 20, route: .None, placing: .None, retreats: false, side: .None, exercises: .Some(false), looks_move: false, scale: 1.0 }
+        for (bits, expected) in [(0x3f80_0000i64, 2.5707965f32), (0xbf00_0000i64, 1.0707964f32)] {
+            stack.standing_turn = standing_turn(.Value, .Some(bits))
+            let (figure, _) = map.units.land_figure(stack, map.units.EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)?
+            assert figure.instance.rotation == expected
+        }
+        stack.standing_turn = standing_turn(.Unrecorded, .None)
+        let (old, _) = map.units.land_figure(stack, map.units.EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)?
+        assert old.instance.rotation == map.models.hash_rotation(5u32.wrapping_mul(2654435761) ^ 1)
+        stack.standing_turn = standing_turn(.Missing, .None)
+        let lost = try map.units.land_figure(stack, map.units.EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)
+        assert lost is .Err(why) && why.reason() == .Some("standing turn is unavailable this hour")
+        stack.exercises = .Some(true)
+        stack.standing_turn = standing_turn(.Value, .Some(0x7fc0_0000))
+        let invalid = try map.units.land_figure(stack, map.units.EntityId { at: 0 }, .None, { _, _ => .Some([1.0f32, 0.0f32, 2.0f32]) }, mut room)
+        assert invalid is .Err(.Turn)
+        let units = Units.nothing()
+        units.members = [member(5, 1, .None, 20)]
+        units.stack_up()
+        let representative = units.stacks[0]
+        let lost_turn = KnownStack { unplaced: .Some(.Turn) }
+        units.known.insert(stack.oldest, lost_turn)
+        let cached = units.known.get_cloned(stack.oldest) ?? KnownStack {}
+        for answer in [lost_turn, cached] {
+            units.missing_turns.clear()
+            units.show(answer, representative)
+            assert units.told(.None, .None) == ["Unit models: division 20 not drawn: standing turn is unavailable this hour."]
+            assert units.report.unanchored == 0
+        }
+    }
+}
+
 test "a stack is one owner's divisions in a province that go the same way, and its oldest stands for it" {
     let units = Units.nothing()
     units.members = [

@@ -88,6 +88,81 @@ priv fn held_by(wanted: Wanted, move stand: Stand, keys: [record.file.Key], move
     held_from(table, move stand, described, wanted.mask, keys, move places, sorted, move columns)
 }
 
+/// One table at one hour, built in parallel by `held_of_many`.
+priv struct BuildSlot { table: u64, planes: Option<record.hour.Planes>, held: Option<Held> }
+
+/// Several tables over one or more hours of `run`, with each table's key blocks unpacked once and every table built in parallel.
+/// `planes` holds `hours * wanted.len()` entries, table by table within each hour, as `record.hour.read` returns them.
+pub fn held_of_many(on: record.file.Recording, run: u32, wanted: [Wanted], move planes: Vec<record.hour.Planes>) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    if planes.is_empty() || wanted.is_empty() { return [] }
+    let count = wanted.len()
+    let needed: Vec<bool> = Vec.filled(count, false)
+    for at in 0..planes.len() {
+        let table_at = at % count
+        if stand_of(wanted[table_at].table, planes[at].standing, planes[at].at.hour).has_rows() { needed[table_at] = true }
+    }
+    let extents: Vec<record.file.Extent> = []
+    let own = on.run(run)
+    if own is .Some(held_run) {
+        for table_at in 0..count {
+            if !needed[table_at] { continue }
+            if held_run.directory.table(.Recorded(wanted[table_at].table.id())) is .Some(directory) {
+                for block in directory.key_blocks { extents.push(block.section.extent) }
+            }
+        }
+    }
+    let sections = on.container.sections_beside(record.file.Shelf.empty(), move extents)
+    let table_keys: Vec<Option<Result<Vec<record.file.Key>, record.file.Refused>>> = std.tasks.par_map_dynamic([at for at in 0..count], 1) { table_at =>
+        if !needed[table_at] { return .None }
+        let .Some(held_run) = on.run(run) else { return .None }
+        let .Some(directory) = held_run.directory.table(.Recorded(wanted[table_at].table.id())) else { return .None }
+        .Some(try sections.keys(directory.key_blocks))
+    }
+    let slots: Vec<BuildSlot> = Vec.with_capacity(planes.len())
+    let next: u64 = 0
+    for one in move planes {
+        slots.push(BuildSlot { table: next % count, planes: .Some(move one), held: .None })
+        next += 1
+    }
+    std.tasks.par_for_chunks_mut(mut slots, 1) { _, mut chunk =>
+        for at in 0..chunk.len() {
+            let table_at = chunk[at].table
+            let .Some(one) = std.mem.replace(mut chunk[at].planes, .None) else { continue }
+            chunk[at].held = .Some(held_from_keys(on, wanted[table_at], table_keys[table_at], move one))
+        }
+    }
+    let out: Vec<Held> = Vec.with_capacity(slots.len())
+    for slot in move slots {
+        if move slot.held is .Some(held) { out.push(move held) }
+    }
+    out
+}
+
+priv fn held_from_keys(on: record.file.Recording, wanted: Wanted, loaded: Option<Result<Vec<record.file.Key>, record.file.Refused>>, move planes: record.hour.Planes) -> Held {
+    let table = wanted.table
+    let stand = stand_of(table, planes.standing, planes.at.hour)
+    if !stand.has_rows() { return Held.without(table, stand) }
+    let .Some(run) = on.run(planes.at.run) else { return Held.without(table, stand) }
+    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return Held.without(table, stand) }
+    let described = table.columns()
+    if other_kind(table, described, directory, wanted.mask) is .Some(why) { return Held.without(table, .Unavailable { reason: why }) }
+    match loaded {
+        .None => Held.without(table, stand)
+        .Some(.Err(refused)) => Held.without(table, .Unavailable { reason: record.hour.Damage { epoch: .None, why: .Some(refused.clone()) }.told_of(table.name(), planes.at.hour) })
+        .Some(.Ok(keys)) => {
+            let places: Vec<u32> = Vec.with_capacity(keys.len())
+            let sorted = true
+            for row in 0..std.num.min(planes.len(), keys.len()) {
+                if !planes.shows(row) { continue }
+                if !places.is_empty() && keys[row] < keys[places[places.len() - 1].to_u64()] { sorted = false }
+                places.push(row.to_u32())
+            }
+            let record.hour.Planes { columns, .. } = move planes
+            held_from(table, move stand, described, wanted.mask, keys.view_of(), move places, sorted, move columns)
+        }
+    }
+}
+
 /// The keys of all rows that a run ever has in a table, by the number of the row. Refused when nobody can tell its rows.
 fn table_keys(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let table = wanted.table

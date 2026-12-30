@@ -3,6 +3,7 @@
 namespace map.counters.land
 
 /// A picture that a name may stand for, and into how many frames its file is cut.
+@derive(Eq, content.kept.Keep)
 struct PictureRef { path: str, frames: u32, name: Vec<u8> }
 
 /// What was found for a name, and whether a counter has looked for it in vain.
@@ -56,11 +57,17 @@ priv fn read_file(layers: content.layers.Layers, path: Vec<u8>, names: content.s
 }
 
 /// Which picture the files give every character, and what of them could not be read to its end.
-struct AuthoredPictures { characters: std.BTreeMap<str, content.names.characters.Authored>, coverage: content.parser.Coverage }
-/// Hundreds of files, side by side. It needs nothing but the names, so whoever reads the sprites does it beside that.
-fn AuthoredPictures.read(basis: map.world.Basis, layers: content.layers.Layers) -> AuthoredPictures needs { map.world.Loading } fails { content.Failure } {
-    let paths = content.names.characters.paths(layers)?
+@derive(content.kept.Keep)
+pub struct AuthoredPictures { characters: std.BTreeMap<str, content.names.characters.Authored>, coverage: content.parser.Coverage }
+/// What an earlier opening has kept, or made now. It needs nothing but the names, so whoever reads the sprites does it beside that.
+pub fn AuthoredPictures.held(basis: map.world.Basis) -> AuthoredPictures needs { map.world.Loading } fails { content.Failure } {
+    let mounted = basis.layers()
     let names: view content.script.key_names.KeyNames = basis.names.names
+    basis.interface.stack(mounted).kept_after("leaders", "1", ["names"], { stack => try AuthoredPictures.of(stack, names) })?
+}
+/// Hundreds of files, side by side.
+pub fn AuthoredPictures.of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AuthoredPictures needs { content.Reading } fails { content.Failure } {
+    let paths = content.names.characters.paths(layers)?
     let characters: std.BTreeMap<str, content.names.characters.Authored> = std.BTreeMap.new()
     let coverage = content.parser.Coverage.default()
     let files = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }
@@ -79,6 +86,24 @@ fn AuthoredPictures.read(basis: map.world.Basis, layers: content.layers.Layers) 
         }
     }
     AuthoredPictures { characters, coverage }
+}
+/// Resolved leader portrait tables and notes kept across openings.
+@derive(Eq, content.kept.Keep)
+struct PortraitsGround {
+    tokens: Vec<PictureRef>
+    aliases: Map<str, Vec<u32>>
+    refused: std.BTreeSet<str>
+    notes: Vec<str>
+}
+fn PortraitsGround.of(authored: AuthoredPictures, sprites: content.graphics.gfx.SpriteSet) -> PortraitsGround {
+    let notes: Vec<str> = []
+    let out = Portraits.of(authored, sprites, mut notes)
+    PortraitsGround { tokens: out.tokens, aliases: out.aliases, refused: out.refused, notes }
+}
+fn Portraits.from_ground(move ground: PortraitsGround, mut notes: Vec<str>) -> Portraits {
+    let PortraitsGround { tokens, aliases, refused, notes: kept_notes } = move ground
+    for line in kept_notes { notes.push(line.clone()) }
+    Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), tokens, aliases, refused, known: Map.new(), version: 0 }
 }
 fn Portraits.of(authored: AuthoredPictures, sprites: content.graphics.gfx.SpriteSet, mut notes: Vec<str>) -> Portraits {
     let out = Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), tokens: [], aliases: Map.new(), refused: std.BTreeSet.new(), known: Map.new(), version: 0 }

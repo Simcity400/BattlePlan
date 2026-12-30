@@ -81,7 +81,7 @@ static u32 write_once(const wchar_t *path, const void *bytes, size_t length) {
 }
 static u32 replace_once(const wchar_t *next, const wchar_t *path) {
     static _Atomic(u32) unsupported;
-    static __declspec(align(8)) uint8_t room[70000];
+    static COLLECTOR_ALIGN(8) uint8_t room[70000];
     static SRWLOCK one = SRWLOCK_INIT;
     size_t bytes = wcslen(path) * sizeof *path;
     if (!atomic_load(&unsupported) && offsetof(FILE_RENAME_INFO, FileName) + bytes + 2 <= sizeof room) {

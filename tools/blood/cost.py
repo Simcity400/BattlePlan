@@ -4,21 +4,23 @@ It writes a workspace of made-up code to build/cost, in the proportions of the R
 some 340 lines: stored rows with their derives, a reader of game objects, folds over rows, a JSON answer, a case of an enum
 and a test. 68 parts, the usual number, are 23,000 lines. Then it runs each step and prints its time and memory.
 """
+import os
 from pathlib import Path
 import random
-import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 import refused
+import blood
 
 TREE = refused.TREE
 OUT = TREE / "build" / "cost"
 WORDS = "army fleet wing depot route hill river port rail convoy raid focus idea trade fuel steel crew staff order front".split()
 TYPES = ["u32", "u32", "i64", "i64", "u64", "i32", "u8", "u16", "Option<i64>", "Option<u64>", "Vec<u32>", "record.rows.Recorded<Option<i32>>"]
 NUMBERS = ("i64", "u32", "u64", "i32", "u16", "u8")
-WALL, MEMORY = re.compile(r"wall ([0-9.]+) ms"), re.compile(r"peak rss\D*([0-9.]+ ?\w+)")
 
 
 def rounded(field, kind):
@@ -237,12 +239,18 @@ def change(path, old, new):
 
 
 def step(name, *arguments):
-    ran = subprocess.run([shutil.which("blood"), "--self-profile", *arguments], cwd=OUT, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    said = ran.stdout + ran.stderr
-    wall, memory = WALL.search(said), MEMORY.search(said)
-    print(f"{name}: {f'{float(wall[1]) / 1000:.1f} s' if wall else 'no time said'}, {memory[1] if memory else 'no memory said'}{'' if ran.returncode == 0 else f', exit {ran.returncode}'}", flush=True)
-    if ran.returncode:
-        raise SystemExit(said[-4000:])
+    kit = blood.toolchain()
+    started = time.monotonic()
+    with tempfile.TemporaryFile() as output:
+        with subprocess.Popen([*blood.driver(kit), *arguments], cwd=OUT, env=blood.environment(kit),
+                              stdout=output, stderr=subprocess.STDOUT) as child:
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+        seconds = time.monotonic() - started
+        print(f"{name}: {seconds:.1f} s, {usage.ru_maxrss / 1024:.1f} MiB", flush=True)
+        if child.returncode:
+            output.seek(0)
+            raise SystemExit(f"{name}: exit {child.returncode}\n{output.read().decode('utf-8', 'replace')}")
 
 
 def main(arguments):
@@ -256,7 +264,7 @@ def main(arguments):
     change(there, "    pub count: u32\n", "    pub count: u64\n")
     step("check after a changed field", "check")
     step("test one folder", "test", "pkg/facts/part_003")
-    step("test every folder", "test", "pkg/facts", "--all-reaching")
+    step("test every folder", "test", "pkg/facts")
     step("lint", "lint")
     step("first release build", "build", "cost.main", "-o", "cost-release")
     change(here, "{ 7 }", "{ 8 }")

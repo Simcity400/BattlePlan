@@ -1,0 +1,121 @@
+/// `parity_session_numbers COMMAND ..`: what becomes of sessions that gave their branches the same numbers.
+namespace parity_session_numbers
+
+struct Failed { why: str }
+priv const USAGE: str = "end SESSION RECORDINGS\n    brings back what was set apart in the session, ends it and says what every recording holds\nsame FILE RUN OTHER RUN\n    compares two runs hour by hour, every table, and their logs"
+
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+
+priv fn end(session: str, recordings: str) needs { publish.Outside } fails { Failed } {
+    let places = publish.session.Places { session: session.clone(), recordings: recordings.clone() }
+    for campaign in publish.session.bring_back_kept(places) catch { why => fail failed(why.why) } { line("back $campaign") }
+    let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+    defer pace.close()
+    defer exit.close()
+    let lent = publish.live.Lent { pace, beside: .None, installed: content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }
+    let naming = publish.session.Naming { texts: .None, settings: sys.files.join(recordings, "settings.json"), exit }
+    let ended = publish.session.finalize_session(places, publish.session.Live.new(), naming, lent, { _ => .Recording }, { => true }) catch { why => fail failed(why.why) }
+    for why in ended.errors { line("error $why") }
+    for why in ended.concerns { line("concern $why") }
+    for path in ended.recordings { tell(path)? }
+}
+
+priv fn tell(path: str) needs { publish.Outside } fails { Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail failed(why.text()) }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, runs) = record.session.read_records(container, mut unpacker) catch { why => fail failed(why.text()) }
+    let hours: i64 = 0
+    for run in runs {
+        for held in container.runs {
+            if held.run != run.run { continue }
+            let own = held.through.to_i64() - held.first.to_i64() + 1
+            hours += own
+            for start in records.branches { if start.id == run.branch { line("run ${run.run}: branch ${start.id} of session ${start.session}, from hour ${held.first}, $own hours, parent ${if start.parent is .Probable { branch, .. } { "$branch" } else { "unknown" }}") } }
+        }
+    }
+    line("recording $path: $hours hours, ${records.sessions.len()} sessions, ${records.gaps.len()} gaps, ${records.controls.len()} controls, ${records.stops.len()} stops, ${records.notes.len()} notes")
+}
+
+priv fn differs(one: record.file.Plane, other: record.file.Plane, row: u64, twin: u64) -> bool {
+    if one.kind != other.kind || one.state(row) != other.state(twin) { return true }
+    one.state(row) == .Value && (one.number(row) != other.number(twin) || one.bytes(row) != other.bytes(twin))
+}
+
+priv fn number(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed(USAGE) } }
+
+priv fn same(path: str, run: u64, other: str, twin: u64) -> u64 needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let one = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failed(why.text()) }
+    defer one.close()
+    let two = record.file.Recording.open_newest(other, mut unpacker) catch { why => fail failed(why.text()) }
+    defer two.close()
+    if run >= one.runs.len() || twin >= two.runs.len() { fail failed("no such run") }
+    let (from, through) = (one.runs[run].directory.first, one.runs[run].directory.through)
+    if from != two.runs[twin].directory.first || through != two.runs[twin].directory.through { fail failed("the runs have other hours") }
+    let (kept, held) = (record.hour.Kept.nothing(), record.hour.Kept.nothing())
+    let states: Vec<record.tables.Table> = []
+    let logs: Vec<record.tables.Table> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if table.is_log() { logs.push(table) } else { states.push(table) }
+    }
+    let (cells, wrong, refused) = (0u64, 0u64, 0u64)
+    for hour in from..=through {
+        let left = record.hour.rows(one, kept, one.runs[run], states, hour)
+        let right = record.hour.rows(two, held, two.runs[twin], states, hour)
+        for at in 0..states.len() {
+            match (left[at], right[at]) {
+                (.Ok(mine), .Ok(its)) => {
+                    let is_same = mine.rows.len() == its.rows.len() && mine.columns.len() == its.columns.len()
+                    if is_same {
+                        for row in 0..mine.rows.len() {
+                            let (a, b) = (mine.rows[row].to_u64(), its.rows[row].to_u64())
+                            is_same = is_same && mine.keys[a] == its.keys[b]
+                            for column in 0..mine.columns.len() {
+                                cells += 1
+                                if differs(mine.columns[column], its.columns[column], a, b) { is_same = false }
+                            }
+                        }
+                    }
+                    if !is_same { wrong += 1; line("differs: hour $hour ${states[at].name()}") }
+                }
+                (.Err(mine), .Err(its)) => {
+                    refused += 1
+                    if mine.told_at(hour) != its.told_at(hour) { wrong += 1; line("differs: hour $hour ${mine.told_at(hour)}; ${its.told_at(hour)}") }
+                }
+                _ => { wrong += 1; line("differs: hour $hour ${states[at].name()} is only in one") }
+            }
+        }
+    }
+    let rows: u64 = 0
+    for table in logs {
+        let mine = record.hour.log_at(one, .Recorded(table.id()), record.file.RunHour { run: one.runs[run].directory.run, hour: through }, 0, std.u64.MAX)
+        let its = record.hour.log_at(two, .Recorded(table.id()), record.file.RunHour { run: two.runs[twin].directory.run, hour: through }, 0, std.u64.MAX)
+        let is_same = mine.born == its.born && mine.columns.len() == its.columns.len()
+        if is_same { for column in 0..mine.columns.len() { for row in 0..mine.born.len() { if differs(mine.columns[column], its.columns[column], row, row) { is_same = false } } } }
+        rows += mine.born.len()
+        if !is_same { wrong += 1; line("differs: log ${table.name()}") }
+    }
+    line("${through - from + 1} hours, $cells cells, $rows rows of logs, $refused tables refused alike, $wrong differ")
+    wrong
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let done: Result<u64, Failed> = try {
+            if args.len() == 3 && args[0] == "end" { end(args[1], args[2])?; 0u64 }
+            else if args.len() == 5 && args[0] == "same" { same(args[1], number(args[2])?, args[3], number(args[4])?)? }
+            else { fail failed(USAGE) }
+        }
+        match done {
+            .Ok(wrong) => if wrong == 0 { return 0 }
+            .Err(Failed { why }) => line(why)
+        }
+    }
+    1
+}

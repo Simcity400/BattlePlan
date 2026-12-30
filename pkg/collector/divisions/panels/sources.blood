@@ -35,20 +35,13 @@ fn Source.new() -> Source { Source { selection: .None, refusal: .None, refusal_a
 struct Asked { kind: u8, owner: u64, at: u64, list: u64 }
 priv fn Asked.order(a: Asked, b: Asked) -> std.Ordering { if a.kind != b.kind { a.kind.cmp(b.kind) } else { a.owner.cmp(b.owner) } }
 fn Asked.is_tree(asked: Asked) -> bool { asked.kind <= HEADQUARTERS }
-/// What the divisions of a job go by. Neighbours mostly go by the same, which isn't noted twice.
-priv struct Asking { all: Vec<Asked>, last: [Asked; 5] }
-priv fn Asking.new() -> Asking { Asking { all: [], last: [Asked { kind: REFUSED, owner: 0, at: 0, list: 0 }; 5] } }
-priv fn Asking.add(mut asking: Asking, one: Asked) {
-    if asking.last[one.kind.to_u64()] == one { return }
-    asking.last[one.kind.to_u64()] = one
-    asking.all.push(one)
-}
-/// Each once, by kind and owner.
-priv fn Asking.done(move asking: Asking) -> Vec<Asked> {
-    let Asking { all, .. } = move asking
-    all.sort_unstable_by { a, b => a.order(b) }
-    all.dedup_by { a, b => a.order(b) == .Equal }
-    all
+/// What one division goes by: its country, its commander and at most two views of the state it stands in.
+@derive(Copy, Eq)
+priv struct Asks { all: [Asked; 4], count: u64 }
+priv const NO_ASKS: Asks = Asks { all: [Asked { kind: REFUSED, owner: 0, at: 0, list: 0 }; 4], count: 0 }
+priv fn Asks.add(mut asks: Asks, one: Asked) {
+    asks.all[asks.count] = one
+    asks.count += 1
 }
 
 /// What stays as it is while the world stands: which province has a number, and in which state a province lies.
@@ -68,24 +61,74 @@ priv fn Grounds.state(mut grounds: Grounds, province: u64) -> Option<(u32, u64)>
     state
 }
 
-/// What a job asks for in the name of its divisions. Each list rises, and says whether it is another one than in the hour before.
-struct Wishes { common: Vec<Asked>, is_common_new: bool, designs: Vec<Asked>, are_designs_new: bool }
-fn Wishes.new() -> Wishes { Wishes { common: [], is_common_new: true, designs: [], are_designs_new: true } }
+/// How many go by each thing, by its kind and its owner.
+priv struct Uses { all: Map<(u8, u64), (Asked, u32)> }
+/// One more goes by it. Answers whether nobody did before, or it was another object.
+priv fn Uses.takes(mut uses: Uses, one: Asked) -> bool {
+    let known = uses.all.lookup((one.kind, one.owner))
+    let count: u32 = if known is .Some((_, before)) { before + 1 } else { 1 }
+    uses.all.insert((one.kind, one.owner), (one, count))
+    !(known is .Some((before, _)) && before == one)
+}
+/// One goes by it no more. Answers whether nobody does now.
+priv fn Uses.leaves(mut uses: Uses, one: Asked) -> bool {
+    let .Some((now, count)) = uses.all.lookup((one.kind, one.owner)) else { return false }
+    if count > 1 {
+        uses.all.insert((one.kind, one.owner), (now, count - 1))
+        return false
+    }
+    let _ = uses.all.remove((one.kind, one.owner))
+    true
+}
+/// Each once, rising.
+priv fn Uses.listed(uses: Uses) -> Vec<Asked> {
+    let all: Vec<Asked> = [one.0 for one in uses.all.values_view()]
+    all.sort_unstable_by { a, b => a.order(b) }
+    all
+}
+priv fn Design.asked(design: Design) -> Asked { Asked { kind: DESIGN, owner: design.handle, at: design.pointer, list: 0 } }
 
-/// Reads what is a division's own, and notes what it shares with others. `is_moved`: the job has other divisions than before.
+/// What a job asks for in the name of its divisions, and what each of them goes by. Each list rises, and says whether it is another one than in the hour before.
+struct Wishes { asks: Vec<Asks>, priv uses: Uses, priv held: Uses, common: Vec<Asked>, is_common_new: bool, designs: Vec<Asked>, are_designs_new: bool }
+fn Wishes.new() -> Wishes { Wishes { asks: [], uses: Uses { all: Map.new() }, held: Uses { all: Map.new() }, common: [], is_common_new: true, designs: [], are_designs_new: true } }
+
+/// A division goes by something else than before. Answers whether the list of all is another one now: how many go by each says so, without a look at the others.
+priv fn Wishes.go_by(mut wishes: Wishes, place: u64, asks: Asks) -> bool {
+    let old = wishes.asks[place]
+    wishes.asks[place] = asks
+    let is_new = false
+    for one in asks.all[..asks.count] { if wishes.uses.takes(one) { is_new = true } }
+    for one in old.all[..old.count] { if wishes.uses.leaves(one) { is_new = true } }
+    is_new
+}
+/// The same of the designs in its pool. Divisions get more and fewer of what others have as well in every hour of a war, and all of them together have the same designs as before.
+priv fn Wishes.holds(mut wishes: Wishes, now: [Design], before: [Design]) -> bool {
+    let is_new = false
+    for one in now { if wishes.held.takes(one.asked()) { is_new = true } }
+    for one in before { if wishes.held.leaves(one.asked()) { is_new = true } }
+    is_new
+}
+
+/// Reads what is the divisions' own at the places `who`, and notes what they share with others. `is_moved`: the job has other divisions than before.
 ///
-/// **Vouched for by** `EQUIPMENT_POOLS` at its pool, and by `variants.lifetimes` for each design in it, which may be gone while the pool still names it. Whom it goes by and where it stands is looked at every
-/// hour; both lie in the census, but for the first province of its way.
-fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour, heard: Heard, countries: engine.country.CountryReader, mut grounds: Grounds, mut wishes: Wishes, is_moved: bool) needs { collector.core.Reading } {
+/// **Vouched for by** `EQUIPMENT_POOLS` at its pool, and by `variants.lifetimes` for each design in it, which may be gone while the pool still names it. Whom it goes by and where it stands lies in the census.
+fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64], hour: Hour, heard: Heard, countries: engine.country.CountryReader, mut grounds: Grounds, mut wishes: Wishes, is_moved: bool) needs { collector.core.Reading } {
     let list = engine.memory.Object<engine.world.GameState> { address: hour.at.game }.list(engine.world.GameState.PROVINCES, 8)
     if list != grounds.list { grounds.provinces.clear() }
     grounds.list = list
-    let asking = Asking.new()
     let owners: Map<u32, Result<engine.memory.Country, engine.memory.Refused>> = Map.new()
-    let has_new_pool = is_moved
-    for i in 0..seeds.len() {
-        let chosen = try select(seeds[i], countries, mut owners, mut asking)
-        let stands = try stand(seeds[i], hour.at.game, mut grounds, mut asking)
+    // With other divisions, or when nobody knows what each went by, all are counted anew.
+    let is_anew = is_moved || wishes.asks.len() != seeds.len()
+    let (has_new_pool, is_common_new) = (is_anew, is_anew)
+    if is_anew {
+        wishes.asks = Vec.filled(seeds.len(), NO_ASKS)
+        wishes.uses = Uses { all: Map.new() }
+    }
+    for i in who {
+        let asks = NO_ASKS
+        let chosen = try select(seeds[i], countries, mut owners, mut asks)
+        let stands = try stand(seeds[i], hour.at.game, mut grounds, mut asks)
+        if wishes.asks[i] != asks && wishes.go_by(i, asks) { is_common_new = true }
         let refusal: Option<str> = .None
         if chosen is .Err(refused) { refusal = .Some(refused.why.clone()) } else if stands is .Err(refused) { refusal = .Some(refused.why.clone()) }
         kept[i].source.selection = chosen.ok()
@@ -93,19 +136,19 @@ fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour,
             kept[i].source.refusal = move refusal
             kept[i].source.refusal_at = hour.at.look
         }
-        if kept[i].source.read_pool(seeds[i], hour, heard) { has_new_pool = true }
+        if kept[i].source.read_pool(seeds[i], hour, heard) is .Some(before) && !is_anew && wishes.holds(kept[i].source.designs, before) { has_new_pool = true }
     }
-    let common = asking.done()
-    wishes.is_common_new = is_moved || common != wishes.common
-    wishes.common = move common
+    wishes.is_common_new = is_common_new
+    if is_common_new { wishes.common = wishes.uses.listed() }
+    if is_anew {
+        wishes.held = Uses { all: Map.new() }
+        for one in kept { let _ = wishes.holds(one.source.designs, []) }
+    }
     wishes.are_designs_new = has_new_pool
-    if !has_new_pool { return }
-    let held = Asking.new()
-    for one in kept { for design in one.source.designs { held.add(Asked { kind: DESIGN, owner: design.handle, at: design.pointer, list: 0 }) } }
-    wishes.designs = held.done()
+    if has_new_pool { wishes.designs = wishes.held.listed() }
 }
 /// Whose modifiers a division goes by: those of the country it fights for, and of its commander.
-priv fn select(seed: engine.army.DivisionSeed, countries: engine.country.CountryReader, mut owners: Map<u32, Result<engine.memory.Country, engine.memory.Refused>>, mut asking: Asking) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn select(seed: engine.army.DivisionSeed, countries: engine.country.CountryReader, mut owners: Map<u32, Result<engine.memory.Country, engine.memory.Refused>>, mut asking: Asks) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let lent = collector.divisions.owner_of(seed.expeditionary_owner ?? 0, 0)
     let owner = if lent != 0 { lent } else { collector.divisions.known(seed.roster_owner, "division source owner unavailable")? }
     let known = owners.lookup(owner)
@@ -126,7 +169,7 @@ priv fn select(seed: engine.army.DivisionSeed, countries: engine.country.Country
     [id, kind.to_u64(), handle]
 }
 /// The state that counts for a division, for the country whose it is and for the one that commands it.
-priv fn stand(seed: engine.army.DivisionSeed, state: u64, mut grounds: Grounds, mut asking: Asking) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn stand(seed: engine.army.DivisionSeed, state: u64, mut grounds: Grounds, mut asking: Asks) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let province = engine.land.DivisionPanelOperands.selected_province_cached(seed) { id => grounds.province(state, id)? }?
     let .Some((id, pointer)) = grounds.state(province)? else { return }
     if seed.roster_owner is .Some(country) { asking.add(Asked { kind: STATE, owner: pair_of(id, country), at: pointer, list: 0 }) }
@@ -134,10 +177,10 @@ priv fn stand(seed: engine.army.DivisionSeed, state: u64, mut grounds: Grounds, 
 }
 fn pair_of(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
 
-/// Reads a pool that doesn't stand. Answers whether it has other designs now.
-priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hour: Hour, heard: Heard) -> bool needs { collector.core.Reading } {
+/// Reads a pool that doesn't stand. Answers the previous designs when it has other designs now, `.None` when unchanged.
+priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hour: Hour, heard: Heard) -> Option<Vec<Design>> needs { collector.core.Reading } {
     let stands = source.is_read && heard.pools.is_same(seed.pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))
-    if stands && !source.designs.any({ one => !heard.lives.is_same(one.pointer) }) { return false }
+    if stands && !source.designs.any({ one => !heard.lives.is_same(one.pointer) }) { return .None }
     let designs: Vec<Design> = []
     let read = try engine.land.DivisionPanelOperands.held_variants(seed) { entry => designs.push(Design { place: entry.source_ordinal, handle: entry.variant_handle, pointer: entry.variant_pointer }) }
     let refusal: Option<str> = .None
@@ -145,12 +188,12 @@ priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hou
         refusal = .Some(refused.why.clone())
         designs.clear()
     }
-    if source.is_read && designs == source.designs && refusal == source.pool_refusal { return false }
+    if source.is_read && designs == source.designs && refusal == source.pool_refusal { return .None }
     source.is_read = true
-    source.designs = move designs
+    let before = std.mem.replace(mut source.designs, move designs)
     source.pool_refusal = move refusal
     source.pool_at = hour.at.look
-    true
+    .Some(move before)
 }
 
 /// Something shared, with what it said when it was read last.
@@ -279,10 +322,14 @@ priv fn terrain_numbers(asked: Asked) -> Content needs { engine.memory.Game } fa
     .Numbers(move numbers)
 }
 priv fn state_numbers(asked: Asked, game: u64) -> Content needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let numbers: Vec<i64> = []
-    // The list of the state's modifiers is looked for once, for all three.
+    let numbers: Vec<i64> = Vec.with_capacity(STATE_KEYS.len())
+    // One walk of the state's modifier accumulator answers all three rising keys.
     let _ = engine.world.State.movement_modifier_with(game, asked.at, asked.owner.to_u32(), STATE_KEYS[0]) { list, _first =>
-        for key in STATE_KEYS { numbers.push(engine.world.ModifierAccumulator.lookup_effective_at(list, key)?.effective) }
+        let values = [engine.memory.ModifierValue { raw: 0, present: false }; 3]
+        engine.world.ModifierAccumulator.lookup_many_at(list, STATE_KEYS, mut values)?
+        for i in 0..STATE_KEYS.len() {
+            numbers.push(if values[i].present { engine.world.ModifierDefinition.effective(STATE_KEYS[i], values[i].raw)? } else { 0 })
+        }
         0i64
     }?
     .Numbers(move numbers)

@@ -135,7 +135,7 @@ pub struct NavalSinkings {
     pub dark: Vec<facts.kit.DarkHours>
     pub reasons: Vec<Vec<u8>>
 }
-priv fn NavalSinkings.nothing() -> NavalSinkings { NavalSinkings { ships: [], readings: [], copies: [], places: [], words: [], dark: [], reasons: [] } }
+fn NavalSinkings.nothing() -> NavalSinkings { NavalSinkings { ships: [], readings: [], copies: [], places: [], words: [], dark: [], reasons: [] } }
 impl facts.sweep.Lasting for NavalSinkings {
     fn name() -> str { "naval-sinkings" }
     fn version() -> u32 { 1 }
@@ -169,7 +169,7 @@ fn words_bytes(words: Vec<SunkWord>) -> u64 {
     bytes
 }
 /// The copies of a reading, from place to place.
-priv fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
+fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
     (found.readings[reading].first.to_u64(), if reading + 1 < found.readings.len() { found.readings[reading + 1].first.to_u64() } else { found.copies.len() })
 }
 /// Why the list could not be read at an hour.
@@ -293,35 +293,10 @@ fn darken(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: Option<u32>) {
 }
 
 /// The game listed it with a number that no sinking has.
-priv fn is_refused(entry: record.tables.base.SunkShipEntry, hour: i32) -> bool { entry.sink_hour > hour || entry.cause_record > 1 || entry.assisted_kill > 1 || entry.province_present > 1 || entry.attribution_class_present > 1 }
+fn is_refused(entry: record.tables.base.SunkShipEntry, hour: i32) -> bool { entry.sink_hour > hour || entry.cause_record > 1 || entry.assisted_kill > 1 || entry.province_present > 1 || entry.attribution_class_present > 1 }
 /// How many ships of a class (`token`, the game's word) a country lost or sank. `holder`: `holder_of`.
 @derive(Copy, Eq)
 struct ClassCount { holder: u64, token: u32, count: i64 }
-/// The ships of each class that a run saw sunk after an hour and up to another, by holder and class. What the list had when the run could read it
-/// first counts for nothing, nor does what was sunk before the recorder began to count.
-fn NavalSinkings.classes(found: NavalSinkings, side: LossSide, after: i32, through: i32) -> Vec<ClassCount> {
-    let counted: Vec<ClassCount> = []
-    if found.readings.is_empty() { return counted }
-    let begins = found.readings[0].counted_from ?? found.readings[0].hour
-    for at in 1..found.readings.len() {
-        let reading = found.readings[at]
-        if reading.hour > through { break }
-        if reading.hour <= after { continue }
-        let from = reading.counted_from ?? begins
-        let (first, end) = found.span(at)
-        for place in first..end {
-            let copy = found.copies[place]
-            let entry: view record.tables.base.SunkShipEntry = found.ships[copy.ship.to_u64()]
-            if entry.sink_hour < from || is_refused(entry, reading.hour) { continue }
-            let of: Option<u32> = if side == .Lost { copy.victim } else if entry.cause_record == 0 && entry.assisted_kill == 0 { copy.killer } else { .None }
-            let .Some(own) = of else { continue }
-            let slot = found.places[own.to_u64()].slot
-            if found.places[own.to_u64()].ids.is_empty() { counted.push(ClassCount { holder: holder_of(slot, NO_COUNTRY), token: entry.class_token, count: 1 }) }
-            for id in found.places[own.to_u64()].ids { counted.push(ClassCount { holder: holder_of(slot, id), token: entry.class_token, count: 1 }) }
-        }
-    }
-    summed(counted)
-}
 /// One entry for each key, in their order.
 fn summed(counted: [ClassCount]) -> Vec<ClassCount> {
     let sorted = counted.to_vec()
@@ -420,7 +395,7 @@ priv fn replay_sinkings(found: NavalSinkings, first: i32, last: i32, move start:
     let (log, _) = book.finish(last)
     (SinkingsLog { log, rows, start: SeenSinkings.nothing() }, seen)
 }
-priv fn entry_bytes(entry: record.tables.base.SunkShipEntry) -> Vec<u8> {
+fn entry_bytes(entry: record.tables.base.SunkShipEntry) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     record.rows.Value.put(entry, mut out) catch { _ => assert false }
     out.view_of().to_vec()
@@ -557,7 +532,6 @@ fn sunk_by(by: Option<str>, class: Option<str>, from_the_air: bool) -> Option<st
 fn text_in(name: value.Value<value.Text>) -> Option<str> {
     match name {
         .Known(text) => .Some(text.text().to_owned())
-        .Part { value: text, .. } => .Some(text.text().to_owned())
         .Absent { .. } => .None
     }
 }

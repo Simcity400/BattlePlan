@@ -1,0 +1,134 @@
+/// Who lays the widgets of a page out beside the turns (`dash.page.Page.take_lays`): as many tasks as the computer has threads, which sleep on one list, so each of them is awake at once and stands in nobody's line. A page of eight widgets is
+/// laid out in the time of its dearest one, and the turns go on meanwhile.
+///
+/// What they lay out with is theirs: another hand on the app's text, and all of them together (`LayKit`) a copy of what stood on the shelf of pictures and of the theme. That is made anew when one of the two is another, and goes with the last
+/// job that has it.
+///
+/// What the user does to a widget that is away waits in `Ui.late` and is heard when the widget is back, in its order.
+namespace app.turn
+
+pub struct LayKit { seen: campaign.art.ShelfSeen, look: dash.page.LayLook }
+///
+/// `of`: the recording whose page it is, also for what comes back when another one is shown.
+pub linear struct LayTask { job: dash.page.LayJob, of: Option<str>, choice: glyph.Choice, kit: Shared<LayKit> }
+fn LayTask.close(move task: LayTask) {
+    let LayTask { kit, .. } = move task
+    kit.release()
+}
+/// `look`, `redrawn`: of the kit that it was laid out with. `wants`: the pictures that it asked for in vain. `unheld`: what the recording was found not to hold.
+pub struct LayDone { job: dash.page.LayJob, of: Option<str>, look: u64, redrawn: u64, wants: Vec<campaign.art.Want>, unheld: game.values.unheld.Unheld }
+/// Something the user did to a widget that was away. `visit`: `Page.visits` then.
+struct LateInput { visit: u64, placement: settings.pages.PlacementId, what: LateDeed }
+enum LateDeed { Told(ui.route.Inner), Clicked(draw.marks.Key) }
+
+/// Everybody who works for the page beside the turns, until both lists are closed.
+fn make_pages(plays: std.sync.Channel<PlayTask>, lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
+    scope {
+        let playing = fork { play_pages(plays, inbox) }
+        lay_widgets(lays, inbox)
+        std.tasks.Task.join_ok(move playing)
+    }
+}
+/// The tasks, until the list is closed: as many as there are threads.
+priv fn lay_widgets(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
+    scope {
+        let layers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.max(std.tasks.Tasks.width(), 1) { layers.push_linear(fork { lay_one_by_one(lays, inbox) }) }
+        for one in move layers { std.tasks.Task.join_ok(move one) }
+    }
+}
+priv fn lay_one_by_one(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
+    loop {
+        let .Some((task, text)) = move (try lays.recv()).ok() else { return }
+        lay_widget(move task, move text, inbox)
+    }
+}
+fn lay_widget(move task: LayTask, move text: glyph.Text, inbox: Inbox) needs { Working } {
+    let from = inbox.marks.begin()
+    let LayTask { job, of, choice, kit } = move task
+    let (own, wishes, unheld) = (job, campaign.art.Wishes.new(), game.values.unheld.Unheld.new())
+    provide { value.missing.Met.Gathering } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { kit.with { lent => lay_with(mut own, text, choice, lent, wishes) } }
+        unheld = value.missing.Gathered.taken()
+    }
+    let wants = wishes.taken()
+    let (look, redrawn) = kit.with { lent => (lent.look.look, lent.seen.redrawn()) }
+    kit.release()
+    text.close()
+    inbox.marks.end(from, { => "widget ${own.placement().number} laid out beside the turns" })
+    inbox.put_now(.Laid(LayDone { job: own, of, look, redrawn, wants, unheld }))
+}
+priv fn lay_with(mut job: dash.page.LayJob, text: glyph.Text, choice: glyph.Choice, kit: LayKit, wishes: campaign.art.Wishes) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, glyph.shape.HarfBuzz, glyph.fonts.Folders, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Plain.Glyphs(text, choice) } { provide { campaign.art.ShelvedThen(kit.seen, wishes) } { job.run(kit.look) } }
+}
+
+/// For a session without a window that is to go the way of one, with everything that its script does to a widget that is away.
+pub fn App.lay_beside(mut a: App) { a.lays_beside = true }
+
+/// Behind `build`: sends the widgets that it wants laid out.
+fn App.send_lays(mut a: App) needs { Drawing } {
+    let jobs = a.page.take_lays()
+    if jobs.is_empty() { return }
+    a.renew_kit()
+    let of: Option<str> = if a.state.campaigns().shown() is .Some(shown) { .Some(shown.recording.id.text.clone()) } else { .None }
+    for job in move jobs { Errands.lay(LayTask { job: move job, of: of.clone(), choice: a.choice, kit: a.own.kit[0].share() }, a.own.text.again()) }
+}
+priv fn App.renew_kit(mut a: App) needs { Drawing } {
+    let now = LayKitFor { look: a.dress.look, revision: a.own.art.revision_now(), source: a.own.art.source }
+    if !a.own.kit.is_empty() && a.said.kit_for == .Some(now) { return }
+    a.drop_kit()
+    let look = dash.page.LayLook { tokens: a.dress.tokens.clone(), styles: a.dress.styles.clone(), drawings: a.drawings.clone(), design: a.design.clone(), look: a.dress.look }
+    a.own.kit.push_linear(Shared.new(LayKit { seen: a.own.art.seen(), look: move look }))
+    a.said.kit_for = .Some(now)
+}
+/// What the kit was made for.
+@derive(Copy, Eq)
+struct LayKitFor { look: u64, revision: u64, source: u64 }
+fn App.drop_kit(mut a: App) { for one in move std.mem.replace(mut a.own.kit, Vec.new_linear()) { one.release() } }
+
+/// A widget is back.
+fn App.has_laid(mut a: App, move done: LayDone) needs { Drawing } {
+    let LayDone { job, of, look, redrawn, wants, unheld } = move done
+    let is_past = look != a.dress.look || redrawn != a.own.art.redrawn()
+    a.own.art.want_all(wants)
+    for at in 0..a.own.held.len() { if a.state.campaigns().shown_in(a.own.held[at].role) is .Some(own) && of == .Some(own.recording.id.text.clone()) { a.join_unheld(at, unheld); break } }
+    let _ = a.page.take_laid(move job, is_past, a.state.pages().catalogue())
+}
+
+/// The widget at this place is away: what is done to it waits. Of the ways that the pointer goes meanwhile only the last one counts.
+fn App.hold_input(mut a: App, at: u64, what: ui.route.Inner) {
+    let placement = a.page.widgets()[at].placement
+    hold_in(mut a.ui.late, a.page.visits(), placement, what.clone())
+}
+fn hold_in(mut late: Vec<LateInput>, visit: u64, placement: settings.pages.PlacementId, move what: ui.route.Inner) {
+    if is_way(what) {
+        let last = late.len()
+        while last > 0 && (late[last - 1].placement != placement || late[last - 1].visit != visit) { last -= 1 }
+        if last > 0 && late[last - 1].what is .Told(own) && is_way(own) { let _ = try late.remove(last - 1) }
+    }
+    late.push(LateInput { visit, placement, what: .Told(move what) })
+}
+priv fn is_way(what: ui.route.Inner) -> bool { what is .Moved(_) | .Left }
+/// Whether something waits for a widget that is there again, or has gone.
+fn App.can_hear_late(a: App) -> bool { a.ui.late.any({ own => own.visit != a.page.visits() || a.is_there(own.placement) }) }
+priv fn App.is_there(a: App, placement: settings.pages.PlacementId) -> bool { if a.page.at(placement) is .Some(at) { !a.page.is_out(at) } else { true } }
+/// Hears what has waited, before anything new.
+fn App.hear_late(mut a: App) needs { Drawing } {
+    if a.ui.late.is_empty() { return }
+    for one in move std.mem.replace(mut a.ui.late, []) {
+        // Its page was left: the widgets of another one have the same numbers. Or it was taken away.
+        if one.visit != a.page.visits() { continue }
+        let .Some(at) = a.page.at(one.placement) else { continue }
+        if a.page.is_out(at) { a.ui.late.push(move one); continue }
+        let LateInput { what: deed, .. } = move one
+        match move deed {
+            .Told(what) => a.hear_widget(at, what)
+            .Clicked(key) => a.click_widget(at, key)
+        }
+    }
+}
+fn App.click_widget(mut a: App, at: u64, key: draw.marks.Key) needs { Drawing } {
+    let cx = a.dress.look(a.design, a.drawings, .Full).cx
+    let handled = a.page.activate(at, key, cx)
+    a.do_asked(at, handled.asked)
+}

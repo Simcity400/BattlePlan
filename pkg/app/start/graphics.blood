@@ -262,7 +262,7 @@ priv const PIPELINE_MARK: str = "BPPIPES1"
 priv const PIPELINE_HEAD: u64 = 8 + 32
 priv fn card_mark(about: wgpu.About) -> [u8; 32] {
     let told = std.bytes.Bytes.new()
-    for text in [about.name.clone(), about.driver.clone(), about.driver_info.clone(), "${about.vendor}/${about.device}", match about.backend { .Vulkan => "vulkan", .Dx12 => "dx12", .Gl => "gl" }] {
+    for text in [about.name.clone(), about.driver.clone(), about.driver_info.clone(), "${about.vendor}/${about.device}", match about.backend { .Vulkan => "vulkan", .Gl => "gl" }] {
         told.push_u64_le(text.len())
         told.push_str(text)
     }

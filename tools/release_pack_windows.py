@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -237,6 +236,7 @@ def _parse_version_resource(blob: bytes) -> dict:
                 "file_version": ".".join(str(x) for x in file_ver),
                 "product_version": ".".join(str(x) for x in prod_ver),
                 "file_flags": fields[7],
+                "file_type": fields[9],
             }
     for c_key, _, _, c_children, _ in children:
         if c_key != "StringFileInfo":
@@ -333,6 +333,14 @@ def _walk_rsrc(data: bytes, rsrc_base: int, sections: list[tuple[int, int, int, 
     if RT_VERSION in collected:
         summary["version"] = _parse_version_resource(collected[RT_VERSION][0][1])
     return summary
+
+
+def heap_problem(name: str, pe_info: dict) -> str | None:
+    enabled = pe_info["resources"].get("manifest", {}).get("segment_heap", False)
+    if enabled != (name in SEGMENT_HEAP):
+        action = "opts in to" if enabled else "does not opt in to"
+        return f"{name} {action} SegmentHeap in RT_MANIFEST."
+    return None
 
 
 def inspect_pe(path: Path) -> dict:
@@ -437,60 +445,6 @@ def inspect_pe(path: Path) -> dict:
     }
 
 
-def extract_dxc_from_archive(archive: Path, stage_dir: Path, spec: dict, allow_unpinned: bool) -> dict:
-    """Verify the pinned DXC archive SHA-256 and extract only dxcompiler.dll and dxil.dll."""
-    dxc_spec = spec["tools"]["dxc"]
-    if not archive.is_file():
-        raise PackError(
-            f"DXC archive not found at {archive}. "
-            f"Supply pinned {dxc_spec['archive_name']} ({dxc_spec['version']}, "
-            f"SHA-256 {dxc_spec['archive_sha256']}) via --dxc-archive."
-        )
-    digest = sha256_file(archive)
-    pinned = digest == dxc_spec["archive_sha256"]
-    if not pinned and not allow_unpinned:
-        raise PackError(
-            f"DXC archive SHA-256 mismatch for {archive.name}: "
-            f"expected {dxc_spec['archive_sha256']}, got {digest}."
-        )
-    members = dxc_spec["members"]
-    try:
-        with zipfile.ZipFile(archive, "r") as zf:
-            names = {info.filename.replace("\\", "/"): info for info in zf.infolist()}
-            for dest_name, member_path in members.items():
-                if member_path not in names:
-                    raise PackError(f"DXC archive {archive.name} is missing required member {member_path}.")
-                data = zf.read(names[member_path])
-                (stage_dir / dest_name).write_bytes(data)
-    except zipfile.BadZipFile as error:
-        raise PackError(f"DXC archive {archive.name} is not a valid ZIP archive: {error}") from error
-    return {
-        "name": dxc_spec["name"],
-        "version": dxc_spec["version"],
-        "archive_name": archive.name,
-        "archive_sha256": digest,
-        "pinned": pinned,
-    }
-
-
-def stage_dxc_from_dir(dxc_dir: Path, stage_dir: Path, spec: dict, allow_unpinned: bool) -> dict:
-    if not allow_unpinned:
-        raise PackError("--dxc-dir is permitted only with --allow-unpinned-fixtures; use --dxc-archive for pinned builds.")
-    dxc_spec = spec["tools"]["dxc"]
-    for dest_name in dxc_spec["members"]:
-        src = dxc_dir / dest_name
-        if not src.is_file():
-            raise PackError(f"Fixture DXC directory is missing {dest_name}.")
-        shutil.copy2(src, stage_dir / dest_name)
-    return {
-        "name": dxc_spec["name"],
-        "version": "fixture",
-        "archive_name": None,
-        "archive_sha256": None,
-        "pinned": False,
-    }
-
-
 def verify_makensis(makensis: Path, spec: dict, expected_sha256: str | None, allow_unpinned: bool) -> dict:
     """Verify makensis.exe version and SHA-256 without downloading anything."""
     nsis_spec = spec["tools"]["nsis"]
@@ -569,7 +523,7 @@ def find_seven_zip(override: Path | None = None) -> Path | None:
 
 
 def inspect_nsis_archive(installer: Path, seven_zip: Path, spec: dict) -> tuple[dict | None, list[dict]]:
-    """Extract installer into a temporary folder with 7-Zip to record W8 and named NSIS internals."""
+    """Extract installer into a temporary folder with 7-Zip to record W6 and named NSIS internals."""
     with tempfile.TemporaryDirectory() as tmp:
         extracted = Path(tmp) / "extracted"
         extracted.mkdir()
@@ -660,8 +614,6 @@ def pack_windows(
     profile: str = "release",
     manifest_path: Path = DEFAULT_MANIFEST,
     nsi_path: Path = DEFAULT_NSI,
-    dxc_archive: Path | None = None,
-    dxc_dir: Path | None = None,
     makensis: Path | None = None,
     makensis_sha256: str | None = None,
     seven_zip: Path | None = None,
@@ -677,14 +629,6 @@ def pack_windows(
 
     if out_dir.exists() and any(out_dir.iterdir()):
         raise PackError(f"Output directory {out_dir} is not empty; pass a new or empty scratch folder.")
-    if not dxc_archive and not dxc_dir:
-        dxc_spec = spec["tools"]["dxc"]
-        raise PackError(
-            f"Missing DXC input: pass --dxc-archive <path to {dxc_spec['archive_name']}> "
-            f"(version {dxc_spec['version']}, official source {dxc_spec['source_url']}, "
-            f"expected SHA-256 {dxc_spec['archive_sha256']}). No downloads are performed automatically."
-        )
-
     nsis_tool = None
     nsis_info = None
     if not stage_only:
@@ -709,11 +653,6 @@ def pack_windows(
     stage_dir.mkdir()
 
     stage_prebuilt_binaries(prebuilt_dir, spec, stage_dir)
-
-    if dxc_archive is not None:
-        dxc_info = extract_dxc_from_archive(dxc_archive, stage_dir, spec, allow_unpinned_fixtures)
-    else:
-        dxc_info = stage_dxc_from_dir(dxc_dir, stage_dir, spec, allow_unpinned_fixtures)
 
     license_src = root / "LICENSE"
     if not license_src.is_file():
@@ -754,8 +693,8 @@ def pack_windows(
             record["sha256"] = sha256_file(staged_file)
             if entry.get("pe"):
                 pe_info = inspect_pe(staged_file)
-                if pe_info["resources"].get("manifest", {}).get("segment_heap") and staged_file.name not in SEGMENT_HEAP:
-                    raise PackError(f"{resolved_path} opts in to SegmentHeap in RT_MANIFEST.")
+                if problem := heap_problem(staged_file.name, pe_info):
+                    raise PackError(problem)
                 expected_machine = entry.get("expected_machine")
                 if expected_machine and pe_info["machine"] != expected_machine:
                     raise PackError(
@@ -803,7 +742,7 @@ def pack_windows(
         if sz is not None:
             uninst_info, nsis_internals = inspect_nsis_archive(installer_path, sz, spec)
             for record in manifest_entries:
-                if record["id"] == "W8":
+                if record["id"] == "W6":
                     if uninst_info is not None:
                         record["size"] = uninst_info["size"]
                         record["sha256"] = uninst_info["sha256"]
@@ -825,13 +764,15 @@ def pack_windows(
         "install_root": spec["install_root"],
         "installer": installer_info,
         "tools": {
-            "dxc": dxc_info,
             "nsis": nsis_info,
         },
         "entries": manifest_entries,
         "nsis_internals": nsis_internals,
         "notices_sources": notice_sources,
     }
+    tested = prebuilt_dir / "tested-libraries.json"
+    if tested.is_file():
+        manifest["tested_libraries"] = json.loads(tested.read_text(encoding="utf-8"))
     manifest_out = out_dir / "windows-package-manifest.json"
     manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
@@ -845,17 +786,15 @@ def parse_args(argv=None):
     parser.add_argument("--profile", default="release", choices=("release", "release-lto"))
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--nsi", type=Path, default=DEFAULT_NSI)
-    parser.add_argument("--dxc-archive", type=Path, help="Local path to pinned dxc_2026_07_29.zip")
-    parser.add_argument("--dxc-dir", type=Path, help="Fixture directory with dxcompiler.dll and dxil.dll (--allow-unpinned-fixtures only)")
     parser.add_argument("--makensis", type=Path, help="Path to pinned NSIS makensis.exe")
     parser.add_argument("--makensis-sha256", help="Optional explicit expected SHA-256 for makensis.exe")
-    parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe for recording W8 and NSIS internals")
+    parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe for recording W6 and NSIS internals")
     parser.add_argument("--prebuilt-dir", type=Path, required=True, help="Folder with our programs and the libraries beside them")
     parser.add_argument("--stage-only", action="store_true", help="Stage the payload and the manifest without invoking makensis")
     parser.add_argument("--allow-unpinned-fixtures", action="store_true", help="Allow synthetic fixture inputs with unpinned hashes")
     parser.add_argument("--coordination-include", type=Path, help="Optional NSIS coordination include override (P4 seam)")
     args = parser.parse_args(argv)
-    for name in ("out", "manifest", "nsi", "dxc_archive", "dxc_dir", "makensis", "seven_zip", "prebuilt_dir", "coordination_include"):
+    for name in ("out", "manifest", "nsi", "makensis", "seven_zip", "prebuilt_dir", "coordination_include"):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, Path(os.path.abspath(value)))
@@ -872,8 +811,6 @@ def main(argv=None) -> int:
             profile=args.profile,
             manifest_path=args.manifest,
             nsi_path=args.nsi,
-            dxc_archive=args.dxc_archive,
-            dxc_dir=args.dxc_dir,
             makensis=args.makensis,
             makensis_sha256=args.makensis_sha256,
             seven_zip=args.seven_zip,

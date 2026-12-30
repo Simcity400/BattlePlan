@@ -147,7 +147,8 @@ pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, 
     // A window that is folded away has no pixel.
     if picture.target.whole().is_empty() { return false }
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
-    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
+    let blur: Option<f32> = if with.glass && with.behind is .None { page_blur(store, steps) } else { .None }
+    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, blur, picture.target.width, picture.target.height)?
     let look = picture.new_look(store, with, steps)
     let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.looks_other(look)
     if ground_changed || with.behind != picture.behind {
@@ -210,12 +211,18 @@ fn Picture.new_look(picture: Picture, store: Store, with: Drawing, steps: [Step]
     // The clock counts only for what it changes, so that nothing is written while nothing moves.
     Look { page: [picture.target.width.to_f32(), picture.target.height.to_f32()], tier: if with.glass { 0 } else { 3 }, saturation: with.ground.saturation, clock: if is_ticking { with.clock.to_f32() } else { 0.0 } }
 }
-/// Whether any glass shows the blurred ground.
-fn shows_ground(store: Store, steps: [Step]) -> bool {
+/// All panes showing the page share one copy, blurred by the most any of them asks for.
+fn page_blur(store: Store, steps: [Step]) -> Option<f32> {
+    let blur: Option<f32> = .None
     for step in steps {
-        if step is .Sheet { id, behind, .. } && store.find(id) is .Some(h) { for pane in store.held[h].panes { if behind == .Ground || !pane.is_live { return true } } }
+        let .Sheet { id, behind, .. } = step else { continue }
+        let .Some(h) = store.find(id) else { continue }
+        for pane in store.held[h].panes {
+            if behind == .Line && pane.is_live { continue }
+            blur = .Some((blur ?? 0.0f32).max(pane.blur))
+        }
     }
-    false
+    blur
 }
 
 // What changed.

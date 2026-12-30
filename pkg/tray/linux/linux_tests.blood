@@ -1,6 +1,47 @@
 /// BattlePlan's side of the native game's recorder, over a real socket with somebody at its other end who does what a recorder may do.
 namespace tray.linux
 
+test "only an idle recorder allows an update to restart the desktop" {
+    let running = agent.Reply.ok(game.json.object([("recorder", game.json.of_text("running"))]))
+    let idle = agent.Reply.ok(game.json.object([("recorder", game.json.of_text("notRunning"))]))
+    assert restart_refusal(running).is_some()
+    assert restart_refusal(idle).is_none()
+    assert restart_refusal(agent.Reply.ok(.Null)).is_some()
+    assert restart_refusal(agent.Reply.failed(agent.Failure.busy("recorder.busy", "Still saving."))) == .Some("Still saving.")
+}
+
+test "a discard for an explicit Proton prefix cannot stop the native recording" {
+    if !is_linux() { return }
+    provide { Trying, publish.games.Native, recorder.proton.Callbacks, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let root = std.r#test.TempDir.with_prefix("two-games")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = socket_in(root.path())
+        let folders = sys.process.Folders.under(root.path(), root.path())
+        let setup = recorder.proton.Setup.new(folders.clone())
+        let (profile, data) = (folders.config()?, folders.data()?)
+        let env = std.sys.EnvMap.from([("HOME", root.path().clone()), ("BATTLEPLAN_RECORDER_PIPE", name.clone()), ("STEAM_COMPAT_DATA_PATH", "${root.path()}/compatdata/394360")])?
+        let stop = make_request("record stop", game.json.object([("discard", game.json.of_bool(true))]))
+        let listener = agent.channel.Listener.bind(name)?
+        let stopper = listener.stopper()
+        let listeners = on_its_way(move listener)
+        let (changed, stopped) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let routed = scope {
+            let server = fork { serve_active(listeners, profile, data, changed, stopped) }
+            let proton = provide { std.sys.Env.Fixed(env) } {
+                assert (try recorder.native.Chosen.find(setup)) is .Ok(.None)
+                record(stop, setup, { => false }).is_none()
+            }
+            stopper.share().stop()
+            std.tasks.Task.join_ok(move server)
+            proton
+        }
+        listeners.close_drain { move one => one.close() }
+        stopper.close()
+        assert !stopped.load(.Acquire)
+        assert routed
+    }
+}
+
 /// What the other end does with each caller.
 @derive(Copy, Eq)
 priv enum Way { Follows, Hangs, Leaves, Refuses }
@@ -42,33 +83,61 @@ priv fn answers(mut listener: agent.channel.Listener, way: Way, generation: str,
 }
 priv fn socket_in(folder: str) -> str { "$folder/recorder" }
 
+test "a recorder check still answers while the worker pool is full" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let root = std.r#test.TempDir.with_prefix("restart")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = socket_in(root.path())
+        let places = std.tasks.Tasks.width()
+        let held = std.sync.Latch.new(places)
+        let release = std.sync.Latch.new(1)
+        let (occupied, answer) = scope {
+            let busy = fork {
+                std.tasks.parallel_for(places * 2) { _ =>
+                    held.count_down()
+                    let until = std.perf.now_ns() + 3 * SECOND
+                    while !release.try_wait() && std.perf.now_ns() < until {}
+                }
+            }
+            let occupied = held.wait_timeout(std.time.millis(1000))
+            let answer = try ask_within(name, request("record status", "/p", "/d", .None, []), SECOND, { => false })
+            release.count_down()
+            busy.join_ok()
+            (occupied, answer)
+        }
+        assert occupied
+        assert answer == .Err(.Absent)
+    }
+}
+
 test "a question ends when its time is over or its asker has gone, whatever the other end does" {
     if !is_linux() { return }
     provide { Trying } {
         let folder = std.r#test.TempDir.with_prefix("asks")?.keep()
         let name = socket_in(folder)
-        let absent = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
+        let absent = try ask_within(name, request("x", "/p", "/d", .None, []), SECOND, { => false })
         let listeners = on_its_way(agent.channel.Listener.bind(name)?)
         let asked = Mutex.new<Vec<str>>([])
         let ways: Vec<Way> = [.Hangs, .Hangs]
         let began = std.sys.Clock.now()
         let (late, gone) = scope {
             let other = fork { plays(listeners, ways, "1", asked) }
-            let late = try ask_within(name, request("x", "/p", .None, []), 200_000_000, { => false })
-            let gone = try ask_within(name, request("x", "/p", .Some("1"), []), 60 * SECOND, { => std.sys.Clock.now() - began > 400_000_000 })
+            let late = try ask_within(name, request("x", "/p", "/d", .None, []), 200_000_000, { => false })
+            let gone = try ask_within(name, request("x", "/p", "/d", .Some("1"), []), 60 * SECOND, { => std.sys.Clock.now() - began > 400_000_000 })
             std.tasks.Task.join_ok(move other)
             (late, gone)
         }
         let took = std.sys.Clock.now() - began
         listeners.close_drain { move one => one.close() }
         // The name goes with the listener.
-        let after = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
+        let after = try ask_within(name, request("x", "/p", "/d", .None, []), SECOND, { => false })
         let is_left = std.sys.Fs.exists(name) ?? true
         let heard = Mutex.into_inner(move asked)
         std.sys.Fs.remove_tree(folder)?
         assert absent == .Err(.Absent) && late == .Err(.Late) && gone == .Err(.TakenBack) && after == .Err(.Absent) && !is_left
         assert took < 3 * SECOND
-        assert heard.len() == 2 && heard[0].contains("\"profile\":\"/p\"") && !heard[0].contains("generation") && heard[1].contains("\"generation\":\"1\"")
+        assert heard.len() == 2 && heard[0].contains("\"profile\":\"/p\"") && heard[0].contains("\"dataFolder\":\"/d\"") && !heard[0].contains("generation") && heard[1].contains("\"generation\":\"1\"")
     }
 }
 
@@ -89,7 +158,7 @@ test "the line tells a recorder from the one before, and how it ended" {
         let ways: Vec<Way> = [.Follows, .Leaves, .Refuses]
         let (words, desk): (std.sync.Channel<Word>, std.sync.Channel<window.Told>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
         let (ends, stopped, runs): (Vec<LineEnd>, Vec<str>, Vec<Option<str>>) = ([], [], [])
-        provide { There.Live(name, "/p") } {
+        provide { There.Live(name, "/p", "/d") } {
             scope {
                 let other = fork { plays(listeners, ways, "1", asked) }
                 ends.push(follow(words, desk))
@@ -124,7 +193,7 @@ test "a window that closes ends what it still asks" {
         let asked = Mutex.new<Vec<str>>([])
         let ways: Vec<Way> = [.Hangs]
         let took: u64 = 0
-        provide { There.Live(name, "/p") } { scope {
+        provide { There.Live(name, "/p", "/d") } { scope {
             let other = fork { plays(listeners, ways, "1", asked) }
             let asking = fork { (try ask_there("panel list", [], false)).is_err() }
             let _ = try std.tasks.sleep(std.time.millis(200))
@@ -146,9 +215,166 @@ priv fn start_request(seconds: f64) -> agent.request.Request {
     agent.request.Request.new(command, game.json.object([("timeout", game.json.of_f64(seconds))]))
 }
 test "a start carries its game, its profile and what is left of its time" {
-    let wire = wire_of(start_request(120.0), "/p", recorder.native.Chosen { game: "/games/b", user: "/u" }, 30 * SECOND)
+    let wire = wire_of(start_request(120.0), "/p", "/d", .Some(recorder.native.Chosen { game: "/games/b", user: "/u" }), 30 * SECOND)
     let args = game.json.copy_at(wire, "args")
-    assert game.json.text_at(wire, "profile") == .Some("/p") && game.json.text_at(args, "game") == .Some("/games/b") && game.json.text_at(args, "user") == .Some("/u") && game.json.f64_at(args, "timeout") == .Some(30.0)
+    assert game.json.text_at(wire, "profile") == .Some("/p") && game.json.text_at(wire, "dataFolder") == .Some("/d") && game.json.text_at(args, "game") == .Some("/games/b") && game.json.text_at(args, "user") == .Some("/u") && game.json.f64_at(args, "timeout") == .Some(30.0)
+}
+
+priv layer ActiveRecorder(changed: std.sync.Atomic<bool>): tray.state.Recorder {
+    fn snapshot() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, campaign: .Some("c"), session_key: .Some(1), hour: .Some(24), recorded_hour: .Some(24) } }
+    fn begin() fails { tray.state.Fault } {}
+    fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> { .None }
+    fn stop_trying() fails { tray.state.Fault } {}
+    fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } {}
+    fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
+    fn cancel(_prompt: u64) fails { tray.state.Fault } {}
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r" } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "", recordings_folder: "/r" } }
+    fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } {
+        changed.store(true, .Release)
+        let settings = record.settings.RecorderSettings.new()
+        patch.apply(mut settings)
+        tray.state.SettingsView { settings, recordings_folder: "/r" }
+    }
+    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
+    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
+    fn waiting() -> Vec<tray.state.Waited> { [] }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
+    fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
+}
+priv layer ActiveStanding(profile: str, data: str, stopped: std.sync.Atomic<bool>): tray.answers.Standing {
+    fn place() -> Option<tray.answers.Place> { .Some(tray.answers.Place { profile: profile.clone(), data: data.clone(), generation: "1" }) }
+    fn launch(_wish: tray.state.Launch, _waits: bool) fails { tray.state.Fault } {}
+    fn start(_wish: tray.state.Launch) fails { tray.state.Fault } {}
+    fn begun() -> tray.answers.Begun { .Not }
+    fn stop(discard: bool, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
+        stopped.store(true, .Release)
+        .Some(tray.state.Snapshot { phase: if discard { .Discarded } else { .Saved } })
+    }
+    fn look(told: tray.answers.Seen) -> tray.answers.Look { tray.answers.Look { told } }
+    fn panel_came() -> u64 { 1 }
+    fn panel_went(_panel: u64) {}
+    fn is_leaving() -> bool { false }
+    fn is_over() -> bool { false }
+}
+priv fn serve_active(listeners: std.sync.Channel<agent.channel.Listener>, profile: str, data: str, changed: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>) needs { agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let .Ok(listener) = move listeners.try_recv() else { return }
+    let attendance = tray.answers.Attendance.new(0)
+    provide { ActiveRecorder(changed), ActiveStanding(profile, data, stopped) } { tray.answers.serve(mut listener, .None, attendance) }
+    listener.close()
+}
+priv fn make_request(command: str, args: std.json.Value) -> agent.request.Request {
+    let .Some(found) = agent.registry.find(command) else { assert false; return start_request(1.0) }
+    agent.request.Request.new(found, args.clone())
+}
+priv fn ask_text(name: str, wire: std.json.Value) -> str needs { Asking } {
+    if (try ask_within(name, wire, 5 * SECOND, { => false })) is .Ok(reply) { sys.json.text(reply) } else { "" }
+}
+test "a live native recorder refuses settings and discard from another data folder even with shared config" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let folder = std.r#test.TempDir.with_prefix("iso")?.keep()
+        let name = socket_in(folder)
+        let (cfg_c, data_a, data_b) = ("$folder/cfg/battleplan", "$folder/data-a/battleplan", "$folder/data-b/battleplan")
+        let listener = agent.channel.Listener.bind(name)?
+        let stopper = listener.stopper()
+        let listeners = on_its_way(move listener)
+        let (changed, stopped) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let set_req = make_request("record settings", game.json.object([("set", game.json.object([("autoSave", game.json.of_text("off"))]))]))
+        let discard_req = make_request("record stop", game.json.object([("discard", game.json.of_bool(true))]))
+        let ok = scope {
+            let server = fork { serve_active(listeners, cfg_c, data_a, changed, stopped) }
+            // Shared config C, separate XDG data B, and --data C (both config and data under C).
+            let b_set = ask_text(name, wire_of(set_req, cfg_c, data_b, .None, 5 * SECOND))
+            let b_disc = ask_text(name, wire_of(discard_req, cfg_c, data_b, .None, 5 * SECOND))
+            let c_set = ask_text(name, wire_of(set_req, cfg_c, cfg_c, .None, 5 * SECOND))
+            let c_disc = ask_text(name, wire_of(discard_req, cfg_c, cfg_c, .None, 5 * SECOND))
+            let untouched = !changed.load(.Acquire) && !stopped.load(.Acquire)
+            // Same profile (C, A) succeeds.
+            let a_set = ask_text(name, wire_of(set_req, cfg_c, data_a, .None, 5 * SECOND))
+            let a_disc = ask_text(name, wire_of(discard_req, cfg_c, data_a, .None, 5 * SECOND))
+            stopper.share().stop()
+            std.tasks.Task.join_ok(move server)
+            b_set.contains("\"code\":\"recorder.busy\"") && b_disc.contains("\"code\":\"recorder.busy\"") && c_set.contains("\"code\":\"recorder.busy\"") && c_disc.contains("\"code\":\"recorder.busy\"") && untouched && a_set.contains("\"autoSave\":false") && a_disc.contains("\"discarded\":true") && changed.load(.Acquire) && stopped.load(.Acquire)
+        }
+        listeners.close_drain { move one => one.close() }
+        stopper.close()
+        std.sys.Fs.remove_tree(folder)?
+        assert ok
+    }
+}
+
+priv fn play_truncated(listeners: std.sync.Channel<agent.channel.Listener>) needs { agent.channel.System, std.sys.Net } {
+    let .Ok(listener) = move listeners.try_recv() else { return }
+    match move (try listener.accept()) {
+        .Ok(.Some(stream)) => {
+            let _ = try agent.channel.read_frame(mut stream)
+            stream.close()
+        }
+        .Ok(.None) | .Err(_) => ()
+    }
+    listener.close()
+}
+test "a missing player folder does not hide a live native recorder or mask an unreachable socket" {
+    if !is_linux() { return }
+    provide { Trying, publish.games.Native, recorder.proton.Callbacks, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("reach")?.keep()
+        let game_dir = "$folder/game"
+        std.sys.Fs.make_dir_all(game_dir)?
+        std.sys.Fs.write("$game_dir/hoi4", b"elf")?
+        let name = socket_in(folder)
+        let folders = sys.process.Folders.under("$folder/cfg", "$folder/data")
+        let setup = recorder.proton.Setup.new(folders.clone())
+        setup.game = .Some(game_dir)
+        let (profile, data) = (folders.config()?, folders.data()?)
+        let env = std.sys.EnvMap.from([("HOME", "$folder/empty-home"), ("BATTLEPLAN_RECORDER_PIPE", name.clone())])?
+        let status_req = make_request("record status", game.json.object([]))
+        let stop_req = make_request("record stop", game.json.object([]))
+        let listener = agent.channel.Listener.bind(name)?
+        let stopper = listener.stopper()
+        let listeners = on_its_way(move listener)
+        let (changed, stopped) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let (st_text, stop_text, blocked) = scope {
+            let server = fork { serve_active(listeners, profile, data, changed, stopped) }
+            let (st, sp, blocked) = provide { std.sys.Env.Fixed(env.clone()) } {
+                let blocked = update_blocked(.Some("$folder/another"))
+                (record(status_req, setup, { => false }), record(stop_req, setup, { => false }), blocked)
+            }
+            stopper.share().stop()
+            std.tasks.Task.join_ok(move server)
+            (if st is .Some(own) { sys.json.text(own.clone().envelope("record status")) } else { "" }, if sp is .Some(own) { sys.json.text(own.clone().envelope("record stop")) } else { "" }, blocked)
+        }
+        listeners.close_drain { move one => one.close() }
+        stopper.close()
+        let broken_listener = agent.channel.Listener.bind(name)?
+        let broken_stopper = broken_listener.stopper()
+        let broken_listeners = on_its_way(move broken_listener)
+        let broken_text = scope {
+            let server = fork { play_truncated(broken_listeners) }
+            let st = provide { std.sys.Env.Fixed(env.clone()) } { record(status_req, setup, { => false }) }
+            broken_stopper.share().stop()
+            std.tasks.Task.join_ok(move server)
+            if st is .Some(own) { sys.json.text(own.clone().envelope("record status")) } else { "" }
+        }
+        broken_listeners.close_drain { move one => one.close() }
+        broken_stopper.close()
+        // 3) When no recorder listens and the player folder is missing, idle_answer still applies; when no native game exists, Proton gets .None.
+        let (absent_st, absent_stop, proton) = provide { std.sys.Env.Fixed(env) } {
+            let proton_setup = recorder.proton.Setup.new(folders.clone())
+            let st = record(status_req, setup, { => false })
+            let sp = record(stop_req, setup, { => false })
+            let pr = record(status_req, proton_setup, { => false })
+            (if st is .Some(own) { sys.json.text(own.clone().envelope("record status")) } else { "" }, if sp is .Some(own) { sys.json.text(own.clone().envelope("record stop")) } else { "" }, pr.is_none())
+        }
+        std.sys.Fs.remove_tree(folder)?
+        assert st_text.contains("\"recorder\":\"running\"") && st_text.contains("\"phase\":\"recording\"")
+        assert blocked is .Some(why) && why.contains("BattlePlan Recorder is working")
+        assert stop_text.contains("\"ok\":true") && stop_text.contains("\"phase\":\"saved\"") && stopped.load(.Acquire)
+        assert broken_text.contains("\"code\":\"recorder.unreachable\"")
+        assert absent_st.contains("\"recorder\":\"notRunning\"") && absent_stop.contains("\"code\":\"recorder.notRunning\"") && proton
+    }
 }
 
 test "the window's command line is the word alone or with a profile" {

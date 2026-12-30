@@ -2,7 +2,7 @@
 namespace bgpu_c.any
 
 /// An encoder with the passes that are open, each beside its handle. There is never more than one, unless somebody makes a mistake.
-linear struct Recorder {
+linear struct Recording {
     core: bgpu_core.CommandEncoder
     device: u64
     render: Vec<bgpu_core.RenderPass>
@@ -12,12 +12,36 @@ linear struct Recorder {
     /// The first thing that was asked for wrongly and that bgpu would take. `finish` says it, on whichever thread that is.
     wrong: str
 }
-priv const RECORDERS: std.hot.BoxKey<Hand<Recorder>> = std.hot.box_key()
 
-fn Recorder.refuse(mut recorder: Recorder, call: str, why: str) { if recorder.wrong.is_empty() { recorder.wrong = "In $call\n  $why" } }
+/// An encoder's box holds a lock around it: where bgpu fails in there the runtime marks the lock, and nobody waits for it. A box would be
+/// waited for without end.
+linear struct Recorder { recording: std.sync.Shared<std.sync.Mutex<Recording>>, born: u32 }
+priv const RECORDERS: std.hot.BoxKey<Hand<Recorder>> = std.hot.box_key()
+/// The handle of an encoder that could not be made. No box has it: what is asked of it does nothing.
+priv const NO_ENCODER: u64 = 0xffff_ffff_ffff_fffe
+
+/// Whoever gets this gives it back with `let_go_of`.
+priv fn recording_at(encoder: u64) -> Option<std.sync.Shared<std.sync.Mutex<Recording>>> needs { Native } {
+    let found = with<Recorder, Option<std.sync.Shared<std.sync.Mutex<Recording>>>>(encoder, RECORDERS, |mut r: Recorder| -> Option<std.sync.Shared<std.sync.Mutex<Recording>>> {
+        if Native.broken() != r.born { .None } else { .Some(r.recording.share()) }
+    })
+    if move found is .Some(inner) { move inner } else { .None }
+}
+priv fn let_go_of(move shared: std.sync.Shared<std.sync.Mutex<Recording>>) needs { Library } { std.sync.Shared.release_mutex_with(move shared, |move r: Recording| { close_recording(move r) }) }
+priv fn is_marked(shared: std.sync.Shared<std.sync.Mutex<Recording>>) -> bool { std.sync.Shared.with(shared, |m: std.sync.Mutex<Recording>| -> bool { m.is_poisoned() }) }
+
+/// Runs `use` on what the encoder has recorded. None where there is no such encoder, or the library failed since it was made.
+priv fn recording<R: ?Discard>(encoder: u64, use: |mut Recording| -> R from { use }) -> Option<R> needs { Library } {
+    let .Some(shared) = recording_at(encoder) else { return .None }
+    defer let_go_of(move shared)
+    if is_marked(shared) { return .None }
+    .Some(std.sync.Shared.with_mutex(shared, use))
+}
+
+fn Recording.refuse(mut recorder: Recording, call: str, why: str) { if recorder.wrong.is_empty() { recorder.wrong = "In $call\n  $why" } }
 
 /// Takes out the pass with this handle.
-priv fn Recorder.render_of(mut recorder: Recorder, pass: u64) -> bgpu_core.RenderPass fails { std.NotFound } {
+priv fn Recording.render_of(mut recorder: Recording, pass: u64) -> bgpu_core.RenderPass fails { std.NotFound } {
     let last = recorder.renders.len()
     for i in 0..last {
         if recorder.renders[i] != pass { continue }
@@ -28,7 +52,7 @@ priv fn Recorder.render_of(mut recorder: Recorder, pass: u64) -> bgpu_core.Rende
     }
     fail std.NotFound {}
 }
-priv fn Recorder.compute_of(mut recorder: Recorder, pass: u64) -> bgpu_core.ComputePass fails { std.NotFound } {
+priv fn Recording.compute_of(mut recorder: Recording, pass: u64) -> bgpu_core.ComputePass fails { std.NotFound } {
     let last = recorder.computes.len()
     for i in 0..last {
         if recorder.computes[i] != pass { continue }
@@ -40,23 +64,44 @@ priv fn Recorder.compute_of(mut recorder: Recorder, pass: u64) -> bgpu_core.Comp
     fail std.NotFound {}
 }
 
-priv fn close_recorder(move recorder: Recorder) needs { Library } {
-    let Recorder { core, render, compute, .. } = move recorder
+priv fn close_recording(move recorder: Recording) needs { Library } {
+    let Recording { core, render, compute, .. } = move recorder
     render.drain_with(|move pass: bgpu_core.RenderPass| { bgpu_core.RenderPass.close(move pass) })
     compute.drain_with(|move pass: bgpu_core.ComputePass| { bgpu_core.ComputePass.close(move pass) })
     bgpu_core.CommandEncoder.close(move core)
+}
+
+priv fn close_recorder(move recorder: Recorder) needs { Library } {
+    let Recorder { recording: shared, born } = move recorder
     Native.encoder_ends()
+    if Native.broken() != born { Native.on_lost() }
+    let_go_of(move shared)
 }
 
 priv fn create_encoder(device: u64, ask: CNamed) -> u64 needs { Library } {
     let .Some(core) = device_at(device) else { return 0 }
     defer bgpu_core.Device.close(move core)
-    let recorder = move Recorder {
+    let born = Native.broken()
+    let empty = move Recording {
         core: core.create_command_encoder(ask.label.read()), device, render: Vec.new_linear<bgpu_core.RenderPass>(), renders: []
         compute: Vec.new_linear<bgpu_core.ComputePass>(), computes: [], wrong: ""
     }
     Native.encoder_begins()
-    boxed<Recorder>(RECORDERS, move recorder, |move r: Recorder| { close_recorder(move r) })
+    let handle = boxed<Recorder>(RECORDERS, move Recorder { recording: std.sync.Shared.new_mutex(move empty), born }, |move r: Recorder| { close_recorder(move r) })
+    if handle == 0 { refuse(device, "Device::create_command_encoder", "There is no place for one more encoder") }
+    handle
+}
+
+/// The same as [[made]] for an encoder and for a pass, whose handles are of another kind.
+priv fn made_encoder(handle: u64) -> u64 needs { Native } {
+    if handle != 0 { return handle }
+    Native.count_mistake()
+    NO_ENCODER
+}
+priv fn made_pass(handle: u64) -> u64 needs { Native } {
+    if handle != 0 { return handle }
+    Native.count_mistake()
+    Native.pass(NO_ENCODER)
 }
 
 priv fn release_encoder(encoder: u64) needs { Library } {
@@ -68,7 +113,7 @@ priv fn release_encoder(encoder: u64) needs { Library } {
 
 priv fn finish(encoder: u64, ask: CNamed) -> u64 needs { Library } {
     let label = ask.label.read()
-    let done = with<Recorder, (bgpu_core.RawId, u64, str)>(encoder, RECORDERS, |mut r: Recorder| -> (bgpu_core.RawId, u64, str) { (r.core.finish(label).raw(), r.device, r.wrong.clone()) })
+    let done = recording<(bgpu_core.RawId, u64, str)>(encoder, |mut r: Recording| -> (bgpu_core.RawId, u64, str) { (r.core.finish(label).raw(), r.device, r.wrong.clone()) })
     let .Some((id, device, wrong)) = done else { return 0 }
     tell_wrong(device, wrong)
     placed(.Commands, device, id)
@@ -82,7 +127,7 @@ priv fn tell_wrong(device: u64, wrong: str) needs { Native } {
 /// The handle of a list that [[again]] lends, and `is_kept` is 1. Commands that can be sent only once have the handle of a command
 /// buffer, and `is_kept` stays 0.
 priv fn finish_to_keep(encoder: u64, mut is_kept: u32) -> u64 needs { Library } {
-    let done = with<Recorder, (bgpu_core.RawId, bool, u64, str)>(encoder, RECORDERS, |mut r: Recorder| -> (bgpu_core.RawId, bool, u64, str) {
+    let done = recording<(bgpu_core.RawId, bool, u64, str)>(encoder, |mut r: Recording| -> (bgpu_core.RawId, bool, u64, str) {
         match r.core.finish_to_keep("") {
             .Kept(id) => (id.raw(), true, r.device, r.wrong.clone())
             .Once(id) => (id.raw(), false, r.device, r.wrong.clone())
@@ -100,11 +145,10 @@ priv fn again(kept: u64) -> u64 needs { Library } {
     let found: [u64; 5] = [0; 5]
     if Native.look(kept, Kind.Kept.number(), mut found) == 0 { return 0 }
     let id = bgpu_core.KeptId.from_raw(raw_of(found))
-    let ready = with<Made, Option<bgpu_core.CommandBufferId>>(found[1], DEVICES, |mut m: Made| -> Option<bgpu_core.CommandBufferId> { m.core.try_lend(id) }) ?? .None
-    if ready is .Some(lent) { return placed(.Lent, found[1], lent.raw()) }
-    // Another copy has to be made, or it is over. Other threads may ask for the device meanwhile.
     let .Some(core) = device_at(found[1]) else { return 0 }
     defer bgpu_core.Device.close(move core)
+    if core.try_lend(id) is .Some(lent) { return placed(.Lent, found[1], lent.raw()) }
+    // Another copy has to be made, or it is over.
     if core.lend(id) is .Some(lent) { placed(.Lent, found[1], lent.raw()) } else { 0 }
 }
 
@@ -137,27 +181,27 @@ priv fn CTexelBuffer.raw(place: CTexelBuffer) -> bgpu_types.TexelCopyBufferInfo<
 
 priv fn copy_buffer(encoder: u64, source: u64, from_: u64, target: u64, to: u64, size: u64) needs { Library } {
     let (a, b) = (buffer_named(source), buffer_named(target))
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_buffer_to_buffer(a, from_, b, to, length_of(size)) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.copy_buffer_to_buffer(a, from_, b, to, length_of(size)) })
 }
 priv fn copy_to_texture(encoder: u64, source: CTexelBuffer, target: CTexelTexture, size: Extent) needs { Library } {
     let (a, b, all) = (source.raw(), target.raw(), size.raw())
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_buffer_to_texture(a, b, all) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.copy_buffer_to_texture(a, b, all) })
 }
 priv fn copy_to_buffer(encoder: u64, source: CTexelTexture, target: CTexelBuffer, size: Extent) needs { Library } {
     let (a, b, all) = (source.raw(), target.raw(), size.raw())
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_texture_to_buffer(a, b, all) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.copy_texture_to_buffer(a, b, all) })
 }
 priv fn copy_texture(encoder: u64, source: CTexelTexture, target: CTexelTexture, size: Extent) needs { Library } {
     let (a, b, all) = (source.raw(), target.raw(), size.raw())
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_texture_to_texture(a, b, all) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.copy_texture_to_texture(a, b, all) })
 }
 priv fn write_time(encoder: u64, set: u64, at: u32) needs { Library } {
     let id = bgpu_core.QuerySetId.from_raw(named(set, .Queries))
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.write_timestamp(id, at) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.write_timestamp(id, at) })
 }
 priv fn resolve(encoder: u64, set: u64, first: u32, count: u32, target: u64, to: u64) needs { Library } {
     let (id, buffer) = (bgpu_core.QuerySetId.from_raw(named(set, .Queries)), buffer_named(target))
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.resolve_query_set(id, first, count, buffer, to) })
+    let _ = recording<()>(encoder, |mut r: Recording| { r.core.resolve_query_set(id, first, count, buffer, to) })
 }
 
 /// How a pass begins with one part of its depth picture and ends with it. `ask` is what C wrote: how it loads, how it stores, and
@@ -188,7 +232,7 @@ priv fn begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 needs { Li
     }
     let counted: Option<bgpu_core.QuerySetId> = if ask.occlusion == 0 { .None } else { .Some(bgpu_core.QuerySetId.from_raw(named(ask.occlusion, .Queries))) }
     let (label, pass) = (ask.label.read(), Native.pass(encoder))
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| {
+    let _ = recording<()>(encoder, |mut r: Recording| {
         r.render.push_linear(r.core.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: colors, depth_stencil_attachment: depth, occlusion_query_set: counted }))
         r.renders.push(pass)
         if !known { r.refuse("CommandEncoder::begin_render_pass", "How it begins or ends with a picture names nothing") }
@@ -198,7 +242,7 @@ priv fn begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 needs { Li
 
 priv fn begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 needs { Library } {
     let (label, pass) = (ask.label.read(), Native.pass(encoder))
-    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| {
+    let _ = recording<()>(encoder, |mut r: Recording| {
         r.compute.push_linear(r.core.begin_compute_pass(bgpu_core.ComputePassDescriptor { label }))
         r.computes.push(pass)
     })
@@ -208,7 +252,7 @@ priv fn begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 needs { 
 /// Plays what was noted, and ends the pass. An encoder that is through already took the pass with it.
 priv fn end_render(pass: u64) needs { Library } {
     let noted = noted_in(pass)
-    let _ = with<Recorder, ()>(Native.encoder_of(pass), RECORDERS, |mut r: Recorder| {
+    let _ = recording<()>(Native.encoder_of(pass), |mut r: Recording| {
         match move try { r.render_of(pass)? } {
             .Ok(core) => {
                 play_render(mut core, noted, mut r)
@@ -222,7 +266,7 @@ priv fn end_render(pass: u64) needs { Library } {
 }
 priv fn end_compute(pass: u64) needs { Library } {
     let noted = noted_in(pass)
-    let _ = with<Recorder, ()>(Native.encoder_of(pass), RECORDERS, |mut r: Recorder| {
+    let _ = recording<()>(Native.encoder_of(pass), |mut r: Recording| {
         match move try { r.compute_of(pass)? } {
             .Ok(core) => {
                 play_compute(mut core, noted)
@@ -272,14 +316,16 @@ priv fn submit(queue: u64, commands: [u64]) -> u64 needs { Library } {
     sent
 }
 
-@export("wgpuQueueWriteBuffer") pub fn c_write_buffer(queue: u64, buffer: u64, offset: u64, data: [u8]) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteBuffer", || write_buffer(queue, buffer, offset, data)) } } }
-@export("wgpuQueueWriteTexture") pub fn c_write_texture(queue: u64, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteTexture", || write_texture(queue, target, data, layout, size)) } } }
-@export("wgpuQueueSubmitForIndex") pub fn c_submit(queue: u64, count: std.ffi.CSize, commands: u64) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuQueueSubmitForIndex", || submit(queue, list_at<u64>(commands, count.to_u64()))) } } }
+@export("wgpuQueueWriteBuffer") pub fn c_write_buffer(queue: u64, buffer: u64, offset: u64, data: [u8]) { provide { Native, std.Unsafe } { provide { Driver } { during_high<()>(c"wgpuQueueWriteBuffer", || write_buffer(queue, buffer, offset, data)) } } }
+@export("wgpuQueueWriteTexture") pub fn c_write_texture(queue: u64, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during_high<()>(c"wgpuQueueWriteTexture", || write_texture(queue, target, data, layout, size)) } } }
+@export("wgpuQueueSubmitForIndex") pub fn c_submit(queue: u64, count: std.ffi.CSize, commands: u64) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during_high<u64>(c"wgpuQueueSubmitForIndex", || submit(queue, list_at<u64>(commands, count.to_u64()))) } } }
 @export("wgpuCommandBufferRelease") pub fn c_release_commands(commands: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandBufferRelease", || release_commands(commands)) } } }
-@export("wgpuDeviceCreateCommandEncoder") pub fn c_create_encoder(device: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateCommandEncoder", || create_encoder(device, ask)) } } }
+@export("wgpuDeviceCreateCommandEncoder") pub fn c_create_encoder(device: u64, ask: CNamed) -> u64 { provide { Native } { made_encoder(Native.try_create_encoder(device, ask)) } }
+@export("bgpu_c_device_create_command_encoder") pub fn t_create_encoder(device: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateCommandEncoder", || create_encoder(device, ask)) } } }
 @export("wgpuCommandEncoderRelease") pub fn c_release_encoder(encoder: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderRelease", || release_encoder(encoder)) } } }
-@export("wgpuCommandEncoderFinish") pub fn c_finish(encoder: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderFinish", || finish(encoder, ask)) } } }
-@export("wgpuCommandEncoderFinishToKeep") pub fn c_finish_to_keep(encoder: u64, mut is_kept: u32) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderFinishToKeep", || finish_to_keep(encoder, mut is_kept)) } } }
+@export("wgpuCommandEncoderFinish") pub fn c_finish(encoder: u64, ask: CNamed) -> u64 { provide { Native } { made(.Commands, 0, Native.try_finish(encoder, ask)) } }
+@export("bgpu_c_command_encoder_finish") pub fn t_finish(encoder: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during_high<u64>(c"wgpuCommandEncoderFinish", || finish(encoder, ask)) } } }
+@export("wgpuCommandEncoderFinishToKeep") pub fn c_finish_to_keep(encoder: u64, mut is_kept: u32) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during_high<u64>(c"wgpuCommandEncoderFinishToKeep", || finish_to_keep(encoder, mut is_kept)) } } }
 @export("wgpuKeptCommandsAgain") pub fn c_again(kept: u64) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuKeptCommandsAgain", || again(kept)) } } }
 @export("wgpuKeptCommandsRelease") pub fn c_release_kept(kept: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuKeptCommandsRelease", || release(kept, .Kept)) } } }
 @export("wgpuCommandEncoderCopyBufferToBuffer") pub fn c_copy_buffer(encoder: u64, source: u64, from_: u64, target: u64, to: u64, size: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyBufferToBuffer", || copy_buffer(encoder, source, from_, target, to, size)) } } }
@@ -288,9 +334,11 @@ priv fn submit(queue: u64, commands: [u64]) -> u64 needs { Library } {
 @export("wgpuCommandEncoderCopyTextureToTexture") pub fn c_copy_texture(encoder: u64, source: CTexelTexture, target: CTexelTexture, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyTextureToTexture", || copy_texture(encoder, source, target, size)) } } }
 @export("wgpuCommandEncoderWriteTimestamp") pub fn c_write_time(encoder: u64, set: u64, at: u32) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderWriteTimestamp", || write_time(encoder, set, at)) } } }
 @export("wgpuCommandEncoderResolveQuerySet") pub fn c_resolve(encoder: u64, set: u64, first: u32, count: u32, target: u64, to: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderResolveQuerySet", || resolve(encoder, set, first, count, target, to)) } } }
-@export("wgpuCommandEncoderBeginRenderPass") pub fn c_begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginRenderPass", || begin_render(encoder, ask)) } } }
+@export("wgpuCommandEncoderBeginRenderPass") pub fn c_begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 { provide { Native } { made_pass(Native.try_begin_render(encoder, ask)) } }
+@export("bgpu_c_command_encoder_begin_render_pass") pub fn t_begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginRenderPass", || begin_render(encoder, ask)) } } }
 @export("wgpuRenderPassEncoderEnd") pub fn c_end_render(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuRenderPassEncoderEnd", || end_render(pass)) } } }
 @export("wgpuRenderPassEncoderRelease") pub fn c_release_render(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuRenderPassEncoderRelease", || release_pass(pass)) } } }
-@export("wgpuCommandEncoderBeginComputePass") pub fn c_begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginComputePass", || begin_compute(encoder, ask)) } } }
+@export("wgpuCommandEncoderBeginComputePass") pub fn c_begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 { provide { Native } { made_pass(Native.try_begin_compute(encoder, ask)) } }
+@export("bgpu_c_command_encoder_begin_compute_pass") pub fn t_begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginComputePass", || begin_compute(encoder, ask)) } } }
 @export("wgpuComputePassEncoderEnd") pub fn c_end_compute(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuComputePassEncoderEnd", || end_compute(pass)) } } }
 @export("wgpuComputePassEncoderRelease") pub fn c_release_compute(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuComputePassEncoderRelease", || release_pass(pass)) } } }

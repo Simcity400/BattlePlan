@@ -126,6 +126,15 @@ ALONE("strike") double game_strike(uint32_t thread, uint64_t serial, double dama
     Cleanup cleanup;
     return damage * accuracy + shift + (double)(five + six) + (double)serial + thread;
 }
+GAME uint64_t game_enroll(Roll *roll, uint64_t more) {
+    Cleanup cleanup;
+    roll->count += (uint32_t)more;
+    return roll->count * 3ull;
+}
+GAME uint64_t game_quote(uint64_t what) {
+    Cleanup cleanup;
+    return what * 7;
+}
 static int64_t change_fort(Fort *fort, int64_t level) {
     Cleanup cleanup;
     if (auto now = fort_does) { fort_does = nullptr; (*now)(); }

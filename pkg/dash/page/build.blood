@@ -30,7 +30,27 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
     let head = std.mem.replace(mut page.leaves[own].head, HeadOf {})
     let tiles = std.mem.replace(mut page.leaves[own].tiles, [])
     page.next_in = .None
+    let spent: u64 = 0
+    did.built += page.laid_built
+    page.laid_built = 0
+    let is_again = std.mem.replace(mut page.builds_again, false)
     for tile in mut tiles {
+        // It is being laid out: what stands there of it stays, and it goes on when it is back.
+        if tile.is_out() {
+            tile.missed += moment.dt
+            if tile.on_card.is_past && !tile.is_hidden { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
+            continue
+        }
+        // It is back. Dear as it is it would go out again for whatever is new by now, and nobody would ever see what it brought: so that goes to the card in this turn, and the rest waits for the next one. Not what was laid out for an hour before its page was turned to.
+        let is_back = tile.bodies.holds_back() && (is_again || !tile.bodies.has_stood())
+        if is_back && page.lays_beside && !moment.is_exact && !tile.is_hidden && tile.turned_at is .None && !tile.laid.is_past && tile.is_overtaken(cx) {
+            if tile.fits(spent) { spent += tile.cost } else {
+                tile.stand(moment, cx, mut did, mut page.changes)
+                page.next_in = .Some(0.0)
+                continue
+            }
+        }
+        tile.bodies.catch_up()
         // A saved view we cannot show explains itself even below the fold. Its
         // sheet needs no campaign reading and takes no steps while out of sight.
         if tile.is_hidden && (tile.lone is .None || !tile.is_head_due) { continue }
@@ -51,18 +71,29 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
             tile.rebuild(draw.marks.Fades.NONE, cx, design, mut did)
             continue
         }
-        let time = widget.core.FrameTime { dt: moment.dt, fraction: if tile.is_next_same && !tile.glides { 0.0 } else { moment.fraction() }, interval: moment.interval(), playing: moment.is_playing, reduced: moment.is_reduced, reset: moment.is_exact }
+        let time = tile.time_in(moment)
+        // Where no time passes it would never say so.
+        tile.given.busy_after = if page.lays_beside && moment.dt > 0.0 { BUSY_AFTER } else { 0.0 }
         tile.bodies.set_playing(moment.is_playing)
         tile.bodies.set_playback(if tile.drawn.time is .Follow { .None } else { .Some(moment.hour()) })
-        let (clock, built) = (std.time.Timer.start(), did.built)
-        tile.renew(time, if is_still { draw.marks.Fades.NONE } else { fades }, cx, design, mut did, mut page.changes)
+        let own_fades = if is_still { draw.marks.Fades.NONE } else { fades }
+        // What was laid out for an hour before its page was turned to is seen by nobody: that goes out once more, and not into this turn.
+        if page.lays_beside && !moment.is_exact && (!is_back || tile.laid.is_past) && tile.goes_out(cx, mut spent) {
+            page.lay_ticket += 1
+            // The time that passes until it is back counts for what moves on it.
+            tile.missed = time.dt
+            page.lays.push(tile.set_out(page.lay_ticket, own_fades, cx))
+            if tile.on_card.is_past { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
+            continue
+        }
+        let (clock, built, from) = (std.time.Timer.start(), did.built, tile.laid_from(cx))
+        tile.renew(time, own_fades, cx, design, mut did, mut page.changes)
         tile.last = if did.built > built { clock.elapsed_ns() } else { 0 }
-        if tile.last > 0 { tile.cost = tile.last }
+        if tile.last > 0 && tile.given.body.shows_picture() && tile.shown_hour is .Some(_) { tile.note_cost(tile.last, tile.laid_for != from); tile.laid_for = from }
         let w: view widget.core.Widget = tile.bodies.own()
         if w.next_step(tile.given, cx.styles.frame) is .Some(after) { page.next_in = .Some(if page.next_in is .Some(sooner) { sooner.min(after) } else { after }) }
         if tile.is_behind() || tile.lacks_rows_room(cx.styles.frame) || tile.find_refused(cx) { page.next_in = .Some(0.0) }
-        let faults: Option<str> = if w.fault is .Some(.Failed { failure, .. }) { .Some(failure.detail.clone()) } else { .None }
-        if tile.fault != faults { tile.fault = faults }
+        tile.note_fault()
     }
     page.leaves[own].head = head
     page.leaves[own].tiles = tiles
@@ -70,9 +101,17 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         field.is_open = field.is_read
         field.is_read = false
     }
-    if did.built > 0 { page.note_unaccounted() }
     page.list()
     did
+}
+/// The time of a turn as it passes for a widget, with that in which it was away.
+fn Tile.time_in(mut tile: Tile, moment: Moment) -> widget.core.FrameTime {
+    widget.core.FrameTime { dt: moment.dt + std.mem.replace(mut tile.missed, 0.0), fraction: if tile.is_next_same && !tile.glides { 0.0 } else { moment.fraction() }, interval: moment.interval(), playing: moment.is_playing, reduced: moment.is_reduced, reset: moment.is_exact }
+}
+fn Tile.note_fault(mut tile: Tile) {
+    let w: view widget.core.Widget = tile.bodies.own()
+    let faults: Option<str> = if w.fault is .Some(.Failed { failure, .. }) { .Some(failure.detail.clone()) } else { .None }
+    if tile.fault != faults { tile.fault = faults }
 }
 /// Whether it wants something else than it has asked for, now that it is laid out: the rows of a log that it was scrolled to, the hour that
 /// is pointed at, or another view. The next turn, which has to come by itself, gives it.
@@ -109,7 +148,7 @@ fn Tile.tell(mut tile: Tile, cx: widget.core.Cx) needs { value.missing.Met, sys.
     // What was gone from the data is let go of meanwhile, so the stamp is asked once more.
     tile.told = tile.told_of(has_picture, cx)
 }
-priv fn Tile.told_of(tile: Tile, has_picture: bool, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of(((if has_picture { tile.bodies.stamp().bits } else { 0u64 }, tile.steps, cx.look), (has_picture, tile.has_page(), tile.given.names))) }
+fn Tile.told_of(tile: Tile, has_picture: bool, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of(((if has_picture { tile.bodies.stamp().bits } else { 0u64 }, tile.steps, cx.look), (has_picture, tile.has_page(), tile.given.names))) }
 
 /// Whether its body is drawn for all of the page. That is so from the first measure on, which would else be that of the tile's picture: only the frame waits for the plate.
 fn Tile.has_page(tile: Tile) -> bool { !(tile.spread is .Tile) }
@@ -129,7 +168,7 @@ priv fn Tile.find_plate(mut tile: Tile, cx: widget.core.Cx) -> bool {
     tile.spread_out(.On(plate))
     true
 }
-priv fn Tile.rebuild(mut tile: Tile, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+fn Tile.rebuild(mut tile: Tile, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     tile.tell(cx)
     let hour = tile.shown_hour ?? 0
     if !tile.bodies.keep(tile.given, hour, cx) {
@@ -143,10 +182,15 @@ priv fn Tile.rebuild(mut tile: Tile, fades: draw.marks.Fades, cx: widget.core.Cx
             did.built += 1
         }
     }
+    tile.laid = tile.says()
 }
 /// Builds the widget if it is due and moves it on. What rests under the pointer may be something else then, and the family hears of it.
 fn Tile.renew(mut tile: Tile, time: widget.core.FrameTime, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did, mut changes: Vec<settings.app.WidgetChange>) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     tile.rebuild(fades, cx, design, mut did)
+    tile.move_on(time, cx, mut did, mut changes)
+}
+/// The same for the picture that it has, whatever it is to show by now.
+fn Tile.move_on(mut tile: Tile, time: widget.core.FrameTime, cx: widget.core.Cx, mut did: Did, mut changes: Vec<settings.app.WidgetChange>) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let looked = false
     let meant: widget.core.Meant = .Nothing
     let has_table = false

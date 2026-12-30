@@ -3,7 +3,6 @@ namespace x1
 
 pub extern service Windows {
     @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW"
-    @target(os = "windows") priv fn module_named(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
     @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
     @target(os = "windows") priv fn place(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow"

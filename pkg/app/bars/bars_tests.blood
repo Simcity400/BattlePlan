@@ -22,6 +22,8 @@ layer Halves: draw.text.Plain {
         for text in words { most = most.max(text.char_count().to_f32() * style.size * 0.5) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 struct Kit { design: draw.style.Design, tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
 fn Kit.new() -> Kit needs { sys.maths.C64 } {
@@ -54,67 +56,6 @@ test "an hour in a gap says from when to when nothing was recorded" {
     let own = line()
     assert !own.said((START + 99).to_f64()).contains("Recording Gap")
     assert own.said((START + 104).to_f64() + 0.5).contains("Recording Gap")
-}
-test "the first and last hours say why they are marked and a revision replaces the tip at the same hour" {
-    provide { sys.maths.C64, Halves } {
-        let kit = Kit.new()
-        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
-            let extent = game.time.Extent { first: START, last: START + 2 }
-            let first = record.records.Doubt { branch: 7, first: START, last: START, how: .Newer }
-            let last = record.records.Doubt { branch: 9, first: START + 2, last: START + 2, how: .HalfDone }
-            let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent, gaps: [], fork: .None, joins: [], main: true, doubts: [first, last] }
-            let own = Line.of_history(settings.campaigns.Role { number: 1 }, branch, extent)
-            assert own.said(own.hours.first).contains("Read late") && own.said(own.hours.last).contains("Read during a change")
-            assert own.said(own.hours.first + 1.0) == value.date.format_date_time(START + 1)
-            let (ruler, sheet, knob) = (Ruler.new(), draw.marks.Sheet.new(), draw.marks.Sheet.new())
-            let view = View.whole(own.hours)
-            let look = kit.look()
-            let g = Geometry.of(BOX, own, view, own.hours.first, look.c())
-            ruler.draw_track(mut sheet.out, own, at_hour(0), view, LineLook {}, BOX, look, 1.0)
-            sheet.settle(draw.marks.Fades.NONE)
-            let plain = own.clone()
-            plain.doubts = []
-            let before = draw.marks.Sheet.new()
-            ruler.draw_track(mut before.out, plain, at_hour(0), view, LineLook {}, BOX, look, 1.0)
-            before.settle(draw.marks.Fades.NONE)
-            assert sheet.mark_count() == before.mark_count() + 2
-            let years = line()
-            years.doubts = [first]
-            let far = Geometry.of(BOX, years, View.whole(years.hours), years.hours.first, look.c())
-            let width = look.c().line_mark_width
-            assert years.mark_at(far, far.left + width * 0.75, width) == .Some((START, .Newer))
-            for (x, how) in [(g.left, first.how), (g.right, last.how), (g.right, first.how)] {
-                ruler.draw_knob(mut knob.out, own, at_hour(0), view, LineLook { hover: .Some(x) }, BOX, look, 1.0)
-                knob.settle(draw.marks.Fades.NONE)
-                let hour = if x == g.left { START } else { START + 2 }
-                assert ruler.tip.width == look.cx.width("${value.date.format_date_time(hour)} · ${how.words()}", look.c().line_tick_major_font)
-                if how == .HalfDone { own.doubts[1].how = .Newer }
-            }
-            assert sheet.out.faults.is_empty() && knob.out.faults.is_empty()
-        }
-    }
-}
-test "the pointer, the paint and the speech of a marked hour begin and end where playback shows it" {
-    provide { sys.maths.C64 } {
-        let c = Kit.new().styles.chrome
-        let extent = game.time.Extent { first: START, last: START + 4 }
-        let own = Line { key: draw.marks.Key.of("short"), hours: Hours.of(extent), doubts: [record.records.Doubt { branch: 1, first: START + 1, last: START + 1, how: .Newer }] }
-        let g = Geometry.of(BOX, own, View.whole(own.hours), own.hours.first, c)
-        for tenth in 0..41i32 {
-            let position = START.to_f64() + tenth.to_f64() * 0.1 + 0.01
-            let is_marked = tenth >= 10 && tenth < 20
-            let at = own.mark_at(g, g.x_of(position), c.line_mark_width)
-            assert if is_marked { at == .Some((START + 1, .Newer)) } else { at is .None }
-            assert own.said(position).contains("Read late") == is_marked && own.mark_said(position).is_some() == is_marked
-        }
-        let painted = g.mark_span(own.doubts[0], c.line_mark_width)
-        assert painted is .Some(span) && !span.is_widened && span.left == g.x_of(own.hours.first + 1.0) && span.right == g.x_of(own.hours.first + 2.0)
-        // What lies wholly before or behind the stretch that is seen isn't painted at its edge.
-        for view in [View { from: own.hours.first + 2.0, to: own.hours.last }, View { from: own.hours.first, to: own.hours.first + 0.9 }] { assert Geometry.of(BOX, own, view, own.hours.first, c).mark_span(own.doubts[0], c.line_mark_width) is .None }
-        // The last hour has no room behind it: it is painted, and pointed at, as wide as the narrowest mark.
-        own.doubts[0] = record.records.Doubt { first: START + 4, last: START + 4, ..own.doubts[0] }
-        assert own.mark_at(g, g.right, c.line_mark_width) == .Some((START + 4, .Newer)) && own.mark_at(g, g.right - c.line_mark_width * 0.5, c.line_mark_width) == .Some((START + 4, .Newer)) && own.mark_at(g, g.right - c.line_mark_width * 2.0, c.line_mark_width) is .None
-    }
 }
 test "the hour under the pointer stays there while a line is zoomed" {
     provide { sys.maths.C64 } {
@@ -261,13 +202,11 @@ test "the plate has room for all of its controls, and the way out of the full sc
             for stop in bars.stops { assert stop.place.rect.x0 >= bars.laid.bar.x0 && stop.place.rect.x1 <= bars.laid.bar.x1 && stop.place.rect.y1 <= bars.laid.bar.y1 }
             // A menu hangs below the plate, not below its button.
             assert (bars.place_of(.Speed) ?? draw.marks.Rect {}).y1 == bars.laid.bar.y1 && bars.align_of(.Speed) is .Start && bars.place_of(.Date) is .None
-            // A save and a marked hour at the same place are both told.
-            bars.model.line[0].doubts = [record.records.Doubt { branch: 1, first: START + 5000, last: START + 5000, how: .HalfDone }]
-            let (g, late) = (bars.scrubber_geometry(c), mark_text(START + 5000, START + 5000, .HalfDone))
+            let g = bars.scrubber_geometry(c)
             let x = g.box.x0 + g.x_of((START + 5000).to_f64())
-            assert bars.scrubber_tip(x, c) == (bars.model.line[0].loads[0].text.clone(), .Some(late.clone()))
+            assert bars.scrubber_tip(x, c) == (bars.model.line[0].loads[0].text.clone(), .None)
             bars.model.line[0].loads = []
-            assert bars.scrubber_tip(x, c) == (late, .None) && bars.scrubber_tip(x + c.line_mark_width * 3.0, c).0 == day_said(shown_hour(bars.scrubbed_at(x + c.line_mark_width * 3.0, c)))
+            assert bars.scrubber_tip(x + c.line_mark_width * 3.0, c).0 == day_said(shown_hour(bars.scrubbed_at(x + c.line_mark_width * 3.0, c)))
             // Hidden, there is nothing left to hang on.
             bars.overlay.is_shown = false
             bars.stand_at(on(100.0, 20.0), look)
@@ -277,6 +216,20 @@ test "the plate has room for all of its controls, and the way out of the full sc
 }
 
 // Pages of the sidebar.
+
+test "the sidebar resize handle ends at the window edge on a fractional scale" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let bars = Bars.new(false)
+            bars.model.signs = [Sign.Glyph { icon, colour: .None } for icon in [draw.icons.Icon.Map, .Ship, .Grid, .Folder]]
+            let frame = Frame { width: 1500.0 / 0.9, height: 950.0 / 0.9, has_side: true, side_width: 232.0, shown: 1.0, ..bars.frame }
+            lay_shell(bars.model, frame, .None, kit.look(), mut bars.laid)
+            let .Some(rail) = bars.laid.rail(kit.styles.chrome.rail_width) else { assert false; return }
+            assert rail.y1 == frame.height && rail.x1 == frame.side_width
+        }
+    }
+}
 
 priv fn page_row(name: str) -> PageRow { PageRow { id: settings.pages.PageId { text: name.clone() }, sign: .Glyph { icon: .Map, colour: .None }, label: name.clone(), count: 1, is_unsaved: false, is_renaming: false } }
 priv fn page_item(at: u32, y: f32) -> Placed { Placed { what: .Control(.Page(at), plain_skin(.Glow, 0.0)), rect: draw.marks.Rect.of(0.0, y, 100.0, y + 20.0), zone: .Side, clip: .Some(draw.marks.Rect.of(0.0, 0.0, 100.0, 60.0)) } }
@@ -358,8 +311,9 @@ test "what is said of a recording stands once under its title" {
         .UnrecognisedBuild(settings.campaigns.GameVersion { version: mismatch.clone() }), .UnrecognisedBuild(settings.campaigns.GameVersion { version: mismatch.clone() })
         .Partial(settings.campaigns.Detail { detail: "a" }), .Mods(settings.campaigns.Detail { detail: "m" }), .Partial(settings.campaigns.Detail { detail: "b" }), .Partial(settings.campaigns.Detail { detail: "a" })
         .EventLoss(settings.campaigns.LostHours { after: 1, hour: 2 }), .Damaged(settings.campaigns.DamagedParts { parts: 2, detail: "c" })
+        .History(settings.campaigns.Detail { detail: "Two beginnings" })
     ]
-    let wanted: Vec<(str, Vec<str>)> = [(GAME_UNVERIFIED, [mismatch]), ("Partial Recording", ["a", "b"]), ("Mods", ["m"]), ("Recording Damage", ["2 · c"])]
+    let wanted: Vec<(str, Vec<str>)> = [(GAME_UNVERIFIED, [mismatch]), ("Partial Recording", ["a", "b"]), ("Mods", ["m"]), ("Recording Damage", ["2 · c"]), ("Branches", ["Two beginnings"])]
     assert detail_groups(notices) == wanted
 }
 priv fn missing_for(move cause: Option<game.values.unheld.Cause>, count: u64) -> game.values.unheld.Group { game.values.unheld.Group { cause, reason: "Not read yet...", data: [game.values.unheld.Datum { data: "Fuel", first_hour: .None } for _ in 0..count] } }

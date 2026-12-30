@@ -8,10 +8,36 @@ enum Format { None, Segments, Groups, Constant }
 enum SymbolMap { None, Plain, SimpArabic, TradArabic, Unknown }
 
 @derive(Copy)
-pub struct Characters {
+struct MapIndex {
+    priv format: Format
+    priv symbol_map: SymbolMap
+    priv map: Span
+}
+
+@derive(Copy)
+pub struct CharacterIndex {
+    priv shaping: MapIndex
+    priv layout: MapIndex
+    priv variants: Span
+}
+fn CharacterIndex.in_file(idx: CharacterIndex, file: [u8]) -> Characters from { file } {
+    Characters { shaping: idx.shaping.in_file(file), layout: idx.layout.in_file(file), variants: idx.variants.slice(file) }
+}
+fn MapIndex.in_file(idx: MapIndex, file: [u8]) -> GlyphMap from { file } {
+    GlyphMap { format: idx.format, symbol_map: idx.symbol_map, map: idx.map.slice(file) }
+}
+
+@derive(Copy)
+struct GlyphMap {
     priv format: Format
     priv symbol_map: SymbolMap
     priv map: [u8]
+}
+
+@derive(Copy)
+pub struct Characters {
+    priv shaping: GlyphMap
+    priv layout: GlyphMap
     priv variants: [u8]
 }
 
@@ -30,21 +56,27 @@ priv fn symbol_map_of(os2: [u8]) -> SymbolMap {
 }
 
 /// A symbol cmap stays a symbol cmap even when its font page has no known remapping.
-fn Characters.is_symbol(characters: Characters) -> bool { characters.symbol_map != .None }
+fn Characters.is_symbol(characters: Characters) -> bool { characters.layout.symbol_map != .None }
 
-priv fn characters_of(cmap: [u8], os2: [u8]) -> Characters from { cmap } {
-    let found = Characters { format: .None, symbol_map: .None, map: cmap[0..0], variants: cmap[0..0] }
+priv fn character_index_of(file: [u8], cmap_span: Span, os2_span: Span) -> CharacterIndex {
+    let cmap = cmap_span.slice(file)
+    let os2 = os2_span.slice(file)
+    let empty = MapIndex { format: .None, symbol_map: .None, map: Span {} }
+    let found = CharacterIndex { shaping: empty, layout: empty, variants: Span {} }
     let best: u8 = 0
+    let best_layout: u8 = 0
     let count = (u16_at(cmap, 2) ?? 0).to_u64()
     if 4 + count * 8 > cmap.len() { return found }
     for back in 0..count {
         let at = 4 + (count - 1 - back) * 8
         let platform = u16_at(cmap, at) ?? 0
         let encoding = u16_at(cmap, at + 2) ?? 0
-        let map = rest(cmap, (u32_at(cmap, at + 4) ?? 0).to_u64()) ?? cmap[0..0]
+        let off = (u32_at(cmap, at + 4) ?? 0).to_u64()
+        let map_span = if off <= cmap.len() { Span { start: cmap_span.start + off, len: cmap.len() - off } } else { Span {} }
+        let map = map_span.slice(file)
         let format = u16_at(map, 0) ?? 0xffff
         if platform == 0 && encoding == 5 {
-            if format == 14 && found.variants.len() == 0 { found.variants = map }
+            if format == 14 && found.variants.len == 0 { found.variants = map_span }
             continue
         }
         let rank: u8 = if platform == 3 && encoding == 0 { 3 }
@@ -52,11 +84,16 @@ priv fn characters_of(cmap: [u8], os2: [u8]) -> Characters from { cmap } {
             else if platform == 0 || platform == 2 || (platform == 3 && encoding == 1) { 1 }
             else { 0 }
         let known: Format = if format == 4 && map.len() >= 16 { .Segments } else if format == 12 && map.len() >= 16 { .Groups } else if format == 13 && map.len() >= 16 { .Constant } else { .None }
-        if rank > best && known != .None {
+        if known == .None { continue }
+        if rank > best {
             best = rank
-            found.format = known
-            found.symbol_map = if rank == 3 { symbol_map_of(os2) } else { .None }
-            found.map = map
+            found.shaping = MapIndex { format: known, symbol_map: if rank == 3 { symbol_map_of(os2) } else { .None }, map: map_span }
+        }
+        // Skrifa selects among formats 4 and 12. A last-resort font may also
+        // supply a format 13 that HarfRust uses after a face has been chosen.
+        if rank > best_layout && known != .Constant {
+            best_layout = rank
+            found.layout = MapIndex { format: known, symbol_map: if rank == 3 { .Plain } else { .None }, map: map_span }
         }
     }
     found
@@ -64,20 +101,20 @@ priv fn characters_of(cmap: [u8], os2: [u8]) -> Characters from { cmap } {
 
 /// The glyph the text shaper can draw, including HarfRust's legacy Arabic font pages.
 pub fn Font.glyph(font: Font, character: u32) -> Option<u32> {
-    font.characters.glyph(character, font.characters.symbol_map)
+    font.characters.shaping.glyph(character)
 }
 
 /// The dashboard chooses a face before shaping, using Skrifa's charmap. Its only symbol
 /// fallback is U+F000 plus a byte. An Arabic font page must not take over that choice.
 pub fn Font.layout_glyph(font: Font, character: u32) -> Option<u32> {
-    font.characters.glyph(character, if font.characters.is_symbol() { .Plain } else { .None })
+    font.characters.layout.glyph(character)
 }
 
-priv fn Characters.glyph(characters: Characters, character: u32, symbols: SymbolMap) -> Option<u32> {
+priv fn GlyphMap.glyph(characters: GlyphMap, character: u32) -> Option<u32> {
     match characters.find(character) {
         .Some(glyph) => .Some(glyph)
         .None => {
-            let mapped = match symbols {
+            let mapped = match characters.symbol_map {
                 .None | .Unknown => 0u32
                 .Plain => if character <= 0xff { character + 0xf000 } else { 0 }
                 .SimpArabic => arabic_pua_simp(character)
@@ -89,7 +126,7 @@ priv fn Characters.glyph(characters: Characters, character: u32, symbols: Symbol
 }
 pub fn Font.covers(font: Font, character: u32) -> bool { font.glyph(character) is .Some(_) }
 
-priv fn Characters.find(characters: Characters, character: u32) -> Option<u32> {
+priv fn GlyphMap.find(characters: GlyphMap, character: u32) -> Option<u32> {
     let glyph: Option<u32> = match characters.format {
         .None => .None
         .Segments => (try in_segments(characters.map, character)).ok()
@@ -199,9 +236,9 @@ priv fn own_glyph(map: [u8], list: u64, character: u32) -> u32 fails { Broken } 
 
 /// Hands over every character and its glyph, in the font's order.
 fn Font.each_character(font: Font, take: (u32, u32) -> () from { take }) {
-    let map = font.characters.map
+    let map = font.characters.layout.map
     let past: u32 = 0
-    match font.characters.format {
+    match font.characters.layout.format {
         .Segments => {
             let count = (u16_at(map, 6) ?? 0).to_u64() / 2
             let (ends, starts) = (14u64, 16 + count * 2)

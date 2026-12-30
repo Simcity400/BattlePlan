@@ -1,5 +1,12 @@
 namespace map.aircraft
 
+test "the model of a plane is identified by its whole equipment key with or without a prefix" {
+    let keys: Set<str> = Set.new()
+    let _ = keys.insert("jet_fighter")
+    assert is_plane("jet_fighter_entity", keys) && is_plane("country_jet_fighter_entity", keys)
+    assert !is_plane("twinjet_fighter_entity", keys) && !is_plane("jet_fighter_extra_entity", keys)
+}
+
 test "a line in the air takes the shorter way over the seam" {
     assert over_the_seam([1_000_000, 0], [2_000_000, 5], 100) == [[1_000_000, 0], [2_000_000, 5]]
     // From 90 to 5 on a map of 100: the western end is moved behind the eastern one.

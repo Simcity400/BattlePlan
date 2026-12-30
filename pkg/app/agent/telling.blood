@@ -382,7 +382,7 @@ fn Operator.widget_command(mut own: Operator, request: agent.request.Request, as
     let beside: Option<str> = .None
     if request.text("campaign") is .Some(campaign) && campaign != "shown" {
         let path = app.data.recording_path(campaign)?
-        let _ = own.checked_to_open(asker, path, std.BTreeMap.new<str, str>(), .None, .None)?
+        check_header(path)?
         own.acts.push(.GuardOpen { path: path.clone() })
         beside = .Some(path)
     }

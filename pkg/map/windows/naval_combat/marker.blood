@@ -70,8 +70,8 @@ priv fn Sea.participant(sea: Sea, names: CountryNames, country: u32) -> str fail
 /// Refuses a table that is not whole, in the words of the card.
 priv fn Sea.card_table(sea: Sea, table: record.tables.Table) fails { content.Refused } {
     let name = table.name()
-    let .Some(held) = sea.frame().table(table) else { fail content.Refused { why: "$name is unavailable (${record.derive.NOT_SELECTED})" } }
-    match held.stand {
+    let .Some(stand) = sea.frame().stand(table) else { fail content.Refused { why: "$name is unavailable (${record.derive.NOT_SELECTED})" } }
+    match stand {
         .Complete => ()
         .Truncated { missing } => fail content.Refused { why: "$name is truncated ($missing rows unread)" }
         .Unavailable { reason } => fail content.Refused { why: "$name is unavailable ($reason)" }

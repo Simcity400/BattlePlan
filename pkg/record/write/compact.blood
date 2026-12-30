@@ -16,7 +16,7 @@ pub enum CompactionEnd {
 pub fn CompactionEnd.text(ended: CompactionEnd) -> str {
     match ended {
         .Installed { length, is_settled } => if is_settled { "compacted while recording: $length bytes" } else { "compacted while recording: $length bytes, its old tail is given back at the next compaction" }
-        .Dropped => "a compaction was dropped: the recording changed shape while it was laid out; the next one takes it up"
+        .Dropped => "a compaction was dropped: the recording changed shape while it was laid out, or its end came; the next one takes it up"
         .Failed { why } => "a compaction failed ($why); the recording is left as it was and the next one tries again"
     }
 }
@@ -42,19 +42,20 @@ pub fn Writer.lay_out_here(mut writer: Writer, path: str, begun: Begun, manner: 
         container.close()
         fail .Misused { why: "another file has the recording's name" }
     }
-    let laid = try lay_out(container, begun, manner) { => true }
+    let laid = try lay_out(container, begun, manner, { => true })
     container.close()
     (move laid)?
 }
 
 /// Installs an image and moves it down, or gives it up when the recording has changed too much since it began.
-pub fn Writer.compact(mut writer: Writer, move image: Image, floor: u64) -> CompactionEnd needs { Writing } fails { NotWritten } { writer.compact_in_steps(move image, floor, { => false })? }
-fn Writer.compact_in_steps(mut writer: Writer, move image: Image, floor: u64, step: () -> bool) -> CompactionEnd needs { Writing } fails { NotWritten } {
-    if !writer.install_in_steps(image, step)? {
+pub fn Writer.compact(mut writer: Writer, move image: Image, floor: u64) -> CompactionEnd needs { Writing } fails { NotWritten } { writer.compact_in_steps(move image, floor, { => false }, { => true })? }
+/// `go_on`: when it says no, whatever isn't begun is left for the next one. The file is a whole recording at any of these places.
+fn Writer.compact_in_steps(mut writer: Writer, move image: Image, floor: u64, step: () -> bool, go_on: () -> bool) -> CompactionEnd needs { Writing } fails { NotWritten } {
+    if !writer.install_in_steps(image, step, go_on)? {
         writer.forget_begun()
         return .Dropped
     }
-    let is_settled = writer.settle_in_steps(floor, step)?
+    let is_settled = writer.settle_in_steps(floor, step, go_on)?
     .Installed { length: writer.len(), is_settled }
 }
 

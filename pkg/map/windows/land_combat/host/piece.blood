@@ -71,7 +71,7 @@ fn lacks_art(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -
     let art: view map.gui.sprites.Art = given.pictures.art
     let lacks = false
     for own in assets.sprites.to_vec_cloned() { if art.find(own) is .Some(id) && art.sprite(id) is .None { lacks = true } }
-    // Letters that the files declare come with `want_later`. A font that no file has never comes.
+    // The window requests declared fonts for itself and its rows. A font that no file has never comes.
     for own in assets.fonts.to_vec_cloned() { if art.find_font(own) is .None && given.interface.registry.fonts.get_or_fallback(own) is .Some(_) { lacks = true } }
     lacks
 }
@@ -173,6 +173,7 @@ struct Look {
     opacity: Option<f32> = .None
     color: Option<[f32; 4]> = .None
     enabled: Option<bool> = .None
+    checked: Option<bool> = .None
     hidden: bool = false
     size: Option<[f32; 2]> = .None
     offset: [f32; 2] = [0.0, 0.0]
@@ -180,14 +181,14 @@ struct Look {
 fn Widget.look(widget: Widget) -> Look {
     Look {
         text: widget.text.clone(), text_scroll_lines: widget.text_scroll_lines, sprite: widget.sprite.clone(), retain_sprite: widget.retain_sprite, flag: widget.flag.clone(), fill: widget.fill, progress: widget.progress
-        frame: widget.frame, rotation: widget.rotation, stretch: widget.stretch, scale: widget.scale, caret: widget.caret, opacity: widget.opacity, color: widget.color, enabled: widget.enabled, hidden: widget.hidden
+        frame: widget.frame, rotation: widget.rotation, stretch: widget.stretch, scale: widget.scale, caret: widget.caret, opacity: widget.opacity, color: widget.color, enabled: widget.enabled, checked: widget.checked, hidden: widget.hidden
         size: widget.size, offset: widget.offset
     }
 }
 /// Whether a widget still looks like this.
 fn Look.fits(look: Look, widget: Widget) -> bool {
     look.hidden == widget.hidden && look.text == widget.text && look.sprite == widget.sprite && look.frame == widget.frame && look.fill == widget.fill && look.progress == widget.progress && look.flag == widget.flag
-        && look.color == widget.color && look.opacity == widget.opacity && look.offset == widget.offset && look.enabled == widget.enabled && look.rotation == widget.rotation && look.stretch == widget.stretch
+        && look.color == widget.color && look.opacity == widget.opacity && look.offset == widget.offset && look.enabled == widget.enabled && look.checked == widget.checked && look.rotation == widget.rotation && look.stretch == widget.stretch
         && look.scale == widget.scale && look.size == widget.size && look.caret == widget.caret && look.retain_sprite == widget.retain_sprite && look.text_scroll_lines == widget.text_scroll_lines
 }
 
@@ -316,6 +317,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
         one.shield = shield
         one.texture = texture
         one.enabled = widget.enabled
+        one.checked = widget.checked
     })
     if widget.size is .Some(_) && widget.flag is .None && element.container() is .None && element.list() is .None { piece.fault(number, path, "runtime drawable size has no native setter binding") }
     piece.knows[at] = .Said

@@ -6,6 +6,14 @@
  "drawn": true,
  "steps": [
   [["session", "start", "--size", "960x600", "--scale", "1.1111112"]],
+  [["app", "shot", "--inline"], "it.size == [960, 600]"],
+  [["app", "shot", "--inline", "--region", "100,80,400,300", "--max-edge", "160"],
+   "it.size == [160, 120] and it.path.endswith('shot-0002.png')",
+   "blocked = it.path.removesuffix('shot-0002.png') + 'shot-0003.png'"],
+  {"folder": "$(blocked)"},
+  [["app", "shot", "--inline"], "fails write.failed"],
+  [["app", "shot", "--inline", "--region", "50,50,200,150"],
+   "it.size == [200, 150] and it.path != blocked and listing(blocked) == []"],
   {"each": [["app", "shot", "--region", "2000,0,10,500", "--max-edge", "128"], ["app", "shot", "--region", "0,900,500,10", "--max-edge", "128"], ["app", "shot", "--region", "NaN,0,50,50", "--max-edge", "128"], ["app", "shot", "--region", "0,0,inf,20", "--max-edge", "128"], ["app", "shot", "--region", "1,2,bad,3,4", "--max-edge", "128"], ["app", "shot", "--region", "-55,0,10,10", "--max-edge", "128"]],
    "so": [
     "fails region.invalid"]},

@@ -78,7 +78,6 @@ priv fn said_stamp(own: Lanes, lane: Lane, is_dark: bool) -> draw.marks.Stamp {
 priv fn feed_text(text: value.Value<value.Text>, mut d: draw.marks.Digest) {
     match text {
         .Known(own) => { d.u8(0); d.text(own.text()) }
-        .Part { value: own, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(own.text()); d.text(reason.text()) }
         .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
     }
 }
@@ -92,7 +91,6 @@ priv fn feed_number(x: value.number.Fixed, mut d: draw.marks.Digest) {
 priv fn feed_amount(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
     match figure {
         .Known(x) => { d.u8(0); feed_number(x, mut d) }
-        .Part { value: x, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); feed_number(x, mut d); d.text(reason.text()) }
         .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
     }
 }

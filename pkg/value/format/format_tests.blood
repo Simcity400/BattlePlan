@@ -24,22 +24,26 @@ test "a set of figures gets one form" {
     let first = set_forms(set, .Amount)[0]
     assert format_shared(set[0], .Amount, first)? == "1.50"
 }
-test "what is missing is reported under what is drawn and what it is about" {
+test "an absent figure is empty and a pending figure still loads" {
     provide { value.missing.Met.Gathering } {
         value.missing.Gathered.begin("Fuel Stock")
         let text = format_value(value.not_recorded(value.Reason.of("too old")), .Integer, Options { about: "Fuel" })?
         assert text.look is .NotRecorded && text.drawn == ""
         value.missing.Gathered.end()
         assert printed(value.not_recorded(value.Reason.of("unheard")), .Integer).look is .NotRecorded
-        let met = value.missing.Gathered.taken()
-        assert met.len() == 1 && met.groups()[0].data.len() == 2
+        assert printed(value.pending(value.Reason.of("reading")), .Integer).spoken == "Loading"
         assert value.missing.Gathered.taken().is_empty()
     }
 }
-test "at least that much" {
-    provide { value.missing.Met.Nowhere } {
-        let text = printed(value.part(parsed("5"), value.Reason.of("why"), .AtLeast), .Integer)
-        assert text.drawn == "5+" && text.spoken == "5 or more"
+test "all readings use the same printed and spoken number" {
+    provide { value.missing.Met.Gathering } {
+        value.missing.Gathered.begin("Casualties")
+        let reading = format_value(.Known(parsed("796198")), .Integer, Options {})?
+        assert reading.drawn == "796,198" && reading.spoken == "796,198"
+        let zero = format_value(.Known(parsed("0")), .Integer, Options { compact: true })?
+        assert zero.drawn == "0" && zero.spoken == "0"
+        value.missing.Gathered.end()
+        assert value.missing.Gathered.taken().is_empty()
     }
 }
 test "whole percentages add up" { assert whole_percents([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]) == .Some([34, 33, 33]) }

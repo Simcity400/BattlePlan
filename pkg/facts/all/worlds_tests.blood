@@ -42,7 +42,7 @@ test "a name that follows from the state of the world waits for that world, and 
         answer.keys.push(facts.kit.RowKey { high: 1, low: 1 })
         answer.ids = [.Word(0), .Nothing, .Word(1)]
         let given = Answers.nothing()
-        given.of.push(Given { dataset: .Politics(.PowerBalance), which: .All, lists: [], entry: .None, hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        given.of.push(Given { dataset: .Politics(.PowerBalance), which: .All, lists: [], entry: .None, hour: 1, answer, book: facts.kit.NameBook.new(), kept: .Nothing })
         let kept = record.hour.Kept.nothing()
         let told = names(on, kept, [], mut given, 0, [0])?
         assert told.texts[2][0] is .Some(.Known(side)) && side.text() == "GER at 6500"

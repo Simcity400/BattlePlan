@@ -129,7 +129,6 @@ priv fn words_of(lines: facts.kit.Lines, slot: Option<u32>, is_planted: bool) ->
                 .Absent => {}
                 .Value(units) => words.push("${lines.open[line].key} at $hour $units")
                 .Missing(why) => words.push("${lines.open[line].key} at $hour missing ${reason(lines, why)}")
-                .AtLeast { units, why } => words.push("${lines.open[line].key} at $hour $units at least ${reason(lines, why)}")
             }
         }
     }

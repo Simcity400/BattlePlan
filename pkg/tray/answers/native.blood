@@ -21,9 +21,9 @@ pub const NOT_RUNNING: str = "recorder.notRunning"
 pub const BUSY: str = "recorder.busy"
 pub const FOLLOW: str = "panel follow"
 
-/// Which recorder this is: whose settings it works with, and which run of the program. Another run is another recorder.
+/// Which recorder this is: whose settings and data folders it works with, and which run of the program. Another run is another recorder.
 @derive(Eq)
-pub struct Place { pub profile: str, pub generation: str }
+pub struct Place { pub profile: str, pub data: str, pub generation: str }
 
 /// What came of a wish to record.
 pub enum Begun {
@@ -79,14 +79,19 @@ pub layer NotStanding: Standing {
 /// What answering takes from outside.
 bundle Answering = { tray.state.Recorder, Standing, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
 
-/// Without links, for one folder may have two names.
-priv fn resolved(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
 priv fn leaving() -> agent.Failure { agent.Failure.busy(LEAVING, "BattlePlan Recorder is quitting, so it starts nothing more.") }
 /// Why this recorder doesn't answer the request at all.
 fn refused_at(request: std.json.Value, own: Place) -> Option<agent.Failure> needs { Standing, std.sys.Fs } {
     let .Some(asked) = game.json.text_at(request, "profile") else { return .Some(agent.Failure.usage("args.missing", "The request doesn't say which BattlePlan profile it is for.")) }
-    if asked != own.profile && resolved(asked) != resolved(own.profile) {
-        return .Some(agent.Failure.busy(BUSY, "BattlePlan Recorder is working for the BattlePlan profile in ${own.profile}, so nothing was done for the one in $asked.").with_hint("It quits a minute after its last recording is saved and its window is closed.").with_details(game.json.object([("profile", game.json.of_text(own.profile))])))
+    let .Some(asked_data) = game.json.text_at(request, "dataFolder") else { return .Some(agent.Failure.usage("args.missing", "The request doesn't say which BattlePlan data folder it is for.")) }
+    if !same_folder(asked, own.profile) || !same_folder(asked_data, own.data) {
+        let message = if !same_folder(asked, own.profile) {
+            "BattlePlan Recorder is working for the BattlePlan profile in ${own.profile}, so nothing was done for the one in $asked."
+        } else {
+            "BattlePlan Recorder is working for the BattlePlan data in ${own.data}, so nothing was done for the one in $asked_data."
+        }
+        let details = game.json.object([("dataFolder", game.json.of_text(own.data)), ("profile", game.json.of_text(own.profile))])
+        return .Some(agent.Failure.busy(BUSY, message).with_hint("It quits a minute after its last recording is saved and its window is closed.").with_details(move details))
     }
     if game.json.text_at(request, "generation") is .Some(run) && run != own.generation { return .Some(agent.Failure.failed(REFUSED, "BattlePlan Recorder was started again, so nothing was changed.")) }
     let command = game.json.text_at(request, "command") ?? ""
@@ -188,8 +193,7 @@ pub fn native_status(snapshot: tray.state.Snapshot, around: Around) -> std.json.
         members.push(("problem", game.json.object(move own)))
     }
     if snapshot.build_warning is .Some(warning) { members.push(("buildWarning", game.json.of_text(warning))) }
-    let doubt: Option<str> = if snapshot.content_unknown.is_some() { snapshot.content_unknown.clone() } else { snapshot.settings_differ.clone() }
-    if doubt is .Some(warning) { members.push(("contentWarning", game.json.of_text(warning))) }
+    if snapshot.content_warning() is .Some(warning) { members.push(("contentWarning", game.json.of_text(warning))) }
     game.json.object(move members)
 }
 priv fn native_now() -> std.json.Value needs { tray.state.Recorder } { native_status(tray.state.Recorder.snapshot(), around()) }

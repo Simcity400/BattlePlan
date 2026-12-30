@@ -18,8 +18,8 @@ pub fn Outcome.why(outcome: Outcome) -> Option<str> { if outcome is .Refused(why
 ///     if own.act(.Simulator(.Import(code))) is .Refused(why) { .. }
 ///
 /// `.Playback(.Seek(..))` 1 us and no memory; others some copies; a changed setting copies all settings, 0.1 ms. Nothing in it waits.
-pub fn App.act(mut a: App, event: settings.app.AppEvent) -> Outcome needs { Drawing } {
-    if event is .Leave(_) || (event is .Leaving(own) && own is .Stay) { a.books.reopen = .None }
+pub fn App.act(mut a: App, event: settings.app.AppEvent, reopen: Option<(str, str)> = .None) -> Outcome needs { Drawing } {
+    if event is .Leave(_) || (event is .Leaving(own) && own is .Stay) { a.books.reopen = reopen.clone() }
     // Whoever asks for the folder by hand may have made it anew, and a watch stays with the folder that it was opened on. What the watch itself has told goes through `step`.
     if event is .Library(.Refresh) && a.books.first_list is .None { a.books.watched = .None }
     let queue: Vec<settings.app.AppEvent> = []
@@ -41,6 +41,7 @@ fn App.step(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.ap
     let covered = a.state.location() is .Settings(_)
     let came = try a.state.step(event)
     if shown_loan(a.state) != was_loan {
+        a.show_art(false)
         a.let_simulator_go()
         a.finish_lending()
     }
@@ -95,6 +96,15 @@ fn App.drain(mut a: App, move queue: Vec<settings.app.AppEvent>) needs { Drawing
 fn App.take_listing(mut a: App, move answer: settings.library.LibraryAnswer, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     let came = try a.state.listed(move answer)
     let _ = a.do_all(move came, mut queue)
+}
+/// Applies a preview drag/zoom gesture while preserving the live window's projection scale on fixed-camera reframes.
+fn App.reframe_export(mut a: App, event: settings.export.ExportEvent) -> Outcome needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    let came = a.do_all(try a.state.reframe_export(event), mut queue)
+    if came is .Refused(why) { queue.push(notice(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser)) }
+    if !(came is .Nothing) { a.clock.is_due = true }
+    a.drain(move queue)
+    came
 }
 /// Takes an answer of the simulator's host over (`settings.app.App.simulated`). For NS12, whose jobs are cases of `Made`.
 pub fn App.take_simulated(mut a: App, move answer: settings.simulator.SimulatorAnswer, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
@@ -168,7 +178,13 @@ fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec
         }
         .CheckFolders { token, folders } => a.check_folders(token, folders)
         .Export(own) => a.do_export(move own, mut queue)
-        .Update(own) => Errands.send(.Update { effect: own, reopen: a.books.reopen.clone() })
+        .Update(own) => {
+            let reopen = a.books.reopen.clone()
+            if own is .Install { .. } && reopen.is_none() && a.state.update().state() is .Installing { of, .. } && a.state.campaigns().shown() is .Some(shown) {
+                reopen = .Some((of.version.clone(), shown.recording.path.text.clone()))
+            }
+            Errands.send(.Update { effect: own, reopen })
+        }
         .Input(own) => a.do_input(own, mut queue)
         .FollowInstall => a.follow_install(mut queue)
         .RetryArt => {
@@ -353,8 +369,7 @@ priv fn App.update_and_reopen(mut a: App, role: settings.campaigns.Role) needs {
     let .Some(slot) = a.state.campaigns().slot(role) else { return }
     let .Failed { path, .. } = slot.state() else { return }
     let again = (version, path.text.clone())
-    let _ = a.act(.Leave(.Restart))
-    if a.state.leaving() is .Asking { .. } { a.books.reopen = .Some(again) }
+    let _ = a.act(.Leave(.Restart), .Some(again))
 }
 /// A line between two views of a widget was let go at this height of the window.
 priv fn App.move_divider(mut a: App, divider: app.bars.Divider, to: f32) needs { Drawing } {

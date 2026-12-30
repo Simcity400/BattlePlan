@@ -12,9 +12,9 @@ priv const NEED_BALANCE: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("
 priv const NEED_STOCK: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("stock_raw")
 priv const NEED_AVAILABLE: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("available_raw")
 priv const CONVOY_POOL: facts.kit.Field = facts.kit.COUNTRIES.field("convoys_raw")
-const STOCKPILE_READS: [facts.kit.Field; 14] = [
+const STOCKPILE_READS: [facts.kit.Field; 15] = [
     STOCK_AMOUNT, LINE_COUNTRY, LINE_VARIANT, LINE_COST, LINE_SPEED, NEED_TYPE, NEED_BALANCE, NEED_STOCK, NEED_AVAILABLE, CONVOY_POOL
-    ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR, facts.shared.LITERAL
+    ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR, DESIGN_FLAGS, facts.shared.LITERAL
 ]
 pub fn stockpile_reads() -> Vec<facts.kit.Field> { with_holders(STOCKPILE_READS) }
 pub fn stockpile_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
@@ -231,7 +231,13 @@ priv fn StockRows.of_all(move found: Vec<(u32, u32)>) -> StockRows {
 }
 
 /// The tables of an hour, with the rows of the asked countries sorted out of those that are not kept by country. `placing`: of the holders of that hour.
-priv struct StockHour { lines: StockRows, needs: StockRows, pools: StockRows, placing: Placing, convoys: ConvoyTypes, lines_why: Option<str>, needs_why: Option<str>, stock_why: Option<str> }
+priv struct StockHour {
+    lines: StockRows, needs: StockRows, pools: StockRows, placing: Placing, convoys: ConvoyTypes
+    /// A recorded convoy design needs a row even when the pool is its country's only stock.
+    /// It does not prove how many other convoy types shared that pool.
+    unclassified: Vec<u32> = []
+    lines_why: Option<str>, needs_why: Option<str>, stock_why: Option<str>
+}
 priv fn StockHour.nothing() -> StockHour { StockHour { lines: StockRows.none(), needs: StockRows.none(), pools: StockRows.none(), placing: Placing.new(), convoys: .NoCategory, lines_why: .None, needs_why: .None, stock_why: .None } }
 /// Whose a row is, by the number of the country.
 priv fn line_country(lines: facts.kit.TableAt, row: u32) -> u32 { (lines.number(LINE_COUNTRY, row) ?? 0).to_u32() }
@@ -242,6 +248,14 @@ priv fn StockHour.at(tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [
     let linked: Option<str> = if links.complete() { .None } else { .Some(links.refusal().why) }
     let is_linked = linked is .None
     let hour = StockHour { convoys: convoys.clone(), lines_why: linked.clone(), needs_why: linked, ..StockHour.nothing() }
+    if convoys is .Unknown(_) || convoys.is_empty() {
+        hour.unclassified = recorded_convoys(tables)
+        // A changed installation withholds the category, but the recorder marked the actual convoy designs.
+        // An unnamed convoy keeps the pool unassigned. Several recorded types share the pool.
+        if convoys is .Unknown(_) && tables.at(facts.kit.VARIANT_DEFINITIONS).complete() && !hour.unclassified.is_empty() && !hour.unclassified.contains(0) {
+            hour.convoys = .Known(hour.unclassified.clone())
+        }
+    }
     let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
     let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
@@ -394,7 +408,11 @@ priv fn country_stock(tables: facts.kit.Tables, hour: StockHour, rules: StockRul
     }
     if tables.at(facts.kit.COUNTRIES).complete() {
         let pools: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
-        for (_, row) in rows_of_slot(hour.pools.of.view_of(), slot) { country.add_pool(tables, rules, hour.convoys, pools.number(CONVOY_POOL, row), mut whys) }
+        for (_, row) in rows_of_slot(hour.pools.of.view_of(), slot) {
+            let pool = pools.number(CONVOY_POOL, row)
+            if (pool ?? 0) != 0 { for token in hour.unclassified { if token != 0 { let _ = country.place(token) } } }
+            country.add_pool(tables, rules, hour.convoys, pool, mut whys)
+        }
     } else { country.miss_pool(tables, rules, hour.convoys, mut whys) }
     country
 }
@@ -548,7 +566,7 @@ pub fn stockpile_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer
         let tag: Option<str> = if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
         let (name, art) = stock_type_name(tables, token, tag)
         let is_part = number_in(answer.ids[at + 3]) != 0
-        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Part { value: text.clone(), reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name.clone() }
+        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Known(text.clone()) } else { name.clone() }
         names.texts[STOCK_NAME].push(.Some(told))
         names.arts[STOCK_ART].push(.Some(art))
     }
@@ -620,6 +638,9 @@ impl facts.sweep.Drawing for StockpileDrawing {
             drawing.types = .Some(types)
         }
         if moved_holders { anew = true }
+        if !anew && past.moved(facts.kit.VARIANT_DEFINITIONS) && (drawing.types is .Some(.Unknown(_)) || drawing.sorted.convoys.is_empty()) {
+            anew = drawing.sorted.unclassified != recorded_convoys(past.tables)
+        }
         if !anew && !moved_words && !STOCK_TABLES.any({ table => past.moved(table) }) { return }
         if anew || moved_words || past.moved(facts.kit.VARIANT_DEFINITIONS) { drawing.kept.forget() }
         if anew {

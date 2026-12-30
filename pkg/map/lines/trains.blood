@@ -14,6 +14,8 @@ pub struct Trains {
     /// By place in `database.wagons` its model and how far that one is seen. None for one without a model.
     wagon_models: Vec<Option<u32>>
     reaches: Vec<Option<map.models.Reach3>>
+    /// Clearance along the track, distinct from the distance between couplings.
+    spans: Vec<Option<f32>>
     longest_wagon: f32
     equipment: EquipmentNames
 }
@@ -89,8 +91,13 @@ pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     trains
 }
 
-/// All of it but what lies on the card. What is wrong with single wagons nobody is told, as in the Rust app: a train without them runs all
-/// the same.
+/// The game measures the root mesh before applying the wagon's own scale.
+fn wagon_span(mesh_z: Option<[f32; 2]>, scale: f32) -> Option<f32> {
+    let ends = mesh_z?
+    let span = (ends[1] - ends[0] + 0.1f32) * scale
+    if span.is_finite() && span >= 0.0f32 { .Some(span) } else { .None }
+}
+
 priv fn read_trains(basis: map.world.Basis, stack: content.layers.Layers) -> Trains needs { map.world.Loading } fails { content.Failure } {
     let rules = TrainRules.read(basis.rules_for(stack))?
     let shelf = map.models.Shelf.of(basis, stack)?
@@ -106,13 +113,22 @@ priv fn read_trains(basis: map.world.Basis, stack: content.layers.Layers) -> Tra
     library.add(shelf, names, mut unsaid)?
     let wagon_models = [library.place(wagon.entity) for wagon in database.wagons]
     let reaches: Vec<Option<map.models.Reach3>> = Vec.with_capacity(wagon_models.len())
+    let spans: Vec<Option<f32>> = Vec.with_capacity(wagon_models.len())
     let longest: f32 = 0.0f32
     for at in 0..wagon_models.len() {
         let wagon: view content.gui.train_gfx.Wagon = database.wagons[at]
-        longest = longest.max(wagon.length)
-        reaches.push(if wagon_models[at] is .Some(model) { .Some(map.models.Reach3.of(library.models[model.to_u64()], wagon.scale, wagon.shift)) } else { .None })
+        if wagon_models[at] is .Some(model) {
+            let body: view map.models.Model = library.models[model.to_u64()]
+            let span = wagon_span(body.mesh_z, wagon.scale)
+            if span is .Some(length) { longest = longest.max(length) }
+            spans.push(span)
+            reaches.push(.Some(map.models.Reach3.of(body, wagon.scale, wagon.shift)))
+        } else {
+            spans.push(.None)
+            reaches.push(.None)
+        }
     }
-    Trains { library, art: map.models.Art {}, rules, cultures, database, wagon_models, reaches, longest_wagon: longest, equipment }
+    Trains { library, art: map.models.Art {}, rules, cultures, database, wagon_models, reaches, spans, longest_wagon: longest, equipment }
 }
 
 priv fn EquipmentNames.of(equipment: content.names.equipment.Database) -> EquipmentNames fails { content.Failure } {
@@ -407,16 +423,16 @@ fn TrainPlan.clear(mut plan: TrainPlan) {
 /// way with the same provinces, joined alike, has the same points at every hour. `heights` is `Basis.heights`.
 ///
 /// A frame: the nodes of one country, each followed to its source, and the points of ways that were not seen before.
-pub fn TrainPlan.make<R: TrainRows>(mut plan: TrainPlan, trains: Trains, rails: Rails, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
+pub fn TrainPlan.make<R: TrainRows>(mut plan: TrainPlan, trains: Trains, rails: Rails, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32, shares: bool = true) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
     plan.clear()
-    let made = try plan.fill(trains, rails.ways, heights, network, rows, ours)
+    let made = try plan.fill(trains, rails.ways, heights, network, rows, ours, shares)
     if made is .Err(refused) {
         plan.clear()
         fail map.hour.withheld(refused.why)
     }
 }
 
-fn TrainPlan.fill<R: TrainRows>(mut plan: TrainPlan, trains: Trains, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
+fn TrainPlan.fill<R: TrainRows>(mut plan: TrainPlan, trains: Trains, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32, shares: bool = true) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
     let .Some(country) = rows.first_country(ours)? else { return }
     plan.country = country
     if !rows.are_whole() { return }
@@ -447,7 +463,7 @@ fn TrainPlan.fill<R: TrainRows>(mut plan: TrainPlan, trains: Trains, ways: RailW
         if weight > 0 { sum = sum.wrapping_add(weight.to_u64()) }
         plan.senders.push(Sender { sum, first, end: plan.asked.len().to_u32() })
     }
-    plan.work_out(ways, heights, network)
+    plan.work_out(ways, heights, network, shares)
     plan.take_routes()
     plan.mark()
 }
@@ -546,10 +562,10 @@ priv fn TrainPlan.wanted_before(plan: TrainPlan) -> u64 {
 }
 
 /// Works out the ways that nobody asked for before, side by side when there are many.
-priv fn TrainPlan.work_out(mut plan: TrainPlan, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks } {
+priv fn TrainPlan.work_out(mut plan: TrainPlan, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, shares: bool = true) needs { std.tasks.Tasks } {
     if plan.wanted.is_empty() { return }
     let keys = [plan.ways[at.to_u64()].key.clone() for at in plan.wanted]
-    let made: Vec<TrainWay> = if keys.len() > 8 {
+    let made: Vec<TrainWay> = if shares && keys.len() > 8 {
         std.tasks.par_map_dynamic(keys, 4) { key => TrainWay.of(ways, heights, network, key) }
     } else {
         [TrainWay.of(ways, heights, network, key) for key in keys]
@@ -901,13 +917,22 @@ priv fn TrainsShown.send(mut shown: TrainsShown, trains: Trains, plan: TrainPlan
     let first = shown.cars.len()
     design.couple(trains.rules, map.models.Random.new(way.seed ^ word), mut shown.cars)
     if shown.cars.len() == first { return }
-    shown.sent = std.num.max(shown.sent.wrapping_add(1), 1)
     let lifetime = way.length()
+    // An open route destroys the train at the missing segment. Only a closed end waits for its tail.
     if !way.is_open {
         let wagons = 0.0f32
-        for at in first..shown.cars.len() { wagons += trains.database.wagons[shown.cars[at].to_u64()].length }
+        for at in first..shown.cars.len() {
+            let car = shown.cars[at].to_u64()
+            let .Some(span) = trains.spans[car] else {
+                shown.cars.truncate(first)
+                let _ = shown.refused.insert("wagon ${trains.database.wagons[car].entity} has no usable mesh bounds for this train")
+                return
+            }
+            wagons += span
+        }
         lifetime += wagons
     }
+    shown.sent = std.num.max(shown.sent.wrapping_add(1), 1)
     let ends = departed + lifetime.to_f64() / trains.rules.speed.to_f64()
     shown.soonest = shown.soonest.min(ends)
     shown.services.push(Service { route, track: way.stamp, number: shown.sent, departed, lifetime, ends, first: first.to_u32(), count: (shown.cars.len() - first).to_u32() })

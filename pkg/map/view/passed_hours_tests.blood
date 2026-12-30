@@ -1,0 +1,159 @@
+namespace map.view
+
+priv fn told_at(hour: i32) -> PassedTold { PassedTold { at: record.file.RunHour { run: 3, hour }, text: .Err("$hour") } }
+/// Every hour of the stretch writes something.
+priv fn run_of(of: Stretch) -> PassedRun { PassedRun { of, told: [told_at(hour) for hour in of.from_ + 1..of.until + 1] } }
+priv fn told_in(told: [PassedTold]) -> Vec<i32> { [one.at.hour for one in told] }
+/// What is told up to an hour, a picture of which has just come.
+priv fn told_up_to(mut texts: PassedTexts, until: i32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    while texts.take(until) is .Some(part) { for hour in told_in(part.told) { out.push(hour) } }
+    out
+}
+priv fn hours_in(from_: i32, until: i32) -> Vec<i32> { [hour for hour in from_ + 1..until + 1] }
+
+test "each passed hour is worked out once and told once in its order, however late its stretch comes" {
+    let texts = PassedTexts {}
+    texts.begin_at(10, true)
+    let turn = texts.turn
+    let first = texts.missing(25, false)
+    assert first == [Stretch { from_: 10, until: 25 }]
+    texts.give(first)
+    // The second one goes on where the first ends, also while nobody has seen anything of it.
+    let second = texts.missing(40, false)
+    assert second == [Stretch { from_: 25, until: 40 }]
+    texts.give(second)
+    assert texts.missing(40, false).is_empty() && texts.missing(40, true) == [Stretch { from_: 10, until: 40 }]
+    // It is there before the other: nothing is told until that has come, and nobody is asked for it again.
+    texts.receive(turn, second, [run_of(second[0])])
+    texts.go_on(40, true, false)
+    assert told_up_to(mut texts, 39).is_empty() && texts.told == .Some(10) && texts.missing(39, false).is_empty() && texts.take_shown() is .None && texts.owes()
+    texts.receive(turn, first, [run_of(first[0])])
+    assert told_up_to(mut texts, 39) == hours_in(10, 39)
+    // The picture of 40 tells its own hour.
+    assert texts.take_shown() is .Some(_) && !texts.owes() && texts.told == .Some(40)
+    texts.go_on(41, true, false)
+    assert texts.runs.is_empty() && told_up_to(mut texts, 41).is_empty()
+}
+
+test "a stretch that nobody could work out is asked for again, and one from before a jump counts for nothing" {
+    let texts = PassedTexts {}
+    texts.begin_at(0, true)
+    let turn = texts.turn
+    let (one, two) = (Stretch { from_: 0, until: 10 }, Stretch { from_: 10, until: 20 })
+    texts.give([one, two])
+    texts.receive(turn, [two], [run_of(two)])
+    texts.receive(turn, [one], [])
+    assert texts.missing(30, false) == [one, Stretch { from_: 20, until: 30 }]
+    texts.begin_at(500, true)
+    texts.receive(turn, [one], [run_of(one)])
+    texts.go_on(510, true, false)
+    assert texts.runs.is_empty() && told_up_to(mut texts, 510).is_empty() && texts.missing(510, false) == [Stretch { from_: 500, until: 510 }]
+    // Other options make other texts of the same hours.
+    texts.follow(1, options_of("default"))
+    let now = texts.turn
+    texts.follow(1, options_of("default"))
+    assert texts.turn == now
+    texts.follow(1, options_of("ideology"))
+    assert texts.turn != now
+}
+
+/// Plays at 720 hours a second, a hundred pictures a second, with two who work. An hour takes 4 ms and each passed one `each_us` more; the first job is held up for 300 ms. The largest stretch that somebody got behind the first second, and which hours were told.
+priv fn plays_held_up(each_us: u64) -> (i32, Vec<i32>, i32) {
+    let (lane, shown, told): (NextLane, i32, Vec<i32>) = (NextLane.new(), 1_000, [])
+    lane.texts.begin_at(1_000, true)
+    let (away, most): (Vec<(u64, i32, Vec<Stretch>)>, i32) = ([], 0)
+    for picture in 0..400u64 {
+        let now = picture * 10_000
+        let position = 1_000.0 + now.to_f64() * 720.0 / 1.0e6
+        let (hand, plays) = (position.floor().to_i32(), Plays { speed: 720.0, position })
+        for own in away { if own.0 <= now { lane.receive(NextHour { passes: own.2.clone(), texts: [run_of(of) for of in own.2], texts_turn: lane.texts.turn, ..made(own.1, 7, 0.004) }) } }
+        away.retain({ own => own.0 > now })
+        if lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hand), plays) is .Come(at) { shown = at.at.hour }
+        lane.texts.go_on(shown, true, false)
+        for hour in told_up_to(mut lane.texts, shown) { told.push(hour) }
+        if lane.wants(at_hour(shown), plays, away.len(), { hour => .Some(at_hour(hour)) }) is .Some(at) {
+            let passes = lane.texts.missing(at.at.hour, false)
+            lane.texts.give(passes)
+            let hours: i32 = 0
+            for of in passes { hours += of.until - of.from_ }
+            if picture > 100 { most = std.num.max(most, hours) }
+            away.push((now + 4_000 + hours.to_u64() * each_us + (if picture == 1 { 300_000 } else { 0 }), at.at.hour, passes))
+        }
+    }
+    (most, told, shown)
+}
+test "one who is held up at the start of a play leaves nobody behind for longer, and no hour is lost or told twice" {
+    // Where nearly nothing happens, and where every hour takes most of a millisecond.
+    for each_us in [2u64, 800] {
+        let (most, told, shown) = plays_held_up(each_us)
+        assert most <= 40 && told == hours_in(1_000, shown) && shown > 3_800
+    }
+}
+
+/// Hours whose rows go on from each other, the last of them `last`.
+priv fn quiet_at(first: i32, last: i32) -> map.names.QuietHours { map.names.QuietHours { interval: map.names.EventInterval { run: 3, epoch: 1, from_hour: first - 1, to_hour: last, first: 7, next: 7 }, first_hour: first, is_settled: true } }
+test "quiet hours that were worked out as one stretch are told in the parts to which the pictures come, and each part goes on from the one before" {
+    let texts = PassedTexts {}
+    texts.begin_at(10, true)
+    texts.keep(PassedRun { of: Stretch { from_: 10, until: 50 }, told: [PassedTold { at: record.file.RunHour { run: 3, hour: 30 }, text: .Ok(.Quiet(quiet_at(11, 30))) }, told_at(31), PassedTold { at: record.file.RunHour { run: 3, hour: 50 }, text: .Ok(.Quiet(quiet_at(32, 50))) }] })
+    let parts: Vec<(i32, i32)> = []
+    let before: Option<map.names.EventInterval> = .None
+    for shown in [12i32, 13, 31, 34, 50] {
+        texts.go_on(shown, true, false)
+        while texts.take(shown) is .Some(part) {
+            for one in part.told {
+                let .Ok(.Quiet(quiet)) = one.text else {
+                    before = .None
+                    parts.push((one.at.hour, one.at.hour))
+                    continue
+                }
+                assert one.at.hour == quiet.interval.to_hour && (before is .None || before is .Some(last) && quiet.interval.follows(last))
+                before = .Some(quiet.last())
+                assert quiet.last() == quiet_at(one.at.hour, one.at.hour).interval
+                parts.push((quiet.first_hour, one.at.hour))
+            }
+        }
+    }
+    assert parts == [(11, 12), (13, 13), (14, 30), (31, 31), (32, 34), (35, 50)]
+}
+
+priv fn eye_at(x: f32) -> map.base.Admission needs { sys.maths.C } { map.base.Admission.new(camera_at(x, 90.0f32), [1920, 1080]) }
+test "hours that were passed near the ground are told as they were seen then, whatever the camera does before they come, and those that were passed from afar never" {
+    provide { sys.maths.C } {
+        // 12 and 30 lie where the first camera looks, 20 and 38 where the second one does.
+        for goes_far in [false, true] {
+            let texts = PassedTexts {}
+            texts.begin_at(10, true)
+            let turn = texts.turn
+            let first = texts.missing(25, false)
+            texts.give(first)
+            let second = texts.missing(40, false)
+            texts.give(second)
+            texts.go_on(40, true, false)
+            assert told_up_to(mut texts, 39).is_empty()
+            texts.keep_eye(eye_at(1000.0f32))
+            // The next pictures: elsewhere, or for some of them too high for any text.
+            texts.go_on(44, !goes_far, false)
+            assert told_up_to(mut texts, 43).is_empty()
+            texts.keep_eye(eye_at(3000.0f32))
+            texts.go_on(48, true, goes_far)
+            texts.receive(turn, second, [PassedRun { of: second[0], told: [told_at(30), told_at(38)] }])
+            texts.receive(turn, first, [PassedRun { of: first[0], told: [told_at(12), told_at(20)] }])
+            assert texts.missing(47, false) == [Stretch { from_: if goes_far { 44 } else { 40 }, until: 47 }]
+            let (seen, all, begun): (Vec<i32>, Vec<i32>, Vec<i32>) = ([], [], [])
+            texts.keep(run_of(Stretch { from_: 40, until: 48 }))
+            while texts.take(47) is .Some(part) {
+                for one in part.told {
+                    if part.begins { begun.push(one.at.hour) }
+                    all.push(one.at.hour)
+                    let x: f32 = if one.at.hour == 12 || one.at.hour == 30 { 1000.0f32 } else { 3000.0f32 }
+                    if one.at.hour <= 40 && part.eye is .Some(eye) && eye.admits([x, 1000.0f32, x + 4.0f32, 1004.0f32]) { seen.push(one.at.hour) }
+                }
+            }
+            assert seen == [12, 30]
+            assert all == (if goes_far { [12, 20, 30, 38, 45, 46, 47] } else { [12, 20, 30, 38, 41, 42, 43, 44, 45, 46, 47] }) && begun == (if goes_far { [45, 46, 47] } else { [] })
+            assert texts.take_shown() is .Some(own) && own.eye is .None && !texts.owes()
+        }
+    }
+}

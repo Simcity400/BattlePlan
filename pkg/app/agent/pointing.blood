@@ -241,6 +241,11 @@ priv fn Operator.card_under(mut own: Operator, request: agent.request.Request, a
                 if !card.is_whole { own.warnings.push(agent.Warning { code: "map.cardPartial", message: "The map was still writing this card when the time ran out, so it may be cut short." }) }
                 return card_json(card)
             }
+        } else if own.seen.map.is_card_awaited {
+            if is_late {
+                own.warnings.push(agent.Warning { code: "map.cardPartial", message: "The map was still reading this card when the time ran out, so there is none here yet." })
+                return .Null
+            }
         } else if is_late || is_past(unseen) { return .Null }
         own.run_for(asker, 1.0 / 60.0)?
     }

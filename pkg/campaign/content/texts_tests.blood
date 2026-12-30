@@ -46,43 +46,43 @@ test "a text comes apart into runs of one colour" {
 const FIRST_SAVE: record.file.RevisionPlace = record.file.RevisionPlace { number: 1, length: 661, digest: (2, 3) }
 const NEXT_SAVE: record.file.RevisionPlace = record.file.RevisionPlace { number: 2, length: 1470, digest: (4, 5) }
 
-test "an answer counts for its hours, and what nobody asks for goes" {
-    let all = Told.nothing(FIRST_SAVE)
-    all.keep("a", record.hour.Held { from: 5, until: 9 }, .Ok("one"))
+test "an answer counts for its hours, stays for the session, and clears on a newer save" {
+    let all = SharedTold.nothing(FIRST_SAVE)
+    all.keep(FIRST_SAVE, "a", record.hour.Held { from: 5, until: 9 }, .Ok("one"))
     assert all.find(FIRST_SAVE, "a", 8) is .Some(stood) && stood.answer == .Ok("one") && all.find(FIRST_SAVE, "a", 9) is .None && all.find(FIRST_SAVE, "b", 8) is .None
-    for number in 0..4096i32 { all.keep("$number", record.hour.Held.at(0), .Ok("")) }
-    assert all.find(FIRST_SAVE, "a", 5) is .Some(_)
-    for number in 0..8192i32 { all.keep("$number", record.hour.Held.at(1), .Ok("")) }
-    assert all.find(FIRST_SAVE, "a", 5) is .None && all.find(NEXT_SAVE, "8000", 1) is .None && all.revision == NEXT_SAVE
+    for number in 0..8192i32 { all.keep(FIRST_SAVE, "$number", record.hour.Held.at(1), .Ok("")) }
+    assert all.find(FIRST_SAVE, "a", 5) is .Some(_) && all.find(FIRST_SAVE, "0", 1) is .Some(_) && all.find(FIRST_SAVE, "8000", 1) is .Some(_)
+    assert all.find(NEXT_SAVE, "8000", 1) is .None && all.revision == NEXT_SAVE
 }
 /// Asks for a text of each number as the names of a list do, by the hour it belongs to. How many of them wait for their world.
-priv fn asked_for(mut kept: KeptTelling, count: i32) -> u64 {
+priv fn asked_for(telling: Telling, count: i32) -> u64 {
     let waits: u64 = 0
     for number in 0..count {
         let (hour, name) = (number / 500, "$number")
-        if kept.find(FIRST_SAVE, name, hour) is .Some(_) { continue }
+        if telling.find(FIRST_SAVE, name, hour) is .Some(_) { continue }
         waits += 1
-        kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name, asked: .About(.Country(1)), key: "", text: "", tables: script.triggers.TableSet {} })
+        telling.kept.with { mut kept => kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name: name.clone(), asked: .About(.Country(1)), key: "", text: "", tables: script.triggers.TableSet {} }) }
     }
     waits
 }
-test "a list with more texts than are kept is told whole when it is asked for again" {
-    let kept = KeptTelling.nothing(FIRST_SAVE)
-    assert asked_for(mut kept, 10_000) == 10_000
+test "a list with more than 4096 texts is told whole and never evicted while the save stands" {
+    let telling = Telling.new()
+    defer telling.close()
+    assert asked_for(telling, 10_000) == 10_000
     let worlds: u64 = 0
     loop {
-        let wanted = kept.wanted(2, 1)
+        let wanted = telling.wanted(1)
         if wanted.worlds.is_empty() { break }
         worlds += 1
         let at = wanted.worlds[0].at
-        for held in kept.waiting.remove((at.run, at.hour)) ?? [] { assert kept.has_now(held, Stood { held: record.hour.Held.at(at.hour), answer: .Ok("") }) }
+        let items: Vec<Waiting> = telling.kept.with { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
+        for held in items { telling.keep_told(FIRST_SAVE, held.name, record.hour.Held.at(at.hour), .Ok("")) }
     }
-    // Nothing waits any more, so nobody asks for ever.
-    assert worlds == 20 && asked_for(mut kept, 10_000) == 0
-    // The rows are named: from now on what nobody asks for goes again.
-    assert kept.wanted(2, 1).worlds.is_empty() && !kept.told.is_held
-    for number in 0..8193i32 { kept.told.keep("later $number", record.hour.Held.at(0), .Ok("")) }
-    assert kept.find(FIRST_SAVE, "0", 0) is .None && kept.find(FIRST_SAVE, "later 8000", 0) is .Some(_)
+    // Nothing waits any more, and none of the 10,000 entries is evicted when more are kept.
+    assert worlds == 20 && asked_for(telling, 10_000) == 0
+    assert telling.wanted(1).worlds.is_empty()
+    for number in 0..8193i32 { telling.keep_told(FIRST_SAVE, "later $number", record.hour.Held.at(0), .Ok("")) }
+    assert telling.find(FIRST_SAVE, "0", 0) is .Some(_) && telling.find(FIRST_SAVE, "later 8000", 0) is .Some(_)
 }
 test "only what stands in brackets has to be worked out" {
     assert unscripted("KEY", "Plain") == .Some(.Ok("Plain")) && unscripted("KEY", "[Root.GetName]") is .None && unscripted("KEY", "[ open") == .Some(.Ok(""))

@@ -18,13 +18,15 @@ priv struct HomebaseNote { province: u32, supply: i64, start: i64, penalty: i64,
 pub struct Supply {
     /// The copy of the hour's provinces.
     priv log: collector.raw.Log
-    priv provinces: collector.economy.Found<engine.production.ProvinceSupplyDataRow>
+    /// What it says of each province from number 1 on, and what was told last.
+    priv provinces: collector.economy.Found<u64>
+    priv told_provinces: Vec<u64>
     priv hubs: collector.economy.Found<engine.world.CountrySupplySystemRow>
     priv disrupted: collector.economy.Found<engine.production.DisruptedSupplyBucketRow>
     priv homebases: collector.economy.Found<engine.raids.ForeignHomebaseNodeRow>
     /// The words of all places abroad, one behind the other.
     priv sources: Vec<u8>
-    priv held_provinces: collector.projection.Rows<record.tables.domains.land.ProvinceSupplyRow>
+    priv held_provinces: collector.projection.Keys
     priv held_hubs: collector.projection.Rows<record.tables.domains.land.HubMotorizationRow>
     priv held_disrupted: collector.projection.Rows<record.tables.domains.land.DisruptedSupplyRow>
     priv held_homebases: collector.projection.Held<HomebaseNote>
@@ -32,8 +34,8 @@ pub struct Supply {
 }
 pub fn Supply.new() -> Supply {
     Supply {
-        log: collector.raw.Log.new(), provinces: collector.economy.Found.nothing(), hubs: collector.economy.Found.nothing(), disrupted: collector.economy.Found.nothing(), homebases: collector.economy.Found.nothing(), sources: []
-        held_provinces: collector.projection.Rows.new(), held_hubs: collector.projection.Rows.new(), held_disrupted: collector.projection.Rows.new(), held_homebases: collector.projection.Held.new(), withheld: collector.memory.Withheld.nothing()
+        log: collector.raw.Log.new(), provinces: collector.economy.Found.nothing(), told_provinces: [], hubs: collector.economy.Found.nothing(), disrupted: collector.economy.Found.nothing(), homebases: collector.economy.Found.nothing(), sources: []
+        held_provinces: collector.projection.Keys.new(), held_hubs: collector.projection.Rows.new(), held_disrupted: collector.projection.Rows.new(), held_homebases: collector.projection.Held.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
 
@@ -82,15 +84,11 @@ priv fn read_homebases(mut found: collector.economy.Found<engine.raids.ForeignHo
     times.timed(.ForeignHomebases) { mut _inner => withheld.reading(.ForeignHomebases, { => let read = try engine.raids.ForeignHomebaseNode.walk(game, mut found.rows, mut sources); found.ends(read) }) }
 }
 
-/// The provinces are read out of the copy. A row is made for each and told when it differs from the hour before.
+/// The provinces are read out of the copy. A row is made only for one that differs from the hour before.
 pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.core.Afterwards } {
     supply.log.prepare()
     decode_provinces(mut supply.provinces, supply.log, at.game, mut supply.withheld)
-    let provinces = collector.economy.tell_found(mut supply.held_provinces, stretch.at(.ProvinceSupply, at.hour), supply.provinces) { one =>
-        record.tables.domains.land.ProvinceSupplyRow {
-            province: one.province, controller_index: one.controller_index, capital_country_index: one.capital_country_index, supply_node_level: one.supply_node_level, naval_base_level: one.naval_base_level, flags: one.flags
-        }
-    }
+    let provinces = supply.tell_provinces(stretch.at(.ProvinceSupply, at.hour))
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return SupplyTables { provinces, hubs: .NotRead, disrupted: .NotRead, homebases: .NotRead } }
     SupplyTables {
         provinces
@@ -103,12 +101,30 @@ pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: col
         homebases: tell_homebases(mut supply.held_homebases, stretch.at(.ForeignHomebases, at.hour), supply.homebases, supply.sources)
     }
 }
-priv fn decode_provinces(mut found: collector.economy.Found<engine.production.ProvinceSupplyDataRow>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Afterwards } {
+priv fn decode_provinces(mut found: collector.economy.Found<u64>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Afterwards } {
     found.rows.clear()
     withheld.reading(.ProvinceSupply, { =>
-        let read = provide { engine.memory.Memory.Kept(log) } { try engine.production.ProvinceSupplyData.walk(game, mut found.rows) }
+        let read = provide { engine.memory.Memory.Kept(log) } { try engine.production.ProvinceSupplyData.walk_words(game, mut found.rows) }
         found.ends(read)
     })
+}
+priv fn Supply.tell_provinces(mut supply: Supply, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.ProvinceSupplyRow> {
+    if supply.provinces.end is .Unavailable(why) { return supply.held_provinces.missed(.ProvinceSupply, moment, true, why) }
+    let count = supply.provinces.rows.len()
+    let stands = supply.held_provinces.stands(moment) && supply.told_provinces.len() == count
+    let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    for i in 0..count {
+        if stands && supply.told_provinces[i] == supply.provinces.rows[i] { continue }
+        rows.push(province_row(i.to_u32() + 1, supply.provinces.rows[i]))
+        if stands { covers.push(collector.projection.Range.one(uint.U128.from_u64(i + 1))) }
+    }
+    std.mem.swap(mut supply.told_provinces, mut supply.provinces.rows)
+    if stands { supply.held_provinces.tell(moment, covers, move rows) } else { supply.held_provinces.tell_whole(moment, .Rows(count), move rows) }
+}
+priv fn province_row(province: u32, word: u64) -> record.tables.domains.land.ProvinceSupplyRow {
+    let one = engine.production.ProvinceSupplyDataRow.of_word(province, word)
+    record.tables.domains.land.ProvinceSupplyRow { province, controller_index: one.controller_index, capital_country_index: one.capital_country_index, supply_node_level: one.supply_node_level, naval_base_level: one.naval_base_level, flags: one.flags }
 }
 priv fn tell_homebases(mut held: collector.projection.Held<HomebaseNote>, moment: collector.projection.Moment, found: collector.economy.Found<engine.raids.ForeignHomebaseNodeRow>, sources: [u8]) -> collector.projection.Told<record.tables.domains.land.ForeignHomebaseRow> {
     held.tell_noted(moment, found.end, found.rows, { one, mut note =>

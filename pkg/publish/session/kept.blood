@@ -1,0 +1,280 @@
+/// Hours that were set apart because the recording could not take them (`publish/live/left.blood`), and that it can take now: a later build reads more, or the
+/// campaign has another recording. Their segments get the names of a capture again, and the session is ended once more. Only a capture that is there from its
+/// beginning, and of which the recording has no hour: what lies behind damage needs what is damaged.
+namespace publish.session
+
+/// Beside them: what was tried, so that nobody reads it at every start, and what is on its way back.
+priv const KEPT_FILE: str = "kept.json"
+/// One more with every build that takes in what the one before set apart.
+priv const READER: u64 = 2
+
+/// What was set apart of one capture at one time.
+@derive(Copy, Eq)
+struct KeptCapture { capture: u32, copy: u32 }
+
+struct Tried {
+    kept: KeptCapture
+    reader: u64
+    /// The recording that did not take it, as it was then. Without one no recording ever will.
+    recording: Option<str>
+}
+
+/// These become the capture `to`.
+struct Bringing { kept: KeptCapture, to: u32 }
+
+struct KeptNote { tried: Vec<Tried>, bringing: Vec<Bringing> }
+
+priv fn small(value: std.json.Value, key: str) -> Option<u32> {
+    let number = game.json.u64_at(value, key)?
+    if number <= std.u32.MAX.to_u64() { .Some(number.to_u32()) } else { .None }
+}
+
+/// An unreadable note is none: then everything is tried once more.
+priv fn read_note(folder: str) -> KeptNote needs { std.sys.Fs } {
+    let note = KeptNote { tried: [], bringing: [] }
+    let .Some(value) = read_json_if_whole(sys.files.join(folder, KEPT_FILE)) else { return note }
+    if value.get_view("tried") is .Some(.List { items }) {
+        for at in 0..items.len() {
+            let (.Some(capture), .Some(copy), .Some(reader)) = (small(items[at], "capture"), small(items[at], "copy"), game.json.u64_at(items[at], "reader")) else { continue }
+            note.tried.push(Tried { kept: KeptCapture { capture, copy }, reader, recording: game.json.text_at(items[at], "recording") })
+        }
+    }
+    if value.get_view("bringing") is .Some(.List { items }) {
+        for at in 0..items.len() {
+            let (.Some(capture), .Some(copy), .Some(to)) = (small(items[at], "capture"), small(items[at], "copy"), small(items[at], "to")) else { continue }
+            note.bringing.push(Bringing { kept: KeptCapture { capture, copy }, to })
+        }
+    }
+    note
+}
+
+fn KeptNote.write(note: KeptNote, folder: str) needs { publish.Outside } fails { publish.Failed } {
+    let tried: Vec<std.json.Value> = []
+    for one in note.tried {
+        tried.push(game.json.object([("capture", game.json.of_u64(one.kept.capture.to_u64())), ("copy", game.json.of_u64(one.kept.copy.to_u64())), ("reader", game.json.of_u64(one.reader)), ("recording", if one.recording is .Some(own) { game.json.of_text(own) } else { .Null })]))
+    }
+    let bringing: Vec<std.json.Value> = []
+    for one in note.bringing { bringing.push(game.json.object([("capture", game.json.of_u64(one.kept.capture.to_u64())), ("copy", game.json.of_u64(one.kept.copy.to_u64())), ("to", game.json.of_u64(one.to.to_u64()))])) }
+    write_json(sys.files.join(folder, KEPT_FILE), game.json.object([("bringing", game.json.list(move bringing)), ("tried", game.json.list(move tried))]))?
+}
+
+priv fn KeptNote.has_tried(note: KeptNote, kept: KeptCapture, recording: str) -> bool {
+    note.tried.any({ one => one.kept == kept && one.reader >= READER && (one.recording.is_none() || one.recording == .Some(recording.clone())) })
+}
+
+priv fn KeptNote.try_no_more(mut note: KeptNote, kept: KeptCapture, recording: Option<str>) {
+    note.tried.retain({ one => one.kept != kept })
+    note.tried.push(Tried { kept, reader: READER, recording: recording.clone() })
+}
+
+/// The captures that lie there from their first segment on without a hole, and how many segments each has.
+priv fn whole_kept(folder: str) -> Vec<(KeptCapture, u32)> needs { std.sys.Fs } {
+    let found: Vec<(KeptCapture, u32)> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if entry.kind == .File && record.journal.SegmentName.of_kept(entry.name) is .Some((name, copy)) { found.push((KeptCapture { capture: name.capture, copy }, name.segment)) }
+    }
+    found.sort_by_key({ one => (one.0.capture, one.0.copy, one.1) })
+    let whole: Vec<(KeptCapture, u32)> = []
+    let at: u64 = 0
+    while at < found.len() {
+        let (kept, first) = found[at]
+        let count: u32 = 0
+        let is_whole = first == 0
+        while at < found.len() && found[at].0 == kept {
+            is_whole = is_whole && found[at].1 == count
+            count += 1
+            at += 1
+        }
+        if is_whole { whole.push((kept, count)) }
+    }
+    whole
+}
+
+/// The names of the campaigns of a session of which something was set apart. A listing of each folder.
+priv fn campaigns_with_kept(session: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(session) ?? [] {
+        if entry.kind == .Dir && record.witness.is_campaign_uuid(std.bytes.of_str(entry.name)) && (has_kept(sys.files.join(session, entry.name)) || is_file(sys.files.join(sys.files.join(session, entry.name), KEPT_FILE))) { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+pub fn has_kept_hours(session: str) -> bool needs { std.sys.Fs } { !campaigns_with_kept(session).is_empty() }
+
+/// Which file it is, and how far it was written.
+priv fn stamp_of(path: str) -> str needs { std.sys.Fs } { if state_of(path) is .Some((modified, length)) { "$path $modified $length" } else { path.clone() } }
+
+/// The campaigns of a session that is over with something that nobody has tried yet, or that is on its way back. The recording has to be there: hours of one that the user has
+/// deleted don't come back.
+pub fn kept_to_bring_back(places: Places) -> Vec<str> needs { publish.Outside } {
+    let names: Vec<str> = []
+    let discarded: Option<str> = if read_json_if_whole(sys.files.join(places.session, SessionEnd.file_name(.Completed))) is .Some(held) { game.json.text_at(held, "discarded_campaign") } else { .None }
+    for name in campaigns_with_kept(places.session) {
+        let folder = places.campaign(name)
+        if discarded == .Some(name.clone()) { continue }
+        let .Ok(.Some(path)) = try locate(places.recordings, name) else { continue }
+        let note = read_note(folder)
+        let stamp = stamp_of(path)
+        if !note.bringing.is_empty() || whole_kept(folder).any({ one => !note.has_tried(one.0, stamp) }) { names.push(name.clone()) }
+    }
+    names
+}
+
+/// What the recording says that decides about a capture that was set apart.
+struct Holding { records: record.records.CampaignRecords, spans: Vec<(u64, i32, i32)>, numbers: Vec<publish.live.Numbered> }
+
+/// Nothing when it can't be read. `is_damaged` then tells that only another file can be.
+fn holding_of(path: str, source: str) -> Result<Holding, record.file.Refused> needs { publish.Outside } {
+    try {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let (records, runs) = record.session.read_records(container, mut unpacker)?
+        let spans: Vec<(u64, i32, i32)> = []
+        for held in container.runs { for run in runs { if run.run == held.run && held.through >= held.first { spans.push((run.branch, held.first, held.through)) } } }
+        Holding { records, spans, numbers: publish.live.numbers_left(container, source, mut unpacker) }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Verdict {
+    Takes
+    /// This recording doesn't. Another one may.
+    NotThis
+    Never
+}
+
+priv fn Holding.judge(holding: Holding, capture: [u8], spans: [(u64, i32, i32)], starts: [record.records.BranchStart]) -> Verdict {
+    let .Ok(session) = try publish.live.session_of(capture) else { return .Never }
+    if spans.is_empty() { return .Never }
+    if !holding.records.sessions.is_empty() {
+        let first: view record.records.Session = holding.records.sessions[0]
+        if !record.identity.Identity.same_content(first.identity, session.identity) || first.capture_mode != session.capture_mode { return .NotThis }
+    }
+    if holding.records.sessions.any({ held => held.id == session.id && held != session }) { return .NotThis }
+    let own: Vec<u64> = [start.id for start in holding.records.branches if start.session == session.id]
+    for (told, first, last) in spans {
+        let number = publish.live.number_in(holding.numbers, told)
+        // The number of another session's branch says nothing. Then no branch of this session may have the hours.
+        let beginning = starts.find_index({ start => start.id == told && start.session == session.id })
+        // Another recording of the same game may have given the number to a branch that began otherwise.
+        let is_known = number is .Some(branch) && holding.records.branches.any({ held => held.id == branch && held.session == session.id && !(beginning is .Some(at) && !publish.live.same_beginning(held, starts[at])) })
+        let is_free = number is .Some(branch) && !holding.records.branches.any({ start => start.id == branch })
+        if is_free { continue }
+        // With no exchange left, the journal's number can now name a different branch of this very session.
+        // A number can only have moved up. Compare those branches by their original beginnings.
+        let exchanged = holding.numbers.any({ entry => entry.told.session == session.id && entry.told.id == told })
+        for (branch, from, through) in holding.spans {
+            if from > last || through < first || !own.contains(branch) { continue }
+            if !is_known || number == .Some(branch) { return .Never }
+            if exchanged || branch < told { continue }
+            let .Some(at) = beginning else { return .Never }
+            if holding.records.branches.any({ held => held.id == branch && publish.live.same_beginning(held, starts[at]) }) { return .Never }
+        }
+    }
+    .Takes
+}
+
+/// Behind every capture that a campaign's folder has or had, and that the recording has of this session.
+fn free_capture(folder: str, cursors: [record.records.JournalCursor], source: str) -> u32 needs { publish.Outside } fails { publish.Failed } {
+    let next: u32 = 0
+    for held in record.journal.segments(folder) catch { error => fail refused(folder, error) } { next = std.num.max(next, held.capture.saturating_add(1)) }
+    for cursor in cursors { if cursor.source == source { next = std.num.max(next, cursor.capture.saturating_add(1)) } }
+    for (kept, _) in whole_kept(folder) { next = std.num.max(next, kept.capture.saturating_add(1)) }
+    for one in read_note(folder).tried { next = std.num.max(next, one.kept.capture.saturating_add(1)) }
+    next
+}
+
+/// Gives a capture its names back, the first segment at last: without that one nobody takes the others for a capture. Goes on where it was stopped.
+priv fn Bringing.rename(bringing: Bringing, folder: str) needs { publish.Outside } fails { publish.Failed } {
+    let segments: Vec<u32> = []
+    for entry in std.sys.Fs.list(folder) catch { error => fail refused(folder, error) } {
+        if record.journal.SegmentName.of_kept(entry.name) is .Some((name, copy)) && name.capture == bringing.kept.capture && copy == bringing.kept.copy { segments.push(name.segment) }
+    }
+    segments.sort()
+    for back in 0..segments.len() {
+        let segment = segments[segments.len() - 1 - back]
+        let from = sys.files.join(folder, record.journal.SegmentName { capture: bringing.kept.capture, segment }.kept(bringing.kept.copy))
+        let to = sys.files.join(folder, record.journal.SegmentName { capture: bringing.to, segment }.text())
+        let _ = sys.places.rename_new(from, to) catch { why => fail failure(from, sys.files.system_words(why.code)) }
+    }
+}
+
+/// Makes journals again of what was set apart and can be read now. Answers the campaigns whose session has to be ended for that. Nobody may write the session or its recordings meanwhile.
+pub fn bring_back_kept(places: Places) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
+    let brought: Vec<str> = []
+    for name in kept_to_bring_back(places) {
+        let folder = places.campaign(name)
+        let .Some(path) = locate(places.recordings, name)? else { continue }
+        let note = read_note(folder)
+        if note.bringing.is_empty() { judge_kept(mut note, folder, path, source_of(places.session)?)? }
+        for one in note.bringing { one.rename(folder)? }
+        if !(record.journal.segments(folder) catch { error => fail refused(folder, error) }).is_empty() {
+            brought.push(name.clone())
+        } else if !note.bringing.is_empty() {
+            // Somebody has discarded them on their way.
+            note.bringing.clear()
+            note.write(folder)?
+        }
+    }
+    brought
+}
+
+priv fn judge_kept(mut note: KeptNote, folder: str, path: str, source: str) needs { publish.Outside } fails { publish.Failed } {
+    let stamp = stamp_of(path)
+    let whole = whole_kept(folder)
+    whole.retain({ one => !note.has_tried(one.0, stamp) })
+    let read = holding_of(path, source)
+    let holding = match move read {
+        .Ok(holding) => move holding
+        .Err(why) => {
+            // A file that somebody else has open is asked again.
+            if why.is_damage() {
+                for (kept, _) in whole { note.try_no_more(kept, .Some(stamp.clone())) }
+                note.write(folder)?
+            }
+            return
+        }
+    }
+    let next = free_capture(folder, holding.records.cursors, source)?
+    for (kept, count) in whole {
+        let capture: Option<Vec<u8>> = .None
+        let spans: Vec<(u64, i32, i32)> = []
+        let starts: Vec<record.records.BranchStart> = []
+        for segment in 0..count {
+            let file = sys.files.join(folder, record.journal.SegmentName { capture: kept.capture, segment }.kept(kept.copy))
+            let read = try record.journal.read_kept(file, mut starts)
+            match move read {
+                .Ok((told, found)) => {
+                    if segment == 0 { capture = told }
+                    spans.append_move(found)
+                }
+                .Err(.File(error)) => fail refused(file, error)
+                .Err(.Wrong { .. }) => ()
+            }
+        }
+        let verdict: Verdict = if capture is .Some(told) { holding.judge(told, spans, starts) } else { .Never }
+        if verdict == .Takes && next < std.u32.MAX {
+            note.bringing.push(Bringing { kept, to: next })
+            next += 1
+        } else { note.try_no_more(kept, if verdict == .Never { .None } else { .Some(stamp.clone()) }) }
+    }
+    // Before the first name changes, so that whoever is stopped in between is gone on for.
+    note.write(folder)?
+}
+
+/// The session was ended again. Notes that nobody has to try what came back once more, also not when a part of it was set apart again, and says how many hours came.
+fn end_bringing(folder: str, hours: u64) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    if !is_file(sys.files.join(folder, KEPT_FILE)) { return .None }
+    let note = read_note(folder)
+    if note.bringing.is_empty() { return .None }
+    for one in std.mem.take(mut note.bringing) {
+        note.try_no_more(one.kept, .None)
+        note.try_no_more(KeptCapture { capture: one.to, copy: 0 }, .None)
+    }
+    note.write(folder)?
+    if hours == 0 { return .None }
+    .Some(if hours == 1 { "1 hour that had been set apart is in the recording now." } else { "$hours hours that had been set apart are in the recording now." })
+}

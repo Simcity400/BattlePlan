@@ -77,8 +77,7 @@ priv fn metrics_of(design: draw.style.Design) -> settings.pages.GridMetrics { se
 priv fn export_with(film: app.agent.Film, own: settings.app.App, places: Data, version: str, asker: app.agent.Asker) -> app.agent.Filmed needs { PaintingAlone } fails { app.agent.NotFilmed } {
     let program = std.sys.Process.self_path() catch { refused => fail unfilmed(refused.kind.message()) }
     let stops = app.turn.Stops.new()
-    // It opens nothing before the first text of a shader is asked for.
-    let shades = shade.Store.open(beside_program(program), .Some(game.text.join_path(places.cache, SHADERS)))
+    let shades = shade.Store.open(.Some(game.text.join_path(places.cache, SHADERS)))
     let opened_all = open_beside(film, own, places, version, shades, stops, asker)
     match move opened_all {
         .Refused(why) => {
@@ -222,11 +221,6 @@ priv fn open_mounts(held: app.turn.Held, resolve: content.layers.ResolveOptions,
 priv fn close_mounts(move files: Vec<campaign.content.Files>) { Vec.drain_with(move files) { move own => own.close() } }
 /// Where the app keeps what the compiler of shaders has answered, below its folder for what may be deleted.
 priv const SHADERS: str = "shaders"
-/// The compiler of shaders lies beside the program. Without it a picture that needs it says so.
-priv fn beside_program(program: str) -> str {
-    let name = if std.os.target() is .Windows { "dxcompiler.dll" } else { "libdxcompiler.so" }
-    game.text.join_path(game.text.parent_path(program) ?? "", name)
-}
 /// One for a film that shows the map, else none.
 priv fn open_still(ready: Ready, held: app.turn.Held, card: wgpu.Card, resolve: content.layers.ResolveOptions, shades: shade.Store, stops: app.turn.Stops) -> Vec<StillAlone> needs { LoadingAlone } fails { app.agent.NotFilmed } {
     let out = Vec.new_linear<StillAlone>()
@@ -287,7 +281,7 @@ priv fn command_view(film: app.agent.Film, own: settings.app.App, mut job: setti
     job.framed.map.fog = own.settings().value().map.fog
     // Only a standalone command can claim the first slot without matching the session's selection.
     let whom = Whom { role: if in_session { .None } else { .Some(settings.campaigns.Role { number: 0 }) }, follow: .Player }
-    if recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.player = branch.player_slot }
+    if recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.take_branch(branch) }
     let .Some(role) = own.campaigns().shown_role() else { return whom }
     let .Some(slot) = own.campaigns().slot(role) else { return whom }
     let .Some(chosen) = slot.selection() else { return whom }

@@ -333,7 +333,9 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
     if walked && hit.member is .Some(at) {
         let own: view Member = layer.inventory.members[at]
         // The digest was taken of a file with this stamp. With more names than one the folder may not have heard of a change.
-        let same = own.stamp == .Some(now) && (names == 1 || !own.covered || !layer.hashed) || own.covered && layer.hashed && std.crypto.sha256(bytes) == own.digest
+        // Without a digest to verify against, an NTFS metadata-only ChangeTime lag or bump with matching length, identity and mtime is not a content change.
+        let stamp_ok = if own.stamp is .Some(listed) { if own.covered && layer.hashed { listed == now } else { same_content_stamp(listed, now) } } else { false }
+        let same = stamp_ok && (names == 1 || !own.covered || !layer.hashed) || own.covered && layer.hashed && std.crypto.sha256(bytes) == own.digest
         if !same {
             mount.standing.meet(changed(hit.path).why, path)
             // Under an open campaign a known file that is another now is an interrupted read, whether the layer was verified or not.

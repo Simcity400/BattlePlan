@@ -9,6 +9,9 @@ pub linear struct History {
     /// In small letters: these begin anew, whatever the folder holds of them.
     without: Vec<str>
     campaigns: Vec<Known>
+    left: Vec<collector.core.LeftBranches> = []
+    /// Campaigns of which the recording still lacks hours, as the session before left them.
+    handed: Vec<record.session.HandedCampaign> = []
 }
 
 /// One campaign, or why nobody may go on with it.
@@ -45,6 +48,8 @@ struct Unread {
     is_new_file: bool
     /// Whether somebody else may have had it open for a moment.
     may_retry: bool
+    /// Whether nothing is there. The recorder may have given it its place and name since the folder was listed.
+    is_gone: bool = false
 }
 
 /// How long a file that somebody else has open is asked for again, and how often.
@@ -59,7 +64,11 @@ priv const RETRY_MS: i64 = 100
 pub fn History.read(session: collector.core.Session, goes_on: str -> bool) -> History needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } {
     let own = session_of(session)?
     let without: Vec<str> = [std.text.ascii_lower_str(campaign) for campaign in session.config.without_history]
-    History.of(session.config.replay_dir, own, without, goes_on)?
+    let handed: Vec<record.session.HandedOver> = []
+    for one in session.config.handed_over { handed.push(record.session.HandedOver.read(one.told) catch { record.Invalid { why } => fail collector.core.Failure { why: "session ${one.session}: $why" } }) }
+    let history = History.behind(session.config.replay_dir, own, without, handed, goes_on)?
+    history.left = session.config.left_branches.clone()
+    history
 }
 
 /// The recorder's own words for this session, as they stand in the recording.
@@ -68,8 +77,23 @@ fn session_of(session: collector.core.Session) -> record.records.Session fails {
     record.records.Session.take(session.config.session_start, mut at) catch { record.Invalid { why } => fail collector.core.Failure { why: "the session of the recorder can't be read: $why" } }
 }
 
-fn History.of(folder: str, own: record.records.Session, without: [str], goes_on: str -> bool) -> History needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } {
+fn History.of(folder: str, own: record.records.Session, without: [str], goes_on: str -> bool) -> History needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } { History.behind(folder, own, without, [], goes_on)? }
+
+/// The same behind sessions that have handed over what the recordings don't say yet, the earliest first.
+fn History.behind(folder: str, own: record.records.Session, without: [str], handed: [record.session.HandedOver], goes_on: str -> bool) -> History needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } {
     let history = History { last: LastNumbers.none(), folder: folder.clone(), without: without.to_vec(), campaigns: Vec.new_linear<Known>() }
+    for one in handed {
+        let numbers = LastNumbers.of_list(one.numbers) catch { record.Invalid { why } => {
+            history.close()
+            fail collector.core.Failure { why }
+        } }
+        history.last = history.last.and(numbers)
+        for own in one.campaigns {
+            // The later session knew what the earlier one had handed to it.
+            history.handed.retain { before => !std.text.eq_ignore_ascii_case(before.campaign, own.campaign) }
+            history.handed.push(own.clone())
+        }
+    }
     if (try history.read_all(own, goes_on)) is .Err(why) {
         history.close()
         fail why
@@ -138,11 +162,12 @@ fn History.refuse(mut history: History, campaign: str, reason: str, new_file: bo
     history.put(Known { campaign: campaign.clone(), refused: .Some(collector.core.NotContinued { campaign: campaign.clone(), reason: reason.clone(), new_file }), prior: [], lease: .None })
 }
 
-priv fn History.read_file(mut history: History, path: str, campaign: str, own: record.records.Session, goes_on: str -> bool, mut unpacker: record.file.Unpacker) needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } {
+fn History.read_file(mut history: History, path: str, campaign: str, own: record.records.Session, goes_on: str -> bool, mut unpacker: record.file.Unpacker) needs { record.file.Reading, sys.files.Native, std.sys.Clock } fails { collector.core.Failure } {
     let until = std.sys.Clock.now() + PATIENCE_NS
+    let path = path.clone()
     loop {
         if !goes_on(campaign) { fail collector.core.Failure { why: "recording cancelled while the campaigns' history was read" } }
-        let read = try read_held(path, campaign, own, mut unpacker)
+        let read = try read_held(path, campaign, own, history.handed_of(campaign), mut unpacker)
         match move read {
             .Ok(found) => {
                 let Held { prior, last, lease } = move found
@@ -151,22 +176,33 @@ priv fn History.read_file(mut history: History, path: str, campaign: str, own: r
                 return
             }
             .Err(unread) => {
-                if !unread.may_retry || std.sys.Clock.now() >= until {
+                if !(unread.may_retry || unread.is_gone) || std.sys.Clock.now() >= until {
                     history.refuse(campaign, "$path: ${unread.why}", unread.is_new_file)
                     return
                 }
                 std.sys.Clock.sleep(std.time.millis(RETRY_MS))
+                if unread.is_gone && (try place_of(history.folder, campaign)) is .Ok(.Some(there)) { path = there.clone() }
             }
         }
     }
 }
 
+/// Where the campaign's recording is by now: among those that wait to be saved, or else among the others.
+fn place_of(folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } fails { record.settings.Failed } {
+    let unsaved = record.settings.unsaved_recording(folder, campaign)?
+    if unsaved.is_some() { unsaved } else { record.settings.recording_of(folder, campaign)? }
+}
+
+priv fn History.handed_of(history: History, campaign: str) -> Option<record.session.HandedCampaign> {
+    if history.handed.find_index({ own => std.text.eq_ignore_ascii_case(own.campaign, campaign) }) is .Some(at) { .Some(history.handed[at].clone()) } else { .None }
+}
+
 priv linear struct Held { prior: Prior, last: LastNumbers, lease: std.os.Fd }
 
 /// Holds the file from before it is read, so that nobody can put another one in its place unseen.
-priv fn read_held(path: str, campaign: str, own: record.records.Session, mut unpacker: record.file.Unpacker) -> Held needs { record.file.Reading, sys.files.Native } fails { Unread } {
-    let lease = std.sys.Fs.open(path, .Read) catch { refused => fail Unread { why: sys.files.why_unreadable(path) ?? refused.kind.message(), is_new_file: false, may_retry: refused.kind is .Denied } }
-    let read = try read_recording(path, campaign, own, mut unpacker)
+priv fn read_held(path: str, campaign: str, own: record.records.Session, handed: Option<record.session.HandedCampaign>, mut unpacker: record.file.Unpacker) -> Held needs { record.file.Reading, sys.files.Native } fails { Unread } {
+    let lease = std.sys.Fs.open(path, .Read) catch { refused => fail Unread { why: sys.files.why_unreadable(path) ?? refused.kind.message(), is_new_file: false, may_retry: refused.kind is .Denied, is_gone: refused.kind is .NotFound } }
+    let read = try read_recording(path, campaign, own, handed, mut unpacker)
     match move read {
         // Taken apart here and not in the pattern, which would copy all of it.
         .Ok(both) => {
@@ -181,16 +217,17 @@ priv fn read_held(path: str, campaign: str, own: record.records.Session, mut unp
 }
 
 fn unread(refused: record.file.Refused) -> Unread {
-    let is_new_file = !(refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .Superseded { .. } | .NoRevision | .NotSaved)
-    Unread { why: refused.named_text(), is_new_file, may_retry: refused is .Unopened { .. } }
+    let is_new_file = !(refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .NoMemory | .Superseded { .. } | .NoRevision | .NotSaved)
+    // Behind a session whose hours are still being added its writer may lay the file out anew while we read.
+    Unread { why: refused.named_text(), is_new_file, may_retry: refused is .Unopened { .. } | .Superseded { .. } }
 }
 
 /// Blood's own threads can't be shut down in a DLL, so all of it happens on this one.
-priv fn read_recording(path: str, campaign: str, own: record.records.Session, mut unpacker: record.file.Unpacker) -> (Prior, LastNumbers) needs { record.file.Reading } fails { Unread } {
+priv fn read_recording(path: str, campaign: str, own: record.records.Session, handed: Option<record.session.HandedCampaign>, mut unpacker: record.file.Unpacker) -> (Prior, LastNumbers) needs { record.file.Reading } fails { Unread } {
     provide { std.tasks.Tasks.Deterministic } {
         let recording = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail unread_file(refused) }
         defer recording.close()
-        prior_of(recording, campaign, own, mut unpacker)?
+        if handed is .Some(left) { prior_behind(recording, campaign, own, left, mut unpacker)? } else { prior_of(recording, campaign, own, mut unpacker)? }
     }
 }
 priv fn unread_file(refused: record.file.NotOpened) -> Unread {
@@ -213,11 +250,29 @@ priv fn prior_of(recording: record.file.Recording, campaign: str, own: record.re
     (Prior { campaign: held.campaign.clone(), identity: held.identity.clone(), sessions, tracker, world: numbers.world }, numbers.last)
 }
 
+/// The same of a campaign that the session before has handed over: that one had read the recording, and knows its own hours as well. Only whether we may go on with it is still asked here.
+priv fn prior_behind(recording: record.file.Recording, campaign: str, own: record.records.Session, handed: record.session.HandedCampaign, mut unpacker: record.file.Unpacker) -> (Prior, LastNumbers) needs { record.file.Reading } fails { Unread } {
+    let recorded = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail unread(refused) }
+    recorded.check_whole() catch { refused => fail unread(refused) }
+    if !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(recorded.campaign), campaign) { fail Unread { why: "existing replay changed while it was read", is_new_file: false, may_retry: false } }
+    let tracker = handed.tracker_for(own.id) catch { record.Invalid { why } => fail Unread { why, is_new_file: false, may_retry: false } }
+    let sessions: Vec<record.records.Session> = [session.clone() for session in recorded.records.sessions if session.id == own.id]
+    (Prior { campaign: recorded.campaign.clone(), identity: recorded.identity.clone(), sessions, tracker, world: handed.world }, LastNumbers.none())
+}
+
 /// What the writer begins a campaign with, at its first hour. A campaign that is refused is refused again the next time.
 fn History.begin(mut history: History, campaign: str, own: record.records.Session) -> Start needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
+    let start = history.begin_recorded(campaign, own)?
+    for left in history.left { if std.text.eq_ignore_ascii_case(left.campaign, campaign) { start.tracker.number_past(left.last) } }
+    start
+}
+
+priv fn History.begin_recorded(mut history: History, campaign: str, own: record.records.Session) -> Start needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
     let small = std.text.ascii_lower_str(campaign)
     if history.without.contains(small) { return Start { tracker: begun_with(own)?, world: .None, lease: .None } }
     let .Some(at) = history.find(small) else {
+        // The session before is still making its recording.
+        if history.handed_of(small) is .Some(handed) { return Start { tracker: handed.tracker_for(own.id) catch { record.Invalid { why } => fail .Failed { why } }, world: handed.world, lease: .None } }
         if is_recorded(history.folder, campaign)? { fail .Refused(collector.core.NotContinued { campaign: campaign.clone(), reason: "campaign replay appeared after history preparation; restart the recorder", new_file: false }) }
         return Start { tracker: begun_with(own)?, world: .None, lease: .None }
     }

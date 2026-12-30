@@ -49,6 +49,8 @@ fn FigureKind.label(kind: FigureKind) -> str {
 }
 
 struct FiguresShown {
+    /// The results of layers that it has taken over. Its own: what the ribbons have heard of the convoys is no news to them any more, but still to the ships.
+    taken: Taken = Taken {}
     models: map.models.ModelsView = map.models.ModelsView {}
     /// By kind how its models are drawn, what their events look like, and for how many models with which weather that was worked out.
     ways: Vec<map.models.Ways>
@@ -85,7 +87,7 @@ struct FiguresShown {
     /// Whether somebody looks at the report, which also says what is wrong with planes that nobody has met, and whether that is known.
     reports: bool = false
     is_judged: bool = false
-    unjudged: Vec<map.units.EntityId> = []
+    needs_judgment: bool = false
     wanted: Vec<map.units.EntityId> = []
     lacks_for: [u64; 2] = [0, 0]
     /// By kind whether some that have come have no pipelines looked up yet, so that they are not drawn.
@@ -105,7 +107,6 @@ struct FiguresShown {
     sounds: Vec<map.ground.WeatherSoundNow> = []
     impacts: Vec<map.models.Impact> = []
     rail_fade: map.lines.RailFade = map.lines.RailFade {}
-    train_fade: map.lines.RailFade = map.lines.RailFade {}
     /// The numbers of the lists of `models`: what the light sees, then what is solid by camera, then what shines through by camera.
     cast_list: u32 = 0
     solid_lists: Vec<u32> = []
@@ -203,38 +204,19 @@ priv fn FiguresShown.swap_crowds(mut own: FiguresShown, mut lines: map.lines.Lin
 
 // ---- Models.
 
-/// Makes the ways of models whose pipelines were made beside the pictures already (`PassSet.open`, `ModelsAsked.read`): then it only looks them up, for so many nanoseconds. Whether
-/// some are left, which are not drawn until the next call.
-fn FiguresShown.open_models(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, kind: FigureKind, share: u64) -> bool needs { map.world.Loading } {
+/// Install every available model for this kind before drawing it.
+fn FiguresShown.open_models(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, kind: FigureKind) needs { map.world.Loading } {
     let read = try world.relief()
-    let .Ok(relief) = read else { return false }
+    let .Ok(relief) = read else { return }
     let at = kind.place()
     match kind {
-        .Table => if world.parts.table.is_empty() { false } else { own.models.open_some(opening, relief, world.parts.table[0].library, world.parts.table[0].art, mut own.ways[at], world.parts.table[0].library.own_models(), share) }
-        .Units => own.models.open_some(opening, relief, own.unit_stock.library, own.unit_stock.art, mut own.ways[at], own.unit_stock.library.own_models(), share)
-        .Aircraft => own.models.open_some(opening, relief, own.plane_stock.library, own.plane_stock.art, mut own.ways[at], own.plane_stock.library.own_models(), share)
-        .Sprawl | .Buildings | .Bridges | .Trains => own.open_part(world, opening, relief, kind, share)
+        .Table => if !world.parts.table.is_empty() { own.models.open(opening, relief, world.parts.table[0].library, world.parts.table[0].art, mut own.ways[at], world.parts.table[0].library.own_models()) }
+        .Units => own.models.open(opening, relief, own.unit_stock.library, own.unit_stock.art, mut own.ways[at], own.unit_stock.library.own_models())
+        .Aircraft => own.models.open(opening, relief, own.plane_stock.library, own.plane_stock.art, mut own.ways[at], own.plane_stock.library.own_models())
+        .Sprawl | .Buildings | .Bridges | .Trains => own.open_part(world, opening, relief, kind)
     }
 }
 
-/// Notes that the models of these parts have come and are still to be opened.
-fn FiguresShown.open_later(mut own: FiguresShown, world: map.world.World, steps: [map.world.Step]) needs { wgpu.Gpu } {
-    for at in 0..FIGURE_KINDS {
-        let kind = FigureKind.of(at)
-        if kind is .Units | .Aircraft || !std.slice.any(steps, { step => step == kind.step() }) { continue }
-        // Nothing of a part that was read anew may be drawn by what was made for the one before.
-        own.begin_part(world, kind)
-        own.unopened[at] = true
-    }
-}
-fn FiguresShown.is_opened(own: FiguresShown) -> bool { own.unopened == [false; 7] }
-
-/// Looks the pipelines of models that have come up for so many nanoseconds.
-fn FiguresShown.open_some(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, share: u64) needs { map.world.Loading } {
-    let next = std.slice.find_index(own.unopened, { waits => waits })
-    let .Some(at) = next else { return }
-    own.unopened[at] = own.open_models(world, opening, FigureKind.of(at), share)
-}
 
 /// Lets go of all pipelines, for pictures of another quality. The models and who stands where stay.
 fn FiguresShown.close_models(mut own: FiguresShown) needs { wgpu.Gpu } {
@@ -287,16 +269,16 @@ fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot
     own.table.strikes.receive(world.parts.table[0], impacts, jumps, began)
 }
 
-/// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
-fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
-    own.take_units(world, slot, step, raids, mut taken)
-    let trains = taken.is_new(slot, .Trains)
+/// Takes over what the other layers say of the hour. Without news it does nothing.
+fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep) {
+    own.take_units(world, slot, step)
+    let trains = own.taken.is_new(slot, .Trains)
     // Bound first: handed on out of an `if`, all ways of the plan were copied.
     if step.is_due(trains) {
         let plan: view map.lines.TrainPlan = if slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }
         own.trains.take(plan, step.goes_on)
     }
-    let buildings = taken.is_new(slot, .Buildings)
+    let buildings = own.taken.is_new(slot, .Buildings)
     if step.is_due(buildings) {
         if slot.out(.Buildings) is .Some(out) {
             if !world.parts.buildings.is_empty() { own.buildings.take(world.parts.buildings[0], out.buildings[0].hour, step.goes_on) }
@@ -306,7 +288,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
             if !world.parts.sprawl.is_empty() { own.sprawl.take(world.parts.sprawl[0], .None, step.goes_on) }
         }
     }
-    let flights = taken.is_new(slot, .Aircraft)
+    let flights = own.taken.is_new(slot, .Aircraft)
     if step.is_due(flights) || own.lacks_for[1] != own.plane_stock.version {
         let hour: view map.aircraft.Flights = if slot.out(.Aircraft) is .Some(out) { out.aircraft[0].flights } else { own.no_flights }
         own.flights.take(hour, own.plane_stock, !step.goes_on)
@@ -314,18 +296,18 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
         hour.entities(mut own.wanted)
         own.miss(1)
     }
-    if own.reports && !own.is_judged && own.unjudged.is_empty() && !world.parts.aircraft.is_empty() { own.unjudged = world.parts.aircraft[0].fleet().to_owned() }
+    own.needs_judgment = own.reports && !own.is_judged && !world.parts.aircraft.is_empty() && !world.parts.figures.is_empty()
     if world.parts.weather.is_empty() { return }
     if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(world.parts.weather[0])) }
-    let weather = taken.is_new(slot, .Weather)
+    let weather = own.taken.is_new(slot, .Weather)
     if step.is_due(weather) {
         let hour: view map.ground.WeatherHour = if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }
         own.weather[0].take(world.parts.weather[0], hour, !step.goes_on)
     }
 }
 
-priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
-    let (units, ships, convoys) = (taken.is_new(slot, .Units), taken.is_new(slot, .Ships), taken.is_new(slot, .Convoys))
+priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep) {
+    let (units, ships, convoys, raids) = (own.taken.is_new(slot, .Units), own.taken.is_new(slot, .Ships), own.taken.is_new(slot, .Convoys), own.taken.is_new(slot, .Scripts))
     if units || ships { own.has_new_ways = true }
     if step.is_due(units || ships) {
         let standings: [map.units.Standing] = if slot.out(.Units) is .Some(out) { out.units[0].figures.view_of() } else { [] }
@@ -335,10 +317,12 @@ priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, s
         own.units.take(standings, places, stacked, fleet, !step.goes_on)
     }
     if convoys && slot.out(.Convoys) is .Some(out) && !world.parts.figures.is_empty() && world.parts.figures[0].routes is .Ok(defines) { own.convoys.take(out.convoys[0].routes, defines.convoys) }
-    if units || ships || convoys || raids || own.lacks_for[0] != own.unit_stock.version {
+    let mines = own.taken.is_new(slot, .Mines)
+    if units || ships || convoys || mines || raids || own.lacks_for[0] != own.unit_stock.version {
         own.wanted.clear()
         if slot.out(.Units) is .Some(out) { for figure in out.units[0].figures { own.wanted.push(figure.entity) } }
         if slot.out(.Ships) is .Some(out) { out.ships[0].fleet.entities(mut own.wanted) }
+        if slot.out(.Mines) is .Some(out) { out.mines[0].entities(mut own.wanted) }
         if slot.out(.Convoys) is .Some(out) && out.convoys[0].routes.convoy is .Some(ship) { own.wanted.push(ship) }
         if slot.out(.Scripts) is .Some(out) { for flight in out.scripts[0].raid_icons.flights { own.wanted.push(flight.entity) } }
         own.miss(0)
@@ -373,11 +357,9 @@ fn FiguresShown.follow_units(mut own: FiguresShown, world: map.world.World, hour
 
 // ---- A picture.
 
-/// Lets railways and trains come and go with the height of the camera. `awaits_trains`: their part is still being read. `awaits_rails`: the strips are on their way.
-fn FiguresShown.fade(mut own: FiguresShown, camera: map.base.Camera, times: Times, awaits_trains: bool, awaits_rails: bool) {
-    let at_once = times.jumps || times.film_starts
-    if awaits_rails && camera.height < camera.defines.railway_cutoff { own.rail_fade.hold(times.gliding) } else { let _ = own.rail_fade.advance(camera, times.gliding, at_once) }
-    if awaits_trains { own.train_fade.hold(times.gliding) } else { let _ = own.train_fade.advance(camera, times.gliding, at_once) }
+/// The camera controls the shared rail and train fade, including while their art loads.
+fn FiguresShown.fade(mut own: FiguresShown, camera: map.base.Camera, times: Times) {
+    let _ = own.rail_fade.advance(camera, times.gliding, times.jumps || times.film_starts)
 }
 
 /// What moves the figures on.
@@ -439,7 +421,7 @@ fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: ma
         // They run on unseen as long as railways show, for their smoke does too.
         let plan: view map.lines.TrainPlan = if turn.slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }
         own.trains.advance(turn.world.parts.trains[0], plan, turn.given(own.rail_fade.shows()))
-        own.is_on[FigureKind.Trains.place()] = own.train_fade.shows() && graphics.supply_trains()
+        own.is_on[FigureKind.Trains.place()] = own.rail_fade.shows() && graphics.supply_trains()
     }
     own.advance_units(turn, turn.given(true), mut glides)
     if !turn.world.parts.sprawl.is_empty() {
@@ -505,10 +487,6 @@ fn FiguresShown.are_quiet(own: FiguresShown, lines: map.lines.LinesView, shows: 
     true
 }
 
-/// How much of the hour has passed for the planes and ships of raids: they stand still until the next one. The Rust app never asks for another moment
-/// (viewer/src/app.rs, `tick`).
-priv const RAID_TICK: f32 = 0.0f32
-
 /// The planes and ships of raids that are under way, behind the units and before the convoys.
 priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
     if turn.world.parts.raids.is_empty() || turn.world.parts.arrows.is_empty() { return }
@@ -517,8 +495,9 @@ priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs
     if made.flights.is_empty() { return }
     let told: view Result<content.raids.RaidGraphicsDefines, str> = turn.world.parts.arrows[0].raids
     let .Ok(rules) = told else { return }
+    let passed = turn.times.raids_passed(turn.slot.raids_shown())
     for at in 0..made.flights.len() {
-        let .Some(figure) = made.figure(at, turn.world.parts.raids[0], turn.world.basis().heights(), rules, RAID_TICK) else { continue }
+        let .Some(figure) = made.figure(at, turn.world.parts.raids[0], turn.world.basis().heights(), rules, passed) else { continue }
         if map.units.raid_figure(own.unit_stock, figure) is .Some(placed) { own.placed.push(placed) }
     }
 }
@@ -530,6 +509,7 @@ priv fn FiguresShown.place_units(mut own: FiguresShown, turn: FiguresTurn) needs
     std.mem.swap(mut own.placed, mut own.placed_before)
     own.placed.clear()
     own.placed.append_copy(own.units.placed)
+    if turn.slot.out(.Mines) is .Some(out) { out.mines[0].place(own.unit_stock, turn.now.camera.height, mut own.placed) }
     own.place_raids(turn)
     if !world.parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && world.parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, turn.now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
         let start: map.units.ConvoyStart = if times.jumps || times.film_starts { .Repeatable } else { .Fresh(times.gliding.to_bits()) }
@@ -762,7 +742,7 @@ priv fn FiguresShown.add(mut own: FiguresShown, world: map.world.World, at: u64,
     let models = std.mem.replace(mut own.models, map.models.ModelsView {})
     let kind = FigureKind.of(at)
     if own.library(world, kind) is .Some(library) {
-        let cast = map.models.Cast { library, art: own.art(world, kind), ways: own.ways[at], alpha: if kind == .Trains { own.train_fade.alpha } else { 1.0f32 } }
+        let cast = map.models.Cast { library, art: own.art(world, kind), ways: own.ways[at], alpha: if kind == .Trains { own.rail_fade.alpha } else { 1.0f32 } }
         models.add(cast, at.to_u32(), mut crowd, own.looks[at], queue, .Some(camera), frames.actors, mut constants)
     }
     own.models = move models
@@ -781,8 +761,7 @@ priv fn FiguresShown.note_casting(mut own: FiguresShown) {
 /// Whether railways or trains still come or go, or a unit or building still grows: by the clock of what glides.
 fn FiguresShown.are_changing(own: FiguresShown, turn: FiguresTurn) -> bool {
     if turn.times.jumps { return false }
-    if !turn.world.parts.rails.is_empty() && own.rail_fade.is_moving(turn.now.camera) { return true }
-    if !turn.world.parts.trains.is_empty() && own.train_fade.is_moving(turn.now.camera) { return true }
+    if (!turn.world.parts.rails.is_empty() || !turn.world.parts.trains.is_empty()) && own.rail_fade.is_moving(turn.now.camera) { return true }
     (turn.shows.graphics.buildings && own.buildings.is_growing()) || (turn.shows.graphics.unit_figures() && own.units.is_growing())
 }
 
@@ -837,7 +816,6 @@ fn FiguresShown.restart(mut own: FiguresShown, mut lines: map.lines.LinesView) {
     own.person.crowd.restart()
     for rails in mut lines.rails { rails.bridges.restart() }
     own.rail_fade = map.lines.RailFade {}
-    own.train_fade = map.lines.RailFade {}
 }
 
 /// The lines about models that are drawn otherwise than the game does or not at all, kind by kind.

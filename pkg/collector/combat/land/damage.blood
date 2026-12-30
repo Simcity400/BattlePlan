@@ -1,5 +1,8 @@
 /// Who did how much damage to a division, added up from its first blow until it leaves a battle, over as many hours as that takes (Rust: `extended/division_damage.rs`). The game takes the strength from a division
 /// when it leaves any of its battles, and then for all of them.
+///
+/// **The sum may be above what waited at the exit** (`LandCombatEdges.pending_strength_raw`), and that may be below 0. Where a defender's numbers are so low that a blow comes out below 0, the game gives him strength back and takes it from what waits (TakeDamage), but its own log of the
+/// battle counts only blows above 0 (AddGroupActivity), and so do we.
 namespace collector.combat.land
 
 @derive(Copy)

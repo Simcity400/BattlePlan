@@ -75,8 +75,7 @@ fn made_rest(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: 
     shaper.set_names(names)
     let named = content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), .Some(names), { node, field => shaper.shape(node, field) })
     out.push_str("named $at | ${show_read(named)}\n")
-    let content.script.native.Lexed { tokens, .. } = content.script.native.lex(text, .KeepMark)
-    let reader = content.script.native.Reader.new(tokens)
+    let reader = content.script.native.Reader.new(content.script.native.lex(text, .KeepMark))
     let walked = std.bytes.Bytes.new()
     while reader.next_key() {
         walked.push_str("${token_kind(reader.key.kind)} ")

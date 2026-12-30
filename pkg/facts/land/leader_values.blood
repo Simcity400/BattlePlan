@@ -120,9 +120,6 @@ priv fn figure_with_five(own: value.Value<value.number.Fixed>) -> facts.kit.Figu
         .Known(held) => {
             facts.kit.Figure.of(units_with_five(held))
         }
-        .Part { value: held, reason, bound } => {
-            .Incomplete { units: units_with_five(held).to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
-        }
         .Absent { gap, reason } => .None { remark: match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }, why: reason.text().to_owned() }
     }
 }
@@ -217,12 +214,14 @@ pub fn trait_line_rows(values: facts.kit.Answer, token: str) -> Vec<u32> {
 /// the files, the lower one the line's.
 pub fn skill_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
     let read = facts.kit.Content.leader_skill_values()
-    let levels = match read {
+    let skills = match read {
         .Err(why) => return facts.kit.Answer.refused(at, SKILL_DECIMALS, value.missing.Missing.whole(why))
         .Ok(own) => own
     }
     if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, SKILL_DECIMALS, why.to_owned()) }
     let answer = facts.kit.Answer.new(at, SKILL_DECIMALS)
+    if skills.refused is .Some(why) { answer.population.refused = .Some(value.Reason.of(why)) }
+    let levels: view Vec<facts.rules.LeaderSkillValues> = skills.levels
     for place in 0..levels.len() {
         let level: view facts.rules.LeaderSkillValues = levels[place]
         let lines = desk.modifiers().block(level.block, desk.words())
@@ -242,7 +241,7 @@ pub fn skill_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
 /// Four texts: the skill, the line, its value as it is shown, and its tone.
 pub fn skill_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(4, 0)
-    let levels: Vec<facts.rules.LeaderSkillValues> = if facts.kit.Content.leader_skill_values() is .Ok(own) { own } else { [] }
+    let levels: Vec<facts.rules.LeaderSkillValues> = if facts.kit.Content.leader_skill_values() is .Ok(own) { own.levels } else { [] }
     let (made, lines): (u64, Vec<facts.shared.ModifierLine>) = (std.u64.MAX, [])
     for row in rows {
         let at = row.to_u64() * 3

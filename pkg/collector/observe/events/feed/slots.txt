@@ -1,5 +1,8 @@
 EventFeedAids what the hooks of the event feed need and can't work out themselves
 EventFeedNoRoom whether something that a hook of the event feed wrote down found no memory
+EventFeedStatusTable where the table of functions of a country's decisions lies, 0 where nobody knows
+EventFeedCountryTable where that of a country lies
+EventFeedGame where the game keeps the address of its state
 EventFeedNumbers how many wars and detours the event feed has told apart
 EventFeedNameWriters how many functions that change a country's names are under way
 EventFeedNameChanges how many of them have begun

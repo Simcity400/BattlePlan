@@ -44,7 +44,7 @@ priv fn image_of(slots: u64, game: [i32]) -> engine.memory.Image {
     engine.memory.Image.joined(made)
 }
 
-fn opinions(path: str, hours: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, codec.zstd.Library, collector.timing.Marking } fails { Failure } {
+fn opinions(path: str, hours: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, codec.zstd.Library, collector.timing.Marking, collector.raw.Comparing } fails { Failure } {
     for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16384) != 0 }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -56,7 +56,7 @@ fn opinions(path: str, hours: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.
 }
 
 /// One run, from its first hour. False when an opinion would have been wrong.
-priv fn opinions_of(recording: record.file.Recording, number: u64, hours: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, codec.zstd.Library, collector.timing.Marking } fails { Failure } {
+priv fn opinions_of(recording: record.file.Recording, number: u64, hours: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, codec.zstd.Library, collector.timing.Marking, collector.raw.Comparing } fails { Failure } {
     let .Some(run) = recording.runs.get_view(number) else { return false }
     let first = run.directory.first
     // The recorded numbers of the countries, in the order in which they come. Their place is their slot.
@@ -99,7 +99,7 @@ priv fn opinions_of(recording: record.file.Recording, number: u64, hours: u64) -
                 watch.touch_also(status_of(i / slots, i % slots))
             }
         }
-        provide { engine.memory.Memory.Recorded(image_of(slots, game)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0 }), engine.memory.Known.Nothing } { looks.look(WORLD, 1, is_round, false) }
+        provide { engine.memory.Memory.Recorded(image_of(slots, game)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0 }), engine.memory.Known.Nothing } { looks.look(WORLD, 1, is_round, false, 0) }
         if looks.refused[0] != 0 { fail Failure { text: "hour $hour: the opinions can't be read" } }
         let keys: Vec<u64> = []
         if watch.touched(since, mut keys) {

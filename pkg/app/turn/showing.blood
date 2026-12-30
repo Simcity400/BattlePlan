@@ -11,10 +11,15 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.tell_map_cut()
     a.show_bars()
     a.show_popped()
+    a.note_place()
     a.lay_page()
     if a.is_page_shown() {
         a.page.set_map_body(a.map_body())
         a.show_page()
+    } else {
+        a.page.look_away()
+        a.said.is_page_gliding = false
+        a.ui.page_bar = ui.controls.Bar {}
     }
     a.clock.laps.lap(.Bars)
     let map_built = a.prepare_map_widget()
@@ -26,6 +31,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.clock.laps.lap(.Told)
     a.draw_preview(still)
     a.timed_read_all()
+    a.throw_unwanted()
     a.tell_spots()
     let wishes: Vec<app.bars.Wish> = []
     a.show_windows(mut wishes)
@@ -34,12 +40,16 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
         a.carry_out(mut wishes)
         a.clock.is_due = true
     }
+    a.finish_battles(still)
+    // What a window lacks is read while this picture is built and sent.
+    a.send_window_jobs()
     a.fill_windows(mut wishes)
     // Apply sizes, handovers and focus before we build this picture.
     if !wishes.is_empty() {
         a.carry_out(mut wishes)
         a.clock.is_due = true
     }
+    a.finish_games()
     a.clock.laps.lap(.Page)
     a.show_plate()
     a.turn_stage()
@@ -47,6 +57,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.point_stage()
     a.show_popped_menus(still)
     a.follow_asks()
+    a.focus_page_name()
     a.build_all()
     a.build_popped()
     a.timed_build_page(map_built)
@@ -66,6 +77,42 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.send_window_jobs()
     a.look_at_covers()
 }
+/// So many steps a battle's window takes from what is told of it until it can be seen: its place with the usual size, its size with the game's window in it, and that it is seen.
+priv const STEPS_OF_A_BATTLE: u64 = 3
+/// Takes them in this very turn: each needs what the one before has found, and with one a picture the window came three pictures after everything was known. A battle that plays beside it has had its turn.
+priv fn App.finish_battles(mut a: App, still: MapStill) needs { Drawing } {
+    let dt = a.clock.dt
+    for _ in 0..STEPS_OF_A_BATTLE {
+        let those = a.own.windows.battles_on_their_way(a.state)
+        if those.is_empty() { break }
+        // No time passes between two steps.
+        a.clock.dt = 0.0
+        let wishes: Vec<app.bars.Wish> = []
+        a.show_windows(mut wishes)
+        a.turn_battles_again(those, still)
+        if !wishes.is_empty() {
+            a.carry_out(mut wishes)
+            a.clock.is_due = true
+        }
+    }
+    a.clock.dt = dt
+}
+/// When a game window just became whole, sync its resized box and opening fade in the same picture.
+priv fn App.finish_games(mut a: App) needs { Drawing } {
+    let dt = a.clock.dt
+    for _ in 0..2u64 {
+        if !a.own.windows.games_on_their_way(a.state) { break }
+        a.clock.dt = 0.0
+        let wishes: Vec<app.bars.Wish> = []
+        a.show_windows(mut wishes)
+        a.fill_windows(mut wishes)
+        if !wishes.is_empty() {
+            a.carry_out(mut wishes)
+            a.clock.is_due = true
+        }
+    }
+    a.clock.dt = dt
+}
 /// A pointer that rests may lie on something else now: a window opened or closed over the page, the sidebar went and the bar moved below it. Then the next turn comes without an event.
 priv fn App.look_at_covers(mut a: App) {
     let into = draw.marks.Digest.new()
@@ -83,6 +130,14 @@ priv fn App.look_at_covers(mut a: App) {
 }
 
 fn App.show_bars(mut a: App) needs { Drawing } {
+    // Look up late defaults only while their menu is open. A new mount starts its own list.
+    if !a.head.recorded.is_empty() && a.ui.surfaces.is_open(app.bars.BarMenu.Details.key()) {
+        let lines: Vec<str> = []
+        if a.state.campaigns().shown_role() is .Some(role) && a.place_of(role) is .Some(at) && !a.own.held[at].own.is_empty() {
+            lines = a.own.held[at].own[0].define_warnings()
+        }
+        a.head.recorded[0].defaults = lines
+    }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } {
         a.ui.bars.show(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), a.dress.look(a.design, a.drawings, .Full), a.ui.router, a.clock.now, a.clock.dt)
     } } }
@@ -161,6 +216,7 @@ priv fn App.show_plate(mut a: App) {
     a.said.plate = [plate]
 }
 fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }
+fn map_loading_key() -> draw.marks.Key { draw.marks.Key.of("map that loads") }
 /// A button of the plate was pressed.
 fn App.hear_plate(mut a: App, mut wishes: Vec<app.bars.Wish>) {
     if a.said.plate.is_empty() { return }
@@ -190,7 +246,7 @@ priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
         let look = a.dress.look(a.design, a.drawings, .Full)
         a.ui.surfaces.begin(look, window, now, dt)
         app.pages.show_plate(mut a.ui.surfaces, plate_key(), a.ui.bars.page_area(), a.said.plate[0], a.ui.is_plate_open, a.state.settings().value().typography.word_wrap)
-        if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(draw.marks.Key.of("map that loads"), area, box) }
+        if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(map_loading_key(), area, box) }
         a.ui.simulator.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area())
         a.ui.menus.show(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page))
         a.ui.bar_menus.show(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), look)
@@ -202,11 +258,14 @@ priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
         a.ui.own_pages.show_failure_dialog(mut a.ui.surfaces, look, a.state.settings().value().typography.word_wrap)
         a.ui.bars.show_tips(mut a.ui.surfaces, a.state, look, a.ui.router)
         // The card of the mark under the pointer. While something is scrolled or pulled nobody looks one up.
-        a.said.card = []
+        let is_away = a.page.is_hovered_out()
+        // That of a widget that is being laid out stays as it is until the widget is back, wherever that stands by now.
+        let stays: Option<u64> = if is_away && !a.said.card.is_empty() { a.page.at(a.said.card[0].placement) } else { .None }
+        if stays is .Some(at) { a.said.card[0].at = at } else { a.said.card = [] }
         let is_quiet = a.is_page_shown() && !a.said.is_page_gliding && !(a.state.playback() is .Scrubbing(_)) && !is_arranging(a.state)
         let pointer = a.ui.router.pointer()
         let is_covered = pointer is .Some(at) && (a.own.windows.window_at(at) is .Some(_) || a.ui.surfaces.covers(at))
-        if is_quiet && !is_covered && a.page.hover_card(look.cx) is .Some(card) { a.said.card = [card] }
+        if is_quiet && !is_covered && !is_away && a.page.hover_card(look.cx) is .Some(card) { a.said.card = [card] }
         if !a.said.card.is_empty() {
             let (tip, scale): (view widget.core.Tooltip, f32) = (a.said.card[0].tip, a.dress.scale)
             let within = a.page.widgets()[a.said.card[0].at].rect
@@ -315,6 +374,8 @@ fn App.ask_mods(mut a: App) needs { Drawing } {
 /// Each campaign worker receives only work for the history it holds.
 priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {
     let shows_hidden = a.state.settings().value().show_hidden
+    a.own.windows.lend_card(a.own.is_card_lent)
+    a.own.windows.know_files(a.own.maps.installation, a.own.maps.lends_files)
     for at in 0..a.own.held.len() {
         if a.own.held[at].reached.is_empty() { continue }
         let role = a.own.held[at].role
@@ -381,10 +442,13 @@ priv fn App.build_page(mut a: App, map_built: u32) needs { Drawing } {
     if !a.is_page_shown() { return }
     let moment = a.moment_of(sample)
     let fades = a.page_fades(moment)
+    // Without a window every turn is one that somebody asked for, and has all the time it needs.
+    a.page.lay_beside(a.lays_beside)
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { campaign.art.Shelved(a.own.art) } {
         let did = a.page.build(moment, fades, a.dress.look(a.design, a.drawings, .Full).cx, a.design)
         a.counted.built = did.built.to_u64() + map_built.to_u64()
     } } }
+    a.send_lays()
 }
 /// What the shown recording was found not to hold while this picture was made, for the page about it.
 priv fn App.follow_unheld(mut a: App) needs { value.missing.Gathered } {
@@ -398,7 +462,10 @@ fn App.join_unheld(mut a: App, at: u64, met: game.values.unheld.Unheld) {
     if met.is_empty() { return }
     let before = size_of_unheld(a.own.held[at].unheld)
     a.own.held[at].unheld.join(met)
-    if size_of_unheld(a.own.held[at].unheld) != before { a.head.at = .None }
+    if size_of_unheld(a.own.held[at].unheld) != before {
+        a.head.at = .None
+        a.head.recorded_at = .None
+    }
 }
 priv fn size_of_unheld(own: game.values.unheld.Unheld) -> (u64, i64) {
     let (count, hours): (u64, i64) = (0, 0)

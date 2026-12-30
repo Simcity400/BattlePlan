@@ -26,7 +26,8 @@ pub fn play(script: Script, wanted: Wanted, desk: app.agent.Desk, faults: Faults
 /// The same over any `Frames`.
 fn played_over(script: Script, wanted: Wanted, faults: Faults) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
     let first = app.agent.Frames.turn(app.agent.Turn { is_only_look: true }) catch { refused => fail NotPlayed { why: refused.message.clone() } }
-    let own = Player { seen: move first, place: app.agent.Frames.place() }
+    let place = app.agent.Frames.place()
+    let own = Player { seen: move first, is_drawing: !place.draws_only_asked, place: move place }
     let played = try own.run(script, wanted.shot.is_some(), faults)
     // A window that was closed under its script has ended like any other.
     if own.has_closed() { return }

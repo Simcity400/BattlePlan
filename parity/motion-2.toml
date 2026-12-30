@@ -1,16 +1,24 @@
 unit = "motion-2"
 
 [[allowed]]
-where = "every menu, dialog, note, tip, window, crossfade, the caps of a key that was bound anew and the map's still in Add Widgets, in the pictures while they come in"
+where = "Over the map only, every menu, dialog, note, tip, window, crossfade, the caps of a key that was bound anew and the map's still in Add Widgets, in the pictures while they come in"
 why = "The Rust app begins them at nothing, so the first picture behind a click shows no answer to it. Ours begin at 0.6 of what they will be (draw.style.SEEN_FROM), with the same lengths and curves."
 approved = false
 
 [[allowed]]
 where = "Expand and Restore of a widget, in the pictures of their 220 ms"
 why = "The Rust app shows the widget through a window that grows or shrinks: its controls at the right edge are cut until the end, and a restored one is laid out for its own place only behind the motion. Ours is laid out for the box it goes to and stands there whole in the first picture; it becomes clear from 0.6 on and glides the last 8 points."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 where = "the sidebar as it comes, docked or over the page, in the pictures of its 205 ms, and what a reader or a script is told while it goes"
 why = "The Rust app slides it in from outside of the window, so its rows can't be read until the end. Ours is there whole in the first picture and glides the last 8 points; one that goes slides out as in the Rust app, but nothing on it is listed or can be pressed any more."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
+
+[[allowed]]
+where = "On desktop surfaces outside the map only, every menu, dialog, note, tip, window, crossfade, the caps of a key that was bound anew and the map's still in Add Widgets, in the pictures while they come in"
+why = "The Rust app begins them at nothing, so the first picture behind a click shows no answer to it. Ours begin at 0.6 of what they will be (draw.style.SEEN_FROM), with the same lengths and curves."
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"

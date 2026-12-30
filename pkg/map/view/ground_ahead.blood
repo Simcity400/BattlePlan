@@ -1,0 +1,81 @@
+/// For how much ground an hour is made.
+///
+/// The layers that draw what stands on the ground leave out what nobody can see: they are made for the ground in view. An hour takes milliseconds, so none is made because a camera moves on by a province. It belongs to an
+/// hour for which ground it was made, always for more than is seen, and further where the camera is going. A picture only asks whether that is enough for it. Before it no longer is, whoever makes the hours beside the pictures
+/// makes this one for other ground (`NextLane.asks`).
+///
+/// More ground than is seen changes no picture: whoever lays out counters and figures goes by what the camera admits.
+namespace map.view
+
+/// What a camera comes to.
+@derive(Copy, Eq)
+pub struct GroundComing {
+    /// Within the next pictures: an hour that holds this is wide enough.
+    soon: map.layers.run.Ground
+    /// For so much the next one is made.
+    far: map.layers.run.Ground
+}
+/// Whether an hour that was made for this ground will do. One for far more than the camera sees, from which it has come near, is no longer worth its work.
+fn GroundComing.is_met_by(coming: GroundComing, ground: map.layers.run.Ground) -> bool { ground.holds(coming.soon) && ground.size() <= coming.far.size() * WASTEFUL }
+priv const WASTEFUL: f32 = 4.0f32
+
+/// How the ground in view goes on from picture to picture: its west, south, east and north end, how far each of them went with the last one, and what is seen from where the camera glides to.
+struct GroundWay {
+    seen: Option<[f32; 4]> = .None
+    step: [f32; 4] = [0.0f32; 4]
+    target: Option<[f32; 4]> = .None
+    /// The camera's height in the last picture, and how many times as high as in the one before it stood.
+    height: f32 = 0.0f32
+    rise: f32 = 1.0f32
+}
+
+/// So many pictures ahead there has to be ground, and for so many it is made: an hour takes one to three of them.
+priv const SOON: f32 = 8.0f32
+priv const FAR: f32 = 32.0f32
+
+/// Another picture goes by.
+fn GroundWay.follow(mut way: GroundWay, seen: Option<[f32; 4]>, target: Option<[f32; 4]>) {
+    let step: [f32; 4] = [0.0f32; 4]
+    if way.seen is .Some(before) && seen is .Some(now) {
+        // Who is somewhere else altogether goes nowhere from there.
+        let sides = sides_of(now)
+        if (now[0] - before[0]).abs() < sides[0] && (now[1] - before[1]).abs() < sides[1] { for at in 0u64..4 { step[at] = now[at] - before[at] } }
+    }
+    way.step = step
+    way.seen = seen
+    way.target = target
+}
+/// The height of another picture. A wheel makes it so many times larger or smaller, whatever it is.
+fn GroundWay.climb(mut way: GroundWay, height: f32) {
+    let rise = if way.height > 0.0f32 && height > 0.0f32 { height / way.height } else { 1.0f32 }
+    // Who is somewhere else altogether doesn't go on from there.
+    way.rise = if rise > STEEPEST || rise * STEEPEST < 1.0f32 { 1.0f32 } else { rise }
+    way.height = height
+}
+priv const STEEPEST: f32 = 1.5f32
+/// Where the camera glides to, or how far it comes within the next pictures if the hand goes on as it does: what is seen from there is worked out before it is there.
+fn GroundWay.goes_to(way: GroundWay, target: Option<f32>) -> Option<f32> {
+    if way.rise == 1.0f32 { return target }
+    let height = way.height
+    for _ in 0..SOON.to_u64() { height *= way.rise }
+    let .Some(there) = target else { return .Some(height) }
+    .Some(if way.rise < 1.0f32 { there.min(height) } else { there.max(height) })
+}
+/// None for a camera that sees no ground.
+fn GroundWay.coming(way: GroundWay) -> Option<GroundComing> {
+    let .Some(_) = way.seen else { return .None }
+    .Some(GroundComing { soon: ground_told(way.ahead(SOON)), far: ground_told(way.ahead(FAR)) })
+}
+/// Never less than what is seen, and on each side at most as much again.
+priv fn GroundWay.ahead(way: GroundWay, pictures: f32) -> Option<[f32; 4]> {
+    let seen = way.seen?
+    let (sides, out) = (sides_of(seen), seen)
+    for at in 0u64..4 {
+        let (side, outward): (f32, f32) = (sides[at % 2], if at < 2 { -1.0f32 } else { 1.0f32 })
+        let more = way.step[at] * outward * pictures
+        if way.target is .Some(there) { more = more.max((there[at] - seen[at]) * outward) }
+        out[at] = seen[at] + more.clamp(0.0f32, side) * outward
+    }
+    .Some(out)
+}
+priv fn sides_of(ground: [f32; 4]) -> [f32; 2] { [(ground[2] - ground[0]).max(0.0f32), (ground[3] - ground[1]).max(0.0f32)] }

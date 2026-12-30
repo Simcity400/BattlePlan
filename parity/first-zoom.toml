@@ -1,0 +1,5 @@
+unit = "first-zoom"
+folders = ["pkg/map/raids", "pkg/map/world", "pkg/content/defines_values", "pkg/app/turn", "pkg/dash/page"]
+compare = "python apps/parity/first-zoom/run.py --game GAME --stack STACKS/uk --recording RECORDINGS/uk8.battleplan BEFORE AFTER"
+build = "python tools/blood.py build apps/parity/first-zoom -o OURS"
+inputs = "GAME is our copy of the game, STACKS the folders with the mods of our recordings. One file of the mod gets a comment, so that the campaign's definitions are no longer known. It needs no card, and judges ours against an earlier state of ours. The parts that need a card: `parity_raw_map .. compared` with the same changed folder as USER and an empty CACHE."

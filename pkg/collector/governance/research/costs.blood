@@ -50,7 +50,7 @@ struct ReadCosts { country: u32, ends: [u64; 3], whys: [Option<str>; 3], running
 priv const NO_ASSIGNMENTS: str = "research modifier assignments incomplete"
 priv const NO_SLOTS: str = "research slot fields unreadable"
 
-/// Behind the closed gate. False when a thread that helps has trapped. `sees_research`: the watch behind these tables isn't blind. `lists_sharing`: somebody wants the groups that a country shares its research with.
+/// Behind the closed gate. False when there was no memory for the jobs. `sees_research`: the watch behind these tables isn't blind. `lists_sharing`: somebody wants the groups that a country shares its research with.
 fn Costs.read(mut own: Costs, at: collector.projection.At, countries: [engine.memory.Country], sees_research: bool, lists_sharing: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.begin(countries)
     own.context = withheld.reading(.ResearchInputs, { => settings_now() })

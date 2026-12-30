@@ -58,8 +58,12 @@ fn present<T>(move value: Option<T>, why: str) -> T fails { content.Refused } {
         .None => fail refused(why)
     }
 }
+fn check_vouched(world: map.world.World) fails { content.Refused } { world.vouched() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// What the cards know of the game's files.
-fn cards_of(world: map.world.World) -> view Cards from { world } fails { content.Refused } { world.cards() catch { map.hour.Withheld { why } => fail refused(why) } }
+fn cards_of(world: map.world.World) -> view Cards from { world } fails { content.Refused } {
+    check_vouched(world)?
+    world.cards() catch { map.hour.Withheld { why } => fail refused(why) }
+}
 priv fn unit_rules_of(world: map.world.World) -> view map.reads.UnitRules from { world } fails { content.Refused } { world.unit_rules() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// What the files say of ways: the graph, the region of each province, the provinces of states.
 fn ways_of(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { content.Refused } {

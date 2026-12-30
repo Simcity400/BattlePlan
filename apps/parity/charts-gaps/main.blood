@@ -323,7 +323,6 @@ priv fn figure_text(answer: facts.kit.Answer, column: u64, row: u64) -> str {
     if answer.is_nothing(column, row) { return "-" }
     match answer.figure(column, row) {
         .Known(_) => "${answer.figures[column].units[row]}"
-        .Part { reason, bound, .. } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|${answer.figures[column].units[row]}|${reason.text()}"
         .Absent { gap, reason } => "${if gap == .NotRecorded { "notRecorded" } else if gap == .Pending { "pending" } else { "notApplicable" }}|${reason.text()}"
     }
 }

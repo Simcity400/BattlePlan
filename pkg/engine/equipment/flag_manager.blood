@@ -8,7 +8,7 @@ pub struct FlagManager {}
 const FlagManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9d98 }
 const FlagManager.ROWS: engine.memory.Field<FlagManager, u64> = engine.memory.Field { offset: 0x08 }
 const FlagManager.SLOT_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x10 }
-const FlagManager.ENTRY_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x14 }
+pub const FlagManager.ENTRY_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x14 }
 /// The bytes that `FlagManager.read_header` reads.
 pub const FlagManager.HEADER: u64 = 24
 

@@ -3,14 +3,16 @@ namespace glyph.fonts
 
 /// `.None` when the ten forms do not follow each other in the font, because its map of characters could not say so then.
 pub fn tabular_inter() -> Option<Vec<u8>> needs { glyph.shape.HarfBuzz } {
-    let shaper = glyph.shape.Shaper.open(INTER_LATIN, 0, .None)
+    let latin = inter(0)
+    let shaper = glyph.shape.Shaper.open(latin, 0, .None)
     let shaped = shaper.shape("0123456789", 0, 10, glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
     shaper.close()
+    let _ = latin.len()
     if shaped.infos.len() != 10 { return .None }
     let first = shaped.infos[0].glyph
     if first + 9 > 0xffff { return .None }
     for i in 0..10u64 { if shaped.infos[i].glyph != first + i.to_u32() { return .None } }
-    let changed = (try with_digits(INTER_LATIN, first)).ok() ?? { return .None }
+    let changed = (try with_digits(latin, first)).ok() ?? { return .None }
     // Read back what a drawer will find.
     let font = glyph.outline.Font.read(changed, 0) catch { glyph.outline.Broken {} => return .None }
     for i in 0..10u32 { if font.glyph('0' + i) != .Some(first + i) { return .None } }
@@ -18,8 +20,8 @@ pub fn tabular_inter() -> Option<Vec<u8>> needs { glyph.shape.HarfBuzz } {
 }
 
 /// Lets the characters 0 to 9 lead to ten glyphs from `first` on, and sets the font's sums right.
-priv fn with_digits(font: Vec<u8>, first: u32) -> Vec<u8> fails { glyph.outline.Broken } {
-    let out: Vec<u8> = [b for b in font]
+priv fn with_digits(font: [u8], first: u32) -> Vec<u8> fails { glyph.outline.Broken } {
+    let out: Vec<u8> = font.to_vec()
     let map: Option<(u64, u64, u64)> = .None
     let head: Option<(u64, u64, u64)> = .None
     for i in 0..glyph.outline.u16_at(out, 4)?.to_u64() {

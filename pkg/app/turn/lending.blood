@@ -123,7 +123,7 @@ priv fn App.lend_to(mut a: App, move lending: Lending) needs { Drawing } {
             let is_over = held.no_content is .Some(_) || held.reached.is_empty()
             // Both the screen and the film need the maker's tenures before asking for members of a faction.
             if source.needs_names && !is_over && held.campaign.awaits_tenures() { return a.own.lending.push_linear(move lending) }
-            if !source.needs_names || held.line == .Some(of.id) && held.is_named(of.id) && !held.waits_for_names() {
+            if !source.needs_names || held.line == .Some(of.id) && held.is_named(of.id) && !held.waits_for_names() && !held.awaits_comparison() {
                 is_ready = is_over || !held.own.is_empty()
                 if is_ready { lending.kept = .Some(held.of_history(.Some(of.id))) }
             } else if is_over {

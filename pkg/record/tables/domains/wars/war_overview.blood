@@ -85,10 +85,10 @@ pub struct WarCapturedProvinceRow {
 pub struct WarLendLeaseHistoryRow {
     @record.rows.Row(key_shift: 32) pub country: u32
     @record.rows.Row(key_shift: 0) pub target: u32
-    pub industry_sent: i64
-    pub fuel_sent: i64
-    pub industry_received: i64
-    pub fuel_received: i64
+    pub industry_sent: record.rows.Witnessed<i64>
+    pub fuel_sent: record.rows.Witnessed<i64>
+    pub industry_received: record.rows.Witnessed<i64>
+    pub fuel_received: record.rows.Witnessed<i64>
 }
 
 priv fn check_war_participation(row: WarParticipationRow) fails { record.Invalid } {
@@ -100,7 +100,7 @@ priv fn check_war_captured_province(row: WarCapturedProvinceRow) fails { record.
 }
 
 priv fn check_war_lend_lease_history(row: WarLendLeaseHistoryRow) fails { record.Invalid } {
-    if row.industry_sent == 0 && row.fuel_sent == 0 && row.industry_received == 0 && row.fuel_received == 0 {
+    if row.industry_sent.value == .Some(0) && row.fuel_sent.value == .Some(0) && row.industry_received.value == .Some(0) && row.fuel_received.value == .Some(0) {
         fail record.Invalid { why: "war delivery rows retain only nonzero histories" }
     }
 }

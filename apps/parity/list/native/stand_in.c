@@ -44,6 +44,7 @@ uint32_t core_refusals(void) { return refusals; }
 uint64_t core_lapses(void) { return 0; }
 void core_family_cause(uint32_t family, uint8_t *text, size_t room, uint64_t *length) { (void)family; (void)text; (void)room; *length = 0; }
 const char *core_family_text(uint32_t family) { (void)family; return ""; }
+uint32_t core_idle(uint32_t hook, uint32_t argument, int64_t offset, uint32_t what) { (void)hook; (void)argument; (void)offset; (void)what; return 1; }
 uint32_t core_marks_open(uint32_t table, uint64_t rows) { (void)table; (void)rows; return 1; }
 uint32_t core_marks_take(uint32_t table, uint64_t *words, size_t given) { (void)table; (void)words; (void)given; return 1; }
 uint32_t core_exceptions(uint64_t *cpp, uint64_t *all) { *cpp = *all = 0; return 1; }

@@ -25,9 +25,10 @@ pub fn Parts.each_picture(mut parts: Parts, visit: (Unit, mut collector.raw.Pict
 /// The pass itself. Nothing is compared while the gate is open: then `Pass.begins` stops the recording.
 ///
 /// The crew helps with it: it is all that anybody does in that time, and everybody waits for it.
-fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.workers.Crews, std.sys.Clock } {
+fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.workers.Crews, collector.timing.Marking, std.sys.Clock } {
     let clock = std.time.Timer.start()
     if at.is_forced { parts.each_picture() { _, mut picture => picture.forget() } }
+    parts.world.states.asks_heard(at.look)
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
     costs.note_list(parts.upkeep_ns, pass.facts())
     parts.upkeep_ns = 0
@@ -55,16 +56,34 @@ fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, std.
     parts.pass = move pass
 }
 /// What the pictures have cost, once everybody has read.
-fn Parts.count_pictures(mut parts: Parts, mut costs: Costs) { parts.each_picture() { unit, mut picture => costs.note_picture(unit, picture.cost()) } }
+fn Parts.count_pictures(mut parts: Parts, hour: i32, mut costs: Costs) {
+    let unheard: Vec<str> = []
+    parts.each_picture() { unit, mut picture =>
+        costs.note_picture(unit, picture.cost())
+        for key in picture.unheard() { unheard.push("${picture.name()}: 0x${std.text.fmt_hex_u64(key, 0)}") }
+    }
+    let (read, all) = parts.army.panels.looked()
+    costs.note_rest(read, all, parts.army.panels.woken(), parts.army.panels.read_of())
+    for table in parts.army.panels.wrong().0 { costs.note_wrong(table, parts.army.panels.wrong().1) }
+    for one in unheard { costs.note_wrong(one, hour) }
+    costs.note_parts(parts.resting.rested)
+}
 
 /// For whoever reads some part a second time, outside of the hour's pass: every picture begins an hour with nothing, and all of it is walked. Before each such reading, or the first `piece` stops the recording.
 pub fn Parts.begin_alone(mut parts: Parts) { parts.each_picture() { _, mut picture => picture.begins_alone() } }
 
-/// For a comparison: from now on every piece is walked besides, and `unlike` names those that aren't what the pass has taken them for.
-pub fn Parts.walks_everything(mut parts: Parts) { parts.pass.walks_everything() }
+/// For a comparison: from now on every piece is walked besides, and every row that rests is read. `unlike` names those that aren't what they were taken for.
+pub fn Parts.walks_everything(mut parts: Parts) {
+    parts.pass.walks_everything()
+    parts.army.panels.proves_everything()
+}
 pub fn Parts.unlike(mut parts: Parts) -> Vec<str> {
     let all: Vec<str> = []
-    parts.each_picture() { _, mut picture => for one in picture.unlike() { all.push(one.clone()) } }
+    parts.each_picture() { _, mut picture =>
+        for one in picture.unlike() { all.push(one.clone()) }
+        for key in picture.unheard() { all.push("${picture.name()}: 0x${std.text.fmt_hex_u64(key, 0)} is another one, and no hook has told of it") }
+    }
+    for table in parts.army.panels.wrong().0 { all.push("$table: a division that rested isn't what it was taken for") }
     all
 }
 

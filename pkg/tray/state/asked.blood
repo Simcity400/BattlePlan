@@ -121,6 +121,8 @@ pub fn Course.give_up(mut course: Course, control: recorder.session.Control) nee
 }
 /// Whether a recording is on its way, runs or is being saved: from the launch of the game to the last file.
 pub fn Course.is_active(course: Course) -> bool { course.is_launching || course.is_capturing }
+/// Whether a stop has already taken back the launch that is currently in progress.
+pub fn Course.is_stopping_launch(course: Course) -> bool { course.is_launching && course.taken_back.is_some() }
 /// Whether a wish to record may still come to something. Not when the game has left meanwhile and nothing was said of it.
 pub fn Course.is_waited_for(course: Course) -> bool { course.is_active() || course.is_requested || course.is_heard || course.is_game_running }
 /// Ends what is on its way or runs, whichever it is, for the recorder of the native Linux game: also before a campaign is there. The same wish twice is heard once; another one than before is refused.

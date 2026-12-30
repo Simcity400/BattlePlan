@@ -235,6 +235,15 @@ test "the mission behind an icon" {
     assert made.entry_of(5, 4) is .None && made.entry_of(9, 4) is .Some(_) && made.entry_of(6, 1) is .None
 }
 
+/// The state of raiders and escorts gathers its forces first, and that asks where their fleets are at home: without the column the card told nothing, unless another card of the hour had read it.
+test "the state of raiders and escorts has all that gathering its forces asks for" {
+    for mission in [RAIDERS, ESCORTS] {
+        let reads = record.derive.gathered(mission_card_reads(MissionHit { area: 1, mission, part: .Status, rect: [0.0; 4], layer: 0 }))
+        for wanted in [record.derive.wanted_of(.Fleets, "home_base name"), record.derive.wanted_of(.NavalBases, "")] { assert reads.any({ own => own.table == wanted.table && wanted.mask & ~own.mask == 0 }) }
+        for wanted in record.derive.gathered(GATHER_READS) { assert reads.any({ own => own.table == wanted.table && wanted.mask & ~own.mask == 0 }) }
+    }
+}
+
 test "what cards look at" {
     // A name that a table does not have ends this test. Each card names its tables once.
     for part in [MissionPart.Button, MissionPart.Status, MissionPart.Pride] { for mission in 1u32..10 {

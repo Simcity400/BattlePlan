@@ -194,19 +194,28 @@ test "a widget folder replaced by a file cannot silently lose its manifest" {
         assert cleared is .Err(why) && why.message.contains("one") && kept
     }
 }
+priv layer RefusedRemove(blocked: str): std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if path == blocked { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
+}
 test "failed session cleanup warns the widget caller and keeps a busy folder" {
     provide { std.sys.Host } {
         let root = std.r#test.TempDir.with_prefix("widget-cleanup")?.keep()
         let file = game.text.join_path(root, "file")
         std.sys.Fs.write(file, [1u8])?
-        let below = game.text.join_path(file, "sessions")
+        let below = game.text.join_path(root, "sessions")
+        let missing: Vec<agent.Warning> = []
+        clear_sessions(below, mut missing)
         let warnings: Vec<agent.Warning> = []
-        clear_sessions(below, mut warnings)
+        provide { RefusedRemove(below) } { clear_sessions(below, mut warnings) }
         let busy: Vec<agent.Warning> = [agent.Warning { code: "session.busy", message: "still running" }]
         clear_sessions(root, mut busy)
         let kept = std.sys.Fs.exists(file)?
         if kept { std.sys.Fs.remove_tree(root)? }
-        assert kept && warnings.len() == 1 && warnings[0].message.contains(below)
+        assert kept && missing.is_empty() && warnings.len() == 1 && warnings[0].message.contains(below)
     }
 }
 test "pictures move to their place, and one that can't says so" {

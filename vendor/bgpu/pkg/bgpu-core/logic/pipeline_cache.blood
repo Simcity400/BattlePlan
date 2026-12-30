@@ -28,7 +28,7 @@ priv fn big_endian(data: [u8], at: u64, bytes: u64) -> u64 {
 }
 
 priv fn backend_number(b: bgpu_types.Backend) -> u8 {
-    match b { .Noop => 0, .Vulkan => 1, .Metal => 2, .Dx12 => 3, .Gl => 4, .BrowserWebGpu => 5 }
+    match b { .Noop => 0, .Vulkan => 1, .Metal => 2, .Gl => 4, .BrowserWebGpu => 5 }
 }
 
 /// Of the back ends only Vulkan has caches that can be stored.

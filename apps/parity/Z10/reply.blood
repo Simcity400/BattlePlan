@@ -39,12 +39,6 @@ priv fn name_of(gap: value.Gap) -> str {
 priv fn push_figure(mut out: std.bytes.Bytes, figure: value.Value<value.number.Fixed>, mut reasons: Reasons) {
     match figure {
         .Known(number) => push_number(mut out, number)
-        .Part { value: number, reason, bound } => {
-            let digits = std.bytes.Bytes.new()
-            push_number(mut digits, number)
-            let place = reasons.number(reason.text().to_owned())
-            push_remark(mut out, if bound == .AtLeast { "atLeast" } else { "partial" }, .Some(digits.to_str() ?? ""), place)
-        }
         .Absent { gap, reason } => {
             let place = reasons.number(reason.text().to_owned())
             push_remark(mut out, name_of(gap), .None, place)
@@ -55,12 +49,6 @@ priv fn push_name(mut out: std.bytes.Bytes, name: Option<value.Value<value.Text>
     let .Some(told) = name else { out.push_str("null"); return }
     match told {
         .Known(text) => push_text(mut out, text.text())
-        .Part { value: text, reason, bound } => {
-            let quoted = std.bytes.Bytes.new()
-            push_text(mut quoted, text.text())
-            let place = reasons.number(reason.text().to_owned())
-            push_remark(mut out, if bound == .AtLeast { "atLeast" } else { "partial" }, .Some(quoted.to_str() ?? ""), place)
-        }
         .Absent { gap, reason } => {
             let place = reasons.number(reason.text().to_owned())
             push_remark(mut out, name_of(gap), .None, place)

@@ -58,7 +58,6 @@ priv fn latest_words(upgrade: Upgrade, level: u64) -> Option<str> {
 priv fn day_tip(hour: value.Value<i32>) -> widget.core.TipValue needs { value.missing.Met } {
     match hour {
         .Known(own) => .Figure(value.date.format_day(own))
-        .Part { value: own, .. } => .Figure(value.date.format_day(own))
         .Absent { gap, reason } => widget.core.TipValue.of(count_text(.Absent { gap, reason: reason.clone() }))
     }
 }

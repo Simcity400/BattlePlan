@@ -11,10 +11,9 @@ fn wars_descriptor(dataset: Dataset) -> Descriptor {
         .CasualtyTotals => Descriptor {
             name: "wars.casualty-totals", version: 3, choices: "", title: "Casualties by country", needs_content: true
             key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total"
-            missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed hours in a gap; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it"
             columns: with_columns(country_columns(), [
-                figure_column("taken", "Casualties Taken", "Casualties", 0, "Personnel casualties the country took from attackers the game recorded, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count")
-                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "Personnel casualties the country inflicted on its enemies, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count")
+                figure_column("taken", "Casualties Taken", "Casualties", 0, "Personnel casualties the country took from attackers the game recorded, land, naval and air, including the opening counts of ongoing wars and the last reading of each ended war across loads")
+                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "Personnel casualties the country inflicted on its enemies, land, naval and air, including the opening counts of ongoing wars and the last reading of each ended war across loads")
                 figure_column("unknown", "Casualties From Unknown Attackers", "Casualties", 0, "Personnel casualties the country took with no recorded attacker")
                 last_hour_column()
             ])
@@ -22,17 +21,15 @@ fn wars_descriptor(dataset: Dataset) -> Descriptor {
         .CasualtyPairs => Descriptor {
             name: "wars.casualty-pairs", version: 3, choices: "", title: "Casualties between countries", needs_content: true
             key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)"
-            missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; an unrecorded lifetime counter leaves that pair not recorded; departed identities keep their pairs under their last witnessed tag, identity and hour; a relation with an identity the branch never saw holding a slot is not shown, because no tag names it; a running total from the start of the branch, so a relation that ended before a load stays counted after it, and one live when the recording went dark and not seen again makes its countries' pairs at-least lower bounds"
             columns: with_columns(with_columns([
                 figure_column("from", "Dealt By", "", 0, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)")
                 figure_column("to", "Taken By", "", 0, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row")
-                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "On a pair row, the personnel casualties the first country dealt to the second, summed over every war relation between them since the branch began, across loads, an ended one at its last recorded count; on a country's own row, not applicable: the two were not at war on this branch")
+                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "On a pair row, the personnel casualties the first country dealt to the second, including the opening counts of ongoing wars and the last reading of each ended war across loads. Empty on a country's own row")
             ], country_columns()), [last_hour_column(), figure_column("slot", "Slot", "", 0, "On an owner row, the canonical holder slot of the country identity")])
         }
         .CasualtyBreakdown => Descriptor {
             name: "wars.casualty-breakdown", version: 4, choices: "", title: "Casualties breakdown", needs_content: true
             key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated"
-            missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; a relation is placed in the recording client's war that holds it, otherwise in the war its owning country's own war overview holds it, which the game names only for the recording client; a war the game names is named as wars.war-labels names it, and any other war, or one whose name is not recorded, by its costliest enemies; wars of one country that share a name are told apart by the year they began, then by their costliest enemy; a relation stays in the war it was placed in while that war still holds it, and one several wars take at once goes to the war whose oldest relation began first; an hour the war tables are not read keeps every placement, and a relation never placed falls under Not Recorded, naming the hours it was fought"
             columns: [
                 text_column("owner", "owner", "The owning country's row key in world.countries (TAG#slot)")
                 text_column("part", "part", "The part's own key; empty on the owner's whole")
@@ -50,17 +47,14 @@ fn wars_descriptor(dataset: Dataset) -> Descriptor {
         .WarParticipants => Descriptor {
             name: "wars.participants", version: 2, choices: "", shape: .History, title: "War participants", columns: []
             key: "The war's index among the wars followed on the branch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side"
-            missing: "An hour the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) is blind and a recording gap is a gap: either ends every run unseen; a war seen after it, or after a load, that holds a war relation (the same two countries, the same start hour) a war held when last seen is that war, and one holding none is a new war"
         }
         .FactionHistory => Descriptor {
             name: "wars.faction-history", version: 2, choices: "", shape: .History, title: "Faction membership history", columns: []
             key: "Each member country's canonical holder slot as key, with the 64-bit recorded faction id as lane and id 1 while faction leader (ordinal 0) or 0 while member"
-            missing: "An hour the recording does not cover, or covers while FactionMembers or CountryLinks is not complete, ends every run unseen and is a gap in the history; a member whose country link is not recorded at the hour has no run then"
         }
         .FactionNames => Descriptor {
             name: "wars.faction-names", version: 2, choices: "", title: "Faction names", needs_content: true
             key: "faction#id for every faction seen since the branch began (holding its latest name even after dissolution), and faction#id/at/n for its n-th distinct historical name run"
-            missing: "A faction seen while Factions was complete keeps its latest name and every historical name run seen since the branch began; a faction whose name or template cannot be resolved is shown by its id, marked as not named, with why; hours where Factions is not complete keep previously known names unchanged"
             columns: [
                 text_column("name", "name", "The country's name at the hour, from the recording's own content and identities"), faction_column()
                 figure_column("since", "Since", "", 0, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row")
@@ -69,7 +63,6 @@ fn wars_descriptor(dataset: Dataset) -> Descriptor {
         .Factions => Descriptor {
             name: "wars.factions", version: 1, choices: "", title: "Faction members", needs_content: true
             key: "The member country's TAG#slot; one row for every country a faction holds at the hour"
-            missing: "A member whose country link or holder the recording does not give is not shown and is counted, and the table says so; the hour is refused, naming why, while FactionMembers, CountryLinks or Factions is not complete or who holds each tag is not known"
             columns: with_columns(country_columns(), [
                 faction_column()
                 text_column("faction-name", "Faction", "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why")
@@ -88,13 +81,11 @@ fn wars_descriptor(dataset: Dataset) -> Descriptor {
                 param_of("rule", ["controlled", "owned"], "With measure territory, which territorial rule to count: controlled or owned")
             ]
             key: "The faction's recorded id, named by the faction#id row in wars.faction-names"
-            missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; with measure territory, a faction FactionTotals does not give the total for is not recorded, naming why; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories (with measure territory, FactionTotals) is not complete or who holds each tag is not known"
             columns: [figure_column("factories", "Available Factories", "Factories", 0, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")]
         }
         .Occupiers => Descriptor {
             name: "wars.occupiers", version: 2, choices: "", shape: .Series, title: "Average resistance and compliance by occupier"
             key: "(slot << 32) | part: the occupier's holder slot (the slot of world.countries' TAG#slot rows, which give its name, colour and flag) and the part, which is the index of its column (0 resistance, 1 compliance, 2 states)"
-            missing: "An average the recording does not hold (a sum or count not recorded) is not recorded; a country that occupies no state with active resistance is absent from the hour, never zero; the hour is dark while OccupierTotals is not complete"
             columns: [
                 figure_column("resistance", "Average Resistance", "%", 5, "The average resistance over the states the country occupies with active resistance, in percent: the recorded sum of their resistance divided by their number, truncated toward zero as the game does; the recording holds hundred-thousandths of a percent")
                 figure_column("compliance", "Average Compliance", "%", 5, "The average compliance over the same states, in percent: the recorded sum of their compliance divided by their number, truncated toward zero; the recording holds hundred-thousandths of a percent")
@@ -133,7 +124,6 @@ priv fn contributions_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.contributions", version: 2, choices: "", title: "War contributions", needs_content: true, columns
         key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour"
-        missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour; a war seen again after a gap or a load is the war that held one of its war relations when last seen, as wars.participants follows it"
     }
 }
 priv fn labels_descriptor() -> Descriptor {
@@ -152,14 +142,12 @@ priv fn labels_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.war-labels", version: 2, choices: "", title: "War labels", needs_content: true, columns
         key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row, and a war fought across a gap or a load is one war, as wars.participants follows it"
-        missing: "A war's name is not recorded, naming why, while what it is built from is not read: the war relation it is represented by, the instigator's first war goal and its type, the war name prefix, a country's name or naming operands, a state's name, or the recording's content; a goal naming the reserved country is refused by name; which side attacks is not recorded while the war relation it is represented by is not known; a capitulation dated before its country's identity was seen, or by an identity not followed, is not shown; a war keeps the label it was last given after it ends"
     }
 }
 priv fn goals_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.faction-goals", version: 2, choices: "", title: "Faction goals", needs_content: true
         key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists, and faction#id/manifest for the goal the faction holds as its manifest (not applicable where it holds none); one set of rows for every faction the recording holds goals or a goal status for at the hour"
-        missing: "A goal whose token the recording does not spell is not named, with why; a goal state this app does not know is not recorded, naming it; the hour is refused, naming why, while FactionGoalEntries is not complete; while FactionGoalStatus is not complete, or a faction's manifest is not recorded, its manifest row is not recorded, naming why"
         columns: [
             faction_column()
             text_column("name", "Goal", "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is not named, with why, and never shown by its token")
@@ -182,14 +170,12 @@ priv fn pools_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.faction-pools", version: 1, choices: "", title: "Faction pooled strength", needs_content: true, columns
         key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/manpower, pool/resources, pool/unlocks, pool/research and pool/doctrine carry per-pool refusals when their table is not complete"
-        missing: "Each pool (manpower, resources, research, doctrine) is read independently: while a pool's own table is not complete, its pool/* status row carries the refusal while complete pools still show; a contributor, resource or doctrine the recording cannot name (or whose name holds an unexpanded scripted expression) is not recorded with why"
     }
 }
 priv fn rules_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.faction-rules", version: 5, choices: "", title: "Faction upgrades and rules", needs_content: true
         key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete"
-        missing: "A rule or upgrade's start date is carried across a load that missed no hours and across a gap it is held on both sides of; one held when the branch's tables are first read is held since that hour, the campaign's start or the recording's; one first seen after a gap or an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show"
         columns: [
             faction_column()
             text_column("section", "section", "Which section of the card the row belongs to: rule or upgrade")
@@ -204,7 +190,6 @@ priv fn occupied_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.occupied-states", version: 2, choices: "", title: "Occupied states", needs_content: true
         key: "The state's recorded id (state#id); one row for every state whose resistance is active against an occupied country at the hour"
-        missing: "An owner or occupier the recording cannot name is not recorded with why (no country link, no holder, or who holds each tag not known); a state without recorded custom_name or owner_name resolves through the recording's state definitions and names, showing State <id> as partial with why when missing; a state that States does not hold is not shown and is counted, and the table says so; the hour is refused, naming why, while StateResistance, States or CountryLinks is not complete"
         columns: [
             text_column("name", "name", "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions, or that name's key where the recording's localisation has no entry for it; otherwise State and its recorded id, partial, with why")
             text_column("owner", "Owner", "The name of the country that owns the state at the hour, from the recording's own content and identities")
@@ -242,21 +227,19 @@ priv fn scoreboard_descriptor() -> Descriptor {
     Descriptor {
         name: "wars.scoreboard", version: 8, choices: "", title: "Scoreboard measures by country", needs_content: true, columns
         key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot"
-        missing: "The hour is refused while who holds each tag is not known, or while none of ArmyTotals, TerritoryTotals, AirForceTotals and NavyTotals is complete; a table not complete at the hour makes its columns not recorded with that table's reason in every row; a count the recording does not hold is not recorded; a country with no row in a table has that cell empty (absent), never zero; ProducedValues, Countries, CountryStability and CountryNukeTotals are keyed by country id and read through the ids the row's slot holds; the recording's whole-world territory row is not a country and is never shown. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's produced totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour, and not recorded when the total before the load was not"
     }
 }
 priv fn transfers_descriptor() -> Descriptor {
     let columns = with_columns(country_columns(), [
         figure_column("read-hour", "Read Hour", "", 0, "The game hour of the country's latest peace transfer read, at which its tag and identity were read")
-        figure_column("gained", "States Gained", "", 0, "States gained by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour")
-        figure_column("lost", "States Lost", "", 0, "States lost by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour")
+        figure_column("gained", "States Gained", "", 0, "States gained by this country in peace settlements observed through the hour")
+        figure_column("lost", "States Lost", "", 0, "States lost by this country in peace settlements observed through the hour")
         figure_column("net", "Net", "", 0, "Net states gained minus lost in peace settlements observed through the hour; not recorded after any unobserved settlement, ownership or holder hour")
         figure_column("victory-points", "Victory Points", "", 0, "Net victory points of transferred states when every counted transfer's victory points are known through the hour; not recorded otherwise or after an unobserved hour")
     ])
     Descriptor {
         name: "wars.territory-transfers", version: 2, choices: "", title: "Territory transfers", needs_content: true, columns
         key: "The country's tag at its latest transfer read and its slot (TAG#slot, or TAG#slot.N when more than one country identity held that tag and slot); one row for every country with at least one observed peace state transfer through the hour"
-        missing: "A recording gap hour is refused with the gap reason and marks every later hour partial; any hour where PeaceSettlements, PeaceOutcomes or TagHolders is not complete marks observed gained and lost counts as at least and leaves net and victory points not recorded naming why; a transferred state whose victory points are not recorded leaves that country's net victory points not recorded; an unreadable span, outcome or settlement row is left out with a warning"
     }
 }
 

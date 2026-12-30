@@ -109,7 +109,7 @@ priv fn land_factor(game_state: u64, mut sources: CombatSources, army: u64, hand
 
 /// The modifiers that a design's own kinds of battalion bring.
 priv fn pace_keys(mut sources: CombatSources, template: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if !sources.paces.contains(template) { sources.paces.insert(template, try read_pace_keys(template)) }
+    sources.have(.Paces, template)
     match sources.paces.get_view(template) {
         .Some(known) => match known {
             .Ok(keys) => keys.clone()
@@ -255,7 +255,8 @@ priv fn supply_term(game_state: u64, mut sources: CombatSources, army: u64, temp
     let grace_rule = narrow_rule(SUPPLY_GRACE_NARROW)?
     let days_rule = narrow_rule(SUPPLY_DAYS_NARROW)?
     let cost = speed_rule(OUT_OF_SUPPLY_SPEED)?
-    let battalions = shared(mut sources.battalions, template) { try count_battalions(template) }?
+    sources.have(.Battalions, template)
+    let battalions = settled(sources.battalions.lookup(template) ?? .Err(engine.memory.Refused { why: SPEED_LOST }))?
     let is_cut_off = false
     if !needs_no_way {
         let area = object<engine.world.Province>(place).expect(engine.world.Province.CONTROLLER_AREA, SPEED_LOST)?

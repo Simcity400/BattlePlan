@@ -78,6 +78,42 @@ pub fn RunPicture.of(picture: content.image.Indexed) -> RunPicture {
     out
 }
 
+pub fn RunPicture.of_parallel(picture: content.image.Indexed) -> RunPicture needs { std.tasks.Tasks } {
+    let indices: [u8] = picture.indices
+    let total = indices.len()
+    if total < 131_072 { return RunPicture.of(picture) }
+    let chunk = std.num.max(total / 16, 65_536)
+    let count = (total + chunk - 1) / chunk
+    let parts: Vec<(Vec<u32>, Vec<u8>)> = std.tasks.par_map_dynamic([at for at in 0..count], 1) { part =>
+        let start = part * chunk
+        let stop = std.num.min(start + chunk, total)
+        let (ends, values): (Vec<u32>, Vec<u8>) = ([], [])
+        for at in start..stop {
+            if at + 1 < stop && indices[at + 1] == indices[at] { continue }
+            ends.push((at + 1).to_u32())
+            values.push(indices[at])
+        }
+        (ends, values)
+    }
+    let runs: u64 = 0
+    for part in parts { runs += part.0.len() }
+    let ends: Vec<u32> = Vec.with_capacity(runs)
+    let values: Vec<u8> = Vec.with_capacity(runs)
+    for (part_ends, part_values) in move parts {
+        if part_ends.is_empty() { continue }
+        let from: u64 = 0
+        if !values.is_empty() && values[values.len() - 1] == part_values[0] {
+            ends[ends.len() - 1] = part_ends[0]
+            from = 1
+        }
+        for at in from..part_ends.len() {
+            ends.push(part_ends[at])
+            values.push(part_values[at])
+        }
+    }
+    RunPicture { width: picture.width, height: picture.height, palette: picture.palette.clone(), ends, values }
+}
+
 pub fn RunPicture.laid_out(picture: RunPicture) -> content.image.Indexed {
     let indices: Vec<u8> = Vec.filled(picture.width.to_u64() * picture.height.to_u64(), 0u8)
     let start: u64 = 0
@@ -129,6 +165,85 @@ pub fn atlas_lookup(definitions: content.script.terrain.TerrainDefinitions, terr
     lookup
 }
 
+pub fn terrain_marks(definitions: content.script.terrain.TerrainDefinitions, terrain: content.image.Indexed, mut warnings: Vec<str>) -> ([u8; 256], BitMask, BitMask) needs { std.tasks.Tasks } {
+    let lookup: [u8; 256] = [0u8; 256]
+    let snow_lut: [bool; 256] = [false; 256]
+    let city_lut: [bool; 256] = [false; 256]
+    definitions.palette.for_each { index, kind =>
+        let at = index.to_u64()
+        lookup[at] = kind.atlas_index.to_u8()
+        snow_lut[at] = kind.perm_snow
+        city_lut[at] = kind.spawn_city
+    }
+    let indices: [u8] = terrain.indices
+    let total = indices.len()
+    let snow = BitMask.of(total)
+    let city = BitMask.of(total)
+    let counts: [u64; 256] = [0u64; 256]
+    if total > 0 {
+        let total_bytes = (total + 7) / 8
+        let chunk_bytes = std.num.max(total_bytes / 16, 4096)
+        let chunks = (total_bytes + chunk_bytes - 1) / chunk_bytes
+        let parts: Vec<([u64; 256], Vec<u8>, Vec<u8>)> = std.tasks.par_map_dynamic([at for at in 0..chunks], 1) { part =>
+            let byte_start = part * chunk_bytes
+            let byte_stop = std.num.min(byte_start + chunk_bytes, total_bytes)
+            let local_counts: [u64; 256] = [0u64; 256]
+            let local_snow: Vec<u8> = Vec.filled(byte_stop - byte_start, 0u8)
+            let local_city: Vec<u8> = Vec.filled(byte_stop - byte_start, 0u8)
+            for b in byte_start..byte_stop {
+                let base = b * 8
+                let end = std.num.min(base + 8, total)
+                let (sb, cb): (u8, u8) = (0u8, 0u8)
+                for p in base..end {
+                    let idx = indices[p].to_u64()
+                    local_counts[idx] = local_counts[idx] + 1
+                    let bit = 1u8 << (p - base).to_u8()
+                    if snow_lut[idx] { sb = sb | bit }
+                    if city_lut[idx] { cb = cb | bit }
+                }
+                local_snow[b - byte_start] = sb
+                local_city[b - byte_start] = cb
+            }
+            (local_counts, local_snow, local_city)
+        }
+        let cursor: u64 = 0
+        for (local_counts, local_snow, local_city) in move parts {
+            for i in 0..256u64 { counts[i] = counts[i] + local_counts[i] }
+            for i in 0..local_snow.len() {
+                snow.bits[cursor + i] = local_snow[i]
+                city.bits[cursor + i] = local_city[i]
+            }
+            cursor += local_snow.len()
+        }
+    }
+    let unmapped: Vec<str> = []
+    let drawn: u64 = 0
+    for index in 0..256u64 {
+        if counts[index] == 0 || definitions.palette.contains(index.to_u8()) { continue }
+        unmapped.push("$index on ${counts[index]} pixels")
+        drawn += counts[index]
+    }
+    if !unmapped.is_empty() {
+        warnings.push("map/terrain.bmp uses ${unmapped.len()} palette indices that common/terrain declares no texture for (${std.text.join(unmapped, ", ")}); they are drawn with atlas tile 0, over $drawn of the bitmap's ${total} pixels.")
+    }
+    (lookup, snow, city)
+}
+
+pub struct SlopeLevels { pub levels: Vec<LevelTexels> }
+
+pub fn SlopeLevels.of(move slopes: content.image.Rgba) -> SlopeLevels needs { std.tasks.Tasks } {
+    let content.image.Rgba { width, height, pixels } = move slopes
+    let first = LevelTexels { size: [width, height], texels: pixels }
+    let count = first.levels()
+    let levels: Vec<LevelTexels> = Vec.with_capacity(count.to_u64())
+    levels.push(move first)
+    for _ in 1..count {
+        let next = levels[levels.len() - 1].halved_slopes()
+        levels.push(move next)
+    }
+    SlopeLevels { levels }
+}
+
 const TO_SIGNED: f32 = 2.0f32 / 255.0f32
 
 /// A picture of slopes in half its size: the mean of four, brought back to length one.
@@ -136,27 +251,34 @@ fn LevelTexels.halved_slopes(source: LevelTexels) -> LevelTexels needs { std.tas
     let size: [u32; 2] = [std.num.max(source.size[0] / 2, 1), std.num.max(source.size[1] / 2, 1)]
     let (from_width, from_height) = (source.size[0].to_u64(), source.size[1].to_u64())
     let width = size[0].to_u64()
-    let out = Vec.filled(width * size[1].to_u64() * 4, 0u8)
+    let stride = width * 4
+    let rows_per = std.num.max(size[1].to_u64() / 32, 1)
+    let out = Vec.filled(stride * size[1].to_u64(), 0u8)
     let texels: [u8] = source.texels
-    std.tasks.par_for_chunks_mut(mut out, width * 4) { y, mut row =>
-        let (upper, lower) = (std.num.min(y * 2, from_height - 1) * from_width, std.num.min(y * 2 + 1, from_height - 1) * from_width)
-        for x in 0..width {
-            let (left, right) = (std.num.min(x * 2, from_width - 1), std.num.min(x * 2 + 1, from_width - 1))
-            let places: [u64; 4] = [(upper + left) * 4, (upper + right) * 4, (lower + left) * 4, (lower + right) * 4]
-            let (nx, ny, nz) = (0.0f32, 0.0f32, 0.0f32)
-            let alpha: u32 = 0
-            for at in places {
-                nx += texels[at].to_f32() * TO_SIGNED - 1.0f32
-                ny += texels[at + 1].to_f32() * TO_SIGNED - 1.0f32
-                nz += texels[at + 2].to_f32() * TO_SIGNED - 1.0f32
-                alpha += texels[at + 3].to_u32()
+    std.tasks.par_for_chunks_mut(mut out, rows_per * stride) { band, mut chunk =>
+        let rows = chunk.len() / stride
+        for local in 0..rows {
+            let y = band * rows_per + local
+            let row_at = local * stride
+            let (upper, lower) = (std.num.min(y * 2, from_height - 1) * from_width, std.num.min(y * 2 + 1, from_height - 1) * from_width)
+            for x in 0..width {
+                let (left, right) = (std.num.min(x * 2, from_width - 1), std.num.min(x * 2 + 1, from_width - 1))
+                let places: [u64; 4] = [(upper + left) * 4, (upper + right) * 4, (lower + left) * 4, (lower + right) * 4]
+                let (nx, ny, nz) = (0.0f32, 0.0f32, 0.0f32)
+                let alpha: u32 = 0
+                for at in places {
+                    nx += texels[at].to_f32() * TO_SIGNED - 1.0f32
+                    ny += texels[at + 1].to_f32() * TO_SIGNED - 1.0f32
+                    nz += texels[at + 2].to_f32() * TO_SIGNED - 1.0f32
+                    alpha += texels[at + 3].to_u32()
+                }
+                let length = (nx * nx + ny * ny + nz * nz).sqrt()
+                let (rx, ry, rz) = if length > 1e-6f32 { (nx / length, ny / length, nz / length) } else { (0.0f32, 0.0f32, 1.0f32) }
+                chunk[row_at + x * 4] = to_byte(rx)
+                chunk[row_at + x * 4 + 1] = to_byte(ry)
+                chunk[row_at + x * 4 + 2] = to_byte(rz)
+                chunk[row_at + x * 4 + 3] = ((alpha + 2) / 4).to_u8()
             }
-            let length = (nx * nx + ny * ny + nz * nz).sqrt()
-            let (rx, ry, rz) = if length > 1e-6f32 { (nx / length, ny / length, nz / length) } else { (0.0f32, 0.0f32, 1.0f32) }
-            row[x * 4] = to_byte(rx)
-            row[x * 4 + 1] = to_byte(ry)
-            row[x * 4 + 2] = to_byte(rz)
-            row[x * 4 + 3] = ((alpha + 2) / 4).to_u8()
         }
     }
     LevelTexels { size, texels: out }

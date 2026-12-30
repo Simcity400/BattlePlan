@@ -3,8 +3,6 @@ namespace bgpu_types
 
 @derive(Eq) pub struct BackendOptions {
     pub gl: GlBackendOptions = GlBackendOptions {}
-    pub dx12: Dx12BackendOptions = Dx12BackendOptions {}
-    pub vulkan: VulkanBackendOptions = VulkanBackendOptions {}
     pub metal: MetalBackendOptions = MetalBackendOptions {}
     pub noop: NoopBackendOptions = NoopBackendOptions {}
 }

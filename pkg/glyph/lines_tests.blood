@@ -89,3 +89,37 @@ test "an atlas with one page gives cells back and lets glyphs wait" {
         assert after.referenced == 2 && after.evictions > 0
     }
 }
+
+test "batched widest, ui punctuation fast path, long runs, and batched masks match single calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let text = Text.open(.BuiltIn)
+        let heavy = TypeStyle { size: 15.0, weight: 600, tabular: true, ..PLAIN }
+        let long_str = "United Kingdom · 1936 — 1945 × 100% ‘Empire’ “Commonwealth” – European Theatre Operation Overlord…"
+        let shaped_long = text.shape(INTER, long_str, PLAIN, .None)
+        assert shaped_long.glyphs.len() > 64 && shaped_long.width > 0.0
+        let sample = ["", "12,345%", "United Kingdom…", "Germany · 1939", long_str, "e\u{301}x"]
+        let batch_w = text.widest(INTER, sample, heavy)
+        let single_w: f32 = 0.0
+        for s in sample { single_w = single_w.max(text.width(INTER, s, heavy)) }
+        assert batch_w == single_w && text.width(INTER, "", heavy) == 0.0
+        let glyphs = [InkedGlyph { id: g.id, ink: .Light } for g in shaped_long.glyphs[0..12]]
+        let many = text.masks(glyphs)
+        assert many.len() == glyphs.len()
+        for i in 0..glyphs.len() {
+            let one = text.mask(glyphs[i])
+            assert many[i].width == one.width && many[i].height == one.height && many[i].left == one.left && many[i].top == one.top
+            assert std.bytes.cmp(many[i].coverage, one.coverage) == .Equal
+        }
+        assert text.glyph_count() > 0 && text.knows(glyphs[0].id)
+        let ws = text.widths(INTER, sample, heavy)
+        assert ws.len() == sample.len()
+        for i in 0..sample.len() { assert ws[i] == text.width(INTER, sample[i], heavy) }
+        let (num_shaped, digits_opt) = text.shape_with_digits(INTER, "12,345%", heavy, .None)
+        let plain_shaped = text.shape(INTER, "12,345%", heavy, .None)
+        let ref_digits = text.shape(INTER, "0123456789", heavy, .None)
+        assert num_shaped.width == plain_shaped.width && num_shaped.glyphs.len() == plain_shaped.glyphs.len()
+        assert digits_opt is .Some(_) && ref_digits.glyphs.len() == 10
+        if digits_opt is .Some(ids) { for i in 0..10 { assert ids[i] == ref_digits.glyphs[i].id } }
+        text.close()
+    }
+}

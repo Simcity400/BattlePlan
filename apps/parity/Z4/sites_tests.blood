@@ -33,6 +33,9 @@ test "a line whose form nobody here knows is named and not dropped" {
         "CALL(many, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x10, 17), u64, 1, (u64))"
         "CALL(half, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x10))"
         "HOOK(short, feed)"
+        "/* HOOK(hourly, hours, NO_MARKS, HOUR, NEITHER, 0x1f34d0, NONE, 2, (u64, u64)) */"
+        "/* TAP(world_reset, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0x1e74c5) */"
+        "/* deleted hook */"
         "a word"
     ]
     for row in strange {

@@ -85,3 +85,290 @@ priv fn told_change(change: record.tables.domains.events.EventFeedScriptChange) 
         .DelayedRefused => "delayed refused"
     }
 }
+
+/// Everything an event says except its script scopes, to tell a scope edit from another change.
+priv fn told_event_head(row: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent) -> str {
+    let cause = "-"
+    if event.cause is .Value(known) {
+        cause = "${known.route.code()} ${known.within.code()} ${told_wide(known.conference)} ${told_number(known.state)} ${if known.ally is .Some(ally) { told_country(ally) } else { "-" }} ${told_number(known.reason)} ${known.flags}"
+    }
+    let text = "${row.hour_of(event)} ${std.arena.Ordinal.index(event.source)} ${told_country(event.actor)} ${told_country(event.target)} $cause"
+    let .Some(script) = event.script else { return text }
+    let identity = if script.native_event is .Some(known) { known.text() } else { "-" }
+    let change = if script.change is .Some(known) { told_change(known) } else { "-" }
+    text.push(" $identity ${told_signed(script.option)} ${told_number(script.country_target)} ${told_signed(script.numeric_target)} $change ${told_signed(script.lifecycle)} ${told_signed(script.days)}")
+    text.push(" ${script.token_unrecorded} ${script.scope_unrecorded} '${std.text.from_utf8_lossy(row.token(script))}'")
+    text
+}
+
+priv fn event_scopes_text(row: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent) -> str fails { record.Invalid } {
+    let .Some(script) = event.script else { return "" }
+    let text = ""
+    for at in script.scope_start..script.scope_start + script.scope_len {
+        let scope = std.bytes.Bytes.new()
+        record.rows.Value.put(row.script_scopes[at.to_u64()], mut scope)?
+        text.push(" ${told_bytes(scope.view_of())}")
+    }
+    text
+}
+
+/// Whether the recording behind a gap holds justified prior coverage relative to the fresh start.
+priv fn has_prior_feed_coverage(ours: record.hour.TableRows, theirs: record.hour.TableRows) -> bool fails { record.Invalid } {
+    let zero = record.file.Key { high: 0, low: 0 }
+    let .Some(ha) = ours.row_of(zero) else { return false }
+    let .Some(hb) = theirs.row_of(zero) else { return false }
+    let cells = record.rows.Cells.new()
+    let a: record.tables.domains.events.EventFeedHistoryRow = ours.typed(ha, mut cells)?
+    let b: record.tables.domains.events.EventFeedHistoryRow = theirs.typed(hb, mut cells)?
+    a.coverage == .Complete && b.coverage == .Partial
+}
+
+/// `EventFeedHistory` at recovery hour `hour` behind a gap vs a fresh start at `hour`.
+/// Prior events (`< hour`) and baseline `ScriptState` entries may differ only under justified prior coverage.
+/// Every recovery-hour (`>= hour`) non-baseline event and its script scopes must match by content, key and date.
+priv fn judge_feed_after_gap(ours: record.hour.TableRows, theirs: record.hour.TableRows, hour: i32) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let zero = record.file.Key { high: 0, low: 0 }
+    let .Some(ha) = ours.row_of(zero) else {
+        add(mut found, "a row only there", .Wrong(", EventFeedHistory absent at hour $hour"), told_key(zero))
+        return finish_judged(found)
+    }
+    let .Some(hb) = theirs.row_of(zero) else {
+        add(mut found, "a row only here", .Wrong(", EventFeedHistory absent in fresh at hour $hour"), told_key(zero))
+        return finish_judged(found)
+    }
+    let cells = record.rows.Cells.new()
+    let a: record.tables.domains.events.EventFeedHistoryRow = ours.typed(ha, mut cells)?
+    let b: record.tables.domains.events.EventFeedHistoryRow = theirs.typed(hb, mut cells)?
+    if a.read_hour != hour || b.read_hour != hour {
+        add(mut found, "read_hour", .Wrong(", expected recovery hour $hour"), "0x0: here ${a.read_hour}, there ${b.read_hour}")
+    }
+    if a.generation != b.generation { add(mut found, "generation", .Wrong(""), "0x0 (hour $hour): here ${a.generation}, there ${b.generation}") }
+    if a.outstanding != b.outstanding { add(mut found, "outstanding", .Wrong(""), "0x0 (hour $hour): here ${a.outstanding}, there ${b.outstanding}") }
+    if a.failure != b.failure { add(mut found, "failure", .Wrong(""), "0x0 (hour $hour)") }
+    if a.script_refusals != b.script_refusals { add(mut found, "script_refusals", .Wrong(""), "0x0 (hour $hour): here ${a.script_refusals}, there ${b.script_refusals}") }
+    if a.windows != b.windows { add(mut found, "windows", .Wrong(""), "0x0 (hour $hour)") }
+    let justified = a.coverage == .Complete && b.coverage == .Partial
+    if a.coverage != b.coverage {
+        let verdict = ruled(justified, "prior coverage Complete behind gap vs fresh Partial at hour $hour")
+        add(mut found, "coverage", verdict, "0x0 (hour $hour): here ${std.arena.Ordinal.index(a.coverage)}, there ${std.arena.Ordinal.index(b.coverage)}")
+    }
+    let current_a: Vec<record.tables.domains.events.EventFeedEvent> = []
+    let current_b: Vec<record.tables.domains.events.EventFeedEvent> = []
+    let old_a: Vec<record.tables.domains.events.EventFeedEvent> = []
+    let old_b: Vec<record.tables.domains.events.EventFeedEvent> = []
+    for ev in a.events.list {
+        if ev.source == .ScriptState { continue }
+        if a.hour_of(ev) >= hour { current_a.push(ev) } else { old_a.push(ev) }
+    }
+    for ev in b.events.list {
+        if ev.source == .ScriptState { continue }
+        if b.hour_of(ev) >= hour { current_b.push(ev) } else { old_b.push(ev) }
+    }
+    if !justified && !old_a.is_empty() {
+        let ev = old_a[0]
+        add(mut found, "events", .Wrong(", old event without justified prior coverage"), "seq ${ev.sequence} hour ${a.hour_of(ev)}: ${told_event(a, ev)?}")
+    }
+    if !old_b.is_empty() {
+        let ev = old_b[0]
+        add(mut found, "events", .Wrong(", fresh start has prior event"), "seq ${ev.sequence} hour ${b.hour_of(ev)}: ${told_event(b, ev)?}")
+    }
+    let events_ok = true
+    let (decisions, coming) = (no_pairs(), no_pairs())
+    if current_a.len() != current_b.len() {
+        events_ok = false
+        let limit = std.num.min(current_a.len(), current_b.len())
+        let first_bad = ""
+        for i in 0..limit {
+            if told_event(a, current_a[i])? != told_event(b, current_b[i])? {
+                first_bad = "seq ${current_a[i].sequence} hour ${a.hour_of(current_a[i])} vs seq ${current_b[i].sequence} hour ${b.hour_of(current_b[i])}"
+                break
+            }
+        }
+        if first_bad == "" {
+            if current_a.len() > current_b.len() {
+                let extra = current_a[limit]
+                first_bad = "extra event seq ${extra.sequence} hour ${a.hour_of(extra)}: ${told_event(a, extra)?}"
+            } else {
+                let missing = current_b[limit]
+                first_bad = "missing event seq ${missing.sequence} hour ${b.hour_of(missing)}: ${told_event(b, missing)?}"
+            }
+        }
+        add(mut found, "events", .Wrong(", ${current_a.len()} recovery-hour events here, ${current_b.len()} there"), first_bad)
+    } else {
+        for i in 0..current_a.len() {
+            let (mine, other) = (current_a[i], current_b[i])
+            let (ha_text, hb_text) = (told_event_head(a, mine), told_event_head(b, other))
+            let (sa_text, sb_text) = (event_scopes_text(a, mine)?, event_scopes_text(b, other)?)
+            if ha_text != hb_text {
+                events_ok = false
+                add(mut found, "events", .Wrong(", recovery-hour event differs"), "seq ${mine.sequence} hour ${a.hour_of(mine)}: here $ha_text, there $hb_text")
+            } else if sa_text != sb_text {
+                events_ok = false
+                add(mut found, "script_scopes", .Wrong(", recovery-hour script scope differs"), "seq ${mine.sequence} hour ${a.hour_of(mine)}: here$sa_text, there$sb_text")
+            } else {
+                let (own, their) = (instance_of(mine), instance_of(other))
+                let is_tied = own == their
+                if own is .Some(first) && their is .Some(second) {
+                    match numbered(mine) {
+                        .Decision => { is_tied = decisions.stand_for(first.to_i64(), second.to_i64()) }
+                        .Coming => { is_tied = coming.stand_for(first.to_i64(), second.to_i64()) }
+                        .Game => {}
+                    }
+                }
+                if !is_tied {
+                    events_ok = false
+                    add(mut found, "events", .Wrong(", inconsistent script instance at recovery hour"), "seq ${mine.sequence} hour ${a.hour_of(mine)}")
+                }
+            }
+        }
+    }
+    if events_ok && (a.events != b.events || a.counts != b.counts || a.script_tokens != b.script_tokens || a.script_scopes != b.script_scopes) {
+        if justified {
+            add(mut found, "prior_coverage", .Right("recovery-hour events and script scopes match; only prior or baseline coverage differs"), "0x0 (hour $hour)")
+        } else if other_event(a, b)? is .Some(why) {
+            add(mut found, "events", .Wrong(", $why"), "0x0 (hour $hour)")
+        } else {
+            add(mut found, "events", .Right("same events with their words and instances resolved"), "0x0 (hour $hour)")
+        }
+    }
+    finish_judged(found)
+}
+
+priv fn feed_opener_matches(
+    ra: record.tables.derived.FeedEventRow,
+    rb: record.tables.derived.FeedEventRow,
+    paired_events: Map<record.file.Key, record.file.Key>,
+) -> bool {
+    match (ra.opener, rb.opener) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => {
+            let expected = record.file.Key { high: rb.generation, low: y }
+            paired_events.lookup(record.file.Key { high: ra.generation, low: x }) == .Some(expected)
+        }
+        _ => false
+    }
+}
+
+priv fn feed_event_columns_match(
+    ours: record.hour.TableRows,
+    theirs: record.hour.TableRows,
+    cols: [record.rows.Column],
+    ha: u64,
+    hb: u64,
+    ra: record.tables.derived.FeedEventRow,
+    rb: record.tables.derived.FeedEventRow,
+    paired_events: Map<record.file.Key, record.file.Key>,
+) -> Option<u64> {
+    for i in 0..cols.len() {
+        match cols[i].name {
+            "generation" | "sequence" => continue
+            "opener" => {
+                if !feed_opener_matches(ra, rb, paired_events) { return .Some(i) }
+            }
+            _ => {
+                if !ours.columns[i].same_cell(ha, theirs.columns[i], hb) { return .Some(i) }
+            }
+        }
+    }
+    .None
+}
+
+/// `FeedEvents` at recovery hour `hour` behind a gap vs a fresh start at `hour`.
+/// Permits only prior-coverage rows (`< hour`) in `ours` when `has_prior` holds, and the fresh-start `READ_INCOMPLETE` marker in `theirs`.
+/// Recovery-hour rows are matched in order by content (since derived keys carry recorder-local `(generation, sequence)` per `derived/world/feed.blood:136`).
+/// Game-issued `instance` values are compared literally; each `opener` must point to the exact paired earlier recovery-hour event.
+/// Any missing, extra or modified recovery-hour event fails with its key and date.
+priv fn judge_feed_events_after_gap(ours: record.hour.TableRows, theirs: record.hour.TableRows, hour: i32, has_prior: bool) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cols = record.tables.Table.FeedEvents.columns()
+    let cells = record.rows.Cells.new()
+    let current_ours: Vec<(u64, record.file.Key, record.tables.derived.FeedEventRow)> = []
+    let current_theirs: Vec<(u64, record.file.Key, record.tables.derived.FeedEventRow)> = []
+    for place in ours.rows {
+        let ha = place.to_u64()
+        let key = ours.keys[ha]
+        let ra: record.tables.derived.FeedEventRow = ours.typed(ha, mut cells)?
+        if ra.hour < hour {
+            let verdict: Verdict = if has_prior {
+                .Right("prior-coverage event before recovery hour $hour")
+            } else {
+                .Wrong(", unexpected event before recovery hour $hour without prior coverage")
+            }
+            add(mut found, "a row only here", verdict, "${told_key(key)} hour ${ra.hour}")
+        } else {
+            current_ours.push((ha, key, move ra))
+        }
+    }
+    for place in theirs.rows {
+        let hb = place.to_u64()
+        let key = theirs.keys[hb]
+        let rb: record.tables.derived.FeedEventRow = theirs.typed(hb, mut cells)?
+        let is_marker = rb.generation == record.tables.derived.FeedEventRow.DERIVED && rb.kind == record.tables.derived.FeedEventRow.READ_INCOMPLETE && rb.hour == hour
+        if is_marker && has_prior {
+            add(mut found, "a row only there", .Right("fresh-start incomplete-coverage marker at hour $hour"), "${told_key(key)} hour ${rb.hour}")
+        } else if rb.hour < hour {
+            add(mut found, "a row only there", .Wrong(", fresh start has prior FeedEvents row"), "${told_key(key)} hour ${rb.hour}")
+        } else {
+            current_theirs.push((hb, key, move rb))
+        }
+    }
+    let paired_events: Map<record.file.Key, record.file.Key> = Map.new()
+    if current_ours.len() != current_theirs.len() {
+        let limit = std.num.min(current_ours.len(), current_theirs.len())
+        let reported = false
+        for i in 0..limit {
+            let (ha, ka, ra) = (current_ours[i].0, current_ours[i].1, current_ours[i].2.clone())
+            let (hb, kb, rb) = (current_theirs[i].0, current_theirs[i].1, current_theirs[i].2.clone())
+            if feed_event_columns_match(ours, theirs, cols, ha, hb, ra, rb, paired_events) is .Some(c) {
+                add(mut found, cols[c].name, .Wrong(", recovery-hour FeedEvents cell differs at hour ${ra.hour}"), "${told_key(ka)} vs ${told_key(kb)} hour ${ra.hour}: here ${told_cell(ours.columns[c], ha, theirs.columns[c], hb)}, there ${told_cell(theirs.columns[c], hb, ours.columns[c], ha)}")
+                reported = true
+                break
+            }
+            if ra.generation != record.tables.derived.FeedEventRow.DERIVED && rb.generation != record.tables.derived.FeedEventRow.DERIVED {
+                let _ = paired_events.insert(ka, kb)
+            }
+        }
+        if !reported {
+            if current_ours.len() > current_theirs.len() {
+                let extra = current_ours[limit]
+                add(mut found, "a row only here", .Wrong(", unexpected event at hour ${extra.2.hour} (recovery hour $hour)"), "${told_key(extra.1)} hour ${extra.2.hour}")
+            } else {
+                let missing = current_theirs[limit]
+                add(mut found, "a row only there", .Wrong(", missing event at hour ${missing.2.hour} (recovery hour $hour)"), "${told_key(missing.1)} hour ${missing.2.hour}")
+            }
+        }
+    } else {
+        for i in 0..current_ours.len() {
+            let (ha, ka, ra) = (current_ours[i].0, current_ours[i].1, current_ours[i].2.clone())
+            let (hb, kb, rb) = (current_theirs[i].0, current_theirs[i].1, current_theirs[i].2.clone())
+            let matched = true
+            for c in 0..cols.len() {
+                match cols[c].name {
+                    "generation" | "sequence" => continue
+                    "opener" => {
+                        if !feed_opener_matches(ra, rb, paired_events) {
+                            matched = false
+                            add(mut found, cols[c].name, .Wrong(", recovery-hour FeedEvents opener differs at hour ${ra.hour}"), "${told_key(ka)} vs ${told_key(kb)} hour ${ra.hour}: here ${told_cell(ours.columns[c], ha, theirs.columns[c], hb)}, there ${told_cell(theirs.columns[c], hb, ours.columns[c], ha)}")
+                        }
+                    }
+                    _ => {
+                        if !ours.columns[c].same_cell(ha, theirs.columns[c], hb) {
+                            matched = false
+                            add(mut found, cols[c].name, .Wrong(", recovery-hour FeedEvents cell differs at hour ${ra.hour}"), "${told_key(ka)} vs ${told_key(kb)} hour ${ra.hour}: here ${told_cell(ours.columns[c], ha, theirs.columns[c], hb)}, there ${told_cell(theirs.columns[c], hb, ours.columns[c], ha)}")
+                        }
+                    }
+                }
+            }
+            if matched {
+                if ra.generation != record.tables.derived.FeedEventRow.DERIVED && rb.generation != record.tables.derived.FeedEventRow.DERIVED {
+                    let _ = paired_events.insert(ka, kb)
+                }
+                if ka != kb {
+                    add(mut found, "sequence", .Right("recovery-hour FeedEvents content matches across recorder-local sequences"), "${told_key(ka)} vs ${told_key(kb)} hour ${ra.hour}")
+                }
+            }
+        }
+    }
+    finish_judged(found)
+}

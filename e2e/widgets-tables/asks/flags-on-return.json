@@ -1,0 +1,48 @@
+{
+ "about": "Return to the same two hours of a campaign after visiting one whose mod is missing. Every flag on the page must be available again.",
+ "from": [],
+ "recordings": {"campaign": "long8", "other": "uk8"},
+ "stack": "campaign",
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/lines"]}},
+  {
+   "play": [
+    {"app": {"Go": "Analytics"}},
+    1,
+    {"app": {"Open": "$(campaign)"}},
+    3,
+    "settle",
+    {"seek": 60821256},
+    3,
+    {"settled": "early"},
+    {"seek": 60824154},
+    3,
+    {"settled": "first"},
+    {"app": {"Open": "$(other)"}},
+    3,
+    {"settled": "missing"},
+    {"app": {"Open": "$(campaign)"}},
+    3,
+    {"seek": 60821256},
+    3,
+    {"settled": "again"},
+    {"seek": 60824154},
+    3,
+    {"settled": "back"}
+   ],
+   "points": true,
+   "size": "1550x900",
+   "with": ["--game", "$(game)", "--user", "$(user)"],
+   "so": [
+    "first.app.shown.recording == back.app.shown.recording != missing.app.shown.recording",
+    "first.app.shown.role == back.app.shown.role == 0 and missing.app.shown.role == 1",
+    "early.app.playback.hour == again.app.playback.hour == 60821256",
+    "first.app.playback.hour == back.app.playback.hour == 60824154",
+    "first.flags.held > 0 and missing.flags.held == 0",
+    "any('bpnaval.mod' in why for why in missing.flags.reasons)",
+    "back.flags.loaded > missing.flags.loaded",
+    "back.flags.held == first.flags.held"
+   ]
+  }
+ ]
+}

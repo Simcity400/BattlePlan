@@ -168,6 +168,7 @@ priv fn gun_row(gun: engine.production.RailwayGunCounterInputsRow, found: engine
         transport: .Value(record.rows.Nothing {})
         theatre: .Value(gun.theatre)
         queued_actions: .Value(gun.queued_actions)
+        range_index: .Value(gun.range_index)
     }
 }
 /// The amounts, and where they come from if the game's list of that could be read.

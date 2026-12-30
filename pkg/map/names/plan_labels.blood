@@ -42,14 +42,15 @@ pub fn PlanLabelsView.open(effect: shade.Effect, technique: str, opening: map.gr
     PlanLabelsView { made, refusals, letters: LettersOnCard {}, runs: LetterRuns {}, pages: FontPages {}, strengths: [] }
 }
 
-pub fn PlanLabelsView.prepare(mut view_: PlanLabelsView, labels: GroundTexts, seen: SeenLabels, sprites: map.gui.sprites.Sprites, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// `lists`: how many lists of labels there are that this view can be given by turns, as for `NamesGiven`.
+pub fn PlanLabelsView.prepare(mut view_: PlanLabelsView, labels: GroundTexts, lists: u64, seen: SeenLabels, sprites: map.gui.sprites.Sprites, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if view_.made.is_empty() { return false }
     view_.strengths.clear()
     view_.runs.begin()
     let again = false
     if !(seen.main.is_empty() && seen.seethrough.is_empty() && seen.late.is_empty()) {
         constants.keep_behind(view_.made[0].tied.widest_block())
-        again = view_.letters.send(labels, card, mut writes)?
+        again = view_.letters.send(labels, lists, card, mut writes)?
         view_.add(labels, seen.main, .Main, mut constants)
         view_.add(labels, seen.seethrough, .Seethrough, mut constants)
         view_.add(labels, seen.late, .Late, mut constants)
@@ -85,13 +86,22 @@ pub fn PlanLabelsView.draw(view_: PlanLabelsView, turn: PlanTurn, copy: u32, con
         if before is .None {
             view_.made[0].begin(mut pass)
             view_.runs.set_indices(mut pass)
-            pass.set_vertex(0, view_.letters.vertices.buffer().whole())
+            pass.set_vertex(0, view_.letters.buffer().whole())
         }
         view_.made[0].set_run(key, before, constants, mut pass)
         view_.runs.draw(at, mut pass)
         before = .Some(key)
     }
 }
+
+/// Staging bytes needed by `write_direct`.
+pub fn PlanLabelsView.direct_bytes(view_: PlanLabelsView) -> u64 { view_.letters.direct_bytes() }
+
+/// Writes pending plan-label letter vertices straight into `piece` and records their copies.
+pub fn PlanLabelsView.write_direct(view_: PlanLabelsView, labels: GroundTexts, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { view_.letters.write_direct(labels, mut piece, mut encoder) }
+
+/// Clears pending direct writes after they have been written or abandoned.
+pub fn PlanLabelsView.forget_direct(mut view_: PlanLabelsView) { view_.letters.forget_direct() }
 
 pub fn PlanLabelsView.lost(mut view_: PlanLabelsView) {
     view_.letters.lost()

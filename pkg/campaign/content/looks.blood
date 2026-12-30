@@ -9,6 +9,8 @@ const NO_LOOK: str = "A look span names no look"
 const LOOK: facts.kit.Field = facts.kit.LOOK_FACTS.field("look")
 const TAG_OF_NUMBER: facts.kit.Field = facts.kit.TAG_NAMES.field("tag")
 const FIRST_DYNAMIC: facts.kit.Field = facts.kit.RESERVED_COUNTRY_NAMING.field("dynamic_tag_boundary")
+const STATE_CUSTOM_NAME: facts.kit.Field = facts.kit.STATES.field("custom_name")
+const STATE_OWNER_NAME: facts.kit.Field = facts.kit.STATES.field("owner_name")
 
 // What a run recorded
 
@@ -222,7 +224,7 @@ priv struct SeenLook { name: str, why: str, colour: i64, flag: str, tag: str }
 priv fn LookList.number(mut list: LookList, made: Made, name: Option<str>, unnamed: Option<str>) -> Behind {
     let look = made.identity(name, unnamed)
     let seen = SeenLook { name: "", why: "", colour: if look.paint is .Some(rgb) { rgb.red.to_i64() << 16 | rgb.green.to_i64() << 8 | rgb.blue.to_i64() } else { -1i64 }, flag: made.flag.clone() ?? "", tag: made.tag.clone() }
-    match look.name { .Known(text) => { seen.name = text.text().to_owned() }, .Part { reason, .. } => { seen.why = reason.text().to_owned() }, .Absent { reason, .. } => { seen.why = reason.text().to_owned() } }
+    match look.name { .Known(text) => { seen.name = text.text().to_owned() }, .Absent { reason, .. } => { seen.why = reason.text().to_owned() } }
     if list.seen.get_cloned(seen) is .Some(number) { return .Country(number) }
     let number = list.all.len().to_u32()
     list.all.push(look)
@@ -280,12 +282,20 @@ priv fn Countries.read_line(mut own: Content, files: Files, mut book: NameBook, 
     for time in shown {
         if fixed[time.made.to_u64()] is .Some(behind) { segments.push(Segment { holder: time.holder, first: time.first, last: time.last, behind }) } else { walks.push(Walk { shown: time, hour: time.first, since: time.first, behind: .Ended }) }
     }
+    let known = settled(move known)
+    let oracle = build_oracle(asked.all, asked.tags.keys(), shown, known)
+    let stretches: Vec<(u32, i32, i32)> = [(stretch.run, stretch.first, stretch.last) for stretch in line.stretches if stretch.first <= stretch.last]
+    stretches.sort_by({ a, b => a.1.cmp(b.1).then(a.2.cmp(b.2)) })
+    oracle.stretches = stretches
+    fill_state_oracle(on, kept, line, mut oracle)
     if !walks.is_empty() {
-        own.read(files, [.Scripts], stop)?
-        own.walk_names(files, mut book, on, kept, line, made, move walks, mut list, mut segments, stop)?
+        own.read(files, [.Defines], stop)?
+        own.walk_names(files, mut book, oracle, on, kept, line, made, move walks, mut list, mut segments, stop)?
     }
     let LookList { all, .. } = move list
-    laid_out(move all, asked.tags.keys(), move segments, settled(move known))
+    let countries = laid_out(move all, asked.tags.keys(), move segments, move known)
+    countries.oracle = oracle
+    countries
 }
 
 /// A look that has to be named.
@@ -338,7 +348,7 @@ priv fn make_due(texts: Result<view content.texts.localisation.Localisation, str
 /// A name that follows from the world, on its way through the hours of its look. `since`: from when on it reads as in `behind`.
 @derive(Copy)
 priv struct Walk { shown: Shown, hour: i32, since: i32, behind: Behind }
-priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, made: [Made], move walks: Vec<Walk>, mut list: LookList, mut segments: Vec<Segment>, stop: content.layers.Stop) needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
+priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, oracle: script.texts.CountryOracle, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, made: [Made], move walks: Vec<Walk>, mut list: LookList, mut segments: Vec<Segment>, stop: content.layers.Stop) needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
     let telling = Telling.new()
     defer telling.close()
     // By hour, so that the world goes through a run once for all names.
@@ -351,13 +361,13 @@ priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, o
         let look: view Made = made[walk.shown.made.to_u64()]
         let .Scripted { key: named_key, text: named_text } = look.naming else { continue }
         let (key, text): (str, str) = (named_key.clone(), named_text.clone())
-        let stood = own.name_at(telling, mut book, on, kept, line, look.slot, walk.hour, key, text)
+        let stood = own.name_at(telling, mut book, oracle, on, kept, line, look.slot, walk.hour, key, text)
         while !stood.held.holds(walk.hour) {
             let news = own.surprises()
             if news.is_empty() || news == lacked { break }
             own.read_lacked(files, news, stop)?
             lacked = news
-            stood = own.name_at(telling, mut book, on, kept, line, look.slot, walk.hour, key, text)
+            stood = own.name_at(telling, mut book, oracle, on, kept, line, look.slot, walk.hour, key, text)
         }
         let behind = match stood.answer { .Ok(name) => list.number(look, .Some(name.clone()), .None), .Err(why) => list.number(look, .None, .Some(why.clone())) }
         if behind != walk.behind {
@@ -376,15 +386,15 @@ priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, o
     }
 }
 /// A name at an hour, from the book where it has it.
-priv fn Content.name_at(own: Content, telling: Telling, mut book: NameBook, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, slot: u32, hour: i32, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Content.name_at(own: Content, telling: Telling, mut book: NameBook, oracle: script.texts.CountryOracle, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, slot: u32, hour: i32, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let (at, floor) = place_in(line, hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: record.hour.Held.NEVER } }
     let asked: Asked = .About(.Country(slot))
     let name = asked.key(at, floor, key, text)
     if book.told.get_view(name) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { return one.clone() } } }
     if unscripted(key, text) is .Some(plain) { return Stood { answer: plain, held: record.hour.Held.EVER } }
-    let first = own.told(telling, on, at, floor, name, asked, key, text)
-    if first is .None { own.bring(telling, on, kept) }
-    let stood = first ?? own.told(telling, on, at, floor, name, asked, key, text) ?? Stood { answer: .Err("localisation $key: $NOT_YET"), held: record.hour.Held.NEVER }
+    let first = own.told(telling, .Some(oracle), on, at, floor, name, asked, key, text)
+    if first is .None { own.bring(telling, .Some(oracle), on, kept) }
+    let stood = first ?? own.told(telling, .Some(oracle), on, at, floor, name, asked, key, text) ?? Stood { answer: .Err("localisation $key: $NOT_YET"), held: record.hour.Held.NEVER }
     // An answer for ever is nothing that the world decided, as when content can't be had: with other content it may be another one.
     if stood.held.holds(hour) && stood.held != record.hour.Held.EVER { book.told.push_entry(name, stood.clone()) }
     stood
@@ -418,4 +428,292 @@ fn laid_out(move looks: Vec<facts.rules.Identity>, tags: [str], move segments: V
 priv fn History.turn_to(mut history: History, since: i32, behind: Behind) {
     let count = history.turns.len()
     if count == 0 || history.turns[count - 1].behind != behind { history.turns.push(Turn { since, behind }) }
+}
+
+@derive(Copy, Eq, Ord)
+priv struct SlotInterval { slot: u32, first: i32, last: i32, entry: Option<u32> }
+@derive(Copy, Eq, Ord)
+priv struct TagInterval { tag: u32, first: i32, last: i32, slot: u32, is_vacant: bool }
+
+/// Builds a `CountryOracle` from the line's deduplicated looks and spans. Any vacancy, overlap or ambiguity falls back to `World`.
+priv fn build_oracle(asked: [AskedLook], tags: [str], shown: [Shown], known: [(i32, i32)]) -> script.texts.CountryOracle {
+    let entries: Vec<script.texts.KnownCountry> = []
+    let entry_of: Vec<Option<u32>> = Vec.with_capacity(asked.len())
+    for own in asked {
+        if own.is_vacant || own.look.slot == 0 {
+            entry_of.push(.None)
+            continue
+        }
+        let operands = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: own.look.built }
+        for link in own.look.chain { operands.by_slot.insert(link.slot, link.operands.clone()) }
+        let id = entries.len().to_u32()
+        entries.push(script.texts.KnownCountry { tag: own.tag.clone(), operands })
+        entry_of.push(.Some(id))
+    }
+    let slot_rows: Vec<SlotInterval> = Vec.with_capacity(shown.len())
+    let tag_rows: Vec<TagInterval> = Vec.with_capacity(shown.len())
+    for time in shown {
+        let slot = time.holder.to_u32()
+        let tag = (time.holder >> 32).to_u32()
+        let entry = entry_of[time.made.to_u64()]
+        if slot != 0 { slot_rows.push(SlotInterval { slot, first: time.first, last: time.last, entry }) }
+        tag_rows.push(TagInterval { tag, first: time.first, last: time.last, slot, is_vacant: entry is .None })
+    }
+    slot_rows.sort()
+    let by_slot: Map<u32, Vec<script.texts.SlotChange>> = Map.new()
+    let at: u64 = 0
+    while at < slot_rows.len() {
+        let end = at + 1
+        let overlaps = false
+        while end < slot_rows.len() && slot_rows[end].slot == slot_rows[at].slot {
+            if slot_rows[end - 1].last >= slot_rows[end].first { overlaps = true }
+            end += 1
+        }
+        let turns = build_slot_turns(slot_rows.view_of()[at..end], overlaps)
+        if !turns.is_empty() { by_slot.insert(slot_rows[at].slot, turns) }
+        at = end
+    }
+    tag_rows.sort()
+    let by_tag: Map<str, Vec<script.texts.TagChange>> = Map.new()
+    at = 0
+    while at < tag_rows.len() {
+        let end = at + 1
+        let overlaps = false
+        while end < tag_rows.len() && tag_rows[end].tag == tag_rows[at].tag {
+            if tag_rows[end - 1].last >= tag_rows[end].first { overlaps = true }
+            end += 1
+        }
+        let turns = build_tag_turns(tag_rows.view_of()[at..end], overlaps)
+        if !turns.is_empty() { by_tag.insert(tags[tag_rows[at].tag.to_u64()].clone(), turns) }
+        at = end
+    }
+    script.texts.CountryOracle { known: known.to_vec(), entries, by_slot, by_tag }
+}
+priv fn push_slot_turn(mut turns: Vec<script.texts.SlotChange>, since: i32, known: script.texts.SlotKnown) {
+    let n = turns.len()
+    if n == 0 || turns[n - 1].known != known { turns.push(script.texts.SlotChange { since, known }) }
+}
+priv fn build_slot_turns(rows: [SlotInterval], overlaps: bool) -> Vec<script.texts.SlotChange> {
+    let turns: Vec<script.texts.SlotChange> = []
+    if !overlaps {
+        for i in 0..rows.len() {
+            let own = rows[i]
+            let known: script.texts.SlotKnown = if own.entry is .Some(id) { .Country(id) } else { .Fallback }
+            push_slot_turn(mut turns, own.first, known)
+            if own.last < std.i32.MAX && (i + 1 == rows.len() || rows[i + 1].first > own.last + 1) { push_slot_turn(mut turns, own.last + 1, .Fallback) }
+        }
+        return turns
+    }
+    let edges: Vec<i64> = []
+    for own in rows {
+        edges.push(own.first.to_i64())
+        edges.push(own.last.to_i64() + 1)
+    }
+    edges.sort()
+    edges.dedup()
+    for i in 1..edges.len() {
+        let from_ = edges[i - 1]
+        let found: Option<u32> = .None
+        let count: u64 = 0
+        for own in rows {
+            if own.first.to_i64() > from_ || from_ > own.last.to_i64() { continue }
+            count += 1
+            if count == 1 { found = own.entry } else { found = .None }
+        }
+        let known: script.texts.SlotKnown = if count == 1 && found is .Some(id) { .Country(id) } else { .Fallback }
+        push_slot_turn(mut turns, from_.to_i32(), known)
+    }
+    if !edges.is_empty() && edges[edges.len() - 1] <= std.i32.MAX.to_i64() { push_slot_turn(mut turns, edges[edges.len() - 1].to_i32(), .Fallback) }
+    turns
+}
+priv fn push_tag_turn(mut turns: Vec<script.texts.TagChange>, since: i32, known: script.texts.TagKnown) {
+    let n = turns.len()
+    if n == 0 || turns[n - 1].known != known { turns.push(script.texts.TagChange { since, known }) }
+}
+priv fn build_tag_turns(rows: [TagInterval], overlaps: bool) -> Vec<script.texts.TagChange> {
+    let turns: Vec<script.texts.TagChange> = []
+    if !overlaps {
+        for i in 0..rows.len() {
+            let own = rows[i]
+            let known: script.texts.TagKnown = if !own.is_vacant { .Slot(own.slot) } else { .Fallback }
+            push_tag_turn(mut turns, own.first, known)
+            if own.last < std.i32.MAX && (i + 1 == rows.len() || rows[i + 1].first > own.last + 1) { push_tag_turn(mut turns, own.last + 1, .Fallback) }
+        }
+        return turns
+    }
+    let edges: Vec<i64> = []
+    for own in rows {
+        edges.push(own.first.to_i64())
+        edges.push(own.last.to_i64() + 1)
+    }
+    edges.sort()
+    edges.dedup()
+    for i in 1..edges.len() {
+        let from_ = edges[i - 1]
+        let found: Option<u32> = .None
+        let count: u64 = 0
+        for own in rows {
+            if own.first.to_i64() > from_ || from_ > own.last.to_i64() { continue }
+            count += 1
+            if count == 1 && !own.is_vacant { found = .Some(own.slot) } else { found = .None }
+        }
+        let known: script.texts.TagKnown = if count == 1 && found is .Some(slot) { .Slot(slot) } else { .Fallback }
+        push_tag_turn(mut turns, from_.to_i32(), known)
+    }
+    if !edges.is_empty() && edges[edges.len() - 1] <= std.i32.MAX.to_i64() { push_tag_turn(mut turns, edges[edges.len() - 1].to_i32(), .Fallback) }
+    turns
+}
+
+priv enum RawStateVal { Fallback, Static, Named(Vec<u8>, Vec<u8>) }
+priv struct StateNameInterval { id: u32, first: i32, last: i32, val: RawStateVal }
+priv struct StretchStates { known: Vec<(i32, i32)>, intervals: Vec<StateNameInterval> }
+priv struct TrackStateRow { since: i32, there: bool, custom: Option<Vec<u8>>, owner: Option<Vec<u8>> }
+@derive(Copy, Eq, Ord)
+priv struct StateTurnInterval { id: u32, first: i32, last: i32, known: script.texts.StateKnown }
+
+/// Reads only `States.(alive, custom_name, owner_name)` across the line so `[From.GetName]` on states needs no hourly `.States` world read.
+priv fn fill_state_oracle(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, mut oracle: script.texts.CountryOracle) needs { record.file.Reading, std.tasks.Tasks } {
+    let stretches: Vec<record.hour.Stretch> = [stretch for stretch in line.stretches if stretch.first <= stretch.last]
+    if stretches.is_empty() { return }
+    let found = std.tasks.par_map_dynamic(stretches, 1) { stretch => stretch_states(on, kept, stretch) }
+    let known: Vec<(i32, i32)> = []
+    let renamed: Vec<script.texts.RenamedState> = []
+    let renamed_map: Map<(Vec<u8>, Vec<u8>), u32> = Map.new()
+    let rows: Vec<StateTurnInterval> = []
+    for one in move found {
+        for span in one.known { known.push(span) }
+        for own in move one.intervals {
+            let state_known: script.texts.StateKnown = match move own.val {
+                .Fallback => .Fallback
+                .Static => .Static
+                .Named(custom, owner) => {
+                    let key = (custom.clone(), owner.clone())
+                    let idx: u32 = if renamed_map.get_cloned(key) is .Some(place) { place } else {
+                        let place = renamed.len().to_u32()
+                        renamed.push(script.texts.RenamedState { custom, owner })
+                        renamed_map.insert(key, place)
+                        place
+                    }
+                    .Named(idx)
+                }
+            }
+            rows.push(StateTurnInterval { id: own.id, first: own.first, last: own.last, known: state_known })
+        }
+    }
+    oracle.state_known = settled(move known)
+    oracle.renamed_states = renamed
+    rows.sort()
+    let at: u64 = 0
+    while at < rows.len() {
+        let end = at + 1
+        let overlaps = false
+        while end < rows.len() && rows[end].id == rows[at].id {
+            if rows[end - 1].last >= rows[end].first { overlaps = true }
+            end += 1
+        }
+        let turns = build_state_turns(rows.view_of()[at..end], overlaps)
+        if !turns.is_empty() { oracle.by_state.insert(rows[at].id, turns) }
+        at = end
+    }
+}
+priv fn stretch_states(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch) -> StretchStates needs { record.file.Reading, std.tasks.Tasks } {
+    let out = StretchStates { known: [], intervals: [] }
+    let .Some(run) = on.run(stretch.run) else { return out }
+    let .Some(directory) = run.directory.table(.Recorded(facts.kit.STATES.id)) else { return out }
+    let keys = on.keys_of(kept, directory) catch { _ => return out }
+    let wish = record.hour.Wish { table: .Recorded(facts.kit.STATES.id), fields: [.Value(STATE_CUSTOM_NAME.column), .Value(STATE_OWNER_NAME.column)], rows: .All }
+    for part in stood_parts(directory, stretch.first, stretch.last) {
+        if !part.whole { continue }
+        let read = record.hour.steps(on, kept, [wish.clone()], stretch.run, part.first, part.last)
+        let steps: view record.hour.Steps = read[0]
+        if refused_standing(steps.start, facts.kit.STATES) is .Some(_) || steps.columns.len() != 2 { continue }
+        out.known.push((part.first, part.last))
+        let rows: Vec<TrackStateRow> = Vec.with_capacity(steps.start.alive.len())
+        for row in 0..steps.start.alive.len() {
+            let there = steps.start.alive.state(row) == .Value
+            let custom = plane_bytes(steps.start.columns[0], row)
+            let owner = plane_bytes(steps.start.columns[1], row)
+            rows.push(TrackStateRow { since: part.first, there, custom, owner })
+        }
+        let (a, b, c): (u64, u64, u64) = (0, 0, 0)
+        let (lives, customs, owners) = (steps.alive.steps.view_of(), steps.columns[0].steps.view_of(), steps.columns[1].steps.view_of())
+        while a < lives.len() || b < customs.len() || c < owners.len() {
+            let hour = std.i32.MAX
+            if a < lives.len() { hour = std.num.min(hour, lives[a].hour) }
+            if b < customs.len() { hour = std.num.min(hour, customs[b].hour) }
+            if c < owners.len() { hour = std.num.min(hour, owners[c].hour) }
+            while a < lives.len() && lives[a].hour == hour {
+                let row = lives[a].place.to_u64()
+                grow_state_rows(mut rows, row, part.first)
+                if rows[row].since < hour { flush_state_row(mut rows[row], row, hour - 1, hour, keys, mut out.intervals) }
+                rows[row].there = lives[a].state == .Value
+                a += 1
+            }
+            while b < customs.len() && customs[b].hour == hour {
+                let row = customs[b].place.to_u64()
+                grow_state_rows(mut rows, row, part.first)
+                if rows[row].since < hour { flush_state_row(mut rows[row], row, hour - 1, hour, keys, mut out.intervals) }
+                rows[row].custom = if customs[b].state == .Value { .Some(steps.columns[0].bytes(customs[b]).to_vec()) } else { .None }
+                b += 1
+            }
+            while c < owners.len() && owners[c].hour == hour {
+                let row = owners[c].place.to_u64()
+                grow_state_rows(mut rows, row, part.first)
+                if rows[row].since < hour { flush_state_row(mut rows[row], row, hour - 1, hour, keys, mut out.intervals) }
+                rows[row].owner = if owners[c].state == .Value { .Some(steps.columns[1].bytes(owners[c]).to_vec()) } else { .None }
+                c += 1
+            }
+        }
+        for row in 0..rows.len() {
+            if rows[row].since <= part.last { flush_state_row(mut rows[row], row, part.last, part.last, keys, mut out.intervals) }
+        }
+    }
+    out
+}
+priv fn plane_bytes(plane: record.file.Plane, row: u64) -> Option<Vec<u8>> { if row < plane.len() && plane.state(row) == .Value { .Some(plane.bytes(row).to_vec()) } else { .None } }
+priv fn grow_state_rows(mut rows: Vec<TrackStateRow>, row: u64, since: i32) { while rows.len() <= row { rows.push(TrackStateRow { since, there: false, custom: .None, owner: .None }) } }
+priv fn flush_state_row(mut track: TrackStateRow, row: u64, last: i32, next_since: i32, keys: [record.file.Key], mut out: Vec<StateNameInterval>) {
+    let first = track.since
+    track.since = next_since
+    if first > last || !track.there || row >= keys.len() || keys[row].high != 0 || keys[row].low == 0 || keys[row].low > std.u32.MAX.to_u64() { return }
+    let val: RawStateVal = match (track.custom, track.owner) {
+        (.Some(c), .Some(o)) => if c.is_empty() && o.is_empty() { .Static } else { .Named(c.clone(), o.clone()) }
+        _ => .Fallback
+    }
+    out.push(StateNameInterval { id: keys[row].low.to_u32(), first, last, val })
+}
+priv fn push_state_turn(mut turns: Vec<script.texts.StateChange>, since: i32, known: script.texts.StateKnown) {
+    let n = turns.len()
+    if n == 0 || turns[n - 1].known != known { turns.push(script.texts.StateChange { since, known }) }
+}
+priv fn build_state_turns(rows: [StateTurnInterval], overlaps: bool) -> Vec<script.texts.StateChange> {
+    let turns: Vec<script.texts.StateChange> = []
+    if !overlaps {
+        for i in 0..rows.len() {
+            let own = rows[i]
+            push_state_turn(mut turns, own.first, own.known)
+            if own.last < std.i32.MAX && (i + 1 == rows.len() || rows[i + 1].first > own.last + 1) { push_state_turn(mut turns, own.last + 1, .Fallback) }
+        }
+        return turns
+    }
+    let edges: Vec<i64> = []
+    for own in rows {
+        edges.push(own.first.to_i64())
+        edges.push(own.last.to_i64() + 1)
+    }
+    edges.sort()
+    edges.dedup()
+    for i in 1..edges.len() {
+        let from_ = edges[i - 1]
+        let found: script.texts.StateKnown = .Fallback
+        let count: u64 = 0
+        for own in rows {
+            if own.first.to_i64() > from_ || from_ > own.last.to_i64() { continue }
+            count += 1
+            if count == 1 { found = own.known } else { found = .Fallback }
+        }
+        push_state_turn(mut turns, from_.to_i32(), if count == 1 { found } else { .Fallback })
+    }
+    if !edges.is_empty() && edges[edges.len() - 1] <= std.i32.MAX.to_i64() { push_state_turn(mut turns, edges[edges.len() - 1].to_i32(), .Fallback) }
+    turns
 }

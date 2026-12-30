@@ -54,6 +54,8 @@ pub struct Portraits {
     drawing: Vec<PortraitAsk>
 }
 pub fn Portraits.new() -> Portraits { Portraits { held: [], wanted: [], drawing: [] } }
+/// Those that are on the card or can't be drawn, for whoever writes a window beside this one.
+pub fn Portraits.drawn(portraits: Portraits) -> Portraits { Portraits { held: portraits.held.clone(), ..Portraits.new() } }
 /// None: it is not drawn yet, and is wanted from now on. A search: also in a frame.
 pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32) -> Option<Result<map.windows.host.Still, str>> {
     for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
@@ -86,7 +88,14 @@ pub fn Portraits.arrive(mut portraits: Portraits, move drawn: Vec<Drawn>, mut ho
         let Drawn { ask, picture } = move own
         match move picture {
             .Ok(image) => {
-                let still = host.hold(card, mut uploads, content.image.Texture.from_rgba(move image))?
+                // A picture that can't be one stays with its reason. Asked for again it would be no other.
+                let still = host.hold(card, mut uploads, content.image.Texture.from_rgba(move image)) catch {
+                    content.Failure { why, .. } => {
+                        portraits.held.push((ask, .Err(why.clone())))
+                        continue
+                    }
+                    _ => ?
+                }
                 portraits.held.push((ask, .Ok(still)))
             }
             .Err(why) => portraits.held.push((ask, .Err(why)))

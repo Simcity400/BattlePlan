@@ -14,7 +14,7 @@ priv fn looked(of: u64) -> collector.timing.Watch {
     }
 }
 
-fn looks(game: str, trace_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.timing.Marking, std.sys.Clock } fails { Failure } {
+fn looks(game: str, trace_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.timing.Marking, collector.raw.Comparing, std.sys.Clock } fails { Failure } {
     let program = read_file(game)?
     let bytes = read_file(trace_path)?
     let trace = engine.trace.File.open(move bytes) catch { halt => fail Failure { text: halt.text() } }
@@ -37,7 +37,7 @@ fn looks(game: str, trace_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio
             let lines: Vec<u64> = []
             provide { engine.memory.Memory.Noting() } {
                 // The daily round comes at midnight. Its call can't be seen here, so its hour says it.
-                looks.look(state, 1, step.hour % 24 == 0, false)
+                looks.look(state, 1, step.hour % 24 == 0, false, 0)
                 let log = collector.raw.Noted.taken()
                 for span in log.spans() { for line in span.address / 64..=(span.address + span.length.to_u64() - 1) / 64 { lines.push(line) } }
             }

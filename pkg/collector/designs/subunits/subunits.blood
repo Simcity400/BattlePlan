@@ -102,7 +102,7 @@ priv fn Subunits.holds(subunits: Subunits, table: record.tables.Table) -> bool {
 priv fn Subunits.is_due(subunits: Subunits, table: record.tables.Table, at: collector.projection.At) -> bool { subunits.holds(table) && table.should_walk(at.hour, at.is_forced) }
 
 /// Behind the closed gate. `at.is_forced` reads all five. `stretch` says which tables the recording still has as they were told: of the two that are told by country no rows are held, so if one of them doesn't stand, all countries are read.
-/// False when a thread that helped has trapped: the recording is over then, and the capture is given up. It may itself be a job of a round.
+/// False when there was no memory for the jobs, and the capture is given up. It may itself be a job of a round.
 pub fn Subunits.walk(mut subunits: Subunits, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let withheld = collector.memory.Withheld.nothing()
     subunits.locals.look = .NotDue

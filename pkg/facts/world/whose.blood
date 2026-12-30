@@ -1,0 +1,16 @@
+/// What raises the tension, by country (`facts.sweep.Whose`).
+namespace facts.world
+
+impl facts.sweep.Whose for Threats {
+    fn whose(found: Threats) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, THREAT_FILTER) }
+    fn about_these(found: Threats, things: [u64]) -> Threats {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let threats: Vec<FoundThreat> = []
+        for at in taken.rows {
+            let own = found.threats[at.to_u64()]
+            threats.push(FoundThreat { slot: if own.side == .Refused { texts.place(own.slot) } else { own.slot }, target: if own.against == .Refused { texts.place(own.target) } else { own.target }, words: texts.maybe(own.words), ..own })
+        }
+        Threats { log: taken.log.clone(), threats, changes: [found.changes[at.to_u64()] for at in taken.changes], texts: texts.texts(found.texts) }
+    }
+}

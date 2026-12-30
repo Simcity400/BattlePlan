@@ -219,7 +219,6 @@ priv fn push_loose(mut out: std.bytes.Bytes, answer: facts.kit.Answer, cell: fac
                 .NotRecorded => push_gap_of(mut out, .NotRecorded, saying.reason.text())
                 .NotApplicable => push_gap_of(mut out, .NotApplicable, saying.reason.text())
                 .Pending => push_gap_of(mut out, .Pending, saying.reason.text())
-                _ => std.json.push_str(mut out, saying.reason.text())
             }
         }
     }
@@ -228,7 +227,6 @@ priv fn push_figure(mut out: std.bytes.Bytes, answer: facts.kit.Answer, column: 
     if answer.is_nothing(column, row) { out.push_str("null"); return }
     match answer.figure(column, row) {
         .Known(number) => out.push_str("$number")
-        .Part { value: number, reason, bound } => push_remark(mut out, bound, "$number", reason.text())
         .Absent { gap, reason } => push_gap_of(mut out, gap, reason.text())
     }
 }
@@ -236,18 +234,8 @@ priv fn push_name(mut out: std.bytes.Bytes, name: Option<value.Value<value.Text>
     let .Some(told) = name else { out.push_str("null"); return }
     match told {
         .Known(text) => std.json.push_str(mut out, text.text())
-        .Part { value: text, reason, bound } => {
-            let quoted = std.bytes.Bytes.new()
-            std.json.push_str(mut quoted, text.text())
-            push_remark(mut out, bound, quoted.to_str() ?? "", reason.text())
-        }
         .Absent { gap, reason } => push_gap_of(mut out, gap, reason.text())
     }
-}
-priv fn push_remark(mut out: std.bytes.Bytes, bound: value.Bound, told: str, reason: str) {
-    out.push_str("{\"${if bound == .AtLeast { "atLeast" } else { "partial" }}\":$told,\"reason\":")
-    std.json.push_str(mut out, reason)
-    out.push_str("}")
 }
 priv fn push_gap_of(mut out: std.bytes.Bytes, gap: value.Gap, reason: str) {
     let word: str = match gap {

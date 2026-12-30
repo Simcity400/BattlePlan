@@ -17,8 +17,6 @@
     {"id": "A2", "path": "battleplan.desktop", "type": "file", "mode": "0644", "from": "desktop"},
     {"id": "A3", "path": ".DirIcon", "type": "symlink", "target": "battleplan.png"},
     {"id": "A4", "path": "usr/lib/battleplan/battleplan", "type": "file", "mode": "0755", "from": "app"},
-    {"id": "A5", "path": "usr/lib/battleplan/libdxcompiler.so", "type": "file", "mode": "0644", "from": "dxc",
-     "size": 32087968, "sha256": "da6ca91e94ee84e0fefd19bb3e48695cfc51eafcd72eceb5512d1cb8cc0d9cc9"},
     {"id": "A6", "path": "battleplan.png", "type": "file", "mode": "0644", "from": "icon",
      "size": 258492, "sha256": "951699bea84897eba4b1f47df6495044a5fc4c03b3450c5b3c471fc6a15b1243"},
     {"id": "A7", "path": "usr/share/doc/battleplan/LICENSE", "type": "file", "mode": "0644", "from": "licence"},

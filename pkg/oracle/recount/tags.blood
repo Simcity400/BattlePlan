@@ -1,0 +1,77 @@
+/// The save names today's countries. The recorder also keeps old spellings and
+/// gives a new epoch to a tag when its holder changes, even if it later returns.
+namespace oracle.recount
+
+struct Tags {
+    numbers: Map<Vec<u8>, u32>
+    names: Vec<Vec<u8>>
+    holders: Map<u64, (u32, u32)>
+    next: u32
+}
+
+fn Tags.new() -> Tags { Tags { numbers: Map.new(), names: [], holders: Map.new(), next: 0 } }
+
+/// Country rows come in id order. New names are numbered in that order, new
+/// holders in (name number, slot) order. A link to another slot is unresolved.
+fn Tags.observe(mut tags: Tags, frame: record.derive.Frame) fails { record.Invalid } {
+    let slots = frame.column(.Countries, "canonical_slot")?
+    let links = frame.column(.CountryLinks, "canonical_slot")?
+    let today: std.BTreeMap<u64, u32> = std.BTreeMap.new()
+    let none = record.tables.derived.TagHolderRow.NONE
+    let at: u64 = 0
+    frame.each_text(.Countries, "tag") { key, text =>
+        let id = key.low.to_u32()
+        let slot = slots.number(at).to_u32()
+        at += 1
+        let number = tags.names.len().to_u32()
+        if tags.numbers.index_of_slice_opt(text) is .Some(place) { number = tags.numbers.values_view()[place] } else {
+            tags.names.push(text.to_vec())
+            let _ = tags.numbers.put(text.to_vec(), number)
+        }
+        let position = number.to_u64() << 32 | slot.to_u64()
+        let known = links.find(key.low) is .Some(link) && links.number(link) == slot.to_i64()
+        if !today.contains(position) || known && today.get_cloned(position) == .Some(none) { today.insert(position, if known { id } else { none }) }
+    }?
+    let before = std.mem.replace(mut tags.holders, Map.new())
+    for (position, id) in today.entries_cloned() {
+        let epoch = tags.next
+        if before.lookup(position) is .Some(old) && old.0 == id { epoch = old.1 } else {
+            if tags.next == std.u32.MAX { fail oracle.invalid("tag holder epoch exceeds 32 bits") }
+            tags.next += 1
+        }
+        let _ = tags.holders.put(position, (id, epoch))
+    }
+}
+
+fn Tags.compare(tags: Tags, captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) fails { record.Invalid } {
+    let expected: Map<record.file.Key, u32> = Map.new()
+    if table == .TagNames {
+        for number in 0..tags.names.len() { let _ = expected.put(one_key(number), number.to_u32()) }
+    } else {
+        for (position, holder) in tags.holders.entries() {
+            let (id, epoch) = holder
+            let number = (position >> 32).to_u32()
+            let slot = if id == record.tables.derived.TagHolderRow.NONE { id } else { position.to_u32() }
+            let key = record.file.Key { high: number.to_u64() << 32 | epoch.to_u64(), low: slot.to_u64() << 32 | id.to_u64() }
+            let _ = expected.put(key, number)
+        }
+    }
+    let seen: u64 = 0
+    captured.frame.each_text(table, "tag") { key, text =>
+        let label = "${table.name()} ${key_text(key)}"
+        if expected.remove(key) is .Some(number) {
+            let name = tags.names[number.to_u64()].view_of()
+            if name != text { report.miscounted("$label.tag", oracle.text_of(text), oracle.text_of(name)) }
+            seen += 1
+        } else { report.miscounted(label, oracle.text_of(text), "no row") }
+    }?
+    for (key, number) in expected.entries() { report.miscounted("${table.name()} ${key_text(key)}", "no row", oracle.text_of(tags.names[number.to_u64()])) }
+    report.recounted(table, seen)
+}
+
+fn check_tags(past: oracle.Past, captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let tags = Tags.new()
+    let reads = [record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
+    past.changes(captured, reads) { frame => try tags.observe(frame) }?
+    tags.compare(captured, table, mut report)?
+}

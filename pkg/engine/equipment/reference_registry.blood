@@ -26,6 +26,13 @@ pub fn ReferenceRegistry.resolve(handle: u64) -> Option<u64> needs { engine.memo
     let .Some(header) = read_table(root_address(handle)?)? else { return .None }
     probe(header, handle, .None)?
 }
+/// The same for a pass over the paused game. It doesn't ask how many objects the table has: that changes with every object of the type that comes or goes, and whoever keeps what he has read (`collector.raw.Picture`) would have to walk again in every
+/// such hour, wherever a handle leads. `HeaderResolver.of_pass` and `ScopedResolver` don't either.
+pub fn ReferenceRegistry.resolve_in_pass(handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if handle == 0 { return .None }
+    let .Some(header) = read_shape(root_address(handle)?)? else { return .None }
+    probe(header, handle, .None)?
+}
 
 /// How many objects of a type there are.
 pub fn ReferenceRegistry.entry_count(kind: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -38,11 +45,13 @@ pub fn ReferenceRegistry.entry_count(kind: u32) -> u64 needs { engine.memory.Gam
 pub struct ReferenceRegistryHeader { priv entries: u64, priv count: u32, priv mask: u32, priv overflow: u32, priv terminal: u32 }
 
 /// Keeps the four tables that were asked for last, each with the place that led to it, 0 for none. The oldest makes room. It takes no memory, so a hook may use it.
-pub struct HeaderResolver { tables: [(u64, ReferenceRegistryHeader); 4] = no_tables(), oldest: u64 = 0 }
+pub struct HeaderResolver { tables: [(u64, ReferenceRegistryHeader); 4] = no_tables(), oldest: u64 = 0, is_of_pass: bool = false }
 fn no_tables() -> [(u64, ReferenceRegistryHeader); 4] { [(0, ReferenceRegistryHeader { entries: 0, count: 0, mask: 0, overflow: 0, terminal: 0 }); 4] }
 
 pub fn HeaderResolver.new() -> HeaderResolver { HeaderResolver {} }
-pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { resolver = HeaderResolver {} }
+/// For a pass over the paused game (`ReferenceRegistry.resolve_in_pass`).
+pub fn HeaderResolver.of_pass() -> HeaderResolver { HeaderResolver { is_of_pass: true } }
+pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { resolver = HeaderResolver { is_of_pass: resolver.is_of_pass } }
 priv fn HeaderResolver.known(resolver: HeaderResolver, root: u64) -> Option<ReferenceRegistryHeader> {
     for i in 0u64..4 { if resolver.tables[i].0 == root && root != 0 { return .Some(resolver.tables[i].1) } }
     .None
@@ -59,7 +68,7 @@ pub fn HeaderResolver.holds(resolver: HeaderResolver, handle: u64) -> bool needs
 priv fn HeaderResolver.table(mut resolver: HeaderResolver, handle: u64) -> Option<(ReferenceRegistryHeader, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = root_address(handle)?
     if resolver.known(root) is .Some(known) { return .Some((known, true)) }
-    let .Some(header) = read_table(root)? else { return .None }
+    let .Some(header) = (if resolver.is_of_pass { read_shape(root)? } else { read_table(root)? }) else { return .None }
     resolver.tables[resolver.oldest & 3] = (root, header)
     resolver.oldest += 1
     .Some((header, false))
@@ -81,16 +90,16 @@ pub fn HeaderResolver.resolve(mut resolver: HeaderResolver, handle: u64) -> Opti
     probe(header, handle, .None)?
 }
 
-/// Keeps every table it was asked for, also that one is missing or damaged. For one pass over the paused game.
-///
-/// It doesn't ask how many objects a table has: that changes with every object of the type that comes or goes, and whoever keeps what he has read (`collector.raw.Picture`) would have to walk again in every such hour, wherever a handle leads.
+/// Keeps every table it was asked for, also that one is missing or damaged. For one pass over the paused game (`ReferenceRegistry.resolve_in_pass`).
 pub struct ScopedResolver { priv tables: Vec<Option<Result<Option<ReferenceRegistryHeader>, engine.memory.Refused>>> }
 
-pub fn ScopedResolver.new() -> ScopedResolver { ScopedResolver { tables: Vec.filled(LOW_ROOT_COUNT.to_u64() + 2, .None) } }
+/// It costs nothing before the first handle: many are made for a reader that mostly resolves none.
+pub fn ScopedResolver.new() -> ScopedResolver { ScopedResolver { tables: [] } }
 
 priv fn ScopedResolver.table(mut resolver: ScopedResolver, handle: u64) -> Option<ReferenceRegistryHeader> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let kind = handle.to_u32()
     let slot = (if kind < LOW_ROOT_COUNT { kind } else if kind < MID_TYPE_LIMIT { LOW_ROOT_COUNT } else { LOW_ROOT_COUNT + 1 }).to_u64()
+    if resolver.tables.is_empty() { resolver.tables = Vec.filled(LOW_ROOT_COUNT.to_u64() + 2, .None) }
     if resolver.tables[slot].is_none() {
         let read = try { read_shape(root_address(handle)?)? }
         resolver.tables[slot] = .Some(move read)

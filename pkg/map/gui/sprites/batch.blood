@@ -209,6 +209,14 @@ pub struct Batch {
     painting: u64 = 0
     /// Rises whenever some stand elsewhere.
     moves: u64 = 0
+    /// Ranges of quads moved in place during `Standing`; valid when `!moved_all` and `moves` rose by one.
+    moved_ranges: Vec<(u32, u32)> = []
+    moved_all: bool = true
+    /// Anchor updates deferred during `Standing` so `last` stays untouched if `part` is called later.
+    standing_new: Vec<Option<IconAnchor>> = []
+    standing_changed: Vec<u32> = []
+    standing_sections: Vec<(u64, IconAnchor)> = []
+    standing_seeded: bool = false
     /// Rises whenever a free camera shows them otherwise.
     presented: u64 = 0
     /// Rises whenever the clock of a sprite was set, and which sprites that were since the painter looked.
@@ -218,16 +226,26 @@ pub struct Batch {
 
 pub fn Batch.new() -> Batch { Batch { numbers: Map.new(), places: Map.new(), icons: IconNumbers.new() } }
 
+priv fn Batch.clear_standing(mut batch: Batch) {
+    for idx in batch.standing_changed { batch.standing_new[idx.to_u64()] = .None }
+    batch.standing_changed.clear()
+    batch.standing_sections.clear()
+    batch.standing_seeded = false
+}
+
 /// Empties the batch for sprites that nothing is known of.
 pub fn Batch.clear(mut batch: Batch) {
     batch.now.clear()
     batch.last.clear()
     batch.numbers.clear()
+    batch.clear_standing()
     batch.at_rest()
     batch.is_placed = false
     batch.next = 0
     batch.phase = .Loose
     batch.ticked.clear()
+    batch.moved_ranges.clear()
+    batch.moved_all = true
     batch.painting += 1
 }
 
@@ -249,7 +267,10 @@ priv fn Batch.at_rest(mut batch: Batch) {
     batch.layer = 0
     batch.at_anchor(.None)
     batch.tracks.clear()
-    if std.slice.any(batch.pushed, { own => own[0] != 0 || own[1] != 0 }) { batch.moves += 1 }
+    if std.slice.any(batch.pushed, { own => own[0] != 0 || own[1] != 0 }) {
+        batch.moves += 1
+        batch.moved_all = true
+    }
     batch.pushed.clear()
     batch.looks.clear()
     batch.is_inside = false
@@ -264,6 +285,9 @@ pub fn Batch.begin(mut batch: Batch, art: Art) {
     std.mem.swap(mut batch.now, mut batch.last)
     batch.now.clear()
     batch.numbers.clear()
+    batch.clear_standing()
+    batch.moved_ranges.clear()
+    batch.moved_all = false
     batch.at_rest()
     batch.stood = 0
     batch.is_moved = false
@@ -275,6 +299,11 @@ pub fn Batch.begin(mut batch: Batch, art: Art) {
 pub fn Batch.done(mut batch: Batch) {
     if !batch.is_open() { return }
     if batch.phase == .Standing && batch.stood == batch.last.sections.len() && batch.end_of_stood() == batch.last.mark() {
+        for idx in batch.standing_changed {
+            if batch.standing_new[idx.to_u64()] is .Some(anew) { batch.last.anchors[idx.to_u64()] = anew }
+        }
+        for own in batch.standing_sections { batch.last.sections[own.0].anchor = .Some(own.1) }
+        batch.clear_standing()
         std.mem.swap(mut batch.now, mut batch.last)
         if batch.is_moved { batch.moves += 1 }
     } else {
@@ -296,6 +325,21 @@ pub fn Batch.set_clock(mut batch: Batch, sprite: u64, seconds: f32) {
     batch.now.constants[time] = now
     batch.ticks += 1
     batch.ticked.push(sprite.to_u32())
+}
+/// An opening panel has already been laid out at full opacity. Modulate its fresh copy just as the layout walk would:
+/// after the transform, the colour of a sprite or text, and for progress bars the other colour too.
+pub fn Batch.fade_panel(mut batch: Batch, opacity: f32) {
+    if opacity >= 1.0 { return }
+    for quad in mut batch.now.quads {
+        quad.color[3] *= opacity
+        let .Some(exact) = quad.exact else { continue }
+        if exact.draw == NO_DRAW { continue }
+        let draw = batch.now.draws[exact.draw.to_u64()]
+        if !(draw.declaration is .Sprite | .Text) { continue }
+        let color = draw.constants.start() + 16
+        if color + 3 < draw.constants.end() { batch.now.constants[color + 3] *= opacity }
+        if (draw.technique is .Color | .Texture) && color + 7 < draw.constants.end() { batch.now.constants[color + 7] *= opacity }
+    }
 }
 fn Batch.is_open(batch: Batch) -> bool { batch.phase is .Standing | .Parted }
 
@@ -336,7 +380,11 @@ fn Batch.part(mut batch: Batch) {
     if batch.phase != .Standing { return }
     batch.phase = .Parted
     batch.next = batch.stood
-    if batch.stood == 0 { return }
+    batch.numbers.clear()
+    if batch.stood == 0 {
+        batch.clear_standing()
+        return
+    }
     let end = batch.end_of_stood()
     append_items(mut batch.now.quads, batch.last.quads.view_of()[..end.quads])
     append_items(mut batch.now.draws, batch.last.draws.view_of()[..end.draws])
@@ -347,8 +395,13 @@ fn Batch.part(mut batch: Batch) {
     append_items(mut batch.now.known, batch.last.known.view_of()[..end.known])
     append_items(mut batch.now.bakes, batch.last.bakes.view_of()[..end.bakes])
     append_items(mut batch.now.anchors, batch.last.anchors.view_of()[..end.anchors])
-    for at in 0..end.anchors { batch.numbers.insert(batch.now.anchors[at].key(), at.to_u32()) }
     for at in 0..batch.stood { batch.now.sections.push(batch.last.sections[at].clone()) }
+    for idx in batch.standing_changed {
+        if idx.to_u64() < end.anchors && batch.standing_new[idx.to_u64()] is .Some(anew) { batch.now.anchors[idx.to_u64()] = anew }
+    }
+    for own in batch.standing_sections { batch.now.sections[own.0].anchor = .Some(own.1) }
+    batch.clear_standing()
+    for at in 0..end.anchors { batch.numbers.insert(batch.now.anchors[at].key(), at.to_u32()) }
 }
 
 /// Copies a stretch of another painting behind the own one. The sprites keep the numbers of their anchors there.
@@ -424,6 +477,7 @@ pub fn Batch.push_to(mut batch: Batch, anchor: u32, by: [i32; 2]) {
     while batch.pushed.len() <= anchor.to_u64() { batch.pushed.push([0, 0]) }
     batch.pushed[anchor.to_u64()] = by
     batch.moves += 1
+    batch.moved_all = true
 }
 /// Shows the sprites of one anchor as a free camera would.
 pub fn Batch.look_as(mut batch: Batch, anchor: u32, look: Look) {
@@ -468,17 +522,47 @@ pub fn Batch.keep(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 
 }
 priv fn Batch.section_told(batch: Batch) -> Option<Lacking> { if batch.phase == .Standing { batch.last.sections[batch.stood - 1].lacking.clone() } else { batch.now.sections[batch.now.sections.len() - 1].lacking.clone() } }
 
+/// Checks whether a section's changed anchor can update its entry in place without colliding with or altering any other anchor.
+priv fn Batch.stand_anchor(mut batch: Batch, own: Section) -> bool {
+    if !batch.standing_changed.is_empty() && own.numbers[1] != NO_ANCHOR && own.numbers[1].to_u64() < batch.standing_new.len() && batch.standing_new[own.numbers[1].to_u64()] is .Some(_) { return false }
+    if own.anchor == batch.anchor {
+        if !batch.standing_changed.is_empty() && own.numbers[0] != NO_ANCHOR && own.numbers[0].to_u64() < batch.standing_new.len() && batch.standing_new[own.numbers[0].to_u64()] is .Some(_) { return false }
+        return true
+    }
+    let (.Some(_), .Some(anew)) = (own.anchor, batch.anchor) else { return false }
+    if own.numbers[0] == NO_ANCHOR || own.numbers[0] == own.numbers[1] { return false }
+    let idx = own.numbers[0]
+    if idx.to_u64() < batch.standing_new.len() && batch.standing_new[idx.to_u64()] is .Some(prev) {
+        if prev != anew { return false }
+        batch.standing_sections.push((batch.stood, anew))
+        return true
+    }
+    if idx.to_u64() < batch.end_of_stood().anchors { return false }
+    if !batch.standing_seeded {
+        for at in 0..batch.last.anchors.len() { batch.numbers.insert(batch.last.anchors[at].key(), at.to_u32()) }
+        batch.standing_seeded = true
+    }
+    if batch.numbers.get_cloned(anew.key()) is .Some(_) { return false }
+    batch.numbers.insert(anew.key(), idx)
+    while batch.standing_new.len() <= idx.to_u64() { batch.standing_new.push(.None) }
+    batch.standing_new[idx.to_u64()] = .Some(anew)
+    batch.standing_changed.push(idx)
+    batch.standing_sections.push((batch.stood, anew))
+    true
+}
+
 /// Takes a section over from the last picture, if it holds one that is the same but for where it stands.
 priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2]) -> bool {
     if batch.phase == .Standing {
         if batch.stood < batch.last.sections.len() {
             let own: view Section = batch.last.sections[batch.stood]
-            if own.key == key && own.version == version && own.layer == batch.layer && own.anchor == batch.anchor && own.part_anchor == batch.part_anchor && own.from == batch.end_of_stood() {
+            if own.key == key && own.version == version && own.layer == batch.layer && own.part_anchor == batch.part_anchor && own.from == batch.end_of_stood() && batch.stand_anchor(own.clone()) {
                 let (from, end, step) = (own.from.quads, own.to.quads, [origin[0] - own.origin[0], origin[1] - own.origin[1]])
                 if step[0] != 0 || step[1] != 0 {
                     batch.last.push_along(from, end, step)
                     batch.last.sections[batch.stood].origin = origin
                     batch.is_moved = true
+                    if from < end { batch.moved_ranges.push((from.to_u32(), end.to_u32())) }
                 }
                 batch.stood += 1
                 return true

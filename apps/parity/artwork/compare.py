@@ -1,6 +1,6 @@
 """Unit artwork's comparison: the sprites and shields that pkg/campaign/art and pkg/shade draw against those of the Rust app, on the same card.
 
-    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --inputs FOLDER --stacks FOLDER --work FOLDER [--cases a,b] [--wrong] KIND ..
+    python compare.py --rust ORACLE --blood PROGRAM --game GAME --inputs FOLDER --stacks FOLDER --work FOLDER [--cases a,b] [--wrong] KIND ..
 
 ORACLE is the example `artwork` of crates/reference on the branch blood/artwork-reference. It calls the app's own loader and names every sprite, so
 no input comes from our side. --inputs holds the recordings of CASES, --stacks the players' folders. WGPU_ADAPTER_NAME and WGPU_BACKEND name the
@@ -71,7 +71,7 @@ class Case:
         out = self.work / out
         out.unlink(missing_ok=True)
         places = [str(place).replace("\\", "/") for place in (self.recording, self.args.game, self.user, self.work)]
-        program = [self.args.rust, kind, *places] if side == "rust" else [self.args.blood, kind, *places, self.args.dxc]
+        program = [self.args.rust, kind, *places] if side == "rust" else [self.args.blood, kind, *places]
         withheld = {"ARTWORK_WITHHELD": "1"} if self.name == "withheld" else {}
         done = subprocess.run([*map(str, program), str(given), str(out), *(self.mods if mods is None else mods)], env={**quiet(self.args.work), **withheld, **(env or {})}, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=1500)
         said = [line for line in done.stderr.splitlines() if line.strip()]
@@ -85,6 +85,8 @@ class Case:
     def listed(self, mods=None):
         out = self.run("rust", "list", "-", f"list{'' if mods is None else f'-with-{len(mods)}'}.txt", mods)
         return [line.split("\t") for line in out.read_text(encoding="utf-8").splitlines()]
+
+
 
 
 def size_of(path):
@@ -146,6 +148,7 @@ def asks(case, listed, plain=600, moving=260):
         out += [f"shield\t{width}\t{height}\tflag-chain/1/{flag}" for flag in flags]
     out += ["shield\t40\t40\tflag-chain/1/NOBODY", "shield\t40\t40\tsprite/1/0/GFX_closebutton"]
     return sorted(out, key=lambda line: line.rsplit("/", 1)[-1])
+
 
 
 def told(path):
@@ -283,6 +286,8 @@ def held(case):
     return int(code != 0), [line for line in case.said if line.startswith("FAIL")]
 
 
+
+
 def pages(case, listed):
     """The pages by their names, each a list of asks."""
     sprites = [row for row in listed if row[0] == "sprite" and not is_special(row)]
@@ -377,7 +382,7 @@ KINDS = {"pictures": pictures, "find": find, "flags": flags, "held": held, "cost
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("rust", "blood", "dxc", "game", "inputs", "stacks", "work"):
+    for name in ("rust", "blood", "game", "inputs", "stacks", "work"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--rounds", type=int, default=5)

@@ -220,7 +220,7 @@ priv fn fact_tip(fact: CellFact, scale: widget.heat.Scale) -> widget.core.TipRow
 priv struct Census { span: widget.heat.Span, met: widget.heat.Met, words: Vec<str>, has_none: bool, ends: Vec<value.number.Fixed> }
 /// `bands`: the smallest and the largest figure between each two powers of ten. `long`: figures with so many digits that a
 /// float does not tell them apart.
-priv struct Tally { bands: Vec<Option<(Seen, Seen)>>, long: Vec<value.number.Fixed>, bounded: Option<str>, unbounded: Option<str>, met: widget.heat.Met, words: Vec<str>, has_none: bool }
+priv struct Tally { bands: Vec<Option<(Seen, Seen)>>, long: Vec<value.number.Fixed>, met: widget.heat.Met, words: Vec<str>, has_none: bool }
 @derive(Copy)
 priv struct Seen { near: f64, figure: value.number.Fixed }
 priv const EDGES: [f64; 23] = [0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0, 100000000000000000.0, 1000000000000000000.0]
@@ -238,7 +238,7 @@ priv fn band_of(near: f64) -> u64 {
     23 + n
 }
 priv fn is_less(a: Seen, b: Seen) -> bool { if a.near == b.near { a.figure < b.figure } else { a.near < b.near } }
-priv fn Tally.new() -> Tally { Tally { bands: Vec.filled(47, .None), long: [], bounded: .None, unbounded: .None, met: widget.heat.Met {}, words: [], has_none: false } }
+priv fn Tally.new() -> Tally { Tally { bands: Vec.filled(47, .None), long: [], met: widget.heat.Met {}, words: [], has_none: false } }
 priv fn Tally.count(mut t: Tally, x: value.number.Fixed) {
     let units = x.units()
     let low = units.to_i64_wrapping()
@@ -258,18 +258,12 @@ priv fn Tally.ends(t: Tally) -> Vec<value.number.Fixed> {
     ends.sort()
     value.number.decade_ends(ends)
 }
-priv fn first_of(held: Option<str>, words: str) -> Option<str> { if held is .Some(own) { if own <= words { return .Some(own.clone()) } }; .Some(words.clone()) }
 priv fn Tally.note(mut t: Tally, entry: Entry, scale: widget.heat.Scale) {
     if entry is .Word(word) { if !t.words.contains(word) { t.words.push(word.clone()) } }
     let .Figure(figure) = entry else { return }
     if is_none(figure, scale.ramp) { t.has_none = true }
     t.met.note(figure)
     let .Some(x) = figure.figure() else { return }
-    let is_below = scale.ramp is .Diverging && x < scale.midpoint
-    if figure is .Part { reason, .. } {
-        if is_below { t.unbounded = first_of(t.unbounded, "${reason.text()}"); return }
-        t.bounded = first_of(t.bounded, "${reason.text()}")
-    }
     t.count(if scale.ramp is .Diverging { far_from(x, scale.midpoint) } else { x })
 }
 priv fn far_from(x: value.number.Fixed, middle: value.number.Fixed) -> value.number.Fixed {
@@ -297,7 +291,7 @@ priv fn census_of(own: Matrix, grid: Grid) -> Census {
     let most: Option<value.Value<value.number.Fixed>> = .None
     if !ends.is_empty() {
         let x = ends[ends.len() - 1]
-        most = .Some(if t.unbounded is .Some(why) { value.part(x, value.Reason.of(why), .Partial) } else if t.bounded is .Some(why) { value.part(x, value.Reason.of(why), .AtLeast) } else { .Known(x) })
+        most = .Some(.Known(x))
     }
     Census { span: widget.heat.Span.reaching(scale, most), met: t.met, words: t.words.clone(), has_none: t.has_none, ends }
 }

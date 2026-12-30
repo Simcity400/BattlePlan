@@ -80,10 +80,14 @@ pub struct Expander {
     /// The names of countries that were made already, by the words that they are made of, and the language that they are in.
     names: Map<str, str>
     names_in: str
+    /// The hours in which every `CountryOracle` hit used during the current expansion still holds.
+    pub oracle_held: record.hour.Held = record.hour.Held.EVER
 }
 pub fn Expander.new() -> Expander {
-    Expander { notes: script.triggers.Notes.new(), missing: script.effects.Missing.default(), unread: [], graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], active_effects: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "" }
+    Expander { notes: script.triggers.Notes.new(), missing: script.effects.Missing.default(), unread: [], graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], active_effects: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "", oracle_held: record.hour.Held.EVER }
 }
+/// Resets the oracle validity window before expanding a text.
+pub fn Expander.begin_oracle(mut x: Expander) { x.oracle_held = record.hour.Held.EVER }
 /// Enters a recursive effect expansion; returns false if the same entry is already active on the way down.
 pub fn Expander.enter_effect(mut x: Expander, move entry: ActiveEffect) -> bool {
     if x.active_effects.contains(entry) { return false }
@@ -214,14 +218,15 @@ priv fn Texts.advance(texts: Texts, mut x: Expander) -> bool fails { content.Ref
     let top = x.filling.len() - 1
     let bytes: [u8] = x.filling[top].text
     let from = x.filling[top].at
-    if x.filling[top].depth >= texts.content.recursion {
-        x.filling[top].out = x.filling[top].text.clone()
-        return true
-    }
     let open = std.bytes.find_byte(bytes, from, bytes.len(), '[')
     let before = "${x.filling[top].text[from..open]}"
     if open == bytes.len() {
         x.filling[top].out.push(before)
+        return true
+    }
+    let limit = match texts.content.recursion { .Ok(own) => own, .Err(why) => fail refused(why.clone()) }
+    if x.filling[top].depth >= limit {
+        x.filling[top].out = x.filling[top].text.clone()
         return true
     }
     let close = std.bytes.find_byte(bytes, open + 1, bytes.len(), ']')

@@ -180,15 +180,19 @@ priv fn compare_delayed(actual: [record.tables.domains.events.state.DelayedEvent
     for n in 0..std.num.min(actual.len(), expected.len()) {
         let label = "$name.delayed_event[$n]"
         check_known(expected[n].extra_keys, label)?
-        report.check({ => "$label.event" }, Option.Some(definition_of(actual[n].definition)), expected[n].definition)
+        report.check({ => "$label.event" }, Option.Some(definition_of(actual[n].definition, expected[n].definition)), expected[n].definition)
         report.check({ => "$label.duration" }, duration_of(actual[n].remaining), (expected[n].hours, expected[n].days, expected[n].months))
         let originator = country_of(actual[n].originator.reference, countries)?
         report.check({ => "$label.originator" }, originator, expected[n].originator)
         compare_scopes(actual[n].scopes, expected[n].r#scope, countries, label, mut report)?
     }
 }
-priv fn definition_of(identity: record.tables.domains.events.state.ScriptIdentity) -> content.save.script_events.Definition {
-    if identity.token.is_empty() { .Reference(oracle.handle(identity.native_event.kind, identity.native_event.id)) } else { .Name(text(identity.token)) }
+/// The recording has the native reference even when the definition also has a script name.
+/// A save can write either form. Compare the form it wrote, including the reference type.
+priv fn definition_of(identity: record.tables.domains.events.state.ScriptIdentity, saved: Option<content.save.script_events.Definition>) -> content.save.script_events.Definition {
+    if saved is .Some(.Reference(_)) || identity.token.is_empty() {
+        .Reference(oracle.handle(identity.native_event.kind, identity.native_event.id))
+    } else { .Name(text(identity.token)) }
 }
 /// Hours, days and months of thirty days.
 priv fn duration_of(remaining: i32) -> (Option<i32>, Option<i32>, Option<i32>) { (.Some(remaining % 720 % 24), .Some(remaining % 720 / 24), .Some(remaining / 720)) }
@@ -200,6 +204,20 @@ priv fn plain(country: u32, bindings: [u32; 3]) -> record.tables.base.EventFeedS
     node
 }
 test "a duration is told in hours, days and months" { assert duration_of(1_500) == (Option.Some(12), Option.Some(2), Option.Some(2)) && duration_of(5) == (Option.Some(5), Option.Some(0), Option.Some(0)) }
+test "a named delayed event still has its own native reference" {
+    let identity = record.tables.domains.events.state.ScriptIdentity {
+        native_event: record.tables.domains.events.EventFeedEventIdentity { kind: 50, id: 73 }
+        token: b"event.4".to_vec()
+    }
+    let reference = content.save.script_events.Definition.Reference(oracle.handle(50, 73))
+    let name = content.save.script_events.Definition.Name(b"event.4".to_vec())
+    let wrong_id = content.save.script_events.Definition.Reference(oracle.handle(50, 74))
+    let wrong_name = content.save.script_events.Definition.Name(b"event.5".to_vec())
+    assert definition_of(identity, .Some(reference.clone())) == reference
+    assert definition_of(identity, .Some(name.clone())) == name
+    assert definition_of(identity, .Some(wrong_id.clone())) != wrong_id
+    assert definition_of(identity, .Some(wrong_name.clone())) != wrong_name
+}
 test "scopes are followed to those they came from" {
     let countries = oracle.Countries.of([])
     let saved: Vec<content.save.script_events.Scope> = []

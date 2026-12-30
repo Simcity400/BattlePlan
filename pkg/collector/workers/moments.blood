@@ -9,7 +9,7 @@ namespace collector.workers
 @repr(C)
 @derive(Copy)
 struct MomentsReport { readings: u64 = 0, all: [u64; 6] = [0; 6], longest: [u64; 6] = [0; 6], worst: [u64; 6] = [0; 6], worst_hour: i64 = 0, stacks: [u64; 2] = [0; 2]
-    worlds: u64 = 0, of_worlds: [u64; 6] = [0; 6], gaps_all: u64 = 0, waited: [u64; 5] = [0; 5], gaps: [u64; 64] = [0; 64], waits: [u64; 64] = [0; 64] }
+    worlds: u64 = 0, of_worlds: [u64; 6] = [0; 6], gaps_all: u64 = 0, waited: [u64; 5] = [0; 5], gaps: [u64; 64] = [0; 64], waits: [u64; 64] = [0; 64], waits_at: [u64; 24] = [0; 24], waited_at: [u64; 24] = [0; 24] }
 
 @derive(Copy, Eq, std.Json)
 pub struct Steps {
@@ -59,6 +59,9 @@ pub struct Moments {
     /// How many gaps, and how many waits, lasted under half a millisecond, under one, and so on in steps of half a millisecond. The 64th counts all from 31.5 ms on.
     pub gaps: Vec<u64>
     pub waits: Vec<u64>
+    /// How many waits there were and how long they were together, by the hour of the day that was read last when the wait was over: 24 of each, from midnight on. Those of 8:00 and of midnight are the work of a day. Waits before the first hour are in neither.
+    pub waits_at: Vec<u64>
+    pub waited_at_ns: Vec<u64>
     pub waited: Waits
     /// How many bytes of its stack the reader has ever used, for reading and telling. Where no reader can start all of that lies on the stack of the game's own thread.
     pub reader_stack: u64
@@ -70,6 +73,7 @@ pub fn Moments.now(frequency: u64) -> Moments needs { Crews } {
     Crews.moments(mut report)
     Moments { readings: report.readings, all: steps_of(report.all, frequency), longest: steps_of(report.longest, frequency), worst: steps_of(report.worst, frequency), worst_hour: report.worst_hour
         worlds: report.worlds, of_worlds: steps_of(report.of_worlds, frequency), gaps_ns: collector.core.in_ns(report.gaps_all, frequency), gaps: report.gaps.to_vec(), waits: report.waits.to_vec()
+        waits_at: report.waits_at.to_vec(), waited_at_ns: [collector.core.in_ns(ticks, frequency) for ticks in report.waited_at]
         waited: Waits { telling_ns: collector.core.in_ns(report.waited[0], frequency), waking_ns: collector.core.in_ns(report.waited[1], frequency), writers_ns: collector.core.in_ns(report.waited[2], frequency)
             reading_ns: collector.core.in_ns(report.waited[3], frequency), return_ns: collector.core.in_ns(report.waited[4], frequency) }
         reader_stack: report.stacks[0], crew_stack: report.stacks[1] }

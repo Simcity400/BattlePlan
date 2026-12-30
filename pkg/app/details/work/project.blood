@@ -97,8 +97,6 @@ struct KeptChoices {
 
 // Rows
 
-/// Why an hour has no tables, as a line of its own says it.
-priv fn missing_text(lost: campaign.content.NoFrame) -> str { if lost is .Gap(_) { value.missing.NOT_RECORDED.clone() } else { value.missing.BLANK.clone() } }
 priv fn spelled(frame: record.derive.Frame, token: u32) -> Result<str, str> {
     let words = frame.loose_column(.LexicalTokens, "literal") catch { refused => return .Err(refused.why.clone()) }
     let .Some(at) = words.find(token.to_u64()) else { return .Err(UNKNOWN_TOKEN.clone()) }
@@ -344,7 +342,7 @@ priv fn Bench.choices_told(mut bench: Bench, given: WorkGiven, means: Result<Mea
         let mine: Vec<u64> = [at for at in 0..choices.len() if chosen[at] && read.listing[choices[at].at].date == hour]
         let there = try campaign.content.frame_at(given.recording, given.kept, given.line, hour, CHOICE_READS)
         match move there {
-            .Err(lost) => for at in mine { out[at] = .Err(missing_text(lost)) }
+            .Err(_) => for at in mine { out[at] = .Err(value.missing.BLANK.clone()) }
             .Ok(found) => {
                 let proven: Vec<u64> = []
                 for at in mine { if not_proven(found.0, read, choices[at].at, asked) is .Some(why) { out[at] = .Err(why) } else { proven.push(at) } }
@@ -414,7 +412,7 @@ priv fn Bench.shows(mut bench: Bench, means: Means, one: Conditioned) -> Result<
 priv fn Bench.shows_told(mut bench: Bench, given: WorkGiven, means: Result<Means, content.Refused>, conditioned: [Conditioned], hour: i32) -> Vec<Result<bool, str>> needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
     if conditioned.is_empty() { return [] }
     let ground: Means = match means { .Ok(own) => own, .Err(refused) => return [.Err(refused.why.clone()) for _ in conditioned] }
-    let at = given.at(facts.research.daily_read(.ScientistDaily, hour)) catch { lost => return [.Err(missing_text(lost)) for _ in conditioned] }
+    let at = given.at(facts.research.daily_read(.ScientistDaily, hour)) catch { _ => return [.Err(value.missing.BLANK.clone()) for _ in conditioned] }
     bench.scripts.go_to(ground, given, at)
     loop {
         let out: Vec<Result<bool, str>> = []
@@ -684,7 +682,7 @@ fn Bench.project(mut bench: Bench, subject: str, hour: i32, given: WorkGiven, mu
     match move read {
         .Err(lost) => {
             if !(lost is .Gap(_)) { app.details.skip(title, why_none(lost), .Some(hour)) }
-            shown.line(missing_text(lost), .Text(""))
+            shown.line(value.missing.BLANK.clone(), .Text(""))
         }
         .Ok(found) => {
             own.read(given.files, SCRIPT_PARTS, given.stop) catch { failure => return nothing(name, failure.why, hour) }

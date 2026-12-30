@@ -55,11 +55,11 @@ priv fn is_told(cell: Cell) -> bool {
         .NoList(why) => is_lacking(why)
         .WinRate(rate) => is_lacking(rate.view().won) || is_lacking(rate.view().lost)
         .Pair(pair) => is_lacking(pair.view().a) || is_lacking(pair.view().b)
-        .Flags(list) => list.partial is .Some(_) || list.items.any({ who => is_who_lacking(who) })
-        .Icons(list) => list.partial is .Some(_) || list.items.any({ icon => if icon.detail is .Some(detail) { is_lacking(detail) } else { false } })
+        .Flags(list) => list.items.any({ who => is_who_lacking(who) })
+        .Icons(list) => list.items.any({ icon => if icon.detail is .Some(detail) { is_lacking(detail) } else { false } })
     }
 }
-priv fn is_lacking<T>(own: value.Value<T>) -> bool { own is .Part { .. } | .Absent { gap: .NotRecorded, .. } }
+priv fn is_lacking<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded, .. } }
 priv fn is_who_lacking(who: Who) -> bool { is_lacking(who.name) || (if who.sub is .Some(sub) { is_lacking(sub) } else { false }) }
 
 pub fn Families.said_in(mut f: Families, model: Model, row: u64, column: u64) -> str needs { value.missing.Met } {

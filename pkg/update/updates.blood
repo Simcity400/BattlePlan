@@ -55,8 +55,7 @@ pub shareable service Updates {
     /// Hands the downloaded version to the host. When this comes back the app is about to leave.
     fn install() fails { Refused }
     fn set_channel(channel: Channel) -> State fails { Refused }
-    /// Checks 15 seconds after the start and then every four minutes, until `stop`; not at all where updates are off. A task of
-    /// its own.
+    /// The recorder's background task. The desktop schedules its own jobs from settings.app.Update.
     fn poll()
     /// The app closes. What runs ends at once, and nothing is told any more.
     fn stop()
@@ -67,7 +66,8 @@ pub bundle Outside = { Host, window.download.Callbacks, update.control.Callbacks
 
 priv const SECOND: u64 = 1_000_000_000
 priv const FIRST_CHECK: u64 = 15 * SECOND
-priv const CHECK_EVERY: u64 = 4 * 60 * SECOND
+priv const CHECK_EVERY: u64 = 60 * 60 * SECOND
+priv const RETRY_CHECK: u64 = 2 * 60 * SECOND
 priv const BLOCKED_EVERY: u64 = 5 * SECOND
 
 priv struct Inner {
@@ -122,6 +122,10 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     fn set_channel(channel: Channel) -> State fails { Refused } {
         let (done, state) = inner.with { mut inner => let done = choose(setup, mut inner, channel); (done, snapshot(mut inner)) }
         emit(sent, closing, state)
+        if setup.role == .Recorder && done.is_ok() && state.status == .Idle {
+            asked.store(true, std.sync.Ordering.Release)
+            wake.release(1)
+        }
         done?
     }
     fn poll() {
@@ -129,12 +133,21 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         let next = std.sys.Clock.now() + FIRST_CHECK
         while !sys.threads.is_said(closing) {
             let now = std.sys.Clock.now()
-            if now >= next || asked.swap(false, std.sync.Ordering.AcqRel) {
+            if asked.swap(false, std.sync.Ordering.AcqRel) || now >= next {
                 next = now + CHECK_EVERY
                 if (try enter(gate, closing)).is_err() { return }
                 let done = try check_now(setup, inner, sent, closing)
+                let fetch: Option<Fetch> = .None
+                if done is .Ok(state) && state.status == .Available && state.manual.is_none() {
+                    let begun = tried(sent, closing, inner.with { mut inner => begin_download(setup, mut inner, asked) })
+                    if begun is .Ok(ready) { fetch = .Some(ready.clone()) }
+                }
                 gate.release(1)
-                if done is .Err(Refused { why }) && !sys.threads.is_said(closing) { std.sys.Stdio.eprintln(why) }
+                if fetch is .Some(ready) { let _ = try download_now(setup, inner, sent, closing, ready) }
+                if done is .Err(Refused { why }) && !sys.threads.is_said(closing) {
+                    next = now + RETRY_CHECK
+                    std.sys.Stdio.eprintln(why)
+                }
             }
             let waiting = inner.with { mut inner => inner.package.is_some() }
             if waiting { refresh_blocked(setup, inner, sent, closing) }
@@ -419,7 +432,7 @@ priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: 
             .Err(Refused { why }) => {
                 inner.state.status = .Error
                 inner.state.error_context = .Some(.Download)
-                inner.state.message = .Some("Update $version couldn’t be downloaded: $why.")
+                inner.state.message = .Some(why.clone())
             }
         }
         snapshot(mut inner)
@@ -430,16 +443,14 @@ priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: 
 }
 /// The package, checked.
 priv fn fetched(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, release: update.feed.Release) -> update.download.Fetched needs { Outside } fails { Refused } {
-    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, stop, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why } }
-    if (try trusted(setup, release, package)) is .Err(update.verify.Untrusted { why }) {
-        package.free()
-        fail Refused { why: why.clone() }
-    }
+    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, stop, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why: "Update ${release.version} couldn’t be downloaded: $why." } }
+    errdefer package.free()
+    trusted(setup, release, package)?
     package
 }
-priv fn trusted(setup: Setup, release: update.feed.Release, package: update.download.Fetched) needs { sys.blocks.Native } fails { update.verify.Untrusted } {
+priv fn trusted(setup: Setup, release: update.feed.Release, package: update.download.Fetched) needs { sys.blocks.Native } fails { Refused } {
     let said: Result<(), update.verify.Untrusted> = package.with({ bytes => try update.verify.package(setup.source.key, release, bytes) })
-    said?
+    if said is .Err(reason) { fail Refused { why: reason.skipped(release.version) } }
 }
 /// How far a download has come. The app hears of whole percents.
 priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, received: u64, total: u64) needs { Host } {
@@ -501,7 +512,7 @@ priv fn hand_over(setup: Setup, ready: Ready) needs { Host, sys.blocks.Native } 
     let version = update.version.Version.parse(offered) catch { update.version.Unversioned { why } => fail Refused { why: "Update $offered isn’t a valid version: $why" } }
     let kind = setup.target.package(setup.made)?
     if kind.floor is .Some(floor) && floor.is_after(version) { fail Refused { why: "Update $offered predates the native Windows installer (requires ${floor.text()} or newer)." } }
-    trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { why } => fail Refused { why: "Update $offered failed pre-install verification: $why." } }
+    trusted(setup, ready.release, ready.package)?
     Host.install(update.install.Launch { target: setup.target.clone(), role: setup.role, version: offered, package: ready.package })?
 }
 

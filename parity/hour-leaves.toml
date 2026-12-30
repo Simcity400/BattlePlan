@@ -1,0 +1,51 @@
+how = """
+Findings cut by country (29 December 2026). App: branch blood/hour-leaves. Recorder: branch blood/hour-leaves-rec. `pkg/facts` and record/write/leaves.blood are the same in both.
+A leaf is a small finding of the same kind: a country's rows of some stretch of a run, every hour of it, with all that they name. So any hour is answered by the code that answers out of the whole, and nothing is told from
+an older hour. facts/sweep/leaves.blood cuts and puts together, facts/all/leaves.blood says of which findings there are some, record/write/leaves.blood lays them in the file.
+
+  parity_decades_found complete COPY                    the pass after play: findings and leaves that a recording lacks
+  parity_decades_found weigh | leaves RECORDING         what findings and what leaves take, and how long each is read
+  parity_decades_found flip COPY COUNT SEED             bits turned in the leaves, one after the other
+  parity_decades_found plant COPY number|country|late|lost   wrong leaves; the comparison below has to end with 1
+  BATTLEPLAN_SEED=N parity_asks_narrow compare RECORDING GAME USER CACHE HOURS EACH [FINDING ..]   (app) what a widget is told out of leaves against the whole, at hours drawn by chance, those around each load too
+  parity_finish_1s again FILE INTO [HOURS]              (recorder) a recording written anew hour by hour, its leaves beside it; `compare` reads INTO
+"""
+folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/politics", "pkg/facts/research", "pkg/facts/production", "pkg/facts/land", "pkg/record/write", "pkg/campaign/open", "apps/parity/decades_found", "apps/parity/asks-narrow"]
+
+cost = """
+WEIGHT, 22 years, power spending, research, civilian use, losses of equipment and of men: 18.5 MB of 1,919 in eight runs (0.96 %), 12.2 of 1,891 in one (0.64 %). All findings themselves: 124 and 97 MB, without the six whose
+version is newer than the file's; no finding but the courses of battles takes more than 14.8.
+A PART FOR ONE COUNTRY in an open campaign, 22 years in eight runs / in one, ms by the clock, one round on a full sandbox, the whole first: research 6,105 to 10-29 / 5,097 to 3; power spending 921 to 19-46 / 1,319 to 2-3; civilian use
+233 to 8-17 / 56 to 2-4; equipment lost 1,187 to 282-311 / 22 to 17-21; men lost 421 to 86-203 / 25 to 14-39. Losses read tables at each load, and that stays.
+THE RECORDER: cutting takes 0.0035 ms an hour of its own thread in uk8's first 2,500 hours, 99 to 172 ms for all 30,048 of them. NOT MEASURED: the real game on 4 threads, the packing of leaves by itself, a page of the app.
+"""
+
+[[case]]
+name = "leaves-of-the-pass"
+kind = "digests"
+what = "compare at hours drawn by chance and around each load, rows, names, keys, histories: 22 years in eight runs (30 cases, 1,749,802 rows) and in one (30, 265,493), uk8, long8, loads8, fixture8: 0 differ, every part out of leaves where the recording has them"
+
+[[case]]
+name = "leaves-of-the-recorder"
+kind = "digests"
+what = "uk8 (30,048 hours) and fixture8 taken up by the recorder's writer, their leaves cut out of its parts year by year: 60 cases, 81,474 rows, 0 differ. again: fixture8, loads8, uk8's first 2,500 hours, long8's first 600 of each run, with compactions: all leaves are read back, 54 of 54 findings as before"
+
+[[case]]
+name = "another-history"
+kind = "digests"
+what = "long8 has eight histories and shows the last: research of two others (BATTLEPLAN_LINE 0 and 1), 0 differ"
+
+[[case]]
+name = "damaged"
+kind = "digests"
+what = "flip: 3,420 turned bits, some of them twice, on six recordings, the leaves of three countries read behind each: refused or right, 0 wrong"
+
+[[case]]
+name = "wrong-values"
+kind = "digests"
+what = "plant on fixture8: an amount one higher, two countries exchanged, everything an hour late (the hour before in the place of the asked one), a country's last charge missing: compare ends with 1 for each, and with 0 without them"
+
+[[case]]
+name = "cut"
+kind = "test"
+what = "facts/sweep/leaves_tests, politics/spending_leaves_tests, all/in_parts_tests: what an earlier part named, a span that a later part ends, a part that is missing, a recorder that was killed, both powers in one part, and that leaves go before findings where there is no room"

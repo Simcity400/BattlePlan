@@ -65,6 +65,10 @@ test "a row that names no battle, or one of a later hour, is answered without a 
     }
 }
 
+priv layer MissingBattlePlaces: facts.kit.Content {
+    fn awaits_parts(parts: [facts.kit.ContentPart]) -> bool { parts.any({ part => part is .ProvinceTerrain | .Regions }) }
+}
+
 test "a prepared campaign and a separate battle read agree on the refusals in both windows" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
@@ -91,6 +95,10 @@ test "a prepared campaign and a separate battle read agree on the refusals in bo
                 let alone = asked.read(source.recording, kept, kind, subject, hour, record.write.Stop.new())
                 source.prepare(listed_battle_datasets(kind))?
                 assert source.has_rows(0, listed_battle_datasets(kind))
+                let places = campaign.content.parts_of(battle_datasets(kind))
+                assert places.contains(.Regions) && places.contains(.Provinces)
+                if kind is .LandBattle { assert places.contains(.ProvinceTerrain) && places.contains(.States) }
+                provide { MissingBattlePlaces } { assert !battle_at_hand(source, 0, kind) }
                 assert !held.read_battle(source, 0)
                 assert !held.waits && held.battle_asked.is_empty() && held.battles[0].told.len() == 1
                 let joined: view BattleTold = held.battles[0].told[0]
@@ -216,4 +224,54 @@ test "the game's window is made ready at the hour that the row says, until more 
 test "a row names its battle and the line of the log that it stands in" {
     assert battle_subject("land:7:100@12.3") == .Some(("land:7:100", game.model.battle_link.OccurrenceId { born: 12, id: 3 })) && battle_subject("a@b@-5.9") == .Some(("a@b", game.model.battle_link.OccurrenceId { born: -5, id: 9 }))
     for bad in ["", "land:7:100", "land:7:100@", "land:7:100@12", "land:7:100@x.3", "land:7:100@12.x"] { assert battle_subject(bad) is .None }
+}
+
+test "a sinking window reads its battle details alone without a full details sweep" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(source) = move campaign.open.at_sea_opened("sea", mut unpacker) else { assert false; return }
+        defer source.close()
+        let index = source.lines.len() - 1
+        let line = source.lines[index].clone()
+        let scope = game.model.battle_link.Scope { revision: "v1", branch: line.id }
+        let kept = record.hour.Kept.nothing()
+        source.prepare([.Naval(.SinkingsLog), .Naval(.BattlesLog), .Naval(.BattleLinks)])?
+        let given = facts.all.Answers.nothing()
+        let page = facts.all.PageQuestion { dataset: .Naval(.SinkingsLog), ask: facts.naval.sinking_asked() }
+        source.answers(index, line.through(), facts.all.Questions { pages: [page] }, mut given)?
+        let rows: view Vec<facts.kit.PageRow> = given.pages[0].page.rows
+        let subjects: Vec<str> = []
+        let alone_results: Vec<BattleTold> = []
+        let battles: [(i32, i32); 3] = [(1_120, 1_120), (1_133, 1_133), (1_134, 1_900)]
+        for (sink_hour, born) in battles {
+            let .Some(at) = rows.find_index({ row => row.born == born }) else { assert false; return }
+            let subject = game.model.naval_battle.encode_sinking_subject(sink_hour, game.model.battle_link.OccurrenceId { born: rows[at].born, id: rows[at].id })
+            let window = opened(.Sinking, 300.0)
+            window.shown.branch = line.id
+            window.subject = subject.clone()
+            window.hour = line.through()
+            let held = Held.of(window, .Sinking)
+            held.battles = [BattleHeld.of(.Sinking, settings.choices.BattleView.new())]
+            assert !held.read_battle(source, index)
+            assert held.waits && held.battle_asked.len() == 1
+            let tickets: u64 = 1
+            let .Some(job) = held.next_job(mut tickets) else { assert false; return }
+            let .Some(done) = move job.read_battle(source.recording, kept, record.write.Stop.new()) else { assert false; return }
+            let Done { battle, goes_on, game, .. } = move done
+            provide { wgpu.Calls, wgpu.Memory } { game.drain_with { move one => one.discard() } }
+            for told in move battle { held.take_battle(move told, goes_on) }
+            assert goes_on && held.battles[0].told.len() == 1
+            assert held.battles[0].told[0].link.len() == 1 && held.battles[0].told[0].link[0].link.start_hour == 1_110
+            subjects.push(subject)
+            alone_results.push(held.battles[0].told[0].clone())
+        }
+        source.prepare([.Naval(.BattleDetails)])?
+        for i in 0..subjects.len() {
+            let board = campaign.open.Board.nothing()
+            let .Told(sunk) = battle_read(source, index, mut board, subjects[i], line.through(), scope) else { assert false; return }
+            let alone: view BattleTold = alone_results[i]
+            assert alone.sinking == sunk.sinking && alone.link == sunk.link && alone.detail == sunk.detail && alone.untold == sunk.untold
+        }
+    }
 }

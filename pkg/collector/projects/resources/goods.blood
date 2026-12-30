@@ -4,7 +4,8 @@ namespace collector.projects.resources
 /// What the game has of resources, of those for whom convoys sail, of their routes, and of how convoys fare in the regions that they pass.
 ///
 /// **Four kept pictures.** In `map` one piece is what everything rests on (`engine.production.MapRoots`), each country is another with what it gets and for whom its convoys sail, and the market is one. `lists` has the lists in which the clients have their places,
-/// `ways` every route, and `fares` a piece for each country and region of a bad route by sea. All are read by the readers of `pkg/engine`, so every byte that they look at is compared at every hour, and only a piece in which one differs is read again.
+/// `ways` every route, and `fares` a piece for each country and region of a bad route by sea. All are read by the readers of `pkg/engine`, so every byte that they look at is compared at every hour, and only a piece in which one differs is read again. The game writes much of it anew that says what it
+/// said, so what was read is held against what was known, and only a difference counts as one.
 ///
 /// **What isn't whole is never kept.** A part that couldn't be read says why, and is read again at every hour until it can.
 struct GoodsMap {
@@ -71,6 +72,9 @@ fn GoodsMap.forget(mut goods: GoodsMap) {
     goods.routes.clear()
     goods.pairs.clear()
     goods.efficiency.clear()
+    // Whoever has nothing now may have had something.
+    goods.changes += 1
+    goods.fare_changes += 1
 }
 
 /// The keys in `map` besides the places of the countries.
@@ -143,7 +147,7 @@ priv fn GoodsMap.look_at_map(mut goods: GoodsMap, roots: engine.production.MapRo
     while goods.countries.len() < roots.len() { goods.countries.push(engine.production.CountryGoods.nothing()) }
     while goods.named.len() <= roots.len() { goods.named.push(0) }
     for place in 0..roots.len() {
-        if look_at_country(mut goods.map, roots, place, mut goods.countries[place]) == .Same { continue }
+        if !look_at_country(mut goods.map, roots, place, mut goods.countries[place]) { continue }
         goods.is_moved = true
         let print = collector.workers.owners.Digest.new()
         if goods.countries[place].origins is .Ok(origins) { for one in origins { add_name(mut print, one.route_address, [0, one.country, 0], one.bad) } } else { print.number(1) }
@@ -151,7 +155,7 @@ priv fn GoodsMap.look_at_map(mut goods: GoodsMap, roots: engine.production.MapRo
         if goods.countries[place].clients is .Ok(clients) { for one in clients { add_name(mut print, one.route_address, [one.category.to_u32(), one.owner, one.other], one.bad) } } else { print.number(3) }
         goods.note_names(place, print.value())
     }
-    if look_at_market(mut goods.map, roots, mut goods.market) == .Same { return }
+    if !look_at_market(mut goods.map, roots, mut goods.market) { return }
     goods.is_moved = true
     let print = collector.workers.owners.Digest.new()
     if goods.market is .Ok(clients) { for one in clients { add_name(mut print, one.route_address, [one.category.to_u32(), one.owner, one.other], one.bad) } } else { print.number(1) }
@@ -167,23 +171,32 @@ priv fn GoodsMap.note_names(mut goods: GoodsMap, place: u64, print: u64) {
     goods.named[place] = print
     goods.has_new_names = true
 }
-priv fn look_at_country(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, place: u64, mut own: engine.production.CountryGoods) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(place) { mut log =>
+/// Whether it has other goods than before.
+priv fn look_at_country(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, place: u64, mut own: engine.production.CountryGoods) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
-            own = roots.goods_of(place)
+            let now = roots.goods_of(place)
+            is_other = now != own
+            own = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
         if !own.is_whole() { log.fail_tables(LACKS) }
     }
+    is_other
 }
-priv fn look_at_market(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, mut market: Result<Vec<engine.production.ClientRow>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(MARKET) { mut log =>
+priv fn look_at_market(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, mut market: Result<Vec<engine.production.ClientRow>, engine.memory.Refused>) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(MARKET) { mut log =>
         provide { engine.memory.Memory.Noting() } {
-            market = roots.market()
+            let now = roots.market()
+            is_other = now != market
+            market = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
         if market.is_err() { log.fail_tables(LACKS) }
     }
+    is_other
 }
 /// The lists that this hour's clients want.
 priv fn GoodsMap.look_at_lists(mut goods: GoodsMap, roots: engine.production.MapRoots) needs { engine.memory.Game } {
@@ -193,18 +206,21 @@ priv fn GoodsMap.look_at_lists(mut goods: GoodsMap, roots: engine.production.Map
         if goods.market is .Ok(clients) { engine.production.ClientOrder.add_wanted(clients, mut goods.orders) }
         engine.production.ClientOrder.keep_one_of_each(mut goods.orders)
     }
-    for order in goods.orders { if look_at_list(mut goods.lists, roots, order, mut goods.listed) != .Same { goods.is_moved = true } }
+    for order in goods.orders { if look_at_list(mut goods.lists, roots, order, mut goods.listed) { goods.is_moved = true } }
     for key in goods.lists.gone() { let _ = goods.listed.remove(key) }
 }
-priv fn look_at_list(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, order: engine.production.ClientOrder, mut listed: Map<u64, Result<Vec<engine.production.ListedClient>, engine.memory.Refused>>) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(order.key()) { mut log =>
+priv fn look_at_list(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, order: engine.production.ClientOrder, mut listed: Map<u64, Result<Vec<engine.production.ListedClient>, engine.memory.Refused>>) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(order.key()) { mut log =>
         provide { engine.memory.Memory.Noting() } {
             let read = roots.listed(order)
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
             if read.is_err() { log.fail_tables(LACKS) }
-            listed.insert(order.key(), move read)
+            is_other = if listed.get_view(order.key()) is .Some(before) { before != read } else { true }
+            if is_other { listed.insert(order.key(), move read) }
         }
     }
+    is_other
 }
 priv fn GoodsMap.has_all_names(goods: GoodsMap) -> bool { goods.market.is_ok() && !goods.countries.any({ own => own.origins.is_err() || own.clients.is_err() }) }
 
@@ -265,7 +281,7 @@ priv fn GoodsMap.look_at_fares(mut goods: GoodsMap, roots: engine.production.Map
         goods.pairs = move pairs
         goods.fare_changes += 1
     }
-    for pair in goods.pairs { if look_at_fare(mut goods.fares, roots, pair, mut goods.efficiency) != .Same { goods.fare_changes += 1 } }
+    for pair in goods.pairs { if look_at_fare(mut goods.fares, roots, pair, mut goods.efficiency) { goods.fare_changes += 1 } }
     for key in goods.fares.gone() { let _ = goods.efficiency.remove(key) }
 }
 priv fn GoodsMap.add_pairs(mut goods: GoodsMap, route: u64, countries: [u32; 2], mut pairs: Vec<(u32, u32)>) {
@@ -283,18 +299,24 @@ priv fn GoodsMap.add_pairs(mut goods: GoodsMap, route: u64, countries: [u32; 2],
     }
     if goods.no_regions.is_none() { goods.no_regions = move why }
 }
-priv fn look_at_fare(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, pair: (u32, u32), mut efficiency: Map<u64, Result<i64, engine.memory.Refused>>) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(fare_key(pair)) { mut log =>
+priv fn look_at_fare(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, pair: (u32, u32), mut efficiency: Map<u64, Result<i64, engine.memory.Refused>>) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(fare_key(pair)) { mut log =>
         provide { engine.memory.Memory.Noting() } {
             let read = try roots.fare(pair.0, pair.1)
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
             if read.is_err() { log.fail_tables(LACKS) }
-            efficiency.insert(fare_key(pair), move read)
+            is_other = if efficiency.get_view(fare_key(pair)) is .Some(before) { before != read } else { true }
+            if is_other { efficiency.insert(fare_key(pair), move read) }
         }
     }
+    is_other
 }
 
 // ---- once the gate is open
+
+/// Whether the hour has read the map at all.
+fn GoodsMap.is_whole(goods: GoodsMap) -> bool { goods.failure.is_none() && goods.no_regions.is_none() && goods.has_all_names() }
 
 /// The rows of the four tables that lie in the map.
 fn GoodsMap.rows(goods: GoodsMap, mut outputs: engine.production.ResourceMapOutputs) -> engine.production.ResourceMapOutcomes {

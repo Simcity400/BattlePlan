@@ -1,5 +1,9 @@
 namespace engine.equipment
 
+/// The empty store used by fixtures in the production reader and its collector.
+pub const Variables.EMPTY_AT: u64 = Variables.STORAGE.offset
+pub const Variables.EMPTY_TABLE: exe.Rva = Variables.EMPTY_STORAGE_RVA
+
 /// The hash table of `count` variables: its head at `address`, its 13 nodes from 256 bytes past it on, and the end mark behind them.
 priv fn Made.store(mut made: Made, address: u64, count: u32) {
     made.word(address, Variables.VTABLE_RVA.at)

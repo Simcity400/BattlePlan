@@ -6,10 +6,17 @@ static u32 ask(void *of) { Asked *asked = of; return asked->door(asked->job); }
 
 static CrewContext context(void) { return (CrewContext){{core_phase, (u64)core_attempted_hour}}; }
 static _Atomic(u32) away_from = CORE_NOBODY;
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_helper, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_helper)
+#define helper (*win_tls_at_collector_helper())
+#else
 static __declspec(thread) u32 helper;
+#endif
 static void begins(u32 crew) {
     if (crew == CREW_READERS) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     helper = 1;
+    core_is_ours = 1;
     hooks_ours_begins();
 }
 static void ends(u32 crew) {
@@ -23,7 +30,8 @@ static u32 answer(u32 crew, CrewDoor door, u64 job, const CrewContext *given) {
     if (crew != CREW_READERS) return core_answer(ask, &asked, "writing the recording");
     if (helper) core_keep_away(atomic_load(&away_from));
     core_moves();
-    u32 answered = core_answer(ask, &asked, "reading an hour");
+    u32 answered = core_try(ask, &asked, "reading an hour");
+    if (!answered && !core_is_gone()) core_reading_breaks("reading an hour");
     core_moves();
     return answered;
 }
@@ -45,6 +53,12 @@ u64 core_readers_ran(void) {
     u64 all = has_run_us(core_reader());
     for (u32 i = 0; i < atomic_load(&member_count); i++) all += has_run_us(members[i]);
     return all;
+}
+u32 core_readers_list(u32 *threads, u32 room) {
+    u32 count = 0;
+    if (core_reader() && count < room) threads[count++] = GetThreadId(core_reader());
+    for (u32 i = 0; i < atomic_load(&member_count) && count < room; i++) threads[count++] = GetThreadId(members[i]);
+    return count;
 }
 u32 core_readers_start(u32 threads, u32 beside) {
     readers = crew_start(CREW_READERS, threads);

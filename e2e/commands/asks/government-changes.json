@@ -5,7 +5,7 @@
  "steps": [
   [["data", "read", "$(campaign)", "politics.government-changes", "--from", "10", "--to", "12"],
     "it.occurrences[0].cells == [11, 7, 'calm']",
-    "it.count.atLeast == 1",
+    "it.count == 1",
     "len(it.gaps) == 1 and it.gaps[0].first.hour == 11 and it.gaps[0].last.hour == 11"]
  ]
 }

@@ -153,7 +153,6 @@ fn dossier(options: views.shared.Options, on: views.shared.Ground, mut work: vie
 fn experience_points(raw: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
     match raw {
         .Known(x) => .Known(points_of(x))
-        .Part { value: x, reason, bound } => .Part { value: points_of(x), reason: reason.clone(), bound }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }

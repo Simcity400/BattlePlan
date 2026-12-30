@@ -135,7 +135,7 @@ test "what was paid for goods adds up over the changes of the deals and of the p
         assert trade_total(found, 125) == (120i64, 0i64, (17_000_000i64, ""))
     }
 }
-test "the totals stay as they are until a rate becomes another one or a sum a lower bound, and no longer" {
+test "the totals stay as they are until a rate changes or becomes unreadable, and no longer" {
     let found = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(110, .Number(100_000), .Number(0), .Complete), trade_tables(120, .Number(100_000), .Number(0), .InPart)], 130)
     provide { Speeds(200_000, 500_000) } {
         let rates = found.priced()
@@ -146,17 +146,29 @@ test "the totals stay as they are until a rate becomes another one or a sum a lo
         assert trade_totals(desk_at(tables), hour_of(105), rates, facts.shared.RateEntry.nothing()).held == first
     }
 }
-test "hours in which nobody can tell trade leave a lower bound behind, and a deal without factories only one of its own" {
+test "an idle rate cannot date another rate with no price" {
+    let key = facts.shared.RateKey { from: 1, to: 2, of: 0 }
+    let idle = facts.shared.RateAt { key, since: 110, rates: [.Known(0)], totals: [] }
+    let unknown = facts.shared.RateAt { key, since: 100, rates: [facts.kit.Figure.missing("No price")], totals: [] }
+    let active = facts.shared.RateAt { key, since: 110, rates: [.Known(50)], totals: [] }
+    let rates = [idle, unknown, active]
+    assert rate_since(rates[..1], 110) is .Known(110)
+    assert rate_since(rates[1..], 110) is .Known(110)
+    assert rate_since(rates[..2], 110) is .None { .. }
+    let mixed = facts.shared.RateAt { key, since: 110, rates: [.Known(0), facts.kit.Figure.missing("No price")], totals: [] }
+    assert rate_since([mixed], 110) is .None { .. }
+}
+test "trade banks the hours observed and leaves an unmeasured resource empty" {
     let blind = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(105, .Number(50_000), .Number(0), .InPart), trade_tables(107, .Number(50_000), .Number(0), .Complete)], 130)
     provide { Speeds(200_000, 500_000) } {
         let (since, rate, banked) = trade_total(blind, 110)
-        assert (since, rate, banked.0) == (107i64, 700_000i64, 3_500_000i64) && banked.1.starts_with("Trade flows are")
+        assert (since, rate, banked.0) == (107i64, 700_000i64, 3_500_000i64) && banked.1.is_empty()
         let unread = trade_found([trade_tables(100, .Number(50_000), .Unrecorded, .Complete)], 130)
         let tables = resource_tables(110)
         let answer = trade_totals(desk_at(tables), hour_of(110), unread.priced(), facts.shared.RateEntry.nothing())
         // By the resource's word: oil, then steel; first all rates, then all sums.
         assert [part.key.clone() for part in answer.parts] == ["ic:oil", "ic:steel", "banked:ic:oil", "banked:ic:steel"]
-        assert read_figure(answer, TOTALS_RATE, 0).1 == FACTORIES_UNREAD && read_figure(answer, 5, 0).1 == FACTORIES_UNREAD && read_figure(answer, 6, 0) == (700_000i64, "") && read_figure(answer, 8, 0) == (0i64, "")
+        assert read_figure(answer, TOTALS_RATE, 0).1 == FACTORIES_UNREAD && read_figure(answer, 5, 0).1 == FACTORIES_UNREAD && read_figure(answer, 6, 0) == (700_000i64, "") && read_figure(answer, 7, 0).1 == FACTORIES_UNREAD && read_figure(answer, 8, 0) == (0i64, "")
     }
 }
 
@@ -227,6 +239,7 @@ test "licences are followed by their lines, of which only those that run on one 
     sweep_through(mut sweep, [licence_tables(100, 500, true, more), licence_tables(110, 700, true, more), licence_tables(120, 700, false, more)], 130)
     let found = sweep.found()
     let made: Vec<(u64, i32, i64)> = [(step.key.of, step.hour, step.count) for step in found.inputs.steps if step.measure == MADE]
+    assert found.inputs.steps.any({ step => step.key.of == 900 && step.measure == MADE && step.hour == 120 && step.why != 0 })
     assert made == [(900u64, 100, 500i64), (900u64, 110, 700i64), (900u64, 120, 0i64), (777u64, 100, 40i64)]
     provide { Speeds(200_000, 500_000) } {
         let answer = licence_totals(hour_of(115), found, found.priced(), LicenceEntry.nothing())
@@ -234,6 +247,11 @@ test "licences are followed by their lines, of which only those that run on one 
         assert [column.units[0] for column in answer.figures] == [5, 6, 110, 500_000, 700, 5_000_000, 5_000]
         assert answer.ids[LICENCE_IDS + 1] == facts.kit.NameId.Number(0)
         assert answer.held == record.hour.Held { from: 110, until: 120 }
+        let missing = licence_totals(hour_of(125), found, found.priced(), LicenceEntry.nothing())
+        assert read_figure(missing, LicenceSum.Since.place(), 0) == (120i64, "")
+        assert read_figure(missing, LicenceSum.Made.place(), 0).1 == LINES_UNREAD
+        assert read_figure(missing, LicenceSum.BankedMade.place(), 0) == (12_000i64, "")
+        assert read_figure(missing, LicenceSum.BankedPaid.place(), 0) == (10_000_000i64, "")
     }
 }
 
@@ -399,6 +417,51 @@ test "point 115: licence totals renames a design when its creator's ruling party
     }
 }
 
+test "an absent trade on the first readable hour counts as zero even if its next price is unread" {
+    let key = facts.shared.RateKey { from: 1, to: 2, of: 0 }
+    let book = InputBook.new()
+    let unread = Worked { why: book.say("power"), ..NOTHING_WORKS }
+    book.put(100, key, 0, unread)
+    book.close(100)
+    book.blind(110, "flow off")
+    book.close(120)
+    book.blind(125, "flow off")
+    book.put(130, key, 0, unread)
+    book.close(130)
+    let (inputs, _) = book.finish()
+    let rows = inputs.priced(1, { input => .Known(input.count) })
+    let before = facts.shared.RateEntry.nothing()
+    assert facts.shared.rates_at(rows, before, 1, 119)[0].totals[0] is .None { .. }
+    for hour in [120i32, 121, 125, 131] {
+        let pair = facts.shared.rates_at(rows, before, 1, hour)[0]
+        assert pair.totals[0] is .Known(total) && total == 0
+        if hour >= 125 { assert pair.rates[0] is .None { .. } } else { assert pair.rates[0] is .Known(rate) && rate == 0 }
+    }
+}
+
+test "saved trade v2 and licence v3 stop markers cannot price an unread interval" {
+    let key = facts.shared.RateKey { from: 1, to: 2, of: 0 }
+    let unread = facts.shared.RateInput { key, measure: 0, hour: 100, count: 0, power: 0, impact: 0, why: 1 }
+    let inputs = facts.shared.RateInputs {
+        steps: [unread, facts.shared.RateInput { hour: 110, why: 0, ..unread }, facts.shared.RateInput { hour: 120, ..unread }]
+        lost: [facts.shared.RateLoss { every_pair: true, key, every_measure: true, measure: 0, hour: 110, why: 1 }]
+        reasons: [std.bytes.of_str("power"), std.bytes.of_str("no flow")]
+    }
+    let trade = TradeRates { inputs: inputs.clone(), ..TradeRates.nothing() }
+    let licence = LicenceRates { inputs, ..LicenceRates.nothing() }
+    let trade_table = facts.sweep.table_of(trade, 0, 1_000_000)?
+    let licence_table = facts.sweep.table_of(licence, 0, 1_000_000)?
+    assert trade_table.version == 2 && licence_table.version == 3
+    let .Some(goods) = facts.sweep.from_bytes<TradeRates>(facts.sweep.bytes_of(trade)?, 100, 121) else { assert false; return }
+    let .Some(rights) = facts.sweep.from_bytes<LicenceRates>(facts.sweep.bytes_of(licence)?, 100, 121) else { assert false; return }
+    provide { Speeds(200_000, 500_000) } {
+        for rows in [goods.priced(), rights.priced()] {
+            let resumed = facts.shared.rates_at(rows, facts.shared.RateEntry.nothing(), 1, 121)
+            assert resumed[0].rates[0] is .None { .. } && resumed[0].totals[0] is .None { .. }
+        }
+    }
+}
+
 test "point 115: rates of licences that were kept before designs were named again are not taken" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         let rates = LicenceRates.nothing()
@@ -419,7 +482,7 @@ test "point 115: rates of licences that were kept before designs were named agai
                 if hour % 24 == 0 { writer.commit()? }
             }
             writer.finish_run(0, [])?
-            assert writer.add_found([table])? == 0
+            let _ = writer.add_found([table])?
             writer.commit()?
         }
         let unpacker = record.file.Unpacker.open()

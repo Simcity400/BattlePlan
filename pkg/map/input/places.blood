@@ -11,8 +11,16 @@
 /// ```
 namespace map.input
 
-/// How large things look in a window whose points have so many pixels: as if every picture were 1080 points high, so that a small window shows less of the map and not everything smaller. Nothing.
-pub fn window_projection(scale: f32) -> map.base.Projection { .ReferenceHeight(1080.0f32 * scale) }
+/// The game's field of view on full maps. A compact map keeps its reference height.
+pub fn window_projection(scale: f32, size: [u32; 2]) -> map.base.Projection {
+    if fits_screen(size) { .FitHeight } else { .ReferenceHeight(1080.0f32 * scale) }
+}
+fn fits_screen(size: [u32; 2]) -> bool { content.settings.fits_game_interface([size[0].to_i32(), size[1].to_i32()]) }
+
+/// Fit a small map without losing the opening place needed when it grows.
+pub fn opening_camera(camera: map.base.Camera, size: [u32; 2]) -> map.base.Camera needs { sys.maths.C } {
+    if fits_screen(size) { camera } else { map.base.Camera.opening(camera.map, camera.defines, size, .Some(camera.center[0])) }
+}
 /// The same in a film: that of the preview it was framed in (`settings.map.Kept`), or the game's own. Nothing.
 pub fn film_projection(projection_scale: Option<f32>) -> map.base.Projection { if projection_scale is .Some(own) { .FixedScale(own) } else { .FitHeight } }
 
@@ -22,35 +30,36 @@ fn placed_at(basis: map.world.Basis, placement: map.base.Placement, projection: 
 /// None for a camera that walks or flies: that is no place to come back to. Nothing.
 pub fn place_of(placement: map.base.Placement) -> Option<settings.map.Place> { if placement.pose is .Map { .Some(settings.map.Place { x: placement.center[0], z: placement.center[1], height: placement.height }) } else { .None } }
 
-/// What `opening_place` looks at in the first hour, the columns of M21's `viewing_capital` with those that say who looks.
+/// What `opening_at` looks at in the first hour, the columns of M21's `viewing_capital` with those that say who looks.
 const OPENING_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
     record.derive.Reads { table: .LocalPlayer, columns: "country observer_country" }
     record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
     record.derive.Reads { table: .Politics, columns: "capital" }
 ]
-/// Where the map opens when nobody has moved its camera yet: the whole height of the world, with the capital of the country that looks in the middle (Rust: app/opening.rs). It reads the rows of
-/// the first hour, 1 ms: with that hour, beside the pictures, for `MapBegins.opening`. Without an hour, or for a country without a capital, the game's own place.
-///
-/// ```blood
-/// let opening = opening_at(basis, on, kept, .Some(moment), options, size, window_projection(1.5f32))
-/// ```
-pub fn opening_at(basis: map.world.Basis, on: record.file.Recording, kept: record.hour.Kept, moment: Option<map.hour.Moment>, options: settings.map.ViewerOptions, size: [u32; 2], projection: map.base.Projection) -> settings.map.Place needs { record.file.Reading, std.tasks.Tasks, sys.maths.C } {
-    let .Some(own) = moment else { return opening_place(basis, .None, options, size, projection) }
-    let (frame, _) = record.derive.read_frame(on, kept, OPENING_READS, own.at)
-    opening_place(basis, .Some(frame), options, size, projection)
+/// The first province of the viewing country's capital state supplies both coordinates
+/// Keep the camera constructor's place when there is no capital.
+pub fn opening_at(basis: map.world.Basis, on: record.file.Recording, kept: record.hour.Kept, moment: Option<map.hour.Moment>, options: settings.map.ViewerOptions) -> settings.map.Place needs { record.file.Reading, std.tasks.Tasks } {
+    let center: Option<[f32; 2]> = .None
+    if moment is .Some(own) {
+        let (frame, _) = record.derive.read_frame(on, kept, OPENING_READS, own.at)
+        center = capital_position(basis, frame, country_of(options))
+    }
+    campaign_place(basis.size(), basis.camera, center)
 }
-fn opening_place(basis: map.world.Basis, frame: Option<view record.derive.Frame>, options: settings.map.ViewerOptions, size: [u32; 2], projection: map.base.Projection) -> settings.map.Place needs { sys.maths.C } {
-    let east: Option<f32> = if frame is .Some(own) { capital_east(basis, own, country_of(options)) } else { .None }
-    let camera = map.base.Camera.opening(basis.size(), map.base.MapDefines { projection, ..basis.camera }, size, east)
-    settings.map.Place { x: camera.center[0], z: camera.center[1], height: camera.height }
+
+fn campaign_place(size: map.base.MapSize, defines: map.base.MapDefines, capital: Option<[f32; 2]>) -> settings.map.Place {
+    // Camera constructor defaults, then the camera bounds.
+    let point = capital ?? [3046.0f32, 768.0f32]
+    // On a narrow map the constructor can be many turns away. The viewer draws only neighbouring copies.
+    let x = if size.width > 0 { point[0].rem_euclid(size.x()) } else { point[0] }
+    settings.map.Place { x, z: point[1].clamp(0.0f32, size.y()), height: defines.campaign_height() }
 }
-/// How far to the east the capital of the country that looks lies. None: nobody knows, or it has none.
-priv fn capital_east(basis: map.world.Basis, frame: record.derive.Frame, country: map.layers.run.Country) -> Option<f32> {
+
+priv fn capital_position(basis: map.world.Basis, frame: record.derive.Frame, country: map.layers.run.Country) -> Option<[f32; 2]> {
     let viewer = (try looker_in(frame, country)).ok()?
-    let capital = (try map.windows.controls.viewing_capital(frame, viewer?)).ok()?
-    let center = (try basis.centers.get(capital?)).ok()?
-    .Some(center[0].to_f32())
+    let state = (try map.windows.controls.viewing_capital(frame, viewer?)).ok()?
+    basis.geometry.centroid(first_province(basis, state?)?)
 }
 /// The slot of the country that looks at an hour, out of its rows (Rust: `perspective::viewer`). None: the hour knows no country.
 fn looker_in(frame: record.derive.Frame, country: map.layers.run.Country) -> Option<u32> fails { record.Invalid } {

@@ -98,7 +98,6 @@ priv fn walk_all(game: u64) -> Walked needs { collector.core.Reading, collector.
     let parts: [Part; 3] = [.Occupations, .Queues, .Collaborations]
     if collector.economy.is_helped() {
         let errands: Vec<Errand> = [Errand { game, part } for part in parts]
-        // One that trapped has ended the recording, and this capture is given up. What is missing then says so.
         if collector.workers.Crew.Readers.map<Errand, Walked>(collector.workers.Crews.construction_part(), move errands) is .Some(done) { for one in move done { all.add(move one) } }
         return all
     }

@@ -196,12 +196,12 @@ priv fn Ledgers.count(own: Ledgers, slot: u32) -> i32 fails { content.Refused } 
 }
 
 /// How much we know of a country, as a share of the most that counts.
-priv fn Sea.intel(sea: Sea, target: u32, most: i64) -> i64 fails { content.Refused } {
-    let shared = sea.desk.vision.seen.shares_vision_or_fog(target) catch { unknown => fail map.cards.refused(unknown.clause()) }
+fn civilian_intel(desk: map.windows.land_combat.host.Desk, target: u32, most: i64) -> i64 fails { content.Refused } {
+    let shared = desk.vision.seen.shares_vision_or_fog(target) catch { unknown => fail map.cards.refused(unknown.clause()) }
     if shared { return 100_000 }
-    map.cards.told(try sea.desk.frame.check_complete(.CountryIntel))?
-    for raw in sea.desk.links.raws_of(sea.ours()) {
-        let row = map.cards.told(try sea.desk.frame.find<record.tables.domains.intelligence.CountryIntelRow>(record.derive.pair_key(raw, target)))?
+    map.cards.told(try desk.frame.check_complete(.CountryIntel))?
+    for raw in desk.links.raws_of(desk.viewer.ours) {
+        let row = map.cards.told(try desk.frame.find<record.tables.domains.intelligence.CountryIntelRow>(record.derive.pair_key(raw, target)))?
         if row is .Some(own) { return map.base.fixed_ratio(own.civilian, most) }
     }
     map.base.fixed_ratio(0, most)
@@ -228,7 +228,7 @@ priv fn Sea.enemy_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str
     for raw in sea.enemies()? {
         let slot = sea.enemy_slot(raw)?
         let count = ledgers.count(slot)?
-        let range = map.base.guessed_count(count, sea.intel(slot, limits[0])?, SHIP_SEED, sea.desk.frame.hour, [limits[1], limits[2], limits[3]])
+        let range = map.base.guessed_count(count, civilian_intel(sea.desk, slot, limits[0])?, SHIP_SEED, sea.desk.frame.hour, [limits[1], limits[2], limits[3]])
         sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
     }
     range_text(sum)
@@ -312,7 +312,7 @@ priv fn Sea.enemy_convoys(sea: Sea, read: Result<Convoys, content.Refused>) -> s
     for raw in sea.enemies()? {
         let slot = sea.enemy_slot(raw)?
         let count = convoys.count(slot)?
-        let range = map.base.guessed_count(count, sea.intel(slot, most)?, CONVOY_SEED, sea.desk.frame.hour, limits)
+        let range = map.base.guessed_count(count, civilian_intel(sea.desk, slot, most)?, CONVOY_SEED, sea.desk.frame.hour, limits)
         sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
     }
     range_text(sum)

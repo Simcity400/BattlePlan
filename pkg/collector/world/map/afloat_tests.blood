@@ -125,7 +125,7 @@ test "what the kept picture tells of everything afloat is what a walk through th
         let sea = sea()
         let (kept, walked) = (Forces.new(), Forces.new())
         let seed: u64 = 5
-        let (quiet, copied, refused): (u64, u64, u64) = (0, 0, 0)
+        let (quiet, copied, refused, known): (u64, u64, u64, u64) = (0, 0, 0, 0)
         for hour in 1i32..400 {
             for _ in 0u64..(if hour % 4 == 0 { 0u64 } else { (hour % 3).to_u64() + 1 }) {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
@@ -146,7 +146,7 @@ test "what the kept picture tells of everything afloat is what a walk through th
             walked.has_crews = has_crews
             provide { engine.memory.Memory.Recorded(sea.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let times = collector.timing.TableTimes.new()
-                kept.afloat.picture.compare_by_reading()
+                kept.each_picture() { mut p => p.compare_by_reading() }
                 let _ = kept.read(at_hour(hour), mut times)
                 walked.hour = hour
                 walked.walk_the_game(collector.world.GAME)
@@ -155,19 +155,50 @@ test "what the kept picture tells of everything afloat is what a walk through th
             assert kept.is_walked == is_broken
             assert unlike(kept.counted, walked.counted) == ""
             let cost = kept.afloat.picture.cost()
-            if !is_broken && cost.walked == 0 && cost.copied == 0 { quiet += 1 }
-            copied += cost.copied
+            let run_cost = kept.afloat.running.cost()
+            if !is_broken && cost.walked == 0 && cost.copied == 0 && run_cost.walked == 0 && run_cost.copied == 0 { quiet += 1 }
+            copied += run_cost.copied
             let times = collector.timing.TableTimes.new()
             provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let has_moved = !(kept.counted.met.is_empty()) && !is_broken && cost.walked != 0
+                if has_moved && kept.afloat.rows().others.is_some() { known += 1 }
                 let (mine, theirs) = (kept.tell(stretch(), mut times), walked.tell(stretch(), mut times))
                 assert mine.fleets == theirs.fleets && mine.task_forces == theirs.task_forces
                 assert mine.ships == theirs.ships
                 if mine.ships is .Unavailable(_) { refused += 1 }
             }
-            kept.afloat.picture.settled()
+            kept.each_picture() { mut p => p.settled() }
             if is_broken { for ship in sea.ships { sea.made.put_table(ship, engine.ship.Ship.VTABLE_RVA) } }
         }
         // Quiet hours cost no walk, and what a ship lost was only copied.
-        assert quiet > 40 && copied > 100 && refused == 4
+        // Fleets that move and ships that are called otherwise don't make anybody ask for all ships.
+        assert quiet > 40 && copied > 100 && refused == 4 && known > 40
+    }
+}
+
+test "one ship that changes strength copies only its own forty bytes and marks only itself" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sea = sea()
+        let forces = Forces.new()
+        forces.has_crews = true
+        for hour in 1i32..3 {
+            if hour == 2 { sea.made.put_64(sea.ships[0] + engine.ship.Ship.STRENGTH.original, 777) }
+            provide { engine.memory.Memory.Recorded(sea.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let times = collector.timing.TableTimes.new()
+                forces.each_picture() { mut p => p.compare_by_reading() }
+                let _ = forces.read(at_hour(hour), mut times)
+            }
+            let times = collector.timing.TableTimes.new()
+            provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let told = forces.tell(stretch(), mut times)
+                if hour == 2 {
+                    assert told.ships is .ChangedCells { cells, .. } && cells.len() == 1
+                }
+            }
+            forces.each_picture() { mut p => p.settled() }
+        }
+        assert forces.afloat.picture.cost().walked == 0 && forces.afloat.picture.cost().copied == 0
+        assert forces.afloat.running.cost().walked == 0 && forces.afloat.running.cost().copied == 1
+        assert forces.afloat.changed_flat.len() == 1
     }
 }

@@ -1,13 +1,13 @@
-map Clock speed
+map Clock seed speed
 page Campaign start
 map Countries stability_raw war_support_raw peace_conference_participant manpower_residual border_land_doctrine_level
 both Countries canonical_slot tag political_power_raw command_power_raw convoys_raw
 both CountryLinks canonical_slot
 map Provinces owner controller victory_points fort_positive move_gate port_sea attack selected_areas fort_bunker controller_area owner_area area_node
 both Provinces state
-map States movement_infrastructure manpower_available railway_infrastructure population category manpower_locked best_vp_index single_controller infrastructure marked_owners
+map States movement_infrastructure manpower_available railway_infrastructure population category manpower_locked best_vp_index single_controller infrastructure marked_owners controller_weights building_limits province_limits slot_queues
 both States owner controller custom_name owner_name continent
-map Divisions logical_owner province template hit_points orders_group reveal_skip
+map Divisions logical_owner province template hit_points orders_group reveal_skip standing_turn figure_clock
 both Divisions roster_owner expeditionary_owner organisation
 map WarRelations cancel first_casualties second_casualties first_unknown_casualties second_unknown_casualties
 both WarRelations start_hour end_hour first_was_instigator
@@ -81,6 +81,7 @@ page ProjectPrograms owner active_project
 page Projects definition_id program_reference
 page Nukes amount_raw
 map Raids parent_slot ordinal phase outcome source.kind source.kind_present source.province source.ship_reference_type source.ship_reference_id source.country source.building_type source.building_location source.building_country show_for unit air_wing travelled preparation_hours end_hour completion_country completion_recorded
+both Raids risk auto_launch launch_threshold
 map WeatherRegions max_snow light_rain heavy_rain snow blizzard sandstorm arctic_water attack combat air_detection map_modifiers_known naval_detection air_attack air_defence air_efficiency custom_sea
 map WeatherProvinces snow permanent_snow display_snow display_mud temperature.temperature raw_mud clock.local_hour clock.night_factor display clock.source temperature.drift temperature.staged temperature.working temperature_pass modifiers daylight static_modifiers
 both LexicalTokens literal
@@ -99,7 +100,7 @@ both OrdersGroups is_army_group parent name
 page RelationOpinions opinion
 page RelationTuples start_hour end_hour
 both RelationTuples first_country second_country
-map CountryIntel army air navy
+map CountryIntel army air civilian navy
 both ProvinceNames name
 page LandCombatProgress attacker_manpower_loss defender_manpower_loss attacker_equipment_losses defender_equipment_losses
 map DivisionMovement target retreat naval_transfer combat_count path_total path alternate_total alternate_path combat_role combat_province map_entity fuel
@@ -138,10 +139,10 @@ both SimulationFeatures dlc_mask
 map CountryVisibility unit_modifier
 map StateVisibility network_modifier
 map RelationLinks links
-page SliceReads sample_hour
+both SliceReads sample_hour
 map DivisionTemplateIcons model_unreadable grids
 map FactionTheatres icon regions country_count hidden_for name owner commander countries
-map RailwayGunCounterInputs roster_owner expeditionary_owner logical_owner province naval_transfer transfer_action_status exiled retreat strategic_redeployment reference_entry_count assignee_group subunit_token current_strength maximum_strength received_supply_ratio railway_building_level target combat_role combat_province combat_count attacking ordinary_path alternate_path name eta supply withdrawal fresh combat_references transport theatre queued_actions
+map RailwayGunCounterInputs roster_owner expeditionary_owner logical_owner province naval_transfer transfer_action_status exiled retreat strategic_redeployment reference_entry_count assignee_group subunit_token current_strength maximum_strength received_supply_ratio railway_building_level target combat_role combat_province combat_count attacking ordinary_path alternate_path name eta supply withdrawal fresh combat_references transport theatre queued_actions range_index
 page CountryLocalSubunits requirements
 map AvailableEquipmentVariants variant
 map ModifierDefinitions token
@@ -151,8 +152,10 @@ map RaidTargetStatuses valid scope.province scope.state scope.leader_reference s
 map RaidCountryInputs air_range_factor naval_commando_range_factor autonomous convoy_reservations volunteer_stockpile_planes
 map RaidAirSites list base container_capacity_raw
 map AceRangeInputs wing alive range type_range normalization fuel_modifier combat_modifiers_known speed_modifier_raw attack_modifier_raw defence_modifier_raw type_speed_modifier_raw type_combat_flags
-map StateResourceInputs gate global_factor origin infrastructure_level infrastructure_modifier
+map CountryStabilityInputs recruitment_ratio
+map StateResourceInputs gate global_factor origin infrastructure_level infrastructure_modifier local_manpower local_noncore_manpower recruitment_add recruitment_factor
 map StateResources pool additive factor cost
+map StateBuildingInputs owner controller extra_shared_slots local_building_slots local_building_slots_factor global_building_slots global_building_slots_factor local_factories local_factory_energy_consumption local_factory_energy_consumption_per_infrastructure factory_energy_consumption factory_energy_factor energy_sources slot_sources slot_category resource_sources population_sources
 map CountryBuildingResources building count resource amount
 map CountryCommandPower allocated_command_power_raw max_command_power max_command_power_factor ace_effectiveness_factor air_ace_bonuses_factor
 map StateCores cores claims strategic_locations province_strategic_locations
@@ -201,8 +204,8 @@ page AirLossEvents region native_cause
 page BuildingBombingDamage cause
 page RocketProductionOutput spent_raw units units_exact
 map AirRegionCombat owner own foreign
-map NuclearStrikes nuke_type province
-map MapEvents epoch from_hour to_hour first_sequence next_sequence health events
+map NuclearStrikes hour nuke_type province impact_order
+map MapEvents epoch from_hour to_hour first_sequence next_sequence health events bombardment_order
 map BattleSounds center_x center_z radius provinces object
 map ResourceOrigins list efficiency route_factor local_resources_factor bad convoys_assigned ordinal
 map ResourceRights holder

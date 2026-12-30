@@ -40,19 +40,19 @@ struct EconomyLedgers {
 struct OutputsSaid { lines: collector.combat.output.LineTables, construction: collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> }
 
 fn WorksWork.tell(mut work: WorksWork, hour: Common, mut took: Took) -> WorksSaid needs { collector.core.Afterwards } {
-    let production = took.telling(.Production) { mut _times => work.tell_production(hour) }
+    let production = took.telling(.Production) { mut times => work.tell_production(hour, mut times) }
     let economy = took.telling(.Economy) { mut times => tell_economy(mut work.economy, hour, mut times) }
     // Lines and queues can be had from their own `tell` on, so these two come last.
-    let outputs: Option<OutputsSaid> = if hour.is_full { .Some(took.telling(.Combat) { mut _times => work.tell_outputs(hour) }) } else { .None }
+    let outputs: Option<OutputsSaid> = if hour.is_full { .Some(took.telling(.Combat) { mut times => work.tell_outputs(hour, mut times) }) } else { .None }
     WorksSaid { production: move production, economy: move economy, outputs: move outputs }
 }
-priv fn WorksWork.tell_production(mut work: WorksWork, hour: Common) -> ProductionSaid needs { collector.core.Afterwards } {
+priv fn WorksWork.tell_production(mut work: WorksWork, hour: Common, mut times: collector.timing.TableTimes) -> ProductionSaid needs { collector.core.Afterwards } {
     ProductionSaid {
-        designs: work.designs.tell(hour.stretch, hour.at_of(.Designs))
-        equipment: work.equipment.tell(hour.stretch, hour.at_of(.Equipment))
-        industry: work.industry.tell(hour.stretch, hour.at_of(.Industry))
-        modifiers: work.modifiers.tell(hour.stretch, hour.at_of(.Modifiers))
-        organisations: work.organisations.tell(hour.stretch, hour.at_of(.Organisations))
+        designs: times.timed(.VariantDefinitions, { mut _t => work.designs.tell(hour.stretch, hour.at_of(.Designs)) })
+        equipment: times.timed(.DivisionEquipment, { mut _t => work.equipment.tell(hour.stretch, hour.at_of(.Equipment)) })
+        industry: times.timed(.ProductionLines, { mut _t => work.industry.tell(hour.stretch, hour.at_of(.Industry)) })
+        modifiers: times.timed(.CountryProductionModifiers, { mut _t => work.modifiers.tell(hour.stretch, hour.at_of(.Modifiers)) })
+        organisations: times.timed(.IndustrialOrganisations, { mut _t => work.organisations.tell(hour.stretch, hour.at_of(.Organisations)) })
     }
 }
 priv fn tell_economy(mut economy: collector.capture.sampling.Economy, hour: Common, mut times: collector.timing.TableTimes) -> EconomySaid needs { collector.core.Afterwards } {
@@ -76,8 +76,8 @@ priv fn tell_economy_ledgers(mut economy: collector.capture.sampling.Economy, ho
         wars: economy.wars.tell(hour.at, hour.stretch, mut times)
     }
 }
-priv fn WorksWork.tell_outputs(mut work: WorksWork, hour: Common) -> OutputsSaid needs { collector.memory.Keeping } {
-    OutputsSaid { lines: tell_lines(mut work.lines, work.industry, hour), construction: tell_output(mut work.output, work.economy.construction, hour) }
+priv fn WorksWork.tell_outputs(mut work: WorksWork, hour: Common, mut times: collector.timing.TableTimes) -> OutputsSaid needs { collector.memory.Keeping, std.sys.Clock } {
+    OutputsSaid { lines: times.timed(.ProductionLineOutput, { mut _t => tell_lines(mut work.lines, work.industry, hour) }), construction: times.timed(.ConstructionLineOutput, { mut _t => tell_output(mut work.output, work.economy.construction, hour) }) }
 }
 priv fn tell_lines(mut lines: collector.combat.output.Lines, industry: collector.production.industry.Industry, hour: Common) -> collector.combat.output.LineTables needs { collector.memory.Keeping } {
     let queue = collector.combat.output.queued_lines(industry.lines_outcome(), industry.lines())

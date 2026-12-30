@@ -1,0 +1,551 @@
+/// Kept pictures for naval missions: fleet rosters, mission task forces, region weather, dominance companion ranges and patrol inputs.
+///
+/// Any refusal falls back to `Missions.walk` and the direct walks in `census.blood`, so refusal messages and partial states match without a kept picture.
+namespace collector.naval.missions
+
+priv const FAULT: u32 = 1
+priv const ITS_PATROL: u64 = 1
+
+priv struct KeptForce {
+    row: engine.naval.NavalMissionInputsOperands
+    officers: Vec<u64>
+}
+priv struct KeptTask {
+    head: engine.ship.MissionTaskHead
+    country: engine.memory.Country
+    fleet_handle: u64
+    force: Option<KeptForce>
+    grid: Option<engine.naval.RaidingGrid>
+}
+priv struct KeptCompanion {
+    country: engine.memory.Country
+    fleet: u64
+    fleet_handle: u64
+    id: u64
+    kind: u32
+    force: KeptForce
+}
+priv struct KeptPatrol {
+    country: engine.memory.Country
+    id: u64
+    kind: u32
+    has_force: bool
+    hunts: bool
+    location: u64
+    row: engine.naval.NavalPatrolInputsOperands
+    spotting: Option<engine.memory.ModifierValue>
+    local: Option<engine.memory.ModifierValue>
+    area: Option<u32>
+    has_officers: bool
+    officers: Vec<u64>
+}
+
+struct MissionPieces {
+    picture: collector.raw.Picture
+    weather: collector.raw.Picture
+    extra: collector.raw.Picture
+    use_picture: bool
+    priv navies: collector.world.map.Navies
+    priv last_game: u64
+    priv last_countries: Vec<engine.memory.Country>
+    priv kept_fleets: Map<u64, engine.ship.MissionFleetPiece>
+    priv kept_tasks: Map<u64, KeptTask>
+    priv kept_weather: Map<u32, [engine.memory.ModifierValue; 9]>
+    priv kept_companions: Map<u64, KeptCompanion>
+    priv kept_patrols: Map<u64, KeptPatrol>
+    /// What changed in the current hour, for `Held.expects`.
+    changed_structure: bool
+    changed_tasks: Set<u64>
+    changed_weather: Set<u32>
+    changed_companions: Set<u64>
+    changed_patrols: Set<u64>
+    /// Task addresses of sailing forces, companion ranges and patrols in walk order.
+    sailing_tasks: Vec<u64>
+    range_tasks: Vec<u64>
+    patrol_meta: Vec<(u64, u32)>
+    /// Last told IDs for `Held.expects` order validation.
+    told_forces: Vec<u64>
+    told_ranges: Vec<u64>
+    told_patrols: Vec<u64>
+    told_patrol_owners: Vec<Option<u32>>
+}
+
+fn MissionPieces.new() -> MissionPieces {
+    MissionPieces {
+        picture: collector.raw.Picture.new("NavalMissionTaskForces")
+        weather: collector.raw.Picture.new("NavalMissionTaskForces")
+        extra: collector.raw.Picture.new("NavalDominanceTaskForceRanges, NavalPatrolMissionInputs")
+        use_picture: false, navies: collector.world.map.Navies.new(), last_game: 0, last_countries: []
+        kept_fleets: Map.new(), kept_tasks: Map.new(), kept_weather: Map.new(), kept_companions: Map.new(), kept_patrols: Map.new()
+        changed_structure: true, changed_tasks: Set.new(), changed_weather: Set.new(), changed_companions: Set.new(), changed_patrols: Set.new()
+        sailing_tasks: [], range_tasks: [], patrol_meta: [], told_forces: [], told_ranges: [], told_patrols: [], told_patrol_owners: []
+    }
+}
+fn MissionPieces.each_picture(mut pieces: MissionPieces, visit: (mut collector.raw.Picture) -> ()) {
+    pieces.use_picture = true
+    visit(mut pieces.picture)
+    visit(mut pieces.weather)
+    visit(mut pieces.extra)
+}
+fn MissionPieces.clear_hour(mut pieces: MissionPieces) {
+    pieces.changed_structure = false
+    pieces.changed_tasks.clear()
+    pieces.changed_weather.clear()
+    pieces.changed_companions.clear()
+    pieces.changed_patrols.clear()
+    pieces.sailing_tasks.clear()
+    pieces.range_tasks.clear()
+    pieces.patrol_meta.clear()
+}
+fn MissionPieces.forget(mut pieces: MissionPieces) {
+    pieces.picture.forget()
+    pieces.weather.forget()
+    pieces.extra.forget()
+    pieces.navies = collector.world.map.Navies.new()
+    pieces.last_game = 0
+    pieces.last_countries.clear()
+    pieces.kept_fleets.clear()
+    pieces.kept_tasks.clear()
+    pieces.kept_weather.clear()
+    pieces.kept_companions.clear()
+    pieces.kept_patrols.clear()
+    pieces.clear_hour()
+    pieces.told_forces.clear()
+    pieces.told_ranges.clear()
+    pieces.told_patrols.clear()
+    pieces.told_patrol_owners.clear()
+}
+fn MissionPieces.forget_extra(mut pieces: MissionPieces) {
+    pieces.extra.forget()
+    pieces.kept_companions.clear()
+    pieces.kept_patrols.clear()
+    pieces.told_ranges.clear()
+    pieces.told_patrols.clear()
+    pieces.told_patrol_owners.clear()
+}
+
+fn MissionPieces.walk(mut pieces: MissionPieces, mut census: Census, game: u64, countries: engine.country.CountryReader) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pieces.last_game != game {
+        pieces.forget()
+        pieces.last_game = game
+    }
+    let fleets_moved = pieces.look_at_fleets(game)?
+    if pieces.last_countries != pieces.navies.countries() {
+        pieces.extra.forget()
+        pieces.kept_companions.clear()
+        pieces.kept_patrols.clear()
+        pieces.last_countries = pieces.navies.countries().to_vec()
+    }
+    let used_others = false
+    if fleets_moved {
+        pieces.changed_structure = true
+    } else if pieces.look_at_task_others(countries)? {
+        used_others = true
+    }
+    if !used_others {
+        pieces.changed_structure = true
+        let seen_tasks: Set<u64> = Set.new()
+        for i in 0..pieces.navies.countries().len() {
+            let country = pieces.navies.countries()[i]
+            for place in 0..pieces.navies.fleets(i).len() {
+                let fleet = pieces.navies.fleets(i)[place]
+                let (fleet_handle, tasks): (u64, Vec<u64>) = if pieces.kept_fleets.get_view(fleet) is .Some(known) { (known.id, known.tasks.clone()) } else { (0, []) }
+                for task in tasks {
+                    if seen_tasks.contains(task) { fail engine.memory.Refused { why: "duplicate task force in fleet roster" } }
+                    let _ = seen_tasks.insert(task)
+                    pieces.look_at_task(countries, country, fleet, fleet_handle, task)?
+                }
+            }
+        }
+        for key in pieces.picture.gone() {
+            let _ = pieces.kept_fleets.remove(key)
+            let _ = pieces.kept_tasks.remove(key)
+        }
+    }
+    for i in 0..pieces.navies.countries().len() {
+        let country = pieces.navies.countries()[i]
+        for place in 0..pieces.navies.fleets(i).len() {
+            let fleet = pieces.navies.fleets(i)[place]
+            let (fleet_handle, leader, tasks): (u64, u64, Vec<u64>) = if pieces.kept_fleets.get_view(fleet) is .Some(known) { (known.id, known.leader, known.tasks.clone()) } else { continue }
+            for task in tasks {
+                let .Some(kept) = pieces.kept_tasks.get_view(task) else { fail engine.memory.Refused { why: "mission task force not kept" } }
+                let visit = engine.ship.TaskForceVisit { country, task, id: kept.head.id, fleet, fleet_handle, leader, kind: kept.head.kind }
+                let member = census.members.len()
+                census.members.push(Member { visit, is_refused: false })
+                if kept.force is .Some(kf) {
+                    let first_officer = census.officers.len()
+                    for officer in kf.officers { census.officers.push(officer) }
+                    let row = kf.row.clone()
+                    row.leader = leader
+                    census.named.push(country)
+                    census.name(countries, country, row.mission_owner)
+                    if row.expeditionary_owner > 0 { census.name(countries, country, row.expeditionary_owner.to_u32()) }
+                    census.forces.push(Force { row: move row, slot: country.canonical_slot, country: country.id, first_officer, grid: kept.grid.clone(), order: member })
+                    pieces.sailing_tasks.push(task)
+                }
+            }
+        }
+    }
+    for i in 0..census.forces.len() {
+        let area = census.forces[i].row.area
+        if area != 0 { let _ = pieces.weather_at(mut census, game, area)? }
+    }
+}
+
+priv fn MissionPieces.look_at_fleets(mut pieces: MissionPieces, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_moved = pieces.navies.look(mut pieces.picture, game)?
+    for i in 0..pieces.navies.countries().len() {
+        for place in 0..pieces.navies.fleets(i).len() {
+            let fleet = pieces.navies.fleets(i)[place]
+            let read = look_at_mission_fleet(mut pieces.picture, fleet)?
+            if move read is .Some(found) {
+                let _ = pieces.kept_fleets.insert(fleet, move found)
+                is_moved = true
+            }
+        }
+    }
+    if !is_moved { return false }
+    for i in 0..pieces.navies.countries().len() {
+        let owner = pieces.navies.countries()[i].pointer
+        for fleet in pieces.navies.fleets(i) {
+            if pieces.kept_fleets.get_view(fleet) is .Some(known) && known.owner != owner {
+                fail engine.memory.Refused { why: "fleet owner differs from country roster" }
+            }
+        }
+    }
+    true
+}
+
+priv fn MissionPieces.look_at_task_others(mut pieces: MissionPieces, countries: engine.country.CountryReader) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<(u64, Result<KeptTask, engine.memory.Refused>)> = []
+    let .Some(others) = read_task_others(mut pieces.picture, pieces.kept_tasks, countries, mut read) else { return false }
+    let walked: Vec<u64> = [key for (key, seen) in others if seen == .Walked]
+    let next: u64 = 0
+    for (key, found) in move read {
+        if next == walked.len() || walked[next] != key { continue }
+        next += 1
+        let now = (move found)?
+        let .Some(prev) = pieces.kept_tasks.get_view(key) else { fail engine.memory.Refused { why: "mission task force not kept" } }
+        if now.head.fleet != prev.head.fleet { fail engine.memory.Refused { why: "task force parent differs from fleet roster" } }
+        if is_on_mission(now.head.kind) != is_on_mission(prev.head.kind) || now.head.id != prev.head.id { pieces.changed_structure = true }
+        let _ = pieces.kept_tasks.insert(key, move now)
+        let _ = pieces.changed_tasks.insert(key)
+    }
+    true
+}
+priv fn read_task_others(mut picture: collector.raw.Picture, kept_tasks: Map<u64, KeptTask>, countries: engine.country.CountryReader, mut read: Vec<(u64, Result<KeptTask, engine.memory.Refused>)>) -> Option<Vec<(u64, collector.raw.Seen)>> needs { engine.memory.Game } {
+    picture.again() { key, mut log =>
+        if kept_tasks.get_view(key) is .Some(prev) {
+            read.push((key, walk_mission_task(countries, prev.country, prev.fleet_handle, key, mut log)))
+        } else {
+            log.fail_tables(FAULT)
+            read.push((key, .Err(engine.memory.Refused { why: "mission task force not kept" })))
+        }
+    }
+}
+
+priv fn MissionPieces.look_at_task(mut pieces: MissionPieces, countries: engine.country.CountryReader, country: engine.memory.Country, fleet: u64, fleet_handle: u64, task: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let matches_before = if pieces.kept_tasks.get_view(task) is .Some(prev) { prev.country == country && prev.fleet_handle == fleet_handle } else { false }
+    if !matches_before { pieces.picture.walk_again(task) }
+    let read: Vec<Result<KeptTask, engine.memory.Refused>> = []
+    let seen = pieces.picture.piece(task) { mut log => read.push(walk_mission_task(countries, country, fleet_handle, task, mut log)) }
+    if seen != .Same {
+        for one in move read { let _ = pieces.kept_tasks.insert(task, (move one)?) }
+        let _ = pieces.changed_tasks.insert(task)
+    }
+    let .Some(kept) = pieces.kept_tasks.get_view(task) else { fail engine.memory.Refused { why: "mission task force not kept" } }
+    if kept.head.fleet != fleet { fail engine.memory.Refused { why: "task force parent differs from fleet roster" } }
+}
+
+priv fn look_at_mission_fleet(mut picture: collector.raw.Picture, fleet: u64) -> Option<engine.ship.MissionFleetPiece> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<Result<engine.ship.MissionFleetPiece, engine.memory.Refused>> = []
+    let seen = picture.piece(fleet) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read.push(try engine.ship.Fleet.read_mission_piece(fleet))
+            log.add(collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
+    }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}
+
+priv fn walk_mission_task(countries: engine.country.CountryReader, country: engine.memory.Country, fleet_handle: u64, task: u64, mut log: collector.raw.Log) -> Result<KeptTask, engine.memory.Refused> needs { engine.memory.Game } {
+    let read = provide { engine.memory.Memory.Noting() } {
+        let found = try read_mission_task(countries, country, fleet_handle, task)
+        log.add(collector.raw.Noted.taken())
+        found
+    }
+    if read is .Err(_) { log.fail_tables(FAULT) }
+    read
+}
+priv fn read_mission_task(countries: engine.country.CountryReader, country: engine.memory.Country, fleet_handle: u64, task: u64) -> KeptTask needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head = engine.ship.TaskForce.read_mission_head(task)?
+    let force: Option<KeptForce> = .None
+    let grid: Option<engine.naval.RaidingGrid> = .None
+    if is_on_mission(head.kind) {
+        let visit = engine.ship.TaskForceVisit { country, task, id: head.id, fleet: head.fleet, fleet_handle, leader: 0, kind: head.kind }
+        let officers: Vec<u64> = []
+        let original = engine.naval.OriginalSelectors {}
+        let row = engine.naval.NavalMissionInputs.read_task_force(visit, mut officers, mut original)?
+        let resolver = engine.equipment.ScopedResolver.new()
+        let read_grid = engine.naval.NavalMissionInputs.read_raiding_grid(visit, mut resolver)
+        if move read_grid is .Some(found_grid) {
+            if found_grid.target.country is .Some(owner) {
+                let designs = engine.naval.ConvoyDesigns.new()
+                found_grid.design = designs.read(countries, owner)
+                if has_prey(found_grid.targets) && found_grid.design.variant != .Some(0) {
+                    found_grid.source_speed = engine.naval.NavalMissionInputsConvoyTargets.read_source_speed(.Some(row.stat_block))
+                }
+            }
+            grid = .Some(move found_grid)
+        }
+        force = .Some(KeptForce { row: move row, officers: move officers })
+    }
+    KeptTask { head, country, fleet_handle, force: move force, grid: move grid }
+}
+
+fn MissionPieces.weather_at(mut pieces: MissionPieces, mut census: Census, game: u64, area: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = std.slice.partition_point(census.weather) { one => one.0 < area }
+    if at < census.weather.len() && census.weather[at].0 == area { return at }
+    let key = area.to_u64()
+    if !pieces.kept_weather.contains(area) { pieces.weather.walk_again(key) }
+    let read: Vec<Result<[engine.memory.ModifierValue; 9], engine.memory.Refused>> = []
+    let seen = pieces.weather.piece(key) { mut log =>
+        let found = provide { engine.memory.Memory.Noting() } {
+            let res = try read_region_weather(game, area)
+            log.add(collector.raw.Noted.taken())
+            res
+        }
+        if found is .Err(_) { log.fail_tables(FAULT) }
+        read.push(found)
+    }
+    if seen != .Same {
+        for one in move read {
+            let values = (move one)?
+            let _ = pieces.kept_weather.insert(area, values)
+        }
+        let _ = pieces.changed_weather.insert(area)
+    }
+    let .Some(values) = pieces.kept_weather.lookup(area) else { fail engine.memory.Refused { why: "naval mission weather not kept" } }
+    census.put_weather(area, values)?
+}
+priv fn read_region_weather(game: u64, area: u32) -> [engine.memory.ModifierValue; 9] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.world.WeatherManagerReader.new(game)?
+    let values = NO_VALUES
+    engine.naval.NavalMissionInputs.region_weather(reader, area, mut values)?
+    values
+}
+
+fn MissionPieces.read_ranges(mut pieces: MissionPieces, mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = census.lengths()
+    let read = try pieces.read_companions(mut census, countries, game, registered)
+    if read is .Err(refusal) {
+        census.cut(before)
+        pieces.range_tasks.clear()
+        return refused(refusal.why)?
+    }
+}
+priv fn MissionPieces.read_companions(mut pieces: MissionPieces, mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets: Set<u64> = Set.new()
+    for member in census.members { if member.visit.kind == PATROL && is_in(registered, member.visit.id) { let _ = fleets.insert(member.visit.fleet_handle) } }
+    if fleets.is_empty() { return }
+    let seen_tasks: Set<u64> = Set.new()
+    for member in 0..census.members.len() {
+        let visit = census.members[member].visit
+        if is_on_mission(visit.kind) || !fleets.contains(visit.fleet_handle) { continue }
+        if seen_tasks.contains(visit.task) { fail engine.memory.Refused { why: "duplicate companion task force" } }
+        let _ = seen_tasks.insert(visit.task)
+        let matches_before = if pieces.kept_companions.get_view(visit.task) is .Some(prev) {
+            prev.country == visit.country && prev.fleet == visit.fleet && prev.fleet_handle == visit.fleet_handle && prev.id == visit.id && prev.kind == visit.kind
+        } else { false }
+        if !matches_before { pieces.extra.walk_again(visit.task) }
+        let read: Vec<Result<KeptCompanion, engine.memory.Refused>> = []
+        let seen = pieces.extra.piece(visit.task) { mut log =>
+            let officers: Vec<u64> = []
+            let original = engine.naval.OriginalSelectors {}
+            let found = provide { engine.memory.Memory.Noting() } {
+                let res = try engine.naval.NavalMissionInputs.read_task_force(engine.ship.TaskForceVisit { leader: 0, ..visit }, mut officers, mut original)
+                log.add(collector.raw.Noted.taken())
+                res
+            }
+            match move found {
+                .Ok(row) => read.push(.Ok(KeptCompanion { country: visit.country, fleet: visit.fleet, fleet_handle: visit.fleet_handle, id: visit.id, kind: visit.kind, force: KeptForce { row: move row, officers: move officers } }))
+                .Err(refusal) => {
+                    log.fail_tables(FAULT)
+                    read.push(.Err(refusal))
+                }
+            }
+        }
+        if seen != .Same {
+            for one in move read { let _ = pieces.kept_companions.insert(visit.task, (move one)?) }
+            let _ = pieces.changed_companions.insert(visit.task)
+        }
+        let .Some(kept) = pieces.kept_companions.get_view(visit.task) else { fail engine.memory.Refused { why: "companion task force not kept" } }
+        let first_officer = census.officers.len()
+        for officer in kept.force.officers { census.officers.push(officer) }
+        let row = kept.force.row.clone()
+        row.leader = visit.leader
+        let area = row.area
+        census.named.push(visit.country)
+        census.name(countries, visit.country, row.mission_owner)
+        if row.expeditionary_owner > 0 { census.name(countries, visit.country, row.expeditionary_owner.to_u32()) }
+        census.forces.push(Force { row: move row, slot: visit.country.canonical_slot, country: visit.country.id, first_officer, grid: .None, order: member })
+        pieces.range_tasks.push(visit.task)
+        if area != 0 { let _ = pieces.weather_at(mut census, game, area)? }
+    }
+}
+
+fn MissionPieces.read_patrols(mut pieces: MissionPieces, mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = census.lengths()
+    let known: Vec<(u64, u64)> = [(census.forces[i].row.id, i) for i in 0..census.forces.len()]
+    known.sort()
+    let seen_patrols: Set<u64> = Set.new()
+    for id in registered {
+        let read = try pieces.read_patrol(mut census, countries, game, id, known, mut seen_patrols)
+        if read is .Err(refusal) {
+            census.cut(before)
+            census.patrols.clear()
+            pieces.patrol_meta.clear()
+            return refused(refusal.why)?
+        }
+    }
+}
+priv fn MissionPieces.read_patrol(mut pieces: MissionPieces, mut census: Census, countries: engine.country.CountryReader, state: u64, id: u64, known: [(u64, u64)], mut seen_patrols: Set<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(member) = census.member(id) else { return refused("naval patrol member outside authenticated census")? }
+    let visit = census.members[member].visit
+    if seen_patrols.contains(visit.task) { fail engine.memory.Refused { why: "duplicate patrol task force" } }
+    let _ = seen_patrols.insert(visit.task)
+    let at = std.slice.partition_point(known) { one => one.0 < id }
+    let force: Option<u64> = if at < known.len() && known[at].0 == id { .Some(known[at].1) } else { .None }
+    let has_force = force.is_some()
+    let hunts = false
+    let location: u64 = 0
+    let owner: Option<u32> = .None
+    if force is .Some(place) {
+        owner = .Some(census.forces[place].row.mission_owner)
+        location = census.forces[place].row.location
+        if visit.kind == game.values.native.naval_missions.RAIDING && census.forces[place].grid is .Some(grid) { hunts = has_prey(grid.targets) }
+    }
+    let key = visit.task | ITS_PATROL
+    let matches_before = if pieces.kept_patrols.get_view(key) is .Some(prev) {
+        prev.country == visit.country && prev.id == visit.id && prev.kind == visit.kind && prev.has_force == has_force && prev.hunts == hunts && (!hunts || prev.location == location)
+    } else { false }
+    if !matches_before { pieces.extra.walk_again(key) }
+    let read: Vec<KeptPatrol> = []
+    let seen = pieces.extra.piece(key) { mut log =>
+        let kept = provide { engine.memory.Memory.Noting() } {
+            let resolver = engine.equipment.ScopedResolver.new()
+            let row = engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .None, .None, hunts, mut resolver)
+            let spotting: Option<engine.memory.ModifierValue> = if hunts { (try engine.ship.TaskForceTargetedSpotting.read(countries, visit.country, .Some(location))).ok() } else { .None }
+            let local: Option<engine.memory.ModifierValue> = .None
+            let area: Option<u32> = .None
+            let has_officers = false
+            let officers: Vec<u64> = []
+            if !has_force {
+                let context = engine.naval.NavalPatrolInputs.read_context_with_location(engine.ship.TaskForceVisit { leader: 0, ..visit }, .None, mut officers)
+                local = context.local_detection
+                area = context.area
+                if context.headquarters is .Ok(count) {
+                    has_officers = true
+                    officers.truncate(count)
+                } else { officers.clear() }
+            }
+            log.add(collector.raw.Noted.taken())
+            KeptPatrol { country: visit.country, id: visit.id, kind: visit.kind, has_force, hunts, location, row, spotting, local, area, has_officers, officers: move officers }
+        }
+        read.push(move kept)
+    }
+    if seen != .Same {
+        for one in move read { let _ = pieces.kept_patrols.insert(key, move one) }
+        let _ = pieces.changed_patrols.insert(visit.task)
+    }
+    let .Some(kept) = pieces.kept_patrols.get_view(key) else { fail engine.memory.Refused { why: "patrol inputs not kept" } }
+    let patrol = Patrol { id, owner, row: kept.row, local: .None, weather: .None, leader: 0, officers: .None, spotting: kept.spotting }
+    let area_id: u32 = 0
+    if !has_force {
+        patrol.local = kept.local
+        patrol.weather = pieces.detection_over(mut census, state, kept.area)
+        patrol.leader = visit.leader
+        let first = census.officers.len()
+        let count: u64 = 0
+        if kept.has_officers {
+            count = kept.officers.len()
+            for officer in kept.officers { census.officers.push(officer) }
+            patrol.officers = .Some([first, count])
+        }
+        census.named.push(visit.country)
+        census.forces.push(Force { row: context_row(visit, visit.leader, count), slot: visit.country.canonical_slot, country: visit.country.id, first_officer: first, grid: .None, order: member })
+        area_id = kept.area ?? 0
+    }
+    census.patrols.push(patrol)
+    pieces.patrol_meta.push((visit.task, area_id))
+}
+priv fn MissionPieces.detection_over(mut pieces: MissionPieces, mut census: Census, game: u64, area: Option<u32>) -> Option<engine.memory.ModifierValue> needs { engine.memory.Game } {
+    let .Some(over) = area else { return .None }
+    if over == 0 { return .Some(NO_VALUES[DETECTION]) }
+    let found = try pieces.weather_at(mut census, game, over)
+    if found is .Ok(at) { .Some(census.weather[at].1[DETECTION]) } else { .None }
+}
+
+fn MissionPieces.tidy(mut pieces: MissionPieces) {
+    for key in pieces.weather.gone() { let _ = pieces.kept_weather.remove(key.to_u32()) }
+    for key in pieces.extra.gone() {
+        if key & ITS_PATROL != 0 { let _ = pieces.kept_patrols.remove(key) } else { let _ = pieces.kept_companions.remove(key) }
+    }
+}
+
+fn MissionPieces.expects_forces(mut pieces: MissionPieces, forces: [Force], ok: bool) -> Option<Vec<bool>> {
+    if !ok || pieces.sailing_tasks.len() != forces.len() {
+        pieces.told_forces.clear()
+        return .None
+    }
+    let ids: Vec<u64> = [one.row.id for one in forces]
+    let same_order = !pieces.changed_structure && !ids.is_empty() && ids == pieces.told_forces
+    pieces.told_forces = move ids
+    if !same_order { return .None }
+    let others = Vec.filled(forces.len(), false)
+    for i in 0..forces.len() {
+        let task = pieces.sailing_tasks[i]
+        let area = forces[i].row.area
+        if pieces.changed_tasks.contains(task) || (area != 0 && pieces.changed_weather.contains(area)) { others[i] = true }
+    }
+    .Some(move others)
+}
+fn MissionPieces.expects_ranges(mut pieces: MissionPieces, ranges: [Force], ok: bool) -> Option<Vec<bool>> {
+    if !ok || pieces.range_tasks.len() != ranges.len() {
+        pieces.told_ranges.clear()
+        return .None
+    }
+    let ids: Vec<u64> = [one.row.id for one in ranges]
+    let same_order = !pieces.changed_structure && !ids.is_empty() && ids == pieces.told_ranges
+    pieces.told_ranges = move ids
+    if !same_order { return .None }
+    let others = Vec.filled(ranges.len(), false)
+    for i in 0..ranges.len() {
+        let task = pieces.range_tasks[i]
+        let area = ranges[i].row.area
+        if pieces.changed_companions.contains(task) || (area != 0 && pieces.changed_weather.contains(area)) { others[i] = true }
+    }
+    .Some(move others)
+}
+fn MissionPieces.expects_patrols(mut pieces: MissionPieces, patrols: [Patrol], ok: bool) -> Option<Vec<bool>> {
+    if !ok || pieces.patrol_meta.len() != patrols.len() {
+        pieces.told_patrols.clear()
+        pieces.told_patrol_owners.clear()
+        return .None
+    }
+    let ids: Vec<u64> = [one.id for one in patrols]
+    let owners: Vec<Option<u32>> = [one.owner for one in patrols]
+    let same_order = !pieces.changed_structure && !ids.is_empty() && ids == pieces.told_patrols && pieces.told_patrol_owners.len() == owners.len()
+    let prev_owners = std.mem.replace(mut pieces.told_patrol_owners, move owners)
+    pieces.told_patrols = move ids
+    if !same_order { return .None }
+    let others = Vec.filled(patrols.len(), false)
+    for i in 0..patrols.len() {
+        let (task, area) = pieces.patrol_meta[i]
+        if prev_owners[i] != patrols[i].owner || pieces.changed_patrols.contains(task) || pieces.changed_tasks.contains(task) || pieces.changed_companions.contains(task) || (area != 0 && pieces.changed_weather.contains(area)) { others[i] = true }
+    }
+    .Some(move others)
+}

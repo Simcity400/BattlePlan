@@ -1,0 +1,803 @@
+namespace collector.divisions.panels
+
+priv const WATCHED: Variants = Variants { terrain: collector.production.designs.FIGURES, lifetimes: collector.production.designs.LIVES }
+/// Every watch that vouches for something of a division.
+priv fn watches() -> [collector.timing.Watch; 12] {
+    [
+        collector.observe.changes.divisions.ARMY_STATS, collector.observe.changes.divisions.ARMY_PROGRESSION, collector.observe.changes.divisions.UNIT_HISTORIES, collector.observe.changes.divisions.ARMY_EXPERIENCE
+        collector.observe.changes.divisions.EQUIPMENT_POOLS, collector.observe.changes.divisions.HISTORY_EDITS, collector.observe.changes.leaders.RETREAT_BANS, collector.observe.changes.leaders.MODIFIER_TREES
+        collector.observe.changes.orders.ORDER_MEMBERS, collector.observe.changes.raids.PANEL_STATES, WATCHED.terrain, WATCHED.lifetimes
+    ]
+}
+/// What A1 is used to: one kind of climate, which lies at `KIND`.
+priv const USED_TO: u64 = collector.divisions.FREE + 0x6000
+priv const KIND: u64 = collector.divisions.FREE + 0x6100
+
+/// Who plays which country, and from which experience on each level counts.
+priv const PLAYED: u64 = collector.divisions.FREE + 0x6200
+priv const AUTONOMOUS: u64 = collector.divisions.FREE + 0x6210
+priv const LEVELS: u64 = collector.divisions.FREE + 0x6220
+/// The men of A1 and of A2.
+priv const TRAINEES: u64 = collector.divisions.FREE + 0x6300
+/// Lets the first country's army train. Nobody plays the country, so its divisions learn up to the second level: up to 20,000 with a hundred men.
+priv fn put_training(mut world: collector.divisions.World) {
+    world.list(collector.divisions.GAME + engine.world.GameState.HUMAN_STATUS.offset, PLAYED, 4)
+    world.list(collector.divisions.GAME + engine.world.GameState.AUTONOMOUS_STATUS.offset, AUTONOMOUS, 4)
+    for i in 0u64..4 { world.u8(AUTONOMOUS + i, 1) }
+    for i in 0u64..3 { world.i64(LEVELS + i * 8, (100 + i * 100).to_i64()) }
+    world.global(exe.Rva { at: 0x033e_6ec0 }, [LEVELS, (3u64 << 32) | 3])
+    world.global(exe.Rva { at: 0x033e_3ff4 }, [2])
+    world.global(exe.Rva { at: 0x033e_40b0 }, [50_000])
+    for (army, men) in [(collector.divisions.A1, TRAINEES), (collector.divisions.A2, TRAINEES + 16)] {
+        world.list(army + engine.army.Army.MANPOWER_DATA.offset, men, 1)
+        world.u32(men, 3)
+        world.u32(men + 4, 100)
+    }
+    world.u8(collector.divisions.G1 + engine.army.OrdersGroup.TRAINING.offset, 1)
+}
+
+/// The game's modifiers, and the one that the first country has: whether its divisions may take the railway.
+priv const DEFINITIONS: u64 = collector.divisions.FREE + 0x8000
+priv const NO_RAILWAY: u64 = collector.divisions.FREE + 0x6400
+priv const TERRAINS: u64 = collector.divisions.FREE + 0x6500
+priv fn put_railway(mut world: collector.divisions.World) {
+    world.global(engine.world.ModifierDefinition.TABLE_RVA, [DEFINITIONS])
+    world.list(collector.divisions.FIRST_LAND + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, NO_RAILWAY, 1)
+    world.u32(NO_RAILWAY, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT)
+    // Both provinces are land, or nobody could say how a way leads.
+    for (province, terrain, id) in [(collector.divisions.P1, TERRAINS, 1u32), (collector.divisions.P2, TERRAINS + 0x100, 2)] {
+        world.u64(province + engine.world.Province.DEFINITION.offset, terrain)
+        world.u32(terrain + engine.world.ProvinceDefinition.ID.offset, id)
+        world.u8(terrain + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, game.values.native.province.LAND_FLAG)
+    }
+}
+
+/// The first country's army and the army group above it have an order each, with room for two divisions behind `ORDERED` and 0x40 further on.
+priv const ORDER: u64 = collector.divisions.FREE + 0x1_b600
+priv const ORDER_LISTS: u64 = collector.divisions.FREE + 0x1_c000
+priv const ORDERED: u64 = collector.divisions.FREE + 0x1_c100
+priv const ABOVE: u64 = collector.divisions.FREE + 0x1_c400
+priv fn put_orders(mut world: collector.divisions.World) {
+    world.table(ABOVE, engine.parts.ArmyGroup.VTABLE_RVA)
+    world.u64(ABOVE + engine.army.OrdersGroup.HANDLE.offset, collector.divisions.reference(58, game.values.native.orders_group.REFERENCE_TYPE))
+    world.u64(collector.divisions.G1 + engine.army.OrdersGroup.PARENT.offset, ABOVE)
+    for (army, n) in [(collector.divisions.G1, 0u64), (ABOVE, 1)] {
+        let order = ORDER + n * 0x500
+        world.pointers(army + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, ORDER_LISTS + n * 0x10, [order])
+        world.table(order, engine.equipment.OrderInstance.VTABLE_RVA)
+        world.u64(order + engine.equipment.OrderInstance.OWNER.offset, army)
+        world.list(order + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, ORDERED + n * 0x40, 2)
+    }
+}
+
+/// Two designs, and for each division a pool with an entry for each of them, in which so far there is nothing.
+priv const HELD: u64 = collector.divisions.FREE + 0x1_c800
+priv const POOLS: u64 = collector.divisions.FREE + 0x1_c900
+priv fn put_pools(mut world: collector.divisions.World) {
+    for n in 0u64..2 {
+        world.table(HELD + n * 0x80, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        world.u64(HELD + n * 0x80 + 8, collector.divisions.reference(n.to_u32() + 1, 70))
+    }
+    for i in 0u64..3 {
+        world.list(collector.divisions.A1 + i * 0x1000 + engine.army.Army.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, POOLS + i * 0x40, 2)
+        for n in 0u64..2 { world.u64(POOLS + i * 0x40 + n * 0x10, HELD + n * 0x80) }
+    }
+}
+
+/// Two battles, one behind the other: in the first the first country attacks in one of the provinces, and the game knows both by their numbers.
+priv const BATTLE: u64 = collector.divisions.FREE + 0x1_a000
+priv const ATTACKERS: u64 = collector.divisions.FREE + 0x1_a600
+priv const WHO: u64 = collector.divisions.FREE + 0x1_ac00
+priv const FOUGHT: u64 = collector.divisions.FREE + 0x1_ad00
+priv const REFERENCES: u64 = collector.divisions.FREE + 0x1_ae00
+priv fn battle_number(n: u64) -> u64 { (n + 5) << 32 | 0x1b59 }
+priv fn put_battles(mut world: collector.divisions.World) {
+    for n in 0u64..2 {
+        let (battle, side) = (BATTLE + n * 0x300, ATTACKERS + n * 0x300)
+        world.table(battle, engine.army.LandCombat.VTABLE_RVA)
+        world.table(battle + engine.army.LandCombat.BODY.offset, engine.army.LandCombat.BODY_VTABLE_RVA)
+        world.u64(battle + engine.army.LandCombat.HANDLE.offset, battle_number(n))
+        world.u64(battle + engine.army.LandCombat.ATTACKER.offset, side)
+        world.u64(battle + engine.army.LandCombat.PROVINCE.offset, collector.divisions.P1)
+        world.table(side, engine.army.LandCombatant.VTABLE_RVA)
+        world.u64(side + engine.army.LandCombatant.COMBAT.offset, battle)
+        world.u64(side + engine.army.LandCombatant.COUNTRIES.offset, WHO + n * 32)
+        world.u32(WHO + n * 32, 3)
+    }
+    know_battles(mut world, [battle_number(0), battle_number(1)])
+}
+/// The game's list of what has a number, with the two battles in it.
+priv fn know_battles(mut world: collector.divisions.World, numbers: [u64; 2]) {
+    world.global(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, [REFERENCES])
+    let cells = REFERENCES + 0x100
+    for i in 0u64..0x180 { world.u8(cells + i, 0) }
+    world.u64(REFERENCES + engine.equipment.ReferenceRegistry.ENTRIES, cells)
+    world.u32(REFERENCES + engine.equipment.ReferenceRegistry.COUNT.offset, 2)
+    world.u32(REFERENCES + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    world.u8(REFERENCES + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    world.u8(cells + 13 * 0x18 + 4, 255)
+    for n in 0u64..2 {
+        let hash = ((numbers[n] << 32) | (numbers[n] >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let cell = cells + (((hash >> 32) ^ hash) & 7) * 0x18
+        let distance: u8 = 1
+        while world.bytes[cell + 4 - collector.divisions.GAME] != 0 {
+            cell += 0x18
+            distance += 1
+        }
+        world.u8(cell + 4, distance)
+        world.u64(cell + 8, numbers[n])
+        world.u64(cell + 16, BATTLE + n * 0x300 + engine.army.LandCombat.BODY.offset)
+    }
+}
+/// The battles that a division is in, by their places.
+priv fn fights(mut world: collector.divisions.World, army: u64, battles: [u64]) {
+    let all: Vec<u64> = [BATTLE + n * 0x300 for n in battles]
+    world.pointers(army + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, FOUGHT + (army - collector.divisions.A1) / 0x1000 * 0x20, all)
+}
+
+/// The dressed world, in which everything of every division can be read, so that nobody has to be looked at for want of something.
+priv fn whole_world() -> collector.divisions.World {
+    let world = dressed_world()
+    // Nobody shows his colours, and nobody attacks slower.
+    world.global(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA, [1_000_000_000])
+    world.global(exe.Rva { at: 0x033e_0898 }, [1])
+    for army in [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3] {
+        world.table(army + engine.army.Army.ACCLIMATIZATION.offset, engine.parts.AcclimatizationData.VTABLE_RVA)
+        world.table(army + engine.parts.UnitHistory.OFFICER.offset, exe.Rva { at: 0x29d4838 })
+    }
+    let climate = collector.divisions.A1 + engine.army.Army.ACCLIMATIZATION.offset
+    world.list(climate + engine.parts.AcclimatizationData.DATA.offset, USED_TO, 1)
+    world.u64(climate + engine.parts.AcclimatizationData.ACTIVE.offset, KIND)
+    world.i64(climate + engine.parts.AcclimatizationData.MAXIMUM.offset, 100_000)
+    world.u64(USED_TO, KIND)
+    world.i64(USED_TO + engine.parts.AcclimatizationEntry.WEIGHT.offset, 50_000)
+    world.i64(KIND + engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset, 40_000)
+    for i in 0u64..0x300 { world.u32(WAY + i * 4, 1) }
+    world
+}
+
+/// A reader of divisions with its census, hour after hour, and beside it one who sees every division for the first time.
+priv struct Beside {
+    reader: collector.divisions.CensusReader
+    panels: Panels
+    speeds: collector.divisions.speeds.Speeds
+    hour: i32
+    /// Who fights in a border war, and what the last hour told of the states.
+    fighting: Vec<u64>
+    status: collector.projection.Told<record.tables.domains.land.DivisionStatusRow>
+}
+priv fn Beside.new() -> Beside { Beside { reader: collector.divisions.CensusReader.new(), panels: Panels.new(), speeds: collector.divisions.speeds.Speeds.new(), hour: 9, fighting: [], status: .NotRead } }
+/// Another hour. Answers whether both say the same of each division, and whether the hour told all of it.
+priv fn Beside.reads(mut beside: Beside, world: collector.divisions.World) -> bool needs { collector.divisions.Played } {
+    beside.hour += 1
+    let at = collector.projection.At { game: collector.divisions.GAME, world: 1, hour: beside.hour, look: collector.timing.Marking.look(), is_forced: false }
+    let fresh = Panels.new()
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        beside.reader.each_picture() { mut picture => picture.compare_by_reading() }
+        beside.panels.each_picture() { mut picture => picture.compare_by_reading() }
+        let census = beside.reader.read(at)
+        // Without them any division may be slowed by a battle, and then every row is asked for.
+        beside.speeds.read(at, census, collector.divisions.speeds.Templates { templates: collector.observe.changes.divisions.ARMY_STATS, subunits: collector.observe.changes.divisions.ARMY_STATS }, true)
+        beside.panels.read_alone(at, census, WATCHED, true)
+        beside.panels.read_border_stats(beside.fighting)
+        let anew = collector.divisions.CensusReader.new()
+        let whole = anew.read_alone(at)
+        fresh.read_alone(at, whole, WATCHED, true)
+        fresh.read_border_stats(beside.fighting)
+        beside.reader.takes_back(move census)
+    }
+    beside.reader.each_picture() { mut picture => picture.settled() }
+    beside.panels.each_picture() { mut picture => picture.settled() }
+    beside.panels.parts.len() == 1 && fresh.parts.len() == 1 && beside.panels.parts[0].says_as(fresh.parts[0]) && beside.tells_all()
+}
+/// Tells the hour, and then once more with every row asked for: nothing may come of that. A row that was another one and wasn't asked for would come an hour late.
+priv fn Beside.tells_all(mut beside: Beside) -> bool {
+    let told = beside.panels.tell(collector.divisions.at_hour(beside.hour * 2), collector.divisions.since_ten(), beside.speeds, .None)
+    for part in mut beside.panels.parts { part.others = .None }
+    let again = beside.panels.tell(collector.divisions.at_hour(beside.hour * 2 + 1), collector.divisions.since_ten(), beside.speeds, .None)
+    beside.status = told.status
+    has_nothing(again.movement) && has_nothing(again.status) && has_nothing(again.stats) && has_nothing(again.land_inputs)
+}
+priv fn has_nothing<R>(told: collector.projection.Told<R>) -> bool { told is .Same { .. } || told is .Unavailable(_) }
+/// As `is_alike`, and what else is kept of each. The supply is of the last daily hour.
+priv fn Part.says_as(part: Part, other: Part) -> bool {
+    if !part.is_alike(other) { return false }
+    for i in 0..part.kept.len() {
+        let (mine, theirs): (view Kept, view Kept) = (part.kept[i], other.kept[i])
+        if mine.experience != theirs.experience || mine.officer != theirs.officer || mine.numbers != theirs.numbers || mine.speed != theirs.speed || mine.name.text != theirs.name.text || !mine.history.says_the_same(theirs.history) { return false }
+    }
+    true
+}
+
+test "a division that rests says what a reader finds who sees it for the first time" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        for looks_at in [LooksAt.Slices, LooksAt.Proofs] {
+            let world = whole_world()
+            put_training(mut world)
+            put_railway(mut world)
+            put_battles(mut world)
+            put_orders(mut world)
+            put_pools(mut world)
+            let dice = Dice { seed: 5 }
+            let beside = Beside.new()
+            beside.panels.looks_at = looks_at
+            let (read, all): (u64, u64) = (0, 0)
+            for hour in 0..300 {
+                for _ in 0..dice.below(3) { happens(mut world, mut dice) }
+                let army = [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3][dice.below(3)]
+                match dice.below(43) {
+                    // It gets some of a design, or has none of it any more.
+                    41 | 42 => {
+                        world.i64(POOLS + (army - collector.divisions.A1) / 0x1000 * 0x40 + dice.below(2) * 0x10 + engine.equipment.EquipmentEntry.AMOUNT.offset, dice.below(2).to_i64() * 700)
+                        collector.observe.changes.divisions.EQUIPMENT_POOLS.touch_also(army + engine.army.Army.EQUIPMENT_POOL.offset)
+                    }
+                    // Who has an order, in his army or in the army group above, and whether there is one.
+                    38 => world.u64(ORDERED + dice.below(2) * 0x40 + dice.below(2) * 8, [0u64, army + engine.army.OrdersGroupMember.HOST_OFFSET.offset][dice.below(2)])
+                    39 => world.u64(collector.divisions.G1 + engine.army.OrdersGroup.PARENT.offset, [0u64, ABOVE][dice.below(2)])
+                    40 => world.u32(collector.divisions.G1 + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset + 12, dice.below(2).to_u32())
+                    // What its rows say word for word.
+                    27 => world.u32(army + engine.army.Unit.MOVEMENT_PRIORITY.offset, dice.below(3).to_u32())
+                    28 => world.u8(army + engine.army.Unit.WITHDRAWAL.offset, dice.below(2).to_u8())
+                    29 => world.u64(army + engine.army.Unit.MAP_ENTITY.offset, dice.below(3))
+                    30 => world.u32(army + engine.army.Unit.QUEUED_ACTION_COUNT.offset, dice.below(3).to_u32())
+                    31 => world.u8(army + engine.army.Army.RETREAT.offset, dice.below(2).to_u8())
+                    32 => world.u8(army + engine.army.Unit.EXILED.offset, dice.below(2).to_u8())
+                    33 => world.i64(army + [engine.army.Army.ENTRENCHMENT_CAP.offset, engine.army.Army.STRENGTH_FACTOR.offset, engine.army.Army.MAXIMUM_SUPPLY_GRACE.offset][dice.below(3)], dice.below(3).to_i64())
+                    34 => world.u32(army + [engine.army.Army.OUT_OF_SUPPLY_DAYS.offset, engine.army.Army.RETAINED_VISUAL_VARIANT.offset][dice.below(2)], dice.below(3).to_u32())
+                    // It is used to more or to less than before, elsewhere, and what counts now is another one.
+                    35 => world.list(army + engine.army.Army.ACCLIMATIZATION.offset + engine.parts.AcclimatizationData.DATA.offset, USED_TO + dice.below(2) * 0x80, dice.below(3).to_u32())
+                    36 => world.u64(army + engine.army.Army.ACCLIMATIZATION.offset + engine.parts.AcclimatizationData.ACTIVE.offset, [0u64, KIND][dice.below(2)])
+                    37 => world.i64(army + engine.army.Army.ACCLIMATIZATION.offset + engine.parts.AcclimatizationData.MAXIMUM.offset, 50_000 + dice.below(2).to_i64() * 50_000)
+                    // Who is in which battle, who attacks there, and where it is.
+                    24 => {
+                        let first = dice.below(2)
+                        let which = [first, 1 - first]
+                        fights(mut world, army, which[..dice.below(3)])
+                    }
+                    25 => world.u32(WHO + dice.below(2) * 32, dice.below(2).to_u32() + 2)
+                    26 => world.u64(BATTLE + dice.below(2) * 0x300 + engine.army.LandCombat.PROVINCE.offset, [collector.divisions.P1, collector.divisions.P2][dice.below(2)])
+                    // What a hook tells of.
+                    0 => {
+                        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 200_000 + dice.below(5).to_i64() * 1000)
+                        for one in [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3] { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
+                    }
+                    1 => {
+                        world.u32(army + engine.parts.UnitHistory.CAREER_COUNTER.offset, dice.below(9).to_u32())
+                        collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(army)
+                    }
+                    // What no hook tells of, and what lies elsewhere than in the division.
+                    2 => world.i64(USED_TO + engine.parts.AcclimatizationEntry.WEIGHT.offset, dice.below(100_000).to_i64())
+                    3 => world.i64(army + engine.army.Army.ORGANISATION.offset, dice.below(300_000).to_i64())
+                    4 => world.i64(army + engine.army.Army.COUNTER_ATTRITION.offset, dice.below(1000).to_i64())
+                    5 => world.i64(army + engine.army.Army.AIR_SUPPLY.offset, dice.below(2).to_i64())
+                    // From how much attrition on everybody suffers.
+                    // What it learns lies in what runs on, and what its officer learns is told of by a hook.
+                    7 => world.i64(army + engine.army.Army.EXPERIENCE.offset, dice.below(100_000).to_i64())
+                    8 => {
+                        world.i64(army + engine.parts.UnitHistory.OFFICER.offset + 0x88, dice.below(100_000).to_i64())
+                        collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(army + engine.parts.UnitHistory.OFFICER.offset)
+                    }
+                    6 => world.global(exe.Rva { at: 0x033e_0008 }, [500 + dice.below(3)])
+                    // Who trains, whether he stops at the highest level, who plays his country, and why an order can't be followed.
+                    10 => world.u8(collector.divisions.G1 + engine.army.OrdersGroup.TRAINING.offset, dice.below(2).to_u8())
+                    11 => world.u8(collector.divisions.G1 + engine.army.OrdersGroup.STOP_AT_MAXIMUM.offset, dice.below(2).to_u8())
+                    12 => for i in 0u64..4 { world.u8(PLAYED + i, dice.below(2).to_u8()) }
+                    13 => world.i64(army + engine.army.Army.EXPERIENCE.offset, 19_000 + dice.below(2).to_i64() * 2_000)
+                    14 => world.i64(army + engine.army.Army.STRENGTH.offset, 60_000 + dice.below(2).to_i64() * 90_000)
+                    15 => world.u8(army + engine.army.Army.INVALID_ORDERS.offset, dice.below(2).to_u8())
+                    16 => world.u32(army + engine.army.Unit.INVALID_ORDERS_REASON.offset, dice.below(3).to_u32())
+                    // Who goes by rail, and whether his country may.
+                    17 => world.u8(army + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, dice.below(2).to_u8())
+                    18 => world.i64(NO_RAILWAY + 8, dice.below(2).to_i64() * 100_000)
+                    // The first country's list: the same divisions at other places in it, or one of them gone for a while.
+                    19 => {
+                        let list = [[collector.divisions.A1, 0, collector.divisions.A2], [0u64, collector.divisions.A1, collector.divisions.A2], [collector.divisions.A1, collector.divisions.A2, 0], [collector.divisions.A1, 0, 0]][dice.below(4)]
+                        for i in 0u64..3 { world.u64(collector.divisions.FIRST_ROSTER + i * 8, list[i]) }
+                    }
+                    // A border war begins, or is over.
+                    9 => beside.fighting = if beside.fighting.is_empty() { [NINE] } else { [] }
+                    _ => {}
+                }
+                assert beside.reads(world)
+                assert beside.panels.wrong().0.is_empty()
+                for pieces in beside.panels.read_of() { read += pieces }
+                all += beside.panels.looked().1 * PIECES
+            }
+            // In a comparison nothing rests, for each piece is read as a proof.
+            assert if looks_at == .Proofs { read == all } else { read * 2 < all }
+        }
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a division in a battle isn't read for that, and is told in the hour in which the battle says something else" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_battles(mut world)
+        fights(mut world, collector.divisions.A1, [0, 1])
+        fights(mut world, collector.divisions.A2, [1])
+        fights(mut world, collector.divisions.A3, [0])
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.looked().0 == 0
+        assert [(row.combat_role, row.combat_province) for row in beside.panels.parts[0].movement[0].rows] == [(1u8, 1u32), (1, 1), (2, 1)]
+        // The second country attacks in the first battle: both who are in it first stand on other sides now, and nobody else is read.
+        world.u32(WHO, 2)
+        assert beside.reads(world) && beside.panels.looked().0 == 2
+        assert [row.combat_role for row in beside.panels.parts[0].movement[0].rows] == [2u8, 1, 1]
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        // The other battle has another number, though everybody is in it as before.
+        world.u64(BATTLE + 0x300 + engine.army.LandCombat.HANDLE.offset, battle_number(4))
+        know_battles(mut world, [battle_number(0), battle_number(4)])
+        assert beside.reads(world) && beside.panels.looked().0 == 2
+        // And it is fought elsewhere: only of him who is in it first the row says that.
+        world.u64(BATTLE + 0x300 + engine.army.LandCombat.PROVINCE.offset, collector.divisions.P2)
+        assert beside.reads(world) && beside.panels.looked().0 == 1
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+priv const SEA: u64 = collector.divisions.FREE + 0x1_b200
+test "a division that sails on its way isn't read for that, and says the speed that the hour has read for its country there" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        world.table(SEA, engine.world.StrategicRegion.VTABLE_RVA)
+        world.u32(SEA + engine.world.StrategicRegion.ID.offset, 7)
+        world.u64(collector.divisions.P1 + engine.world.Province.STRATEGIC_REGION.offset, SEA)
+        world.u64(collector.divisions.A1 + engine.army.Army.NAVAL_TRANSFER_MEMBERSHIP.offset, 5)
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 1)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.looked().0 == 0 && beside.panels.parts[0].kept[0].leg == .Some((3, 7))
+        // As if the speeds had found out how fast ships are there, one country beside the other.
+        for fast in [40i64, 55] {
+            beside.speeds.ships = [ship_speed(2, 7, 1), ship_speed(3, 6, 2), ship_speed(3, 7, fast), ship_speed(3, 8, 3)]
+            beside.hour += 1
+            // Nothing of any division itself is another one, so only he who sails is asked for his row.
+            beside.panels.parts[0].others = .Some([0u8, 0, 0])
+            let told = beside.panels.tell(collector.divisions.at_hour(beside.hour * 2), collector.divisions.since_ten(), beside.speeds, .None)
+            assert [(row.division, row.transport_speed) for row in rows_of(told.movement)] == [(NINE, .Value(.Some(fast)))]
+        }
+        // One without a way has asked for itself, for the speeds go by the ways.
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 0)
+        assert beside.reads(world) && beside.reads(world) && beside.panels.looked().0 == 1 && beside.panels.parts[0].kept[0].leg.is_none()
+        for watch in watches() { watch.close() }
+    }
+}
+priv fn ship_speed(owner: u32, area: u32, speed: i64) -> record.tables.domains.world.OwnerTransportSpeedRow { record.tables.domains.world.OwnerTransportSpeedRow { owner, area, speed: .Some(speed) } }
+
+test "a division that rested says its numbers in the first hour of a border war, and in the hour behind the last that it has none" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        world.i64(SUMS + engine.army.SubUnitDefinition.DEFENSE.offset, 40)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.status is .Same { .. }
+        beside.fighting = [NINE]
+        assert beside.reads(world)
+        // Nobody was read in this hour but for the war.
+        assert beside.panels.looked().0 == 0
+        assert [(row.division, row.border_combat_stats) for row in rows_of(beside.status)] == [(NINE, .Value(.Some([40, 0, 0])))]
+        assert beside.reads(world) && beside.status is .Same { .. }
+        beside.fighting = []
+        assert beside.reads(world)
+        assert [(row.division, row.border_combat_stats) for row in rows_of(beside.status)] == [(NINE, .Value(.None))]
+        assert beside.reads(world) && beside.status is .Same { .. } && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a division that trains or can't follow its order isn't read for that, and says in the hour itself that it learns no more, or has another reason" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_training(mut world)
+        world.u8(collector.divisions.A3 + engine.army.Army.INVALID_ORDERS.offset, 1)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.status is .Same { .. } && beside.panels.looked().0 == 0
+        let learning = [row.exercising for row in beside.panels.parts[0].status[0].rows]
+        assert learning == [1, 1, 0]
+        // One more level, and the first learns no more.
+        world.i64(collector.divisions.A1 + engine.army.Army.EXPERIENCE.offset, 20_000)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        assert [(row.division, row.exercising) for row in rows_of(beside.status)] == [(NINE, 0)]
+        // Somebody plays the country now, and he hasn't said that they shall stop.
+        for i in 0u64..4 { world.u8(PLAYED + i, 1) }
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        assert [(row.division, row.exercising) for row in rows_of(beside.status)] == [(NINE, 1)]
+        world.u32(collector.divisions.A3 + engine.army.Unit.INVALID_ORDERS_REASON.offset, 2)
+        // The reason lies in what the census compares, and the row says it as it stands there.
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        assert [row.invalid_orders_reason for row in rows_of(beside.status)] == [.Value(.Some(2))]
+        assert beside.reads(world) && beside.status is .Same { .. }
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a division that goes by rail isn't read as long as the railway says the same, and is told in the hour in which it says something else" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_railway(mut world)
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 2)
+        world.u8(collector.divisions.A1 + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, 1)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.looked().0 == 0
+        let before = beside.panels.parts[0].movement[0].rows[0].strategic_action
+        assert before is .Available(_)
+        for (disabled, read) in [(100_000i64, 1u64), (100_000, 0), (0, 1), (0, 0)] {
+            world.i64(NO_RAILWAY + 8, disabled)
+            assert beside.reads(world) && beside.panels.looked().0 == read
+            assert (beside.panels.parts[0].movement[0].rows[0].strategic_action == before) == (disabled == 0)
+        }
+        for watch in watches() { watch.close() }
+    }
+}
+
+/// The world above, played until everybody rests.
+priv fn resting(world: collector.divisions.World) -> Beside needs { collector.divisions.Played } {
+    let beside = Beside.new()
+    for _ in 0..4 { assert beside.reads(world) }
+    assert beside.panels.looked().0 == 0 && beside.status is .Same { .. }
+    beside
+}
+
+test "of a division whose numbers are summed up again they alone are read, and its rows take what hangs on them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_railway(mut world)
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 2)
+        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original, 4_000)
+        let beside = resting(world)
+        let all = [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3]
+        // The same numbers as before.
+        for one in all { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
+        assert beside.reads(world) && beside.panels.read_of() == [0; 8] && beside.status is .Same { .. }
+        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 230_000)
+        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original, 5_000)
+        for one in all { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
+        assert beside.reads(world) && beside.panels.read_of() == [0; 8]
+        assert [row.maximum_hit_points for row in beside.panels.parts[0].status[0].rows] == [230_000, 230_000, 230_000]
+        assert beside.panels.parts[0].movement[0].rows[0].base_speed == .Some(5_000) && beside.panels.parts[0].movement[0].rows[1].base_speed.is_none()
+        // They can't be read any more: then it is looked at as a new one.
+        world.u64(SUMS, 0)
+        for one in all { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
+        let _ = beside.reads(world)
+        assert beside.panels.looked().0 == 3
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a loss is no news of the history, nor a new entry of the losses" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_history(mut world, 1)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.looked().0 == 0
+        let (service, history) = (2u64, 5u64)
+        let army = collector.divisions.A1
+        for losses in [30u32, 31] {
+            world.u32(army + engine.parts.UnitHistory.CAREER_COUNTER.offset, losses)
+            collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(army)
+            assert beside.reads(world) && beside.panels.read_of()[service] == 1 && beside.panels.read_of()[history] == 0
+            assert beside.panels.parts[0].kept[0].career == .Some(losses.to_i32())
+        }
+        world.i64(army + engine.parts.UnitHistory.OFFICER.offset + 0x88, 77)
+        collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(army + engine.parts.UnitHistory.OFFICER.offset)
+        assert beside.reads(world) && beside.panels.read_of()[service] == 1 && beside.panels.read_of()[history] == 0
+        put_history(mut world, 2)
+        collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(army + engine.parts.UnitHistory.DIVISION_HISTORY.offset)
+        assert beside.reads(world) && beside.panels.read_of()[service] == 0 && beside.panels.read_of()[history] == 1
+        assert beside.panels.parts[0].kept[0].history.career.len() == 2
+        // From now on the last province of the second entry is looked at, and the medals are known by where they lie.
+        world.pointers(SECOND_ENTRY + 0x120, collector.divisions.FREE + 0x1_b400, [collector.divisions.P1])
+        assert beside.reads(world) && beside.panels.read_of()[history] == 1
+        world.u32(STORE + engine.parts.UnitHistory.AWARD_AMOUNT.offset, 5)
+        collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(STORE)
+        assert beside.reads(world) && beside.panels.read_of()[history] == 1 && beside.panels.parts[0].kept[0].history.amount == 5
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a name that the game makes anew is read, and nothing else of its division" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_name(mut world, b"Alpha", b"3. Alpha")
+        let beside = resting(world)
+        put_name(mut world, b"Beta", b"3. Beta")
+        collector.observe.changes.divisions.ARMY_STATS.touch_also(MEMBER)
+        assert beside.reads(world) && beside.panels.read_of() == [0, 1, 0, 0, 0, 0, 0, 0]
+        assert [row.division for row in rows_of(beside.status)] == [NINE] && rows_of(beside.status)[0].name == .Value(.Some(b"3. Beta".to_vec()))
+        for watch in watches() { watch.close() }
+    }
+}
+
+/// The second country has the second province, and is at war with the first.
+priv const RELATIONS: u64 = collector.divisions.FREE + 0x7000
+priv fn put_war(mut world: collector.divisions.World) {
+    let (relation, war) = (RELATIONS + 0x100, RELATIONS + 0x600)
+    let diplomacy = RELATIONS + 0x800
+    world.u32(collector.divisions.P2 + engine.world.Province.CONTROLLER.offset, 2)
+    world.u64(collector.divisions.SECOND_LAND + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+    world.table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    world.u64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, collector.divisions.SECOND_LAND)
+    world.pointers(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, RELATIONS, [0, relation, 0, 0])
+    world.table(relation, engine.country.RelationStatus.VTABLE_RVA)
+    world.u64(relation + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, diplomacy)
+    world.u32(relation + engine.country.RelationStatus.TARGET_COUNTRY.offset, 3)
+    world.u64(relation + engine.country.RelationStatus.WAR_RELATION.offset, war)
+    world.table(war, engine.country.WarRelation.VTABLE_RVA)
+    world.u32(war + 8, game.values.fixed_tokens.FixedToken.WarRelation.id())
+}
+
+test "a division without organisation isn't read for that, on its feet or by rail" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        for rail in [0u8, 1] {
+            let world = whole_world()
+            put_railway(mut world)
+            world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 2)
+            world.u8(collector.divisions.A1 + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, rail)
+            let beside = resting(world)
+            assert beside.panels.parts[0].rest.ties[0].marches == .Some(true)
+            for organisation in [0i64, 700, 200_000, 0] {
+                world.i64(collector.divisions.A1 + engine.army.Army.ORGANISATION.offset, organisation)
+                assert beside.reads(world) && beside.panels.looked().0 == 0
+                assert beside.panels.parts[0].status[0].rows[0].movement_organisation == .Some(.None)
+            }
+            // The way ends in an enemy's province now, and only who goes on his feet is slowed.
+            put_war(mut world)
+            world.u32(WAY + 4, 2)
+            assert beside.reads(world)
+            for organisation in [0i64, 200_000, 0] {
+                world.i64(collector.divisions.A1 + engine.army.Army.ORGANISATION.offset, organisation)
+                assert beside.reads(world) && beside.panels.looked().0 == 0
+                assert beside.panels.parts[0].status[0].rows[0].movement_organisation == .Some(if organisation == 0 && rail == 0 { .Some([0, 300_000]) } else { .None })
+            }
+        }
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "of a division that goes on by a province its way is read and where its numbers come from, and of one with other men the men" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_railway(mut world)
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 2)
+        let beside = resting(world)
+        world.u64(collector.divisions.A1 + engine.army.Unit.LOCATION.offset, collector.divisions.P2)
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY + 4, 1)
+        assert beside.reads(world) && beside.panels.read_of() == [0, 0, 0, 0, 0, 0, 1, 1] && beside.panels.parts[0].movement[0].rows[0].path_len == 1
+        // The same head, and another province behind it.
+        world.u32(WAY + 4, 2)
+        assert beside.reads(world) && beside.panels.read_of() == [0, 0, 0, 0, 0, 0, 1, 1]
+        world.list(collector.divisions.A2 + engine.army.Army.MANPOWER_VALUES + engine.parts.ArmyManpowerValues.DATA.offset, TRAINEES, 1)
+        assert beside.reads(world) && beside.panels.read_of() == [0, 0, 0, 0, 1, 0, 0, 0]
+        world.u64(TRAINEES, 900 << 32 | 3)
+        assert beside.reads(world) && beside.panels.read_of() == [0, 0, 0, 0, 1, 0, 0, 0]
+        world.u8(collector.divisions.A2 + engine.army.Army.NONCORE_SUPPLY_BYPASS.offset, 1)
+        assert beside.reads(world) && beside.panels.read_of() == [1, 0, 0, 0, 0, 0, 0, 0]
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+/// The first country's army has a general, who has one value of his own.
+priv const GENERAL: u64 = collector.divisions.FREE + 0x6800
+priv const HIS_VALUE: u64 = collector.divisions.FREE + 0x7c00
+priv fn put_general(mut world: collector.divisions.World) {
+    world.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [0])
+    world.table(GENERAL, engine.army.ArmyLeader.VTABLE_RVA)
+    world.u32(GENERAL + engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
+    world.u64(collector.divisions.G1 + engine.army.OrdersGroup.LEADER.offset, GENERAL)
+    world.list(GENERAL + engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset, HIS_VALUE, 1)
+    world.u32(HIS_VALUE, game.values.modifier_keys.ARMY_SPEED_FACTOR)
+    world.i64(HIS_VALUE + 8, 10_000)
+}
+
+test "a commander whose modifiers are summed up again wakes his divisions only when he says something else" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_railway(mut world)
+        put_general(mut world)
+        let beside = resting(world)
+        assert beside.panels.parts[0].kept[0].commander == .Some([.Some(10_000), .None, .None, .None, .None, .None])
+        collector.observe.changes.leaders.RETREAT_BANS.touch_also(GENERAL)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        // His divisions march faster, and then dig in faster.
+        for key in [game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.COMBAT_ENTRENCHMENT] {
+            world.u32(HIS_VALUE, key)
+            world.i64(HIS_VALUE + 8, 20_000)
+            collector.observe.changes.leaders.RETREAT_BANS.touch_also(GENERAL)
+            assert beside.reads(world) && beside.panels.read_of() == [0, 0, 0, 2, 0, 0, 0, 0]
+        }
+        assert beside.panels.parts[0].kept[0].dig_in == .Some(120_000)
+        world.i64(HIS_VALUE + 8, 30_000)
+        collector.observe.changes.leaders.RETREAT_BANS.touch_also(GENERAL)
+        assert beside.reads(world) && beside.panels.looked().0 == 2 && beside.panels.parts[0].kept[1].dig_in == .Some(130_000)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "what a country says of attrition is told in the hour in which it says something else, of all its divisions" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_railway(mut world)
+        // The one modifier of the first country is this one now.
+        world.u32(NO_RAILWAY, game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR)
+        let beside = resting(world)
+        let before = [row.attrition_threshold for row in beside.panels.parts[0].status[0].rows]
+        world.i64(NO_RAILWAY + 8, 50_000)
+        assert beside.reads(world) && beside.panels.looked().0 == 2
+        let now = [row.attrition_threshold for row in beside.panels.parts[0].status[0].rows]
+        assert [now[i] != before[i] for i in 0u64..3] == [true, true, false]
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "what the rows say word for word of a division is told without reading it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        let army = collector.divisions.A1
+        for at in [
+            engine.army.Unit.MOVEMENT_PRIORITY.offset, engine.army.Unit.MAP_ENTITY.offset, engine.army.Unit.QUEUED_ACTION_COUNT.offset, engine.army.Army.ENTRENCHMENT_CAP.offset, engine.army.Army.STRENGTH_FACTOR.offset
+            engine.army.Army.MAXIMUM_SUPPLY_GRACE.offset, engine.army.Army.OUT_OF_SUPPLY_DAYS.offset, engine.army.Army.RETAINED_VISUAL_VARIANT.offset
+        ] {
+            world.u32(army + at, 3)
+            assert beside.reads(world) && beside.panels.looked().0 == 0
+        }
+        world.i64(army + engine.army.Army.ACCLIMATIZATION.offset + engine.parts.AcclimatizationData.MAXIMUM.offset, 60_000)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        // Another army asks for its state, its commander and where its numbers come from, and for nothing else.
+        world.u64(army + engine.army.Army.ORDERS_GROUP.offset, 0)
+        assert beside.reads(world) && beside.panels.looked().0 == 1
+        assert beside.panels.read_of() == [1u64, 0, 0, 1, 0, 0, 1, 0]
+        // The three hours of the day in which one of them is read as a proof.
+        while beside.hour < 26 { assert beside.reads(world) }
+        // The mark of the railway changes more than its own word, and so does a retreat.
+        world.u8(army + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, 1)
+        assert beside.reads(world) && beside.panels.read_of() == [1u64, 0, 0, 0, 0, 0, 0, 1]
+        world.u8(army + engine.army.Army.RETREAT.offset, 1)
+        assert beside.reads(world) && beside.panels.read_of() == [0u64, 0, 0, 0, 0, 0, 0, 1]
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "every stretch of a division says which pieces go by it" { assert engine.army.DivisionSeed.STILL.parts().len() == OF_STRETCH.len() && [i for i in 0u64..20 if OF_STRETCH[i] == 0] == [i for i in 0u64..20 if IN_WORDS >> i.to_u32() & 1 != 0] && pieces_of(0) == 0 && pieces_of(collector.divisions.WHOLE) == EVERYTHING && pieces_of(collector.divisions.TARGET) == MARCH }
+
+test "whoever stands when the lists change rests, says his new place in his country's list, and is read if he is another one besides" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.looked().0 == 0
+        world.u64(collector.divisions.FIRST_ROSTER, 0)
+        world.u64(collector.divisions.FIRST_ROSTER + 8, collector.divisions.A1)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        assert [(row.division, row.country_ordinal) for row in rows_of(beside.status)] == [(NINE, .Value(.Some(1)))]
+        world.u64(collector.divisions.FIRST_ROSTER, collector.divisions.A1)
+        world.u64(collector.divisions.FIRST_ROSTER + 8, 0)
+        world.i64(collector.divisions.A1 + engine.army.Army.STRENGTH_FACTOR.offset, 77_000)
+        world.u8(collector.divisions.A1 + engine.army.Army.NONCORE_SUPPLY_BYPASS.offset, 1)
+        assert beside.reads(world) && beside.panels.looked().0 == 1
+        assert [(row.division, row.country_ordinal, row.strength_factor) for row in rows_of(beside.status)] == [(NINE, .Value(.Some(0)), 77_000)]
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "something that nobody vouches for is found within ten days, by the table's name, and from then on none rests" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        let beside = Beside.new()
+        for _ in 0..30 { assert beside.reads(world) }
+        assert beside.panels.looked().0 < 3 && beside.panels.wrong().0.is_empty()
+        // How much a kind of climate slows is a constant of the game, so nobody looks at it. Were it none, A1 would say something old.
+        world.i64(KIND + engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset, 80_000)
+        let hours: u64 = 0
+        while beside.panels.wrong().0.is_empty() && hours < SLICES {
+            let is_right = beside.reads(world)
+            hours += 1
+            // The hour that finds it tells it right.
+            assert is_right == !beside.panels.wrong().0.is_empty()
+        }
+        let (tables, since) = beside.panels.wrong()
+        assert tables == ["DivisionStatus"] && since == beside.hour
+        world.i64(KIND + engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset, 90_000)
+        assert beside.reads(world) && beside.panels.looked() == (3, 3)
+        // Another world changes nothing about that.
+        beside.panels.forget()
+        assert beside.panels.wrong().0.len() == 1 && beside.panels.looks_at == .All
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a comparison sees that a hook has said nothing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        let beside = Beside.new()
+        beside.panels.proves_everything()
+        for _ in 0..3 { assert beside.reads(world) && beside.panels.wrong().0.is_empty() }
+        world.i64(SUMS + engine.army.SubUnitDefinition.DEFENSE.offset, 77)
+        assert beside.reads(world) && beside.panels.wrong().0.any({ table => table == "DivisionPanelStats" })
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "only the rows that may be others are asked for, and those that aren't stand" {
+    let held: collector.projection.Held<u64> = collector.projection.Held.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    let told: Vec<Vec<u64>> = []
+    for (hour, values, others) in [(1i32, [5u64, 6, 7], Option<Vec<bool>>.None), (2, [5, 60, 70], .Some([false, true, false])), (3, [5, 60, 70], .None)] {
+        held.expects(others.clone())
+        let rows = held.tell_noted(stretch.at(.DivisionRetreatBans, hour), .Rows(3), [0u64, 1, 2], { at, mut _record => (uint.U128.from_u64(at), .Some(values[at])) }, { at => record.tables.domains.land.DivisionRetreatBanRow { division: at, owner: 1, bans: 1 } })
+        told.push(match rows {
+            .Whole(all) => [row.division for row in all]
+            .Changed { rows: some, .. } => [row.division for row in some]
+            _ => []
+        })
+    }
+    // Number 2 was another one and nobody said so, which the next hour that asks for all finds.
+    assert told == [[0, 1, 2], [1], [2]]
+}
+
+test "whoever gets an order or loses it says so in that hour, though nobody listens, and nothing of him is read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_orders(mut world)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        let members = [collector.divisions.A1 + engine.army.OrdersGroupMember.HOST_OFFSET.offset, collector.divisions.A2 + engine.army.OrdersGroupMember.HOST_OFFSET.offset]
+        // First of the army itself, then of the army group above it, then of another one above it, and a broken order says that nobody knows.
+        for (at, value, expected) in [(ORDERED, members[0], [1u8, 0]), (ORDERED, members[1], [0, 1]), (ORDERED + 0x40, members[0], [1, 1]), (ORDERED, 0, [1, 0]), (collector.divisions.G1 + engine.army.OrdersGroup.PARENT.offset, 0, [0, 0])] {
+            world.u64(at, value)
+            assert beside.reads(world) && beside.panels.looked().0 == 0 && beside.panels.wrong().0.is_empty()
+            assert [beside.panels.parts[0].status[0].rows[i].has_order for i in 0u64..2] == expected
+            assert !rows_of(beside.status).is_empty()
+            assert beside.reads(world) && beside.status is .Same { .. }
+        }
+        world.u64(ORDER, 0)
+        assert beside.reads(world) && beside.status is .Unavailable(_)
+        world.table(ORDER, engine.equipment.OrderInstance.VTABLE_RVA)
+        assert beside.reads(world) && beside.status is .Whole(_)
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a missing template with an all-ones reference stays readable" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_name(mut world, b"", b"3. Alpha")
+        world.u32(MEMBER + engine.army.NameGroupMember.TYPE.offset, 0)
+        world.u64(MEMBER + engine.army.NameGroupMember.TEMPLATE_REFERENCE.offset, std.u64.MAX)
+        world.global(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, [0])
+        let beside = Beside.new()
+        assert beside.reads(world)
+        assert beside.reads(world)
+        for watch in watches() { watch.close() }
+    }
+}

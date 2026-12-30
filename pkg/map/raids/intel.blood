@@ -148,22 +148,21 @@ pub struct OperationPriorities { pub can_start: i32, pub completed: i32, pub in_
 @derive(Copy, Eq)
 pub struct CounterRules { pub base: i64, pub operative_base: i64, pub stacking: i64, pub foreign_agent: i64, pub log_factor: i64, pub divisor: i64 }
 
-fn IntelRules.read(defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
-    let offset = defines.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
+/// `drawing`: where the icons stand and how they look goes by the installed files. `defines`: what they tell goes by the campaign's.
+fn IntelRules.read(drawing: content.defines_values.Defines, defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
+    let offset = drawing.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
     if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.INTEL_MAP_MODE_MAP_ICON_OFFSET does not hold two numbers") }
-    let (thresholds, colors): (Result<Vec<i64>, str>, Vec<[f32; 4]>) = (.Err(""), [])
-    match move (try activity_of(defines)) {
-        .Ok((levels, own)) => {
-            thresholds = .Ok(levels)
-            colors = own
-        }
+    // The card tells which level it is, and the colour of the shield says the same.
+    let (thresholds, colors): (Result<Vec<i64>, str>, Vec<[f32; 4]>) = (worded_file(try defines.fixed5_array("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_VALUES")), [])
+    match move (try activity_colors(drawing)) {
+        .Ok(own) => { colors = own }
         .Err(failure) => { thresholds = .Err(failure.why.clone()) }
     }
     IntelRules {
-        cutoff: defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: defines.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
+        cutoff: drawing.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: drawing.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
         priorities: OperationPriorities {
-            can_start: defines.int32("NMapIcons", "OPERATION_PRIORITY_CAN_START")?, completed: defines.int32("NMapIcons", "OPERATION_PRIORITY_COMPLETED")?, in_progress: defines.int32("NMapIcons", "OPERATION_PRIORITY_IN_PROGRESS")?
-            prepared: defines.int32("NMapIcons", "OPERATION_PRIORITY_PREPARED")?, other: defines.int32("NMapIcons", "OPERATION_PRIORITY_DEFAULT")?
+            can_start: drawing.int32("NMapIcons", "OPERATION_PRIORITY_CAN_START")?, completed: drawing.int32("NMapIcons", "OPERATION_PRIORITY_COMPLETED")?, in_progress: drawing.int32("NMapIcons", "OPERATION_PRIORITY_IN_PROGRESS")?
+            prepared: drawing.int32("NMapIcons", "OPERATION_PRIORITY_PREPARED")?, other: drawing.int32("NMapIcons", "OPERATION_PRIORITY_DEFAULT")?
         }
         counter: (try counter_of(defines)).map_err({ move failure => failure.why }), thresholds, colors
         root_out: (try pair_of(defines, "NOperatives", "OPERATIVE_BASE_ROOT_OUT_RESISTANCE_EFFICIENCY", "ROOT_OUT_RESISTANCE_STACKING_FACTOR")).map_err({ move failure => failure.why }), nationality: nationality.clone()
@@ -182,14 +181,13 @@ priv fn counter_of(defines: content.defines_values.Defines) -> CounterRules fail
         log_factor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_LOG_FACTOR")?, divisor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_DIVISOR")?
     }
 }
-priv fn activity_of(defines: content.defines_values.Defines) -> (Vec<i64>, Vec<[f32; 4]>) fails { content.Failure } {
-    let thresholds = defines.fixed5_array("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_VALUES")?
+priv fn activity_colors(defines: content.defines_values.Defines) -> Vec<[f32; 4]> fails { content.Failure } {
     let colors: Vec<[f32; 4]> = []
     for own in defines.number_lists("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS")? {
         if own.len() != 4 { fail content.Failure.invalid("NDefines.NInterface.COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS holds a colour that is not RGBA") }
         colors.push([own[0].to_f32(), own[1].to_f32(), own[2].to_f32(), own[3].to_f32()])
     }
-    (thresholds, colors)
+    colors
 }
 
 pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new(), words: [[]], known: Map.new(), words_of: 0, names: map.names.CountryNames.new(), names_of: .None } }

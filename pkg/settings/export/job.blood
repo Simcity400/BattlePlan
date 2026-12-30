@@ -43,11 +43,13 @@ pub struct Framed {
     @game.json.Serde(skip: true) pub pending: Option<settings.map.Place>
     /// Where the camera was when the dialog opened.
     @game.json.Serde(skip: true) pub opened: Option<settings.map.Place>
+    /// The live map's projection scale when the dialog opened, restored by ResetFraming.
+    @game.json.Serde(skip: true) pub opened_projection_scale: Option<f32> = .None
 }
 pub fn Framed.new() -> Framed {
     Framed {
         reader: .None, hour: 0, place: .None, projection_scale: .None, viewport: .None, drill: .None, map: settings.map.ViewerOptions.new(), span: .None, camera: CameraSpec.new(),
-        board: Board.new(), preview: .None, pending: .None, opened: .None,
+        board: Board.new(), preview: .None, pending: .None, opened: .None, opened_projection_scale: .None,
     }
 }
 /// The pop-out can change either the view or the graphics that draw it.

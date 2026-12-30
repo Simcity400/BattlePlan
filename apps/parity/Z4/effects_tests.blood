@@ -1,0 +1,196 @@
+/// The seam where a recording was stopped by hand (next8/run02 @ 60817632) and four of next8/run05: what the orders behind the last look did, and beside each the same row with a value that they don't explain.
+namespace parity_z4
+
+priv const MARKET_ORDER: str = "25,3:11:NInternationalMarket::CMarketStockpileEquipmentTransferCommand:1"
+
+/// All tables empty but for those that `fill` adds.
+priv fn no_rows() -> Vec<Result<record.hour.TableRows, record.hour.TableRefused>> { [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT] }
+priv fn fill<T: record.rows.Row>(mut side: Vec<Result<record.hour.TableRows, record.hour.TableRefused>>, table: record.tables.Table, rows: [T]) fails { record.Invalid, record.file.Refused } { side[table.id().to_u64()] = .Ok(table_of(rows)?) }
+priv fn later_of(side: [Result<record.hour.TableRows, record.hour.TableRefused>]) -> Vec<Option<record.hour.TableRows>> { [if one is .Ok(rows) { .Some(rows.clone()) } else { .None } for one in side] }
+/// Wrong, open and right cells of a table under these orders.
+priv fn judged_by(text: str, table: record.tables.Table, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], next: [Option<record.hour.TableRows>]) -> (u64, u64, u64) fails { Problem, record.Invalid, record.file.Refused } {
+    let ctx = behind(text, true)?
+    ctx.owners.add_objects(a, 25)?
+    ctx.owners.add_objects(b, 25)?
+    observe_effects(mut ctx, a, b, next)?
+    let at = table.id().to_u64()
+    let .Ok(before) = a[at] else { return (99, 0, 0) }
+    let .Ok(after) = b[at] else { return (99, 0, 0) }
+    let all = judge_shared_table(table, before, after, .Some(before.clone()), next[at].clone(), ctx)?
+    (all.wrong, all.open, all.right)
+}
+
+// Country 68 gave 2.0 convoys to the market. Country 3 took 4.0 back, and the game had no number until the next hour.
+test "convoys leave the stockpile as the market gets them, and not otherwise" {
+    let country = record.tables.domains.world.CountryRow { convoys_raw: .Some(97_900_000), ..blank(0, 3)? }
+    let market: record.tables.domains.economy.CountryMarketRow = blank(0, 3)?
+    market.inventory.items = [record.tables.domains.economy.MarketEquipment { variant: 0x46_0000_0007, amount_raw: 4_000_000 }, record.tables.domains.economy.MarketEquipment { variant: 0x46_0000_1a31, amount_raw: 1_000_000 }]
+    let emptied = market.clone()
+    emptied.inventory.items[0].amount_raw = 0
+    for (now, later, order, answer) in [
+        (Option<i64>.Some(101_900_000), Option<i64>.Some(101_900_000), MARKET_ORDER, (0u64, 1u64, 0u64)), (.None, .Some(101_900_000), MARKET_ORDER, (0, 1, 0)), (.None, .Some(97_900_000), MARKET_ORDER, (1, 0, 0)), (.None, .None, MARKET_ORDER, (1, 0, 0))
+        (.Some(101_800_000), .Some(101_900_000), MARKET_ORDER, (1, 0, 0)), (.Some(101_900_000), .Some(101_900_000), "25,4:9:CCreateTradeCommand:1", (1, 0, 0))
+    ] {
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Countries, [country.clone()])?
+        fill(mut a, .CountryMarket, [market.clone()])?
+        fill(mut b, .CountryMarket, [emptied.clone()])?
+        fill(mut b, .Countries, [record.tables.domains.world.CountryRow { convoys_raw: later, ..country.clone() }])?
+        let next = later_of(b)
+        fill(mut b, .Countries, [record.tables.domains.world.CountryRow { convoys_raw: now, ..country.clone() }])?
+        assert judged_by(order, .Countries, a, b, next)? == answer
+        let kind = record.tables.domains.economy.EquipmentAvailabilityRow { token: 11923, state: 1, ..blank(0, 3u64 << 32 | 10)? }
+        fill(mut a, .EquipmentAvailability, [kind.clone()])?
+        fill(mut b, .EquipmentAvailability, [record.tables.domains.economy.EquipmentAvailabilityRow { state: 2, ..kind.clone() }])?
+        let is_open = answer.1 == 1 && now.is_none()
+        // Read once a day at another hour than this, so only the rule itself is asked.
+        let ctx = behind(order, true)?
+        observe_effects(mut ctx, a, b, next)?
+        assert ctx.settled.answer(.EquipmentAvailability, record.file.Key { high: 0, low: 3u64 << 32 | 10 }, "state").is_some() == is_open
+    }
+}
+
+// Country 17 paid 7.0 for the headquarters of army 0x13aa.
+test "a headquarters costs what its template costs and takes one number" {
+    let country = record.tables.domains.world.CountryRow { command_power_raw: 12_841_286, ..blank(0, 17)? }
+    let power: record.tables.domains.politics.CountryCommandPowerRow = record.tables.domains.politics.CountryCommandPowerRow { allocated_command_power_raw: -6_000_000, ..blank(0, 17)? }
+    let staff: record.tables.domains.land.CountryTemplateStateRow = blank(0, 17)?
+    let army = record.tables.domains.land.OrdersGroupRow { country: 17, ..blank(0, ARMY)? }
+    let inputs: record.tables.domains.presentation.OrdersGroupCounterInputRow = blank(0, ARMY)?
+    inputs.template_context = .Value(.Some(record.tables.base.TemplateHqContext { target: 0, deployed: 0, queued: 0, deployment: .None, equipment: [], required: [] }))
+    let deploying = inputs.clone()
+    deploying.template_context = .Value(.Some(record.tables.base.TemplateHqContext { target: 0x34_0000_142b, deployed: 0, queued: 1, deployment: .Some(record.rows.Value.zero()), equipment: [], required: [] }))
+    let icon = record.tables.domains.presentation.DivisionTemplateIconRow { country: 17, settings: .Value(.Some(record.tables.base.TemplateSettings { command_power_cost: 700_000, ..record.rows.Value.zero() })), ..blank(0, 0x34_0000_142b)? }
+    for (paid, number, orders) in [(700_000i64, 1i32, 1u64), (600_000, 1, 1), (700_000, 2, 1), (700_000, 1, 2)] {
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Countries, [country.clone()])?
+        fill(mut a, .CountryCommandPower, [power])?
+        fill(mut a, .CountryTemplateState, [staff.clone()])?
+        fill(mut a, .OrdersGroups, [army.clone()])?
+        fill(mut a, .OrdersGroupCounterInputs, [inputs.clone()])?
+        fill(mut b, .Countries, [record.tables.domains.world.CountryRow { command_power_raw: country.command_power_raw - paid, ..country.clone() }])?
+        fill(mut b, .CountryCommandPower, [record.tables.domains.politics.CountryCommandPowerRow { allocated_command_power_raw: paid - 6_000_000, ..power }])?
+        fill(mut b, .CountryTemplateState, [record.tables.domains.land.CountryTemplateStateRow { next_hq_order: number, ..staff.clone() }])?
+        fill(mut b, .OrdersGroups, [army.clone()])?
+        fill(mut b, .OrdersGroupCounterInputs, [deploying.clone()])?
+        fill(mut b, .DivisionTemplateIcons, [icon.clone()])?
+        let text = "25,17:1:CDeployArmyHqCommand:$orders"
+        let next = later_of(b)
+        let costs = orders == 1 && paid == 700_000
+        assert judged_by(text, .Countries, a, b, next)? == (if costs { (0, 0, 1) } else { (1, 0, 0) })
+        assert judged_by(text, .CountryCommandPower, a, b, next)? == (if costs { (0, 0, 1) } else { (1, 0, 0) })
+        assert judged_by(text, .CountryTemplateState, a, b, next)? == (if orders == 1 && number == 1 { (0, 0, 1) } else { (1, 0, 0) })
+        assert judged_by(text, .OrdersGroupCounterInputs, a, b, next)? == (if orders == 1 { (0, 1, 0) } else { (1, 0, 0) })
+        assert judged_by("25,16:1:CDeployArmyHqCommand:1", .Countries, a, b, next)? == (1, 0, 0)
+    }
+}
+
+// Country 51 put its task force 0x228 from fleet 0x2af1 into the new fleet 0x2afc.
+test "a new fleet takes the next number and lists the task forces that name it" {
+    let (old_fleet, force_id) = (0x2af1_0000_003du64, 0x228_0000_003du64)
+    let fleet = record.tables.domains.naval.FleetRow { owner: 51, ..blank(0, old_fleet)? }
+    let force = record.tables.domains.naval.TaskForceRow { fleet: old_fleet, roster_owner: 51, logical_owner: 51, ..blank(0, force_id)? }
+    let list = record.tables.domains.presentation.FleetCounterInputRow { task_forces: [force_id], ..blank(0, old_fleet)? }
+    let clock = record.tables.domains.world.ClockRow { navy_id: .Some(0x2afb), ..blank(0, 0)? }
+    for (number, listed, orders, is_right) in [(0x2afcu64, force_id, 1u64, true), (0x2aff, force_id, 1, false), (0x2afc, force_id + 1, 1, false), (0x2afc, force_id, 0, false)] {
+        let made = number << 32 | 0x3d
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Clock, [clock.clone()])?
+        fill(mut a, .Fleets, [fleet.clone()])?
+        fill(mut a, .TaskForces, [force])?
+        fill(mut a, .FleetCounterInputs, [list.clone()])?
+        fill(mut b, .Clock, [record.tables.domains.world.ClockRow { navy_id: .Some(0x2afd), ..clock.clone() }])?
+        fill(mut b, .Fleets, [fleet.clone(), record.tables.domains.naval.FleetRow { id: made, ..fleet.clone() }])?
+        fill(mut b, .TaskForces, [record.tables.domains.naval.TaskForceRow { fleet: made, ..force }])?
+        fill(mut b, .FleetCounterInputs, [record.tables.domains.presentation.FleetCounterInputRow { task_forces: [], ..list.clone() }, record.tables.domains.presentation.FleetCounterInputRow { fleet: made, task_forces: [listed], ..list.clone() }])?
+        let text = if orders == 1 { "25,51:3:CCreateFleetCommand:1" } else { "25,50:3:CCreateFleetCommand:1" }
+        let next = later_of(b)
+        assert judged_by(text, .Fleets, a, b, next)? == (if is_right { (0, 1, 0) } else { (1, 0, 0) })
+        assert judged_by(text, .TaskForces, a, b, next)? == (if is_right { (0, 1, 0) } else { (1, 0, 0) })
+        let lists = judged_by(text, .FleetCounterInputs, a, b, next)?
+        assert if is_right { lists == (0, 1, 1) } else { lists.0 >= 1 }
+    }
+}
+
+// Country 25 decided for the other side of its balance and paid 5.0 political power.
+test "what a decision changed stands an hour later" {
+    let country = record.tables.domains.world.CountryRow { political_power_raw: .Some(5_074_182), ..blank(0, 25)? }
+    let balance = record.tables.domains.politics.PowerBalanceRow { value_raw: -30_000, balance: b"b".to_vec(), left: b"l".to_vec(), right: b"r".to_vec(), trending: b"l".to_vec(), ..blank(0, 0)? }
+    let limit = record.tables.domains.politics.CapitulationRow { surrender_limit_modifier: .Value(.Some(-25_361)), ..blank(0, 25)? }
+    for (later_power, leans, later_limit, owner, power_wrong, balance_wrong, limit_wrong) in [
+        (74_182i64, b"r".to_vec(), -25_365i64, 25u32, 0u64, 0u64, 0u64), (5_074_182, b"r".to_vec(), -25_361, 25, 1, 0, 1), (74_182, b"l".to_vec(), -25_365, 25, 0, 1, 0), (74_182, b"r".to_vec(), -25_365, 24, 1, 2, 1)
+    ] {
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Countries, [country.clone()])?
+        fill(mut a, .PowerBalances, [balance.clone()])?
+        fill(mut a, .Capitulation, [limit.clone()])?
+        fill(mut b, .PowerBalances, [record.tables.domains.politics.PowerBalanceRow { value_raw: -20_000, trending: leans.clone(), ..balance.clone() }])?
+        fill(mut b, .PowerBalanceMembers, [record.tables.domains.politics.PowerBalanceMemberRow { country: 25, ..blank(0, 0)? }])?
+        fill(mut b, .Countries, [record.tables.domains.world.CountryRow { political_power_raw: .Some(later_power), ..country.clone() }])?
+        fill(mut b, .Capitulation, [record.tables.domains.politics.CapitulationRow { surrender_limit_modifier: .Value(.Some(later_limit)), ..limit.clone() }])?
+        let next = later_of(b)
+        fill(mut b, .Countries, [record.tables.domains.world.CountryRow { political_power_raw: .Some(74_182), ..country.clone() }])?
+        fill(mut b, .Capitulation, [record.tables.domains.politics.CapitulationRow { surrender_limit_modifier: .Value(.Some(-25_365)), ..limit.clone() }])?
+        let text = "25,$owner:8:CSelectDecisionCommand:1"
+        assert judged_by(text, .Countries, a, b, next)? == (power_wrong, 1 - power_wrong, 0)
+        let cells: u64 = if leans == balance.trending { 1 } else { 2 }
+        assert judged_by(text, .PowerBalances, a, b, next)? == (if balance_wrong > 0 { (cells, 0, 0) } else { (0, 2, 0) })
+        assert judged_by(text, .Capitulation, a, b, next)? == (limit_wrong, 1 - limit_wrong, 0)
+    }
+}
+
+// Leader 0x1abc took the army of two divisions of country 17 in combat. Countries 3 and 63 had their last reserve in the battle that 345 broke off.
+test "a division in battle follows the leader of its army, and the reserve's modifiers go with the reserve" {
+    let unit = record.tables.domains.land.DivisionRow { roster_owner: 17, logical_owner: 17, orders_group: ARMY, ..blank(0, DIVISION)? }
+    let army = record.tables.domains.land.OrdersGroupRow { country: 17, ..blank(0, ARMY)? }
+    let fighter = record.tables.domains.land.LandCombatDivisionRow { division: DIVISION, role: 2, ..blank(0x2d3a, 1u64 << 63)? }
+    let tree = record.tables.domains.world.ReserveModifierTreeRow { kind: 0, owner: 17, ..blank(0, 17)? }
+    for (commander, role, order, answer, trees) in [(LEADER, 2u8, "25,17:1:CSetArmyLeaderCommand:1", (0u64, 0u64, 1u64), (1u64, 0u64, 0u64)), (LEADER + 1, 2, "25,17:1:CSetArmyLeaderCommand:1", (1, 0, 0), (1, 0, 0)), (LEADER, 2, "25,16:1:CSetArmyLeaderCommand:1", (1, 0, 0), (1, 0, 0))] {
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Divisions, [unit])?
+        fill(mut b, .Divisions, [unit])?
+        fill(mut a, .OrdersGroups, [army.clone()])?
+        fill(mut b, .OrdersGroups, [record.tables.domains.land.OrdersGroupRow { leader: LEADER, ..army.clone() }])?
+        fill(mut a, .LandCombatDivisions, [fighter.clone()])?
+        fill(mut b, .LandCombatDivisions, [record.tables.domains.land.LandCombatDivisionRow { commander, role, ..fighter.clone() }])?
+        fill(mut a, .ReserveModifierTrees, [tree.clone()])?
+        fill(mut b, .ReserveModifierTrees, [record.tables.domains.world.ReserveModifierTreeRow { ..tree.clone() }][..0])?
+        let next = later_of(b)
+        assert judged_by(order, .LandCombatDivisions, a, b, next)? == answer
+        assert judged_by(order, .ReserveModifierTrees, a, b, next)? == trees
+        fill(mut b, .LandCombatDivisions, [fighter.clone()][..0])?
+        assert judged_by(order, .ReserveModifierTrees, a, b, next)? == (0, 0, 1)
+    }
+}
+
+// The war of 63 and 345 ended while ending recorded: 274 and 12,142 dead.
+test "a war that ended stays in the totals of the recording that saw it" {
+    let cells = record.rows.Cells.new()
+    let war = record.tables.domains.world.WarRelationRow { start_hour: 5, first_casualties: 274, second_casualties: 12_142, ..blank(0, 63u64 << 32 | 345)? }
+    let seen: Map<(u32, u32, i32), record.tables.domains.world.WarRelationRow> = Map.new()
+    let _ = seen.insert((63, 345, 5), war)
+    for (dealt, taken, answer) in [(12_142i64, 274i64, true), (12_143, 274, false), (12_142, 0, false)] {
+        let (a, b) = (no_rows(), no_rows())
+        fill(mut a, .Countries, [record.tables.domains.world.CountryRow { canonical_slot: 63, ..blank(0, 63)? }, record.tables.domains.world.CountryRow { canonical_slot: 345, ..blank(0, 345)? }])?
+        let total: record.tables.derived.CasualtyTotalRow = record.tables.derived.CasualtyTotalRow { dealt: .Value(dealt), taken: .Value(taken), unknown: .Value(0), ..blank(0, 63u64 << 32 | 63)? }
+        let other = record.tables.derived.CasualtyTotalRow { dealt: .Value(274), taken: .Value(12_142), unknown: .Value(0), ..blank(0, 345u64 << 32 | 345)? }
+        fill(mut a, .CasualtyTotals, [total, other])?
+        fill(mut b, .CasualtyTotals, [total][..0])?
+        assert ended_wars(a, b, seen, mut cells)? == answer
+        // Ending still has the war: then nothing explains the row.
+        fill(mut a, .WarRelations, [war])?
+        assert !ended_wars(a, b, seen, mut cells)?
+    }
+}
+
+test "a planted value reaches its own cell alone" {
+    let side = no_rows()
+    fill(mut side, .Countries, [record.tables.domains.world.CountryRow { command_power_raw: 5, stability_raw: 6, ..blank(0, 1)? }, record.tables.domains.world.CountryRow { command_power_raw: 8, ..blank(0, 2)? }])?
+    plant(mut side, "Countries 0x1 command_power_raw 7|Countries 0x1 stability_raw @0x2")?
+    let cells = record.rows.Cells.new()
+    let row = sampled<record.tables.domains.world.CountryRow>(side, .Countries, 1, mut cells)?
+    assert row is .Some(one) && one.command_power_raw == 7 && one.stability_raw == 0
+    plant(mut side, "Countries 0x1 row gone")?
+    assert sampled<record.tables.domains.world.CountryRow>(side, .Countries, 1, mut cells)?.is_none() && sampled<record.tables.domains.world.CountryRow>(side, .Countries, 2, mut cells)?.is_some()
+    assert (try plant(mut side, "Countries 0x9 command_power_raw 7")).is_err() && (try plant(mut side, "Countries 0x2 nothing 7")).is_err()
+}

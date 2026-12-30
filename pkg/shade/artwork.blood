@@ -58,8 +58,7 @@ priv fn one_card(move card: Option<wgpu.Card>) -> Vec<wgpu.Card> {
 
 /// Another hand, or none, in place of the one it has, which is given back with all that lies on the card. The shaders stay.
 ///
-/// After a loss of the card every ask is refused in the card's words. Then call this with `.None` BEFORE the new card is opened, for with
-/// Direct3D 12 no window can be set up while any hand holds the old one, and again with a hand on the new one.
+/// After losing the card, call this with `.None` to release its resources before opening a replacement.
 pub fn Artwork.take_card(artwork: Artwork, move card: Option<wgpu.Card>) needs { wgpu.Gpu } {
     let cards = one_card(move card)
     artwork.bench.with { mut bench =>
@@ -69,6 +68,8 @@ pub fn Artwork.take_card(artwork: Artwork, move card: Option<wgpu.Card>) needs {
     for before in move cards { before.close() }
 }
 
+/// Where the time went since this was asked last, for reports.
+pub fn Artwork.took(artwork: Artwork) -> ArtTook { artwork.bench.with { mut bench => std.mem.replace(mut bench.took, ArtTook {}) } }
 /// Whether there is a card that draws. What was refused while there is none may be had in a moment.
 pub fn Artwork.is_ready(artwork: Artwork) -> bool needs { wgpu.Gpu } { artwork.bench.with { mut bench => bench.why_idle() is .None } }
 

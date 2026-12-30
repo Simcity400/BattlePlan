@@ -98,10 +98,11 @@ priv fn shares(mut d: Draws, mut out: str) needs { value.missing.Met } {
         out.push("padded ${tried(try value.format.format_ratio_padded(n, m, f.decimals))}\n")
         let x = small(mut d)
         out.push("percent ${value.format.format_part_share(x)} ${value.format.format_whole_percent(x)} ${value.format.format_tenth_percent(x)}\n")
-        let why = a_reason(mut d)
-        let is_part = d.one_in(4)
+        // Keep the following draws in step with the original corpus.
+        let _ = a_reason(mut d)
+        let _ = d.one_in(4)
         if value.number.Ratio.new(n, m) is .Some(own) {
-            let held: value.Value<value.number.Ratio> = if is_part { value.part(own, why, .AtLeast) } else { .Known(own) }
+            let held: value.Value<value.number.Ratio> = .Known(own)
             out.push("whole ${formatted(value.format.printed_share(held))} ${value.format.prints_whole(held)} ${p(value.format.fraction_of(held))}\n")
         }
     }

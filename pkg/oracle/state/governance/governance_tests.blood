@@ -111,3 +111,31 @@ test "grants are read out of their rows" {
     assert oracle.debugged(inventory.grants[0]) == "ResearchGrant { cost: true, id: 6, name: [120], uses: 2, claims: 1, speed_raw: 0, ahead_raw: 3, cost_raw: 50, technologies: [[116, 97, 110, 107, 115]], categories: [] }"
     assert (try inventory_of([counter, uses], tokens, mut report)) is .Err(refused) && refused.why == "grant child lacks its ordered parent"
 }
+
+test "every research slot has the scale from the recorded stack even after a uniform change" {
+    provide { lua.Native } {
+        let files = [("base", b"NDefines = { NTechnology = { BASE_TECH_COST = 76 } }".to_vec()), ("change", b"NDefines.NTechnology.BASE_TECH_COST = 80.25".to_vec())]
+        let settings = oracle.content_read(try content.defines_values.Defines.load(files))
+        let slots: Vec<record.tables.domains.politics.ResearchInputRow> = []
+        for country in [2u32, 8] {
+            let row: record.tables.domains.politics.ResearchInputRow = record.rows.Row.blank(uint.U128.ZERO)
+            row.country = country
+            row.cost_scale_raw = 8_025_000
+            slots.push(row)
+        }
+        let report = oracle.Report.new(.None)
+        let original = hour_with([record.derive.Held.of_rows(slots, .Complete, .Some(8))?])?
+        compare_scale(original, settings, mut report)
+        assert report.differences.is_empty() && report.scalar_checks == 2 && report.failed_comparisons.is_empty()
+        for slot in mut slots { slot.cost_scale_raw += 1 }
+        let changed = hour_with([record.derive.Held.of_rows(slots, .Complete, .Some(8))?])?
+        compare_scale(changed, settings, mut report)
+        assert report.differences.len() == 2 && report.differences[1].contains("8:0.cost_scale_raw")
+        let empty = oracle.content_read(try content.defines_values.Defines.load([("empty", b"NDefines = {}".to_vec())]))
+        for missing in [empty, .Err("not mounted")] {
+            let refused = oracle.Report.new(.None)
+            compare_scale(changed, missing, mut refused)
+            assert refused.failed_comparisons.len() == 1 && refused.scalar_checks == 0
+        }
+    }
+}

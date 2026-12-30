@@ -15,6 +15,10 @@ priv const LEAST_SERVED: u32 = 2
 pub struct Following {
     priv of: Option<StateOfRun>
     priv tables: Vec<Followed>
+    /// Rows that somebody wants by their keys, which stay the same for the whole run.
+    listed: Vec<Listed>
+    /// The keys of each table read in this run and state of the recording: they stay the same for the whole run.
+    priv keys: Vec<(record.file.TableId, Vec<record.file.Key>)>
 }
 /// No two states of any recordings have the same digest.
 @derive(Copy, Eq)
@@ -24,6 +28,8 @@ priv struct StateOfRun { digest: (u64, u64), run: u32 }
 priv struct Followed {
     table: record.file.TableId
     fields: Vec<record.file.Field>
+    /// None: all of them.
+    rows: Option<Vec<u32>>
     /// The hour of the last answer.
     hour: i32
     /// Whether that was a short step after the one before.
@@ -32,59 +38,71 @@ priv struct Followed {
     ahead: Vec<Ahead>
     /// Up to this hour the changes do not tell how the table stands, so each hour is read by itself.
     unsteady: i32
-    /// The keys of its rows, nothing or one: they stay the same for the whole run.
-    keys: Vec<Vec<record.file.Key>>
 }
 /// `served`: how many hours were answered from it.
 priv struct Ahead { planes: Planes, steps: Steps, served: u32 }
 
-pub fn Following.nothing() -> Following { Following { of: .None, tables: [] } }
+pub fn Following.nothing() -> Following { Following { of: .None, tables: [], listed: [], keys: [] } }
+priv fn Following.keys_of(own: Following, table: record.file.TableId) -> Option<u64> { own.keys.find_index({ held => held.0 == table }) }
 
-/// What `read` answers for the wishes at the hour, with the keys. They are for all rows of their tables.
+/// Lets go of everything that it has of another run or another state of the recording.
+fn Following.turn_to(mut own: Following, on: record.file.Recording, at: record.file.RunHour) {
+    let state = StateOfRun { digest: on.container.digest, run: at.run }
+    if own.of == .Some(state) { return }
+    own.tables = []
+    own.listed = []
+    own.keys = []
+    own.of = .Some(state)
+}
+
+/// What `read` answers for the wishes at the hour, with the keys. They are for all rows of their tables, or for some by their numbers: these get no keys, whoever names them has theirs.
 pub fn Following.tables_at(mut own: Following, on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour) -> Vec<Keyed> needs { record.file.Reading, std.tasks.Tasks } {
-    let (out, places) = own.planes_at(on, kept, wishes, at)
-    let unread: Vec<u64> = [i for i in 0..wishes.len() if out[i].standing.has_values() && own.tables[places[i]].keys.is_empty()]
-    let ids: Vec<record.file.TableId> = [wishes[i].table for i in unread]
+    let out = own.planes_at(on, kept, wishes, at)
+    let ids: Vec<record.file.TableId> = []
+    for i in 0..wishes.len() {
+        if !out[i].standing.has_values() || !(wishes[i].rows is .All) || own.keys_of(wishes[i].table).is_some() { continue }
+        if !ids.contains(wishes[i].table) { ids.push(wishes[i].table) }
+    }
     let read = keys_together(on, kept, at.run, ids)
+    let failed: Vec<(record.file.TableId, record.file.Refused)> = []
+    for k in 0..ids.len() {
+        let keys = std.mem.replace(mut read[k], .Ok([]))
+        // Those that cannot be read now may be read the next time.
+        match move keys {
+            .Ok(all) => own.keys.push((ids[k], move all))
+            .Err(why) => failed.push((ids[k], why))
+        }
+    }
     let made: Vec<Keyed> = Vec.with_capacity(wishes.len())
-    let next: u64 = 0
     for planes in move out {
         let i = made.len()
-        let place = places[i]
-        if !planes.standing.has_values() {
+        if !planes.standing.has_values() || !(wishes[i].rows is .All) {
             made.push(Keyed { planes, keys: .Ok([]) })
             continue
         }
-        if next < unread.len() && unread[next] == i {
-            let keys = std.mem.replace(mut read[next], .Ok([]))
-            next += 1
-            // Whoever does not go on needs them this once. Those that cannot be read now may be read the next time.
-            if own.tables[place].goes_on && keys is .Ok(all) { own.tables[place].keys = [all.clone()] }
-            made.push(Keyed { planes, keys: move keys })
+        if own.keys_of(wishes[i].table) is .Some(at_key) {
+            made.push(Keyed { planes, keys: .Ok(own.keys[at_key].1.clone()) })
             continue
         }
-        made.push(Keyed { planes, keys: .Ok(own.tables[place].keys[0].clone()) })
+        let refusal = if failed.find_index({ held => held.0 == wishes[i].table }) is .Some(at_err) { failed[at_err].1.clone() } else { record.file.Refused.Inconsistent { why: "table keys were not read" } }
+        made.push(Keyed { planes, keys: .Err(refusal) })
     }
     made
 }
 
-/// The planes, and for each wish the place of its table in `own.tables`.
-priv fn Following.planes_at(mut own: Following, on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour) -> (Vec<Planes>, Vec<u64>) needs { record.file.Reading, std.tasks.Tasks } {
-    let state = StateOfRun { digest: on.container.digest, run: at.run }
-    if own.of != .Some(state) {
-        own.tables = []
-        own.of = .Some(state)
-    }
+/// The planes for each wish.
+priv fn Following.planes_at(mut own: Following, on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
+    own.turn_to(on, at)
     // Nobody goes on with a table that was not asked for so long.
     own.tables.retain { held => (at.hour.to_i64() - held.hour.to_i64()).abs() <= HOURS_AHEAD.to_i64() }
     let ends = if on.run(at.run) is .Some(run) { run.directory.through } else { at.hour }
     let out: Vec<Planes> = [Planes.nothing() for _ in wishes]
     let (alone, together, places): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     for i in 0..wishes.len() {
-        assert wishes[i].rows is .All
-        let .Some(place) = own.tables.find_index({ held => held.table == wishes[i].table && held.fields == wishes[i].fields }) else {
+        let rows: Option<Vec<u32>> = match wishes[i].rows { .All => .None, .Rows(few) => .Some(few.clone()), _ => { assert wishes[i].rows is .All; .None } }
+        let .Some(place) = own.tables.find_index({ held => held.table == wishes[i].table && held.fields == wishes[i].fields && held.rows == rows }) else {
             places.push(own.tables.len())
-            own.tables.push(Followed { table: wishes[i].table, fields: wishes[i].fields.clone(), hour: at.hour, goes_on: false, ahead: [], unsteady: std.i32.MIN, keys: [] })
+            own.tables.push(Followed { table: wishes[i].table, fields: wishes[i].fields.clone(), rows, hour: at.hour, goes_on: false, ahead: [], unsteady: std.i32.MIN })
             alone.push(i)
             continue
         }
@@ -125,7 +143,7 @@ priv fn Following.planes_at(mut own: Following, on: record.file.Recording, kept:
             next += 1
         }
     }
-    (move out, move places)
+    out
 }
 
 /// Where an hour lies for whoever has the last one.

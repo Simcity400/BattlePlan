@@ -254,6 +254,17 @@ def compare(name, pattern, theirs, room, measure):
     return not wrong
 
 
+def saw_waiting(name, answers):
+    """The finished campaign has real hours, then saving or discarding clears them."""
+    lines = iter(answers)
+    return (
+        any(line.startswith("finish:unsaved: saved ") for line in lines)
+        and any(re.fullmatch(r"waiting: [1-9]\d* hours -?\d+ to -?\d+", line) for line in lines)
+        and any(line.startswith(SAYS[name]) for line in lines)
+        and next((line for line in lines if line.startswith("waiting: ")), None) == "waiting: nothing"
+    )
+
+
 def scenario(name, patterns):
     source, programs = SCENARIOS[name]
     rooms = {}
@@ -261,8 +272,8 @@ def scenario(name, patterns):
         room = f"{name}-{pattern}"
         make(source, room)
         rooms[pattern] = (room, play(room, programs, pattern))
-    if name in SAYS and (not any(line.startswith(SAYS[name]) for line in rooms["r"][1]) or not any(line.startswith("waiting: ") and " hours " in line for line in rooms["r"][1])):
-        print(f"{name}: Rust says nothing of waiting hours, so nothing is compared")
+    if name in SAYS and not saw_waiting(name, rooms["r"][1]):
+        print(f"{name}: expected waiting hours after finish and none after saving or discarding in Rust")
         print("\n".join(rooms["r"][1]))
         return False
     good = all([compare(name, pattern, (rooms[pattern][1], rooms["r"][1]), rooms[pattern][0], rooms["r"][0]) for pattern in patterns])

@@ -1,0 +1,215 @@
+/// Whole steps that were packed and taken in again, against the same hours drawn one after the other.
+namespace facts.kit
+
+/// Something that begins at an hour: what a line holds from then on, or, for line `KNOWN`, what is known.
+priv struct Turn { hour: i32, line: u64, reading: Reading, light: Light }
+priv const KNOWN: u64 = 99
+priv const LINES: u64 = 7
+priv const WORDS: [str; 3] = ["No time", "Nobody was there", "Orders are unknown"]
+priv fn next(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+/// Some lines move often and others hardly ever, and now and then nothing is known.
+priv fn turns(seed: u64, first: i32, last: i32) -> Vec<Turn> {
+    let (all, state): (Vec<Turn>, u64) = ([], seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    for line in 0..LINES {
+        let hour = first + (next(mut state) % 40).to_i32() * (line % 3).to_i32()
+        let units: i64 = 5_000 * line.to_i64()
+        while hour <= last {
+            let kind = next(mut state) % 20
+            units += (next(mut state) % 2_001).to_i64() - 1_000
+            let why = (next(mut state) % 3).to_u32()
+            let reading: Reading = if kind == 0 { .Absent } else if kind == 1 { .Missing(why) } else if line == 6 { .Value(std.i64.MAX - units) } else { .Value(units) }
+            all.push(Turn { hour, line, reading, light: .Lit })
+            hour += 1 + (next(mut state) % (match line { 0 => 3, 1 => 700, 2 => 40, _ => 200 })).to_i32()
+        }
+    }
+    let hour = first + 900
+    while hour <= last {
+        let why = (next(mut state) % 3).to_u32()
+        all.push(Turn { hour, line: KNOWN, reading: .Absent, light: if why == 0 { .Gap(why) } else { .Blind(why) } })
+        hour += 1 + (next(mut state) % 90).to_i32()
+        all.push(Turn { hour, line: KNOWN, reading: .Absent, light: .Lit })
+        hour += 1 + (next(mut state) % 3_000).to_i32()
+    }
+    all.sort_by_key { turn => (turn.hour, turn.line) }
+    all
+}
+/// Draws hours as every drawing does: the first with all that is there then.
+priv fn play(turns: [Turn], from: i32, last: i32, mut out: Points) { play_by(turns, from, last, { line => line * 3 }, mut out) }
+priv fn play_by(turns: [Turn], from: i32, last: i32, key_of: u64 -> u64, mut out: Points) {
+    let whys: Vec<u32> = [out.why(text) for text in WORDS]
+    let held: Vec<Reading> = [Reading.Absent for _ in 0..LINES]
+    let (light, at): (Light, u64) = (.Lit, 0)
+    let is_first = true
+    while is_first || (at < turns.len() && turns[at].hour <= last) {
+        let hour = if is_first { from } else { turns[at].hour }
+        let was = light
+        let moved: Vec<u64> = []
+        while at < turns.len() && turns[at].hour <= hour {
+            if turns[at].line == KNOWN { light = turns[at].light.renumbered(whys) } else { held[turns[at].line] = turns[at].reading.renumbered(whys); moved.push(turns[at].line) }
+            at += 1
+        }
+        out.hour = hour
+        out.light(light)
+        if light == .Lit { for line in 0..LINES { if is_first || was != .Lit || moved.contains(line) { out.put(key_of(line), held[line]) } } }
+        is_first = false
+    }
+}
+/// What every line comes to in each step, and what is known, in words.
+priv fn words(move points: Points) -> Vec<str> {
+    let reasons = points.reasons.clone()
+    let all: Vec<str> = []
+    for block in (move points).into_blocks(std.i64.MIN) {
+        all.push("block ${block.at} ${block.shift} ${block.first} ${block.steps}")
+        for held in block.lights { all.push("${held.hour} ${match held.light { .Lit => "known", .Gap(why) => "gap ${reasons[why.to_u64()]}", .Blind(why) => "dark ${reasons[why.to_u64()]}" }}") }
+        for line in 0..block.keys.len() {
+            for step in 0..block.steps {
+                let (sum, why) = block.step(line, step)
+                if !sum.is_empty() { all.push("${block.keys[line]} $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.flags} ${if why == NO_REASON { "" } else { reasons[why.to_u64()].clone() }}") }
+            }
+        }
+    }
+    all
+}
+priv const BEGAN: i32 = 1_003
+/// All that was drawn in one cell.
+priv fn cell_of(move points: Points) -> Vec<u8> {
+    let .Told(own) = (move points).into_whole_steps() else { return [] }
+    let cells = own.cells(20, { _ => 0 })
+    if cells.len() == 1 { cells[0].bytes.clone() } else { [] }
+}
+
+test "steps out of a recording between hours that are drawn come to what drawing all hours comes to" {
+    let (last, looked): (i32, u64) = (BEGAN + 9_000, 0)
+    for seed in 1..=12u64 {
+        let all = turns(seed, BEGAN, last)
+        let whole = Points.new(BEGAN, 9_983, .Some(4))
+        play(all, BEGAN, 9_983, mut whole)
+        let bytes = cell_of(move whole)
+        let blocks = step_blocks(bytes, 0)?
+        assert blocks.len() == 10 && blocks[0].from == BEGAN.to_i64() && blocks[9].until == 9_984
+        for shift in [4u32, 5, 8, 9] {
+            for (from, end) in [(BEGAN, last), (2_048, 9_471), (BEGAN + 1, 7_777), (5_120, 5_375)] {
+                let (right, made) = (Points.new(from, end, .Some(shift)), Points.new(from, end, .Some(shift)))
+                play(all, from, end, mut right)
+                let hour = from
+                for at in 0..blocks.len() {
+                    let block: view StepBlock = blocks[at]
+                    // Blocks that lie outside, and one that is left out so that hours between two are drawn.
+                    if block.from == 6_144 { continue }
+                    let begins = std.num.max(hour.to_i64(), if block.from == BEGAN.to_i64() && hour == BEGAN { block.from } else { (std.num.max(hour.to_i64(), block.from) + 15) & ~15 })
+                    let until = block.whole_until(begins, end.to_i64() + 1)
+                    if until <= begins { continue }
+                    if begins > hour.to_i64() { play(all, hour, (begins - 1).to_i32(), mut made) }
+                    made.take_steps(blocks, [StepPlace { block: at, series: 0 }], [[]], begins, until)?
+                    hour = until.to_i32()
+                    looked += 1
+                }
+                if hour <= end { play(all, hour, end, mut made) }
+                assert words(move made) == words(move right)
+            }
+        }
+    }
+    assert looked > 1_000
+}
+test "steps of some lines alone leave the others out" {
+    let all = turns(3, BEGAN, 4_095)
+    let whole = Points.new(BEGAN, 4_095, .Some(4))
+    play(all, BEGAN, 4_095, mut whole)
+    let bytes = cell_of(move whole)
+    let made = Points.new(BEGAN, 4_095, .Some(4))
+    let blocks = step_blocks(bytes, 0)?
+    for at in 0..blocks.len() { made.take_steps(blocks, [StepPlace { block: at, series: 0 }], [[3, 12]], blocks[at].from, blocks[at].until)? }
+    let keys = made.keys.clone()
+    keys.sort()
+    assert keys == [3u64, 12]
+}
+test "hours that could not be read are not packed, and bytes that are no steps are refused" {
+    let lost = Points.new(BEGAN, 2_047, .Some(4))
+    lost.lost = true
+    assert (move lost).into_whole_steps() is .Unread
+    let damaged = Points.new(BEGAN, 2_047, .Some(4))
+    damaged.is_damaged = true
+    assert (move damaged).into_whole_steps() is .Damaged
+    let whole = Points.new(BEGAN, 2_047, .Some(4))
+    play(turns(5, BEGAN, 2_047), BEGAN, 2_047, mut whole)
+    let bytes = cell_of(move whole)
+    // Whatever a byte is changed to, the program goes on: it is refused, or it tells something else.
+    for at in 0..bytes.len() {
+        for change in [1u8, 128, 255] {
+            let other = bytes.clone()
+            other[at] = other[at] ^ change
+            let told = try step_blocks(other, 0)
+            let .Ok(blocks) = told else { continue }
+            for own in 0..blocks.len() {
+                let points = Points.new(BEGAN, 2_047, .Some(4))
+                if blocks[own].from == BEGAN.to_i64() && blocks[own].until <= 2_048 { let _ = try points.take_steps(blocks, [StepPlace { block: own, series: 0 }], [[]], blocks[own].from, blocks[own].until) }
+            }
+        }
+    }
+    assert (try step_blocks(bytes.view_of()[..bytes.len() - 1], 0)) is .Err(_)
+}
+
+test "steps cut by country are together what they were, and each cell has the lines of its own alone" {
+    let last = BEGAN + 6_000
+    let (whole, right) = (Points.new(BEGAN, 6_991, .Some(4)), Points.new(BEGAN, 6_991, .Some(4)))
+    let all = turns(9, BEGAN, last)
+    play_by(all, BEGAN, 6_991, { line => (line % 3) << 32 | line }, mut whole)
+    play_by(all, BEGAN, 6_991, { line => (line % 3) << 32 | line }, mut right)
+    let .Told(steps) = (move whole).into_whole_steps() else { assert false; return }
+    let cells = steps.cells(12, { slot => slot.to_u64() })
+    assert [(cell.stretch, cell.row) for cell in cells] == [(0i64, 0u64), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)].to_vec()
+    let made = Points.new(BEGAN, 6_991, .Some(4))
+    let blocks: Vec<StepBlock> = []
+    for cell in cells {
+        assert cell.upper.to_u64() == cell.row
+        let own = step_blocks(cell.bytes, cell.upper)?
+        for block in own { for key in block.keys { assert key >> 32 == cell.row } }
+        blocks.append_move(own)
+    }
+    let from = BEGAN.to_i64()
+    while from < 6_992 {
+        let places: Vec<StepPlace> = [StepPlace { block: at, series: 0 } for at in 0..blocks.len() if blocks[at].from == from]
+        assert !places.is_empty() && places.len() <= 3
+        let until = blocks[places[0].block].until
+        made.take_steps(blocks, places, [[]], from, until)?
+        from = until
+    }
+    assert words(move made) == words(move right)
+}
+test "longer steps made of whole ones are those that drawing gives, up to the last that is over" {
+    let all = turns(4, BEGAN, 9_000)
+    // From within a step on, and to within another.
+    let (fine, long) = (Points.new(BEGAN, 8_991, .Some(4)), Points.new(BEGAN, 8_959, .Some(8)))
+    play(all, BEGAN, 8_991, mut fine)
+    play(all, BEGAN, 8_959, mut long)
+    let .Told(steps) = (move fine).into_whole_steps() else { assert false; return }
+    let (.Some(made), .Told(right)) = (steps.coarser(8, 8_992), (move long).into_whole_steps()) else { assert false; return }
+    let (own, other) = (made.cells(14, { _ => 0 }), right.cells(14, { _ => 0 }))
+    assert own.len() == 1 && other.len() == 1
+    let (one, two) = (Points.new(BEGAN, 8_959, .Some(8)), Points.new(BEGAN, 8_959, .Some(8)))
+    one.take_steps(step_blocks(own[0].bytes, 0)?, [StepPlace { block: 0, series: 0 }], [[]], BEGAN.to_i64(), 8_960)?
+    two.take_steps(step_blocks(other[0].bytes, 0)?, [StepPlace { block: 0, series: 0 }], [[]], BEGAN.to_i64(), 8_960)?
+    assert words(move one) == words(move two)
+}
+
+test "both ranges of an older chart step open as one series" {
+    // Endpoints 10 and 20. The first line has only the second range (6..24).
+    // The other also has a first range (3..21) and an old reference to a reason.
+    let block = StepBlock {
+        shift: 4, from: 0, until: 16, first: 0, steps: 1, reasons: ["old"], lights: []
+        keys: [1, 2], ends: [7, 16], bytes: [1, 3, 0, 20, 20, 7, 36, 1, 67, 1, 20, 20, 14, 2, 7, 36]
+    }
+    let sums: Vec<Sum> = []
+    let whys: Vec<u32> = []
+    for line in 0..2u64 {
+        block.unpack(line, mut sums, mut whys)?
+        assert sums.len() == 1 && sums[0].first == 10 && sums[0].last == 20
+        assert sums[0].min == (if line == 0 { 6 } else { 3 }) && sums[0].max == 24
+        assert sums[0].flags == value.series.VALUE && whys == [NO_REASON]
+    }
+}

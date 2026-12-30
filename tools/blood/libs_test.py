@@ -1,5 +1,6 @@
 """How the C libraries come into the tree: python tools/blood/libs_test.py"""
 import hashlib
+import http.client
 import io
 from pathlib import Path
 import shutil
@@ -7,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
@@ -38,6 +40,19 @@ class Libraries(unittest.TestCase):
         path.write_text(f'address = "{(self.folder / "lib-1.tar.gz").as_uri()}"\nsha256 = "{sha256 or hashlib.sha256(self.data).hexdigest()}"\ninto = "pkg/lib"\n{more}', encoding="utf-8")
         return path
 
+    def test_signer_installs_both_windows_libraries_on_a_clean_checkout(self):
+        self.pin('[take]\n"lib-1/other" = "unrelated"\n')
+        for name, files in (("accesskit", '"lib-1/a.h" = "libaccesskit.a"\n"lib-1/other" = "accesskit.lib"'),
+                            ("sdl3", '"lib-1/other" = "SDL3.lib"')):
+            manifest = self.tree / "libs" / f"{name}.toml"
+            manifest.write_text(f'address = "lib-1.tar.gz"\nsha256 = "{hashlib.sha256(self.data).hexdigest()}"\n'
+                                f'into = "pkg/{name}"\nlinux_build_root = "/build/"\n[take]\n{files}\n', encoding="utf-8")
+        with mock.patch.object(sys, "argv", ["libs.py", "--signer", "--offline", "--from", str(self.folder)]):
+            self.assertEqual(libs.main(), 0)
+        self.assertEqual((self.tree / "pkg/accesskit/accesskit.lib").read_bytes(), b"x")
+        self.assertEqual((self.tree / "pkg/sdl3/SDL3.lib").read_bytes(), b"x")
+        self.assertFalse((self.tree / "pkg/lib").exists())
+
     def test_an_archive_is_fetched_once_and_only_what_is_wanted_is_laid(self):
         manifest = self.pin('[take]\n"lib-1/a.h" = "include/a.h"\n')
         self.assertEqual(libs.install(manifest, []), "laid into pkg/lib")
@@ -46,6 +61,31 @@ class Libraries(unittest.TestCase):
         shutil.rmtree(self.tree / "pkg" / "lib")
         with mock.patch.object(libs.urllib.request, "urlopen", side_effect=OSError("no network")):
             self.assertEqual(libs.install(manifest, []), "laid into pkg/lib", "another worktree takes the kept archive")
+
+    def test_an_interrupted_download_starts_over_and_only_verified_bytes_are_kept(self):
+        pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
+        kept = libs.shared() / "archives" / pin["sha256"]
+        reset = urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        outage = urllib.error.HTTPError(pin["address"], 503, "busy", {}, io.BytesIO())
+        broken = mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"part")
+        replies = [reset, outage, broken, io.BytesIO(self.data)]
+        with mock.patch("time.sleep"), mock.patch.object(libs.urllib.request, "urlopen", side_effect=replies):
+            self.assertEqual(libs.archive(pin, []), self.data)
+        self.assertTrue(outage.closed)
+        self.assertEqual(kept.read_bytes(), self.data)
+
+    def test_permanent_errors_and_wrong_bytes_are_final_and_outages_still_fail(self):
+        pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
+        missing = urllib.error.HTTPError(pin["address"], 404, "missing", {}, io.BytesIO())
+        cases = [(missing, urllib.error.HTTPError, 1), (io.BytesIO(b"wrong"), libs.Refused, 1), (TimeoutError(), TimeoutError, 4)]
+        for result, error, attempts in cases:
+            get = mock.Mock(side_effect=[result] * attempts)
+            with self.subTest(error=error), mock.patch("time.sleep"), mock.patch.object(libs.urllib.request, "urlopen", get):
+                with self.assertRaises(error):
+                    libs.archive(pin, [])
+                self.assertEqual(get.call_count, attempts)
+                self.assertFalse((libs.shared() / "archives" / pin["sha256"]).exists())
 
     def test_other_bytes_than_the_pinned_ones_are_refused_wherever_they_come_from(self):
         manifest = self.pin('[take]\n"lib-1/a.h" = "a.h"\n', "0" * 64)

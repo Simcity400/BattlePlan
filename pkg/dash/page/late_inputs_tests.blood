@@ -1,0 +1,51 @@
+/// A widget can be opened while the files needed by one of its datasets are still being read.
+namespace dash.page
+
+test "each input of every widget may arrive last without changing the finished page" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        let opened = campaign.open.Campaign.of(move on, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let all = facts.all.every_dataset()
+        opened.show_line(0)
+        opened.want(all, [])
+        opened.prepare(all)?
+        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
+        let (kit, kinds, role) = (widget.family.Kit.new(), dash.kinds.Kinds.new(), settings.campaigns.Role { number: 0 })
+        let (catalogue, icons, around) = (kinds.built(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: .Player, groups: [] }
+        let moment = Moment.resting(5_000)
+        let place = settings.pages.ShownPage { page: settings.pages.PageId { text: "pending" }, layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+        let wrong: Vec<str> = []
+        let seen: Vec<settings.pages.ViewRef> = []
+        for placements in any_pages(catalogue) {
+            for own in placements { if !seen.contains(own.view) { seen.push(own.view.clone()) } }
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, 700.0, at.to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+            let area = draw.marks.Rect.of(0.0, 0.0, 700.0, placements.len().to_f32() * 420.0)
+            let shown = Shown { kinds, place, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }
+            let fresh = Page.new()
+            whole_turn(mut fresh, track, opened, shown, moment, kit)
+            let expected = [told(mut fresh, at) for at in 0..placements.len()]
+            for dataset in datasets_of(kinds, catalogue, placements, role, role) {
+                let early = Page.new()
+                opened.lacks_content([dataset])
+                whole_turn(mut early, track, opened, shown, moment, kit)
+                opened.lacks_content([])
+                whole_turn(mut early, track, opened, shown, moment, kit)
+                for at in 0..placements.len() {
+                    let view: view settings.pages.ViewRef = placements[at].view
+                    if told(mut early, at) != expected[at] || early.body(at) != fresh.body(at) {
+                        wrong.push("${view.kind}/${view.view} after ${dataset.descriptor().name}")
+                    }
+                }
+            }
+        }
+        assert catalogue.views.all({ own => seen.contains(own.view) })
+        assert std.text.join(wrong, "\n") == ""
+    }
+}

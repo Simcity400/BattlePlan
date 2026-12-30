@@ -44,7 +44,11 @@ priv fn journal_hours(mut journal: record.journal.Journal, capture: u32) needs {
         let .Some(next) = found else { break }
         let line = ""
         match next {
-            .Begin { .. } => line = "begin $capture"
+            .Begin { identity, .. } => {
+                let told = record.columnar.section.CaptureIdentity.read(identity) catch { refused => fail wrong(refused) }
+                columns = record.journal.capture_columns(mut store, told.schema) catch { refused => fail wrong(refused) }
+                line = "begin $capture"
+            }
             .Run { branch, why, first_hour } => {
                 store.begin_run(first_hour)
                 line = "run $capture $branch $first_hour $why"

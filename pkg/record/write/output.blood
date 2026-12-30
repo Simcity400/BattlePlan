@@ -15,6 +15,10 @@ linear struct Output {
     priv waiting: std.bytes.Bytes
     /// Why the recording can't be gone on with here: something was not written, so what the writer knows is more than the file holds.
     priv broken: Option<NotWritten>
+    /// The file was made shorter, and the disk may not have that yet (`cut_last`).
+    priv was_cut: bool = false
+    /// Nanoseconds that somebody waited for the disk.
+    waited: u64 = 0
 }
 
 /// Goes on at the end of a file that is open for reading and writing.
@@ -55,6 +59,7 @@ fn Output.flush(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
 /// Writes over bytes that were handed to the system before.
 fn Output.write_at(mut output: Output, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
     output.usable()?
+    if output.was_cut { output.wait()? }
     let done = try std.sys.Fs.write_at(output.fd, at, bytes)
     if done is .Err(error) { output.fail_with(error)? }
 }
@@ -68,15 +73,35 @@ priv fn Output.fail_with(mut output: Output, error: std.sys.IoError) fails { Not
 /// Everything appended is on the disk when this returns.
 fn Output.sync(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
     output.flush()?
-    let done = try std.sys.Fs.sync(output.fd, .Ordered)
-    if done is .Err(error) { output.fail_with(error)? }
+    output.wait()?
 }
-
+priv fn Output.wait(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
+    let began = std.perf.now_ns()
+    let done = try std.sys.Fs.sync(output.fd, .Ordered)
+    output.waited += std.perf.now_ns() - began
+    if done is .Err(error) { output.fail_with(error)? }
+    output.was_cut = false
+}
 fn Output.cut(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
     output.flush()?
     let done = try std.sys.Fs.truncate(output.fd, length)
     if done is .Err(error) { output.fail_with(error)? }
     output.written = length
+}
+
+/// Truncate a failed append directly. Flushing the pending buffer here would retry the failed write.
+fn Output.discard_after(output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
+    let actual = std.sys.Fs.size(output.fd) catch { error => fail .File(error) }
+    if actual <= length { return }
+    std.sys.Fs.truncate(output.fd, length) catch { error => fail .File(error) }
+    std.sys.Fs.sync(output.fd, .Ordered) catch { error => fail .File(error) }
+}
+
+/// Cuts what a new revision before it no longer needs. As long as the disk doesn't have that, the revision at the old end is the newest one there, whole and with the same hours. So nobody waits for
+/// it, but before anything is written over what that revision names.
+fn Output.cut_last(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
+    output.cut(length)?
+    output.was_cut = true
 }
 
 fn Output.read(output: Output, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { NotWritten } {

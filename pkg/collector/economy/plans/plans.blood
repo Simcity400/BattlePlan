@@ -53,9 +53,13 @@ pub struct Plans {
     priv ways: collector.raw.Picture
     priv places: collector.raw.Picture
     priv faces: collector.raw.Picture
+    /// Count the hours in which the plans, the armies or the fronts were read anew. As long as one is what it was when its table was told, the table is what it was.
+    priv changes: Changes
     priv held: PlansHeld
     pub withheld: collector.memory.Withheld
 }
+@derive(Copy)
+priv struct Changes { orders: u64, groups: u64, fronts: u64 }
 priv struct PlansHeld {
     orders: collector.projection.Held<PlanNote>
     groups: collector.projection.Held<[u32; 4]>
@@ -68,7 +72,7 @@ pub fn Plans.new() -> Plans {
         sources: engine.land.SourceView { plans: [], source: .Rows(0), groups: [], group_source: .Rows(0), primary: [], assigned: [], assigned_source: .Rows(0), hosts: engine.equipment.AssignedSources {} }
         order: engine.equipment.PlanOrder {}, links: [], names: [], sections: [], scratch: engine.equipment.OrderInstanceChildFrontsScratch {}, group_names: [], execution: engine.land.OrderExecutionPrepared.new()
         memo: engine.world.DefinitionMemo.try_with_capacity(3), fronts: Fronts.nothing(), invasions: collector.economy.Found.nothing(), why: .None, stamp: 0, roster: collector.economy.Roster.nobody()
-        ways: collector.raw.Picture.new("ArmyOrderPlans"), places: collector.raw.Picture.new("Fronts"), faces: collector.raw.Picture.new("Fronts"), held: PlansHeld.new(), withheld: collector.memory.Withheld.nothing()
+        ways: collector.raw.Picture.new("ArmyOrderPlans"), places: collector.raw.Picture.new("Fronts"), faces: collector.raw.Picture.new("Fronts"), changes: Changes { orders: 0, groups: 0, fronts: 0 }, held: PlansHeld.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn Plans.each_picture(mut plans: Plans, visit: (mut collector.raw.Picture) -> ()) {
@@ -101,6 +105,7 @@ pub fn Plans.read(mut plans: Plans, at: collector.projection.At, orders: engine.
         plans.fronts = Fronts.nothing()
         plans.places.forget()
         plans.faces.forget()
+        plans.changes.fronts += 1
         plans.why = .Some(why.clone())
         return
     }
@@ -111,10 +116,12 @@ pub fn Plans.read(mut plans: Plans, at: collector.projection.At, orders: engine.
         read_groups(mut plans.sources, mut plans.group_names, orders, mut times, mut plans.withheld)
         read_orders(mut plans.sources, mut plans.order, mut plans.links, mut plans.names, orders, parts, mut times, mut plans.withheld)
         plans.stamp = orders.stamp
+        plans.changes.orders += 1
+        plans.changes.groups += 1
     }
     if !plans.roster.goes_on(at.game) { plans.ways.forget() }
-    read_execution(mut plans.ways, mut plans.sources, plans.order, mut plans.execution, mut plans.sections, mut plans.scratch, orders, countries, at.game, mut times, mut plans.withheld)
-    times.timed(.Fronts) { mut _inner => read_fronts(mut plans.places, mut plans.faces, mut plans.fronts, plans.sources, is_same, mut plans.withheld) }
+    if read_execution(mut plans.ways, mut plans.sources, plans.order, mut plans.execution, mut plans.sections, mut plans.scratch, orders, countries, at.game, mut times, mut plans.withheld) { plans.changes.orders += 1 }
+    if times.timed(.Fronts, { mut _inner => read_fronts(mut plans.places, mut plans.faces, mut plans.fronts, plans.sources, is_same, mut plans.withheld) }) { plans.changes.fronts += 1 }
     read_invasions(mut plans.invasions, plans.memo, orders, countries, at.game, mut times, mut plans.withheld)
 }
 priv fn read_groups(mut sources: engine.land.SourceView, mut names: Vec<u8>, orders: engine.land.OrderExecutionOrders, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
@@ -145,13 +152,13 @@ priv fn walk_orders(mut sources: engine.land.SourceView, mut order: engine.equip
     }
     sources.source = walk.outcome.clone()
 }
-/// Whether an invasion or a paradrop has a way, and which fronts an army group hands on. Both go into the rows of the plans.
+/// Whether an invasion or a paradrop has a way, and which fronts an army group hands on. Both go into the rows of the plans. Whether it was looked for anew.
 priv fn read_execution(
     mut picture: collector.raw.Picture, mut sources: engine.land.SourceView, order: engine.equipment.PlanOrder, mut execution: engine.land.OrderExecutionPrepared, mut sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
     mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, orders: engine.land.OrderExecutionOrders, countries: engine.country.NativeReferenceContext, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld
-) needs { collector.core.Reading } {
-    times.timed(.ArmyOrderPlans) { mut _inner =>
-        let _ = picture.piece(ALL) { mut log =>
+) -> bool needs { collector.core.Reading } {
+    let seen = times.timed(.ArmyOrderPlans) { mut _inner =>
+        picture.piece(ALL) { mut log =>
             // Much of it may be missing without a refusal. `Noting` sees to it that it is looked for again.
             provide { engine.memory.Memory.Noting() } {
                 withheld.reading(.ArmyOrderPlans, { => complete_orders(mut sources, order, mut execution, mut sections, mut scratch, orders, countries, game) })
@@ -159,6 +166,7 @@ priv fn read_execution(
             }
         }
     }
+    seen != .Same
 }
 priv fn complete_orders(
     mut sources: engine.land.SourceView, order: engine.equipment.PlanOrder, mut execution: engine.land.OrderExecutionPrepared, mut sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
@@ -188,8 +196,9 @@ priv fn read_invasions(
     }
 }
 
-/// Looks at every front that a plan is bound to, each once: first where they lie, then each by its address. Without another plan (`is_same`) they are the same fronts.
-priv fn read_fronts(mut places: collector.raw.Picture, mut faces: collector.raw.Picture, mut fronts: Fronts, sources: engine.land.SourceView, is_same: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+/// Looks at every front that a plan is bound to, each once: first where they lie, then each by its address. Without another plan (`is_same`) they are the same fronts. Whether any of them, or what is said of all, may be another.
+priv fn read_fronts(mut places: collector.raw.Picture, mut faces: collector.raw.Picture, mut fronts: Fronts, sources: engine.land.SourceView, is_same: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading } {
+    let has_changed = !is_same
     if !is_same {
         let bound = try engine.land.Front.bound(sources.plans, sources.source)
         if bound is .Err(refused) {
@@ -197,22 +206,23 @@ priv fn read_fronts(mut places: collector.raw.Picture, mut faces: collector.raw.
             faces.forget()
             fronts = Fronts.nothing()
             fronts.end = .Unavailable(refused.why.clone())
-            return
+            return true
         }
         if fronts.take_handles(bound.ok() ?? []) { places.forget() }
     }
-    look_at_places(mut places, mut fronts, mut withheld)
-    look_at_faces(mut faces, mut fronts, mut withheld)
+    if look_at_places(mut places, mut fronts, mut withheld) { has_changed = true }
+    if look_at_faces(mut faces, mut fronts, mut withheld) { has_changed = true }
     let count: u64 = 0
     fronts.end = .Rows(0)
     for front in fronts.all {
         if front.why is .Some(why) {
             fronts.end = .Unavailable(why.clone())
-            return
+            return true
         }
         count += front.rows.len()
     }
     fronts.end = .Rows(count)
+    has_changed
 }
 /// `handles` rise, and one that two plans share is there twice. A front that was there before keeps what is known of it. True when these are others.
 priv fn Fronts.take_handles(mut fronts: Fronts, handles: [u64]) -> bool {
@@ -232,8 +242,8 @@ priv fn Fronts.take_handles(mut fronts: Fronts, handles: [u64]) -> bool {
     fronts.is_other = true
     true
 }
-/// Where they all lie is one piece: each is looked up in the same table of the game, whose head is another one whenever any front comes or goes. One that lies elsewhere now is a new one.
-priv fn look_at_places(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+/// Where they all lie is one piece: each is looked up in the same table of the game, whose head is another one whenever any front comes or goes. One that lies elsewhere now is a new one. Whether they were looked up anew.
+priv fn look_at_places(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading } {
     let found: Vec<Result<Option<u64>, engine.memory.Refused>> = []
     let seen = picture.piece(ALL) { mut log =>
         provide { engine.memory.Memory.Noting() } {
@@ -243,7 +253,7 @@ priv fn look_at_places(mut picture: collector.raw.Picture, mut fronts: Fronts, m
             if found.any({ one => one is .Err(_) }) { log.fail_tables(FRONTS) }
         }
     }
-    if seen == .Same { return }
+    if seen == .Same { return false }
     for i in 0..found.len() {
         let address: Option<u64> = if found[i] is .Ok(place) { place } else { .None }
         let is_moved = fronts.all[i].address != address
@@ -253,15 +263,22 @@ priv fn look_at_places(mut picture: collector.raw.Picture, mut fronts: Fronts, m
         } else if is_moved || fronts.all[i].address.is_none() { fronts.all[i] = KnownFront.at(fronts.all[i].handle, address) }
         if is_moved { fronts.is_other = true }
     }
+    true
 }
-/// A front is a piece by its address, and its handle is read there.
-priv fn look_at_faces(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+/// A front is a piece by its address, and its handle is read there. Whether any was walked.
+priv fn look_at_faces(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading } {
     let is_other = std.mem.replace(mut fronts.is_other, false)
     if !is_other {
         let differing = picture.again() { address, mut log => for i in 0..fronts.all.len() { if fronts.all[i].address == .Some(address) { walk_front(mut log, address, mut fronts.all[i], mut withheld) } } }
-        if differing.is_some() { return }
+        if differing is .Some(others) { return !others.is_empty() }
     }
-    for i in 0..fronts.all.len() { if fronts.all[i].address is .Some(address) { let _ = picture.piece(address) { mut log => walk_front(mut log, address, mut fronts.all[i], mut withheld) } } }
+    let has_changed = false
+    for i in 0..fronts.all.len() {
+        let .Some(address) = fronts.all[i].address else { continue }
+        let seen = picture.piece(address) { mut log => walk_front(mut log, address, mut fronts.all[i], mut withheld) }
+        if seen != .Same { has_changed = true }
+    }
+    has_changed
 }
 priv fn walk_front(mut log: collector.raw.Log, address: u64, mut front: KnownFront, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     provide { engine.memory.Memory.Noting() } {
@@ -318,7 +335,7 @@ priv struct PlanNote {
     execution: Option<engine.equipment.OrderExecutionInputs>
 }
 
-/// A plan, an army or a front whose bytes and lists are those of the hour before gets no new row.
+/// A plan, an army or a front whose bytes and lists are those of the hour before gets no new row, and nobody goes through a table of which nothing was read anew.
 pub fn Plans.tell(mut plans: Plans, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlanTables needs { collector.core.Afterwards } {
     let hour = at.hour
     if plans.why is .Some(why) {
@@ -328,16 +345,17 @@ pub fn Plans.tell(mut plans: Plans, at: collector.projection.At, stretch: collec
         }
     }
     PlanTables {
-        orders: tell_orders(mut plans.held.orders, stretch.at(.ArmyOrderPlans, hour), plans.sources, plans.links, plans.names, plans.sections)
-        groups: tell_groups(mut plans.held.groups, stretch.at(.OrdersGroupPlans, hour), plans.sources, plans.group_names)
-        fronts: tell_fronts(mut plans.held.fronts, stretch.at(.Fronts, hour), plans.fronts)
+        orders: tell_orders(mut plans.held.orders, stretch.at(.ArmyOrderPlans, hour), plans.changes.orders, plans.sources, plans.links, plans.names, plans.sections)
+        groups: tell_groups(mut plans.held.groups, stretch.at(.OrdersGroupPlans, hour), plans.changes.groups, plans.sources, plans.group_names)
+        fronts: tell_fronts(mut plans.held.fronts, stretch.at(.Fronts, hour), plans.changes.fronts, plans.fronts)
         invasions: collector.economy.tell_found(mut plans.held.invasions, stretch.at(.InvasionPreparations, hour), plans.invasions) { one => invasion_row(one) }
     }
 }
 priv fn tell_orders(
-    mut held: collector.projection.Held<PlanNote>, moment: collector.projection.Moment, sources: engine.land.SourceView, links: [u32], names: [u8], sections: [engine.equipment.OrderInstanceChildFrontsSection]
+    mut held: collector.projection.Held<PlanNote>, moment: collector.projection.Moment, changes: u64, sources: engine.land.SourceView, links: [u32], names: [u8], sections: [engine.equipment.OrderInstanceChildFrontsSection]
 ) -> collector.projection.Told<record.tables.domains.land.ArmyOrderPlanRow> {
-    held.tell_noted(moment, sources.source, sources.plans, { one, mut note =>
+    if sources.source is .Rows(_) { if held.carried(moment, [changes]) is .Some(on) { return .Same { on } } }
+    let told: collector.projection.Told<record.tables.domains.land.ArmyOrderPlanRow> = held.tell_noted(moment, sources.source, sources.plans, { one, mut note =>
         note.number(one.assigned_len)
         for handle in sources.assigned[one.assigned_start..one.assigned_start + one.assigned_len] { note.number(handle) }
         note.ids(links[one.predecessors_start..one.predecessors_start + one.predecessors_len])
@@ -358,6 +376,8 @@ priv fn tell_orders(
             child_fronts: if one.child_fronts is .Some(fronts) { .Some((fronts.area_province_count, fronts.count, fronts.group_child_count)) } else { .None }, execution: one.execution
         }))
     }, { one => order_row(one, sources.assigned, links, names, sections) })
+    held.vouch([changes])
+    told
 }
 fn order_row(one: engine.equipment.PlanRow, assigned: [u64], links: [u32], names: [u8], sections: [engine.equipment.OrderInstanceChildFrontsSection]) -> record.tables.domains.land.ArmyOrderPlanRow {
     record.tables.domains.land.ArmyOrderPlanRow {
@@ -389,8 +409,9 @@ priv fn execution_of(one: engine.equipment.PlanRow) -> Option<record.tables.doma
     .Some(record.tables.domains.land.OrderExecutionInputs { route_is_ok: execution.route_is_ok, paradrop })
 }
 
-priv fn tell_groups(mut held: collector.projection.Held<[u32; 4]>, moment: collector.projection.Moment, sources: engine.land.SourceView, names: [u8]) -> collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow> {
-    held.tell_noted(moment, sources.group_source, sources.groups, { one, mut note =>
+priv fn tell_groups(mut held: collector.projection.Held<[u32; 4]>, moment: collector.projection.Moment, changes: u64, sources: engine.land.SourceView, names: [u8]) -> collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow> {
+    if sources.group_source is .Rows(_) { if held.carried(moment, [changes]) is .Some(on) { return .Same { on } } }
+    let told: collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow> = held.tell_noted(moment, sources.group_source, sources.groups, { one, mut note =>
         note.ids(sources.primary[one.primary_start..one.primary_start + one.primary_len])
         note.ids(sources.primary[one.fallback_start..one.fallback_start + one.fallback_len])
         note.text(names[one.name_start..one.name_start + one.name_len])
@@ -401,11 +422,14 @@ priv fn tell_groups(mut held: collector.projection.Held<[u32; 4]>, moment: colle
             fallback_orders: sources.primary[one.fallback_start..one.fallback_start + one.fallback_len].to_vec(), name: names[one.name_start..one.name_start + one.name_len].to_vec()
         }
     })
+    held.vouch([changes])
+    told
 }
-priv fn tell_fronts(mut held: collector.projection.Held<u8>, moment: collector.projection.Moment, fronts: Fronts) -> collector.projection.Told<record.tables.domains.land.FrontRow> {
+priv fn tell_fronts(mut held: collector.projection.Held<u8>, moment: collector.projection.Moment, changes: u64, fronts: Fronts) -> collector.projection.Told<record.tables.domains.land.FrontRow> {
+    if fronts.end is .Rows(_) { if held.carried(moment, [changes]) is .Some(on) { return .Same { on } } }
     let places: Vec<(u64, u64)> = []
     if fronts.end is .Rows(_) { for front in 0..fronts.all.len() { for i in 0..fronts.all[front].rows.len() { places.push((front, i)) } } }
-    held.tell_noted(moment, fronts.end, places, { at, mut note =>
+    let told: collector.projection.Told<record.tables.domains.land.FrontRow> = held.tell_noted(moment, fronts.end, places, { at, mut note =>
         let part = fronts.all[at.0]
         let one = part.rows[at.1]
         for section in part.sections[one.section_start..one.section_start + one.section_len] {
@@ -414,6 +438,8 @@ priv fn tell_fronts(mut held: collector.projection.Held<u8>, moment: collector.p
         }
         (uint.U128.from_u64(one.front), .Some(0u8))
     }, { at => front_row(fronts.all[at.0], at.1) })
+    held.vouch([changes])
+    told
 }
 /// `section_ends` says for each section where its provinces end in the list of all.
 priv fn front_row(part: KnownFront, place: u64) -> record.tables.domains.land.FrontRow {

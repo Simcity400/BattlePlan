@@ -38,6 +38,111 @@ test "a table is read at an hour, or says in the app's words why not" {
     }
 }
 
+/// The live rows with all their cells, or why there are none.
+priv fn cells_in(found: Found, fits: record.file.Key -> bool) -> Vec<str> {
+    let .Ok(table) = found.rows else { return ["none"] }
+    ["${table.keys[row.to_u64()].low}: ${std.text.join([if column.kind == .Bytes { std.text.from_utf8_lossy(column.bytes(row.to_u64())) } else { "${column.number(row.to_u64())}" } for column in table.columns], "|")}" for row in table.rows if fits(table.keys[row.to_u64()])]
+}
+
+test "whoever wants the rows whose keys fit a pattern gets those of the whole table, at one hour and on the way" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.runs[0].directory.tables[0].table = .Recorded(record.tables.Table.ProvinceSupply.id())
+        let whole = Part.whole(.ProvinceSupply)
+        let (few, none, away) = (whole.clone(), whole.clone(), whole.clone())
+        few.only = .Some(KeyPattern { bits: record.file.Key { high: 0, low: 0x3f }, same: record.file.Key { high: 0, low: 5 } })
+        none.only = .Some(KeyPattern { bits: record.file.Key { high: 1, low: 0 }, same: record.file.Key { high: 1, low: 0 } })
+        away.table = .Cryptology
+        away.only = few.only
+        let (alone, together): (Following, Following) = (Following.nothing(), Following.nothing())
+        let run = on.runs[0]
+        let (first, many, others) = ([whole.clone()], [few.clone(), whole.clone(), none, away.clone()], [whole, few.clone(), away])
+        let some_alone = [few]
+        for hour in [0i32, 100, 101, 102, 104, 110, 158, 103, 398, 399, 400] {
+            let all = rows_with(on, Kept.nothing(), run, first, hour)
+            let want = cells_in(all[0], { key => key.low & 0x3f == 5 })
+            assert want.len() == if hour == 400 { 1 } else { 47 }
+            let some = rows_with(on, Kept.nothing(), run, many, hour)
+            let on_the_way = rows_following(mut alone, on, Kept.nothing(), run, some_alone, hour)
+            let beside = rows_following(mut together, on, Kept.nothing(), run, others, hour)
+            assert cells_in(some[0], { _ => true }) == want && cells_in(on_the_way[0], { _ => true }) == want && cells_in(beside[1], { _ => true }) == want
+            assert hour == 400 || (some[0].held.holds(hour) && on_the_way[0].held.holds(hour) && beside[1].held.holds(hour))
+            let every = cells_in(all[0], { _ => true })
+            assert cells_in(some[1], { _ => true }) == every && cells_in(beside[0], { _ => true }) == every
+            assert cells_in(some[2], { _ => true }) == if hour == 400 { ["none"] } else { [] }
+            let lost = "hour $hour Cryptology is unavailable: Cryptology is not in this session of the recording"
+            assert some[3].rows is .Err(why) && why.told_at(hour) == lost
+            assert beside[2].rows is .Err(other) && other.told_at(hour) == lost
+        }
+    }
+}
+
+test "the rows that are there come by key, wherever those that came later belong" {
+    let seed: u64 = 5
+    for (count, late, spread) in [(0u64, 0u64, 9u64), (1, 0, 9), (50, 0, 90), (50, 1, 90), (200, 40, 300), (200, 200, 300), (300, 20, 5), (64, 63, 3)] {
+        let (alive, keys): (record.file.Plane, Vec<record.file.Key>) = (record.file.Plane.with_capacity(.Number, count), [])
+        for row in 0..count {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            keys.push(if row + late < count { record.file.Key { high: row / 40, low: row * 3 } } else { record.file.Key { high: seed / 65_536 % 6, low: seed / 256 % spread } })
+            if seed / 1_024 % 7 == 0 { alive.push_unrecorded() } else { alive.put_number(row, 1) }
+        }
+        let want = [row.to_u32() for row in 0..count if alive.state(row) == .Value]
+        want.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+        assert live_rows(alive, keys) == want
+    }
+}
+
+/// A drive that can't read the byte whose number stands in the file `hole`.
+priv layer DriveWithHole: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, offset: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let hole = std.bytes.load_u64_le(std.sys.Fs.read("hole")?, 0)
+        if offset <= hole && hole < offset + count { fail std.sys.io_of(std.os.EIO, "") }
+        std.sys.Fs.read_at(fd, offset, count, mut into)?
+    }
+    ..
+}
+
+test "a drive that fails at the keys or at a column is told of some rows as of the whole table, and not once it is back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.runs[0].directory.tables[0].table = .Recorded(record.tables.Table.ProvinceSupply.id())
+        let whole = Part.whole(.ProvinceSupply)
+        let few = whole.clone()
+        few.only = .Some(KeyPattern { bits: record.file.Key { high: 0, low: 0x3f }, same: record.file.Key { high: 0, low: 5 } })
+        let (all, some) = ([whole], [few])
+        let run = on.runs[0]
+        let table: view record.file.TableDirectory = run.directory.tables[0]
+        let holes: Vec<u64> = [block.section.extent.offset for block in table.key_blocks]
+        let of_keys = holes.len()
+        for column in table.columns { for place in on.container.epochs_between(column, run.directory.first, 100, 100, mut unpacker)? { for part in place.parts { holes.push(part.section.extent.offset) } } }
+        assert of_keys > 0 && holes.len() > of_keys
+        let (following, refused): (Following, u64) = (Following.nothing(), 0)
+        let want = cells_in(rows_with(on, Kept.nothing(), run, all, 100)[0], { key => key.low & 0x3f == 5 })
+        for hole in holes {
+            let place = std.bytes.Bytes.new()
+            place.push_u64_le(hole)
+            std.sys.Fs.write("hole", std.bytes.Bytes.into_vec(move place))?
+            let (told, alone, on_the_way) = provide { DriveWithHole } { (rows_with(on, Kept.nothing(), run, all, 100), rows_with(on, Kept.nothing(), run, some, 100), rows_following(mut following, on, Kept.nothing(), run, some, 100)) }
+            assert told[0].rows is .Err(.Unread { reason, .. }) && alone[0].rows is .Err(.Unread { reason: mine, .. }) && on_the_way[0].rows is .Err(.Unread { reason: his, .. }) && mine == reason && his == reason
+            assert alone[0].held == Held.NEVER && on_the_way[0].held == Held.NEVER
+            refused += 1
+            assert cells_in(rows_following(mut following, on, Kept.nothing(), run, some, 100)[0], { _ => true }) == want
+            following = Following.nothing()
+        }
+        assert refused == holes.len()
+    }
+}
+
 test "a table that is not whole at an hour says so from there until it is whole again" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -84,4 +189,34 @@ test "a row comes out as its type, and says when a column of it is not recorded"
     let _: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(0, mut cells)?
     let row: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(1, mut cells)?
     assert row.character == 6 && row.ideology == 2 && row.country == 70_000 && row.current_ideology is .NotRecorded
+}
+
+priv layer ForbidAt(blocked: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == blocked { fail std.sys.io(.TimedOut, "key block re-read") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "Following reuses a run's keys across jumps beyond HOURS_AHEAD" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run = on.runs[0]
+        let following = Following.nothing()
+        let table = run.directory.tables[0]
+        let wish = Wish { table: table.table, fields: [.Value(0)], rows: .All }
+        let first = following.tables_at(on, Kept.nothing(), [wish.clone()], record.file.RunHour { run: run.directory.run, hour: 100 })
+        let .Ok(keys_first) = first[0].keys else { assert false; return }
+        // A jump > 48h within the same run and recording state must still reuse cached keys without reading the key block again.
+        let off = table.key_blocks[0].section.extent.offset
+        let second = provide { ForbidAt(off) } { following.tables_at(on, Kept.nothing(), [wish.clone()], record.file.RunHour { run: run.directory.run, hour: 300 }) }
+        let .Ok(keys_second) = second[0].keys else { assert false; return }
+        assert keys_first == keys_second && keys_first.len() == 3_000
+    }
 }

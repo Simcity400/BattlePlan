@@ -885,6 +885,18 @@ class Surfaces(unittest.TestCase):
         sink_qs = list(paired_datasets.questions("long8", {"name": "naval.sinkings-log", "kind": "log", "parameters": []}))
         self.assertTrue(any(q["from"] == 60820082 and q["to"] == 60822765 for q in sink_qs))
 
+    def test_a_receipt_names_what_is_wrong(self):
+        """The number alone can't tell whether the next version has the same wrong or another."""
+        script = self.folder / "wrong.json"
+        script.write_text('{"steps": []}', encoding="utf-8")
+        refusal = runner.inputs.Refused("9 differ, see x")
+        refusal.wrong = {"01-a.png": 9}
+        from types import SimpleNamespace
+        with mock.patch.object(runner, "fingerprint", return_value="f"), mock.patch.object(runner, "collection_info", return_value={}), mock.patch.object(runner, "judge_picture", side_effect=refusal), \
+             mock.patch.object(runner.asks, "run_table", return_value=("n", 1, "step 1. 1 of 2 are not what they were", None, 0, 1, {"one": "ab"})):
+            table, look = (runner.run(1, ("widgets/sample", script, look), self.folder / "battleplan.exe", self.folder, SimpleNamespace(seconds=0)) for look in (None, "dark@1"))
+        self.assertEqual((table["wrong"], look["wrong"], look["error"]), ({"one": "ab"}, {"01-a.png": 9}, "Refused: 9 differ, see x"))
+
     def test_e557_datasets_interrupted_shard_names_shard_and_resume_command(self):
         import shlex
         from types import SimpleNamespace
@@ -1029,7 +1041,7 @@ class Surfaces(unittest.TestCase):
         out_dir.mkdir()
         from types import SimpleNamespace
         with mock.patch.dict(runner.os.environ, {"BATTLEPLAN_BLOOD_REFERENCE": str(ref_dir)}), \
-             mock.patch.object(runner.asks, "run_table", return_value=(None, None, None, None, 1, 1)):
+             mock.patch.object(runner.asks, "run_table", return_value=(None, None, None, None, 1, 1, None)):
             row = runner.run(1, ("widgets/sample", script, None), self.folder / "battleplan.exe", out_dir, SimpleNamespace(seconds=0))
         self.assertEqual(row["collection"]["root"], str(ref_dir.resolve()))
         self.assertEqual(row["collection"]["source"], "env:BATTLEPLAN_BLOOD_REFERENCE")

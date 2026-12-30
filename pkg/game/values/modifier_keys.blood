@@ -29,6 +29,7 @@ pub const NON_CORE_MANPOWER: u32 = 0x3d
 pub const MOBILIZATION_SPEED: u32 = 0x3f
 pub const NAVY_ORG: u32 = 0x46
 pub const NAVY_ORG_FACTOR: u32 = 0x47
+pub const POPULATION_GROWTH: u32 = 0x48
 pub const CONSCRIPTION: u32 = 0x49
 pub const CONSCRIPTION_FACTOR: u32 = 0x4a
 pub const LOCAL_INTEL_TO_ENEMIES: u32 = 0x4b

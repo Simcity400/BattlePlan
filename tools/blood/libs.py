@@ -1,6 +1,6 @@
 """Lays the source of the C libraries that libs/*.toml pins into the workspace (Python 3.11+).
 
-    [WGPU=bgpu] python tools/blood.py libs [--from DIR ...] [--offline]
+    [WGPU=wgpu-native] python tools/blood.py libs [--from DIR ...] [--offline]
     python tools/blood/libs.py --linux-runtime [--from DIR ...]    reference libraries for a packaging job without the compiler
 
 Each archive is taken from a DIR or Cargo's own download folder when it lies there, and else from its address, once for all
@@ -8,22 +8,26 @@ worktrees: it is kept in the repository's Git folder under its hash. What does n
 kit can supply native builds tied to their manifests and patches. Otherwise a library with a [cargo] table is built here
 (cargo_lib.py), and one with a [build] table on that system alone by its
 `script` in libs, called with the folder of its source and an empty one, where it leaves what it `makes`. Both are built
-once for all worktrees. One that is already there is left alone. With WGPU=bgpu our own graphics library (bgpu.py) lies in the
-place of wgpu-native, beside its headers and what programs are linked with, which hold for both.
+once for all worktrees. One that is already there is left alone. The graphics library is our own (bgpu.py). It lies in the place of
+wgpu-native, beside its headers and what programs are linked with, which hold for both. WGPU=wgpu-native leaves the other there.
+Windows programs link against the exports of the same DLL that runs beside them.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import filecmp
 import hashlib
+import http.client
 import io
 import os
 from pathlib import Path, PurePosixPath
-import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -49,6 +53,26 @@ def shared():
     return git_common_dir(ROOT) / "blood"
 
 
+def download(address, name):
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(address, timeout=60) as answer:
+                return answer.read()
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                transient = error.code in (408, 429, 500, 502, 503, 504)
+            else:
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+                transient = isinstance(reason, (ConnectionError, TimeoutError, http.client.IncompleteRead))
+            if not transient or attempt == 3:
+                raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            delay = 2 ** attempt
+            print(f"retrying {name} in {delay}s after {str(error) or type(error).__name__}", flush=True)
+            time.sleep(delay)
+
+
 def archive(pin, folders, offline=False):
     name = urllib.parse.unquote(PurePosixPath(urllib.parse.urlparse(pin["address"]).path).name)
     kept = shared() / "archives" / pin["sha256"]
@@ -60,8 +84,7 @@ def archive(pin, folders, offline=False):
         raise Refused(f"offline: missing {name} ({pin['sha256']})")
     else:
         print(f"fetching {name}", flush=True)
-        with urllib.request.urlopen(pin["address"], timeout=60) as answer:
-            data = answer.read()
+        data = download(pin["address"], name)
     if (held := hashlib.sha256(data).hexdigest()) != pin["sha256"]:
         if found == kept:
             kept.unlink()
@@ -110,7 +133,12 @@ def built(manifest, pin, folders, offline):
             lay(archive(pin, folders, offline), {build["source"]: "."}, source)
             out.mkdir()
             new.mkdir()
-            subprocess.run([shutil.which("bash") or "bash", str(manifest.with_name(build["script"])), str(source), str(out)], check=True)
+            shell = shutil.which("bash") or "bash"
+            if os.name == "nt" and (git := shutil.which("git")):
+                git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+                if git_bash.is_file():
+                    shell = str(git_bash)
+            subprocess.run([shell, str(manifest.with_name(build["script"])), str(source), str(out)], check=True)
             for name in build["makes"]:
                 shutil.copy(out / name, new / name)
             if not folder.is_dir():
@@ -198,6 +226,10 @@ def install(manifest, folders, offline=False, kit=None):
                 cargo_lib._check_glibc(new, pin)
         else:
             lay(archive(pin, folders, offline), pin.get("sysroot") or pin["take"], new)
+        if manifest.stem == "accesskit":
+            library = new / "libaccesskit.a"
+            prefix = pin["linux_build_root"].encode()
+            library.write_bytes(library.read_bytes().replace(prefix, b"./".rjust(len(prefix))))
         if manifest.stem == "glibc":
             (new / "libc.so").write_bytes(b"GROUP ( libc.so.6 libc_nonshared.a AS_NEEDED ( ld-linux-x86-64.so.2 ) )\n")
         (new / MARK).write_text(f"{mark} {contents(new)}")
@@ -213,7 +245,7 @@ def install(manifest, folders, offline=False, kit=None):
     return f"laid into {pin['into']}"
 
 
-def in_its_place(manifest, kit=None):
+def in_its_place(manifest):
     """Lays our own graphics library where wgpu-native lies."""
     import bgpu
     import glibc
@@ -221,77 +253,55 @@ def in_its_place(manifest, kit=None):
     pin = tomllib.loads(manifest.read_text(encoding="utf-8"))
     made, folder, name = bgpu.built(), TREE / pin["into"], bgpu.SYSTEMS[bgpu.HERE][0]
     both = f"{cargo_lib.mark(manifest, pin)} {made.name}"
-    if (folder / MARK).is_file() and (folder / MARK).read_text() == both:
+    if ((folder / MARK).is_file() and (folder / MARK).read_text() == both
+            and (folder / name).is_file() and filecmp.cmp(made / name, folder / name, shallow=False)):
         if glibc.check_file(folder / name, require_elf=bgpu.HERE == "linux"):
             raise Refused(f"{folder / name} asks for a newer glibc or runtime than supported")
         return "is there"
-    install(manifest, [], kit=kit)
-    (folder / MARK).unlink()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MARK).unlink(missing_ok=True)
     shutil.copy2(made / name, folder / name)
+    if bgpu.HERE == "windows" and sys.platform == "linux":
+        from release_build import import_library
+
+        import_library(folder / name, folder)
     (folder / MARK).write_text(both)
     return f"{made.name} laid into {pin['into']} in the place of wgpu-native"
 
 
-def stand_in():
-    """The graphics library for Linux when this is Windows: every function ends the program. Tests that draw nothing link with
-    it on Boat; it never leaves this computer in a program of ours."""
-    out = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.a"
-    calls = "".join(path.read_text(encoding="utf-8") for path in sorted((TREE / "pkg" / "wgpu").glob("*.blood")))
-    names = sorted(set(re.findall(r'"(wgpu[A-Z]\w+)"', calls)))
-    text = "".join(f"void {name}(void) {{ __builtin_trap(); }}\n" for name in names)
-    mark = out.with_suffix(".names")
-    if out.is_file() and mark.is_file() and mark.read_text() == text:
-        return "is there"
-    llvm = Path(os.environ.get("ProgramFiles", "")) / "LLVM" / "bin"
-    with tempfile.TemporaryDirectory() as held:
-        source, made = Path(held, "stand_in.c"), Path(held, "stand_in.o")
-        source.write_text(text)
-        subprocess.run([shutil.which("clang") or str(llvm / "clang.exe"), "--target=x86_64-unknown-linux-gnu", "-fPIC", "-c", str(source), "-o", str(made)], check=True)
-        out.unlink(missing_ok=True)
-        subprocess.run([shutil.which("llvm-ar") or str(llvm / "llvm-ar.exe"), "rcs", str(out), str(made)], check=True)
-    mark.write_text(text)
-    return f"{len(names)} functions that end the program"
-
-
 def main():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import blood
+
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
     parser.add_argument("--offline", action="store_true", help="use local archives only")
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[], help="a folder that may hold the archives")
-    parser.add_argument("--linux-runtime", action="store_true", help="install only the reference libraries for the ELF check")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--signer", action="store_true", help="install only the Windows imports for the release signer")
+    group.add_argument("--linux-runtime", action="store_true", help="install only the reference libraries for the ELF check")
     args = parser.parse_args()
     folders = args.folders if args.offline else [*args.folders, *cargo_downloads()]
-    ours = os.environ.get("WGPU") or "wgpu-native"
+    ours = os.environ.get("WGPU") or "bgpu"
     try:
         if ours not in ("wgpu-native", "bgpu"):
-            raise Refused(f"WGPU is bgpu, or nothing for wgpu-native, and not {ours}")
-        kit = None
-        if not args.linux_runtime and (TREE / "toolchain/pin.toml").is_file():
-            import blood
-            if sys.platform in tomllib.loads((TREE / "toolchain/pin.toml").read_text(encoding="utf-8")):
-                kit = blood.pinned()
-        manifests = sorted((TREE / "libs").glob("*.toml"))
-        if args.linux_runtime:
-            manifests = [m for m in manifests if "sysroot" in tomllib.loads(m.read_text(encoding="utf-8"))]
+            raise Refused(f"WGPU is wgpu-native, or nothing for bgpu, and not {ours}")
+        if args.signer:
+            manifests = [TREE / "libs/accesskit.toml", TREE / "libs/sdl3.toml"]
+        else:
+            manifests = sorted((TREE / "libs").glob("*.toml"))
+            if args.linux_runtime:
+                manifests = [m for m in manifests if "sysroot" in tomllib.loads(m.read_text(encoding="utf-8"))]
         if not args.offline:
             fetch_missing(manifests, folders)
         for manifest in manifests:
             if (manifest.stem, ours) == ("wgpu-native", "bgpu"):
-                result = in_its_place(manifest, kit)
+                result = in_its_place(manifest)
             else:
-                result = install(manifest, folders, args.offline, kit)
+                result = install(manifest, folders, args.offline)
             print(f"{manifest.stem}: {result}", flush=True)
-        if kit and kit[0].get("native"):
-            import ci
-            folder = TREE / "build" / "shader-compiler"
-            folder.mkdir(parents=True, exist_ok=True)
-            log = folder / "setup.log"
-            log.write_bytes(b"")
-            if ci.stage_shader_compiler(folder, log, folders=args.folders, offline=args.offline):
-                raise Refused(log.read_text(encoding="utf-8").strip())
-            print(f"DXC: {folder}")
-        elif os.name == "nt" and not args.linux_runtime:
-            print(f"wgpu-native for Linux: {stand_in()}")
-    except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
+        if not args.linux_runtime and not args.signer:
+            blood.native_names.check(TREE)
+    except (Refused, blood.Refused, RuntimeError, subprocess.CalledProcessError, OSError, http.client.IncompleteRead, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1
     return 0

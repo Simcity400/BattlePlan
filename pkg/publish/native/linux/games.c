@@ -155,12 +155,20 @@ uint32_t publish_process_work(uint32_t pid, uint64_t start, uint64_t *work) {
     return told == 3;
 }
 
-uint32_t publish_local_clock(uint64_t ticks, uint16_t *clock) {
+uint64_t publish_start_stamp(uint64_t ticks) {
     struct timespec now, up;
-    struct tm local;
     long rate = sysconf(_SC_CLK_TCK);
     if (rate <= 0 || clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_BOOTTIME, &up)) return 0;
-    time_t at = now.tv_sec - up.tv_sec + (time_t)(ticks / (uint64_t)rate);
+    uint64_t second = 1000000000;
+    uint64_t boot = (uint64_t)(now.tv_sec - up.tv_sec) * second + now.tv_nsec - up.tv_nsec;
+    return boot + ticks / rate * second + ticks % rate * second / rate;
+}
+
+uint32_t publish_local_clock(uint64_t ticks, uint16_t *clock) {
+    struct tm local;
+    uint64_t stamp = publish_start_stamp(ticks);
+    if (!stamp) return 0;
+    time_t at = (time_t)(stamp / 1000000000);
     tzset();
     if (!localtime_r(&at, &local)) return 0;
     clock[0] = (uint16_t)local.tm_hour;

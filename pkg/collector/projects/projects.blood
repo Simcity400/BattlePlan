@@ -37,6 +37,8 @@ pub struct Projects {
     priv roster: Result<Roster, engine.memory.Refused>
     /// Nobody was touched, nobody had his turn, and the countries are the same ones: nobody was chosen, and `tell` works out what the choice would have come to.
     priv is_quiet: bool
+    /// The hour that was told last was such a one, so the choice of this one, if it is one too, is the same.
+    priv was_quiet: bool
     pub withheld: collector.memory.Withheld
 }
 /// The countries, and every number that one is known by with the slot that it leads to, both in the order of the slots.
@@ -45,7 +47,7 @@ priv const NOT_READ: str = "project part did not run"
 pub fn Projects.new() -> Projects {
     Projects {
         projects: collector.projection.Keys.new(), history: collector.projection.Keys.new(), countries: [], stores: Map.new(), selection: collector.workers.owners.Selection.daily(0, false), prints: collector.workers.owners.Prints.new()
-        stands: .None, told: .None, found: Part.refused(NOT_READ), picture: collector.raw.Picture.new("Projects"), game: 0, known: collector.economy.Roster.nobody(), roster: .Err(engine.memory.Refused { why: NOT_READ }), is_quiet: false, withheld: collector.memory.Withheld.nothing()
+        stands: .None, told: .None, found: Part.refused(NOT_READ), picture: collector.raw.Picture.new("Projects"), game: 0, known: collector.economy.Roster.nobody(), roster: .Err(engine.memory.Refused { why: NOT_READ }), is_quiet: false, was_quiet: false, withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn Projects.each_picture(mut projects: Projects, visit: (mut collector.raw.Picture) -> ()) { visit(mut projects.picture) }
@@ -213,6 +215,13 @@ priv fn Projects.standing(projects: Projects, country: u32, touched: Option<Touc
 pub fn Projects.tell(mut projects: Projects, at: collector.projection.At, stretch: collector.projection.Stretch) -> ProjectTables {
     let moment = stretch.at(.Projects, at.hour)
     let past_moment = stretch.at(.ProjectHistory, at.hour)
+    if projects.is_quiet && projects.was_quiet && projects.projects.stands(moment) && projects.history.stands(past_moment) {
+        projects.selection.goes_on(at.hour)
+        projects.found = Part.refused(NOT_READ)
+        projects.told = .Some(at.look)
+        return ProjectTables { projects: projects.projects.tell(moment, [], []), history: projects.history.tell(past_moment, [], []) }
+    }
+    projects.was_quiet = projects.is_quiet
     if projects.is_quiet { projects.choose_nobody(at.hour) }
     let found = std.mem.replace(mut projects.found, Part.refused(NOT_READ))
     let Part { countries, failure, project_failure, history_failure, .. } = move found
@@ -331,6 +340,7 @@ pub fn Projects.forget(mut projects: Projects) {
     projects.found = Part.refused(NOT_READ)
     projects.picture.forget()
     projects.is_quiet = false
+    projects.was_quiet = false
 }
 /// Whose rows the last hour told, for `SliceReads`: also every other number that a country is known by. It is right between `tell` and the next `read`.
 pub fn Projects.selection(projects: Projects) -> view collector.workers.owners.Selection from { projects } { projects.selection }

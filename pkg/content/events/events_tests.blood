@@ -191,3 +191,25 @@ test "aces are met by the events that their hooks fire" {
     aces.read(content.script.sample_words(), "made.txt", "on_actions = { on_ace_killed = { random_events = { 10 = Made.01 5 = 0 } effect = { GER = { give_points = 1 } } } on_startup = { random_events = { 1 = made.2 } } }", content.script.sample_names())
     assert aces.holds("made.1") && aces.holds("MADE.001") && !aces.holds("made.2") && aces.ids.len() == 1 && aces.refusals.is_empty()
 }
+
+test "hidden index answers visibility from headers alone without parsing any full event" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-hidden-index")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mixed = "$MADE country_event = { id = made.5 hidden = yes } country_event = { id = made.5 hidden = no } country_event = { id = made.6 hidden = yes } country_event = { id = made.6 hidden = yes }"
+        let mount = content.script.sample_mount(folder.path(), [("events/a.txt", mixed)])?
+        defer content.script.close_sample(move mount)
+        let (layers, names) = (mount.layers(), content.script.sample_names())
+        let events = LazyEvents.new()
+        defer events_closed(move events)
+        let hidden = events.hidden_index(layers, names)?
+        assert events.kept.with({ mut kept => kept.events.len() }) == 0
+        for id in ["MADE.01", "made.2", "made.3", "made.4", "made.5", "made.6", "other.1", "no_ns"] {
+            let direct = try events.is_hidden(layers, names, std.bytes.of_str(id))
+            let indexed = try hidden.is_hidden(std.bytes.of_str(id))
+            assert direct == indexed
+        }
+        assert hidden.is_hidden(std.bytes.of_str("made.2"))? && !hidden.is_hidden(std.bytes.of_str("made.5"))? && hidden.is_hidden(std.bytes.of_str("made.6"))?
+        assert events.kept.with({ mut kept => kept.events.len() }) == 0
+    }
+}

@@ -195,9 +195,11 @@ test "a scene that can't be made is answered all the same, once" {
     }
 }
 /// An hour on its way without a lab, as the two jobs find it.
-priv fn on_its_way(host: Host, waits_for_pictures: bool) {
+priv fn on_its_way(host: Host, waits_for_pictures: bool, art: u64 = 1) {
+    let scene = a_scene(1)
+    scene.art = art
     let next = Vec.new_linear<Staging>()
-    next.push_linear(Staging { scene: a_scene(1), bench: Vec.new_linear(), report: Vec.new_linear(), arrived: [], read: [], waits_for_pictures })
+    next.push_linear(Staging { scene, bench: Vec.new_linear(), report: Vec.new_linear(), arrived: [], read: [], waits_for_pictures })
     let before = host.stages.with { mut all => std.mem.replace(mut all, move next) }
     for one in move before { one.release() }
 }
@@ -263,7 +265,7 @@ test "installed words and rules fill in missing tables but a foreign pack withho
 }
 
 test "a queued battle cannot use a later campaign's lab after waiting for its loan" {
-    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, shade.Loader } {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-queued-navy")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
@@ -296,7 +298,7 @@ test "a queued battle cannot use a later campaign's lab after waiting for its lo
         }
         let inbox = app.turn.Inbox.new()
         defer inbox.close()
-        provide { shade.Com } { job.view().run(host, inbox) }
+        { job.view().run(host, inbox) }
         let refused = false
         if move inbox.next_simulated() is .Some(news) {
             match move news {
@@ -332,8 +334,24 @@ test "a keeper takes the window that he was asked for, also when he comes before
         recorded.role = .Some(settings.campaigns.Role { number: 0 })
         host.keep(.Bench(move installed), 0).release()
         let first = host.begin_window(WindowWork.open(7, 1, wgpu.Card.on_paper(), .Bgra8Unorm))
+        // The first hour's text is ready but its portrait is still on the way.
+        let portrait = map.windows.simulated.PictureAsk { handle: "same", of: .Portrait }
+        on_its_way(host, true)
+        host.keep(an_hour(1), 0).release()
         host.keep(.Bench(move recorded), 0).release()
         let second = host.begin_window(WindowWork.open(8, 2, wgpu.Card.on_paper(), .Bgra8Unorm))
+        // A missing portrait in the old files must not fill the new window's cache.
+        host.keep(.Pictures { scene: a_scene(1), read: [(portrait.clone(), .None)] }, 0).release()
+        let stale = host.whole_hour()
+        on_its_way(host, true, 2)
+        let current = a_scene(1)
+        current.art = 2
+        host.keep(.Staged { scene: current.clone(), made: .Ok(a_window()), setup: naval.setup.Setup.usual() }, 0).release()
+        host.keep(.Pictures { scene: a_scene(1), read: [(portrait.clone(), .None)] }, 0).release()
+        let waiting = host.whole_hour() is .None
+        let image = content.image.Rgba { width: 1, height: 1, pixels: [32, 48, 64, 255] }
+        host.keep(.Pictures { scene: current.clone(), read: [(portrait.clone(), .Some(image.clone()))] }, 0).release()
+        let shown = host.whole_hour()
         let are_told = first is .Window { role: nobody, ticket: one } && nobody is .None && one == 7 && second is .Window { role: whose, ticket: other } && whose == .Some(settings.campaigns.Role { number: 0 }) && other == 8
         // Both lie there, and the keeper of the recording comes first.
         let (of_recorded, of_installed, again) = (taken(host, .Some(8)), taken(host, .Some(7)), taken(host, .Some(8)))
@@ -341,6 +359,8 @@ test "a keeper takes the window that he was asked for, also when he comes before
         let _ = host.begin_window(WindowWork.open(10, 2, wgpu.Card.on_paper(), .Bgra8Unorm))
         let (back, left) = (taken(host, .None), taken(host, .Some(10)))
         host.close()
+        assert stale is .None && waiting
+        assert shown is .Some(whole) && whole.scene == current && whole.made == .Ok(a_window()) && whole.read == [(portrait, .Some(image))]
         assert are_told && of_installed == [7u64] && of_recorded == [8u64] && again.is_empty()
         assert back == [9u64, 10] && left.is_empty()
     }

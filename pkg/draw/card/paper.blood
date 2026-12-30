@@ -12,6 +12,9 @@ priv const MOST_AREAS: u64 = 6
 /// What is kept from picture to picture. `bands`: rows of blue, green, red and alpha.
 struct Paper {
     bands: Vec<Vec<u8>> = []
+    /// The same rows of the ground alone, and by band what glass over it shows: both cost by far the most of a picture and stay the same from one to the next, while a page fills. Of this ground, this size and this look.
+    floor: Vec<Vec<u8>> = []
+    panes: Vec<Vec<Pane>> = []
     seen: Option<SeenGround> = .None
     lights: Lights = Lights { page: [1.0, 1.0], count: 0, sigma: 0.0, canvas: [0.0, 0.0, 0.0, 0.0] }
     /// The ground, half as large, and blurred for the glass of the page.
@@ -26,7 +29,13 @@ struct Paper {
     lent_size: [u32; 2] = [0, 0]
     lent_bgra: bool = false
     lent_written: u64 = 0
+    /// All that live glass looked at in the last picture, line by line.
+    regions: Vec<Region> = []
 }
+/// The pixels of a glass in one stripe, row by row in the bytes of a window, as they are whatever lies below: 255 as their alpha. Where something shows through, at an edge, stands 0.
+struct Pane { mark: Drawn, part: draw.Area, bytes: Vec<u8> }
+/// What a task has painted: the rows of its stripe, empty when nothing lies in it, and what it had to work out for `Paper.floor` and `Paper.panes`.
+priv struct Painted { rows: Vec<u8> = [], floor: Vec<u8> = [], panes: Vec<Pane> = [] }
 /// A picture of red, green and blue that is looked at between its texels.
 struct Soft { width: u64 = 0, height: u64 = 0, texels: Vec<f32> = [] }
 @derive(Copy) struct Rgb { r: f32, g: f32, b: f32 }
@@ -109,7 +118,7 @@ priv fn Soft.spread(from: Soft, pass: BlurPass, at: u64) -> Vec<f32> {
 }
 
 /// The ground of the page without its pattern, in the steps of colour that the card keeps it in. `true` when it is another one than before.
-priv fn Paper.bake(mut paper: Paper, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { std.tasks.Tasks, sys.maths.C } {
+priv fn Paper.bake(mut paper: Paper, look: GroundLook, blur: Option<f32>, width: u32, height: u32) -> bool needs { std.tasks.Tasks, sys.maths.C } {
     let page = [std.num.max(width, 1).to_f32(), std.num.max(height, 1).to_f32()]
     let is_new = if paper.seen is .Some(seen) { paper.lights.page[0] != page[0] || paper.lights.page[1] != page[1] || !seen.is(look) } else { true }
     if is_new {
@@ -126,13 +135,11 @@ priv fn Paper.bake(mut paper: Paper, look: GroundLook, has_glass: bool, width: u
         }
         paper.seen = .Some(seen_ground(look))
     }
-    let is_blurred = paper.blurred is .Some(_) && paper.glass_blur == look.glass_blur
-    if has_glass && !is_blurred {
-        paper.blurred = .Some(paper.sharp.blurred_by(BlurShape.of(look.glass_blur, 2.0)))
-        paper.glass_blur = look.glass_blur
-        return true
-    }
-    is_new
+    let .Some(sigma) = blur else { return is_new }
+    if paper.blurred is .Some(_) && paper.glass_blur == sigma { return is_new }
+    paper.blurred = .Some(paper.sharp.blurred_by(BlurShape.of(sigma, 2.0)))
+    paper.glass_blur = sigma
+    true
 }
 priv fn lit_rows(lights: Lights, canvas: Rgb, w: u64, h: u64, at: u64) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(w * SOFT_ROWS * 3)
@@ -188,19 +195,31 @@ pub fn Picture.draw_on_paper(mut picture: Picture, card: wgpu.Card, mut ring: wg
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
     let (width, height) = (picture.target.width, picture.target.height)
     let paper = std.mem.replace(mut picture.paper[0], Paper {})
-    let ground_changed = paper.bake(with.ground, with.glass && shows_ground(store, steps), width, height)
+    let blur: Option<f32> = if with.glass { page_blur(store, steps) } else { .None }
+    let ground_changed = paper.bake(with.ground, blur, width, height)
     let look = picture.new_look(store, with, steps)
     let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || picture.looks_other(look) || paper.bands.is_empty()
-    let _ = picture.find_changes(store, steps, news, with.clock, mut desk)
-    // Live glass shows what lies below it, so with it everything is painted again. It is rare, and this picture is there for a moment.
+    let same = picture.find_changes(store, steps, news, with.clock, mut desk)
     let has_lines = with.glass && steps.any({ step => step == .Line })
-    picture.join_changes(is_whole || (has_lines && !desk.changes.is_empty()), mut desk)
+    picture.join_changes(is_whole || has_lines && !same && !desk.changes.is_empty(), mut desk)
     // Many small places cost more to look through than the box around them costs to paint.
     if desk.areas.len() > MOST_AREAS {
         let all = desk.areas[0]
         for area in desk.areas { all = all.around(area) }
         desk.areas.clear()
         desk.areas.push(all)
+    }
+    // Live glass shows what lies below it: where a change reaches what one looks at, everything is painted again. Elsewhere all glass stays as it is, for the bars always have some, and what turns while a map is loaded is far from them.
+    // A pane that comes or goes can also change how the others are taken together, and with that how what they show is blurred.
+    let is_seen_through = false
+    if !desk.areas.is_empty() {
+        let seen = if has_lines { regions_of(store, steps, width, height, mut desk) } else { [] }
+        is_seen_through = seen != paper.regions || seen.any({ spot => desk.areas.any({ area => area.meets(spot.area) }) })
+        paper.regions = move seen
+    }
+    if is_seen_through {
+        desk.areas.clear()
+        desk.areas.push(picture.target.whole())
     }
     std.mem.swap(mut picture.shown, mut desk.shown)
     settle_sheets(mut store, desk.shown, steps)
@@ -215,6 +234,10 @@ pub fn Picture.draw_on_paper(mut picture: Picture, card: wgpu.Card, mut ring: wg
     }
     store.write_rows(card, mut ring, mut frame, steps)?
     let count = ((height + BAND - 1) / BAND).to_u64()
+    if is_whole || paper.floor.len() != count {
+        paper.floor = [[] for _ in 0..count]
+        paper.panes = [[] for _ in 0..count]
+    }
     if paper.bands.len() != count || paper.bands[0].len() != width.to_u64() * BAND.to_u64() * 4 && height >= BAND { paper.bands = [Vec.filled(width.to_u64() * std.num.min(BAND, height - y.to_u32() * BAND).to_u64() * 4, 255u8) for y in 0..count] }
     if paper.art_written != store.art_written { paper.art = store.art_pages.texture.lifted(); paper.art_written = store.art_written }
     if paper.lent_written != store.lent_written {
@@ -232,41 +255,67 @@ pub fn Picture.draw_on_paper(mut picture: Picture, card: wgpu.Card, mut ring: wg
     let records = Records.of(store)
     let letters = store.letter_pages.texture.lifted()
     let (from, is_first): (u64, bool) = (0, true)
+    let glasses: Vec<Drawn> = []
     let (band, copies): (Band, Vec<Soft>) = (Band {}, [])
     loop {
         let to = from
         while to < steps.len() && steps[to] != .Line { to += 1 }
         let drawn: Vec<Drawn> = []
         for s in from..to { if steps[s] is .Sheet { id, cut, .. } && !picture.shown[s].box.is_empty() && store.find(id) is .Some(h) { records.put_drawn(store.held[h].order.first, store.held[h].order_len, cut.cut(picture.target.whole()), look, mut drawn) } }
+        for one in drawn { if one.is_lasting_glass() { glasses.push(one) } }
         if is_first || !drawn.is_empty() {
             let numbers: Vec<u64> = [i for i in 0..count]
-            let made: Vec<Vec<u8>> = []
+            let made: Vec<Painted> = []
             {
                 let given = PaperGiven { paper, width, height, look, areas: desk.areas, drawn: move drawn, has_ground: is_first, letters, band, copies: std.mem.take(mut copies), ink: paper.lights.ink }
                 made = std.tasks.par_map(numbers) { at => paint_band(given, at) }
             }
-            for at in 0..count { if !made[at].is_empty() { paper.bands[at] = std.mem.take(mut made[at]) } }
+            for at in 0..count {
+                if !made[at].rows.is_empty() { paper.bands[at] = std.mem.take(mut made[at].rows) }
+                if !made[at].floor.is_empty() { paper.floor[at] = std.mem.take(mut made[at].floor) }
+                for pane in move std.mem.take(mut made[at].panes) { paper.panes[at].push(pane) }
+            }
         }
         if to == steps.len() { break }
         // The line: what its glass shows is copied and blurred, as `plan_glass` finds it.
-        desk.panes.clear()
-        for s in to + 1..steps.len() {
-            if steps[s] == .Line || !with.glass { break }
-            if steps[s] is .Sheet { id, behind, .. } && behind == .Line && store.find(id) is .Some(h) {
-                if !(store.held[h].opacity * store.held[h].placement.fade > 0.0) { continue }
-                let (org, shown) = (store.held[h].placement.rect, store.held[h].placement.shown())
-                for pane in store.held[h].panes { if seen_pane(pane, org, shown, width, height) is .Some(seen) { desk.panes.push(seen) } }
-            }
-        }
-        plan_regions(desk.panes, width, height, mut desk.clusters, mut desk.regions)
+        desk.regions.clear()
+        if is_seen_through { plan_line(store, steps, to, width, height, mut desk) }
         band = band_of(desk.regions)
         copies = [paper.copied(spot.area, width.to_u64()).blurred_by(BlurShape.of(spot.most, 1.0)) for spot in desk.regions]
         from = to + 1
         is_first = false
     }
+    for at in 0..count {
+        let held = std.mem.take(mut paper.panes[at])
+        held.retain { pane => glasses.any({ one => one == pane.mark }) }
+        paper.panes[at] = move held
+    }
     picture.paper[0] = move paper
     picture.desk = move desk
     true
+}
+/// What the live glass behind the line at `line` looks at, into `desk.regions`.
+priv fn plan_line(store: Store, steps: [Step], line: u64, width: u32, height: u32, mut desk: PictureDesk) {
+    desk.panes.clear()
+    for s in line + 1..steps.len() {
+        if steps[s] == .Line { break }
+        if steps[s] is .Sheet { id, behind, .. } && behind == .Line && store.find(id) is .Some(h) {
+            if !(store.held[h].opacity * store.held[h].placement.fade > 0.0) { continue }
+            let (org, shown) = (store.held[h].placement.rect, store.held[h].placement.shown())
+            for pane in store.held[h].panes { if seen_pane(pane, org, shown, width, height) is .Some(seen) { desk.panes.push(seen) } }
+        }
+    }
+    plan_regions(desk.panes, width, height, mut desk.clusters, mut desk.regions)
+}
+/// All that live glass looks at, line by line.
+priv fn regions_of(store: Store, steps: [Step], width: u32, height: u32, mut desk: PictureDesk) -> Vec<Region> {
+    let out: Vec<Region> = []
+    for line in 0..steps.len() {
+        if steps[line] != .Line { continue }
+        plan_line(store, steps, line, width, height, mut desk)
+        for spot in desk.regions { out.push(spot) }
+    }
+    out
 }
 /// A part of the picture as it is by now.
 priv fn Paper.copied(paper: Paper, area: draw.Area, width: u64) -> Soft {
@@ -288,23 +337,46 @@ pub fn Picture.rows(picture: Picture) -> Vec<u8> {
     out
 }
 
-/// One stripe: what of the areas lies in it, from the ground up. Empty when nothing does.
-priv fn paint_band(given: PaperGiven, at: u64) -> Vec<u8> needs { sys.maths.C } {
+/// One stripe: what of the areas lies in it, from the ground up.
+priv fn paint_band(given: PaperGiven, at: u64) -> Painted needs { sys.maths.C } {
     let y0 = at.to_u32() * BAND
     let stripe = draw.Area.of(0, y0, given.width, std.num.min(y0 + BAND, given.height))
-    if !given.areas.view_of().any({ area => area.meets(stripe) }) { return [] }
+    if !given.areas.view_of().any({ area => area.meets(stripe) }) { return Painted {} }
     let out = given.paper.bands[at].clone()
     let ways = Ways.new(given)
+    let made = Painted {}
+    if given.has_ground && given.paper.floor[at].is_empty() {
+        made.floor = Vec.zeroed_u8(out.len())
+        given.paint_ground(stripe, y0, mut made.floor)
+    }
     for area in given.areas.view_of() {
         let part = area.cut(stripe)
         if part.is_empty() { continue }
-        if given.has_ground { given.paint_ground(part, y0, mut out) }
+        if given.has_ground { if made.floor.is_empty() { copy_part(given.paper.floor[at], part, y0, given.width, mut out) } else { copy_part(made.floor, part, y0, given.width, mut out) } }
         for one in given.drawn {
             let box = one.box.cut(part)
-            if !box.is_empty() { given.paint_mark(one, box, y0, mut ways, mut out) }
+            if box.is_empty() { continue }
+            if !one.is_lasting_glass() || !given.is_seen_through(one) {
+                given.paint_mark(one, box, y0, mut ways, mut out)
+                continue
+            }
+            if place_of(given.paper.panes[at], one) is .Some(held) { given.lay_pane(given.paper.panes[at][held], box, y0, mut ways, mut out) } else {
+                if place_of(made.panes, one) is .None { made.panes.push(given.pane_of(one, stripe, ways)) }
+                if place_of(made.panes, one) is .Some(fresh) { given.lay_pane(made.panes[fresh], box, y0, mut ways, mut out) }
+            }
         }
     }
-    out
+    made.rows = move out
+    made
+}
+priv fn place_of(panes: [Pane], mark: Drawn) -> Option<u64> { std.slice.find_index(panes, { pane => pane.mark == mark }) }
+/// Rows of a stripe from another one of the same place.
+priv fn copy_part(from: [u8], part: draw.Area, y0: u32, width: u32, mut out: Vec<u8>) {
+    for y in part.y0..part.y1 {
+        let row = (y - y0).to_u64() * width.to_u64()
+        let (first, last) = ((row + part.x0.to_u64()) * 4, (row + part.x1.to_u64()) * 4)
+        sys.bytes.copy(mut out[first..last], from[first..last])
+    }
 }
 /// `blit` of backdrop.wgsl.
 priv fn PaperGiven.paint_ground(g: PaperGiven, part: draw.Area, y0: u32, mut out: Vec<u8>) needs { sys.maths.C } {

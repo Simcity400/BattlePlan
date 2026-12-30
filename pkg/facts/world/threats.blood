@@ -19,7 +19,12 @@ impl record.rows.Value for ThreatSide {
 /// A source as it was born. `slot`, `target`: whose, and against whom; the reason of a refused one is a place in `texts`. `created`: when
 /// the game made it. `added`: hundred-thousandths of a point of tension. `words`: the game's text with its codes, a place in `texts`.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundThreat { pub side: ThreatSide, pub slot: u32, pub against: ThreatSide, pub target: u32, pub created: Option<i32>, pub added: Option<i64>, pub words: Option<u32> }
+pub struct FoundThreat {
+    pub side: ThreatSide, pub slot: u32, pub against: ThreatSide, pub target: u32
+    pub created: Option<i32>, pub added: Option<i64>, pub words: Option<u32>
+    // Slots belong to the first sighting. The game's countries identify the source across loads.
+    country: u32, second: u32, place: u32
+}
 /// What a source is from an hour on, in the order of `log.amended`. `until`: the last hour in which it was listed; `unseen_from`: it left
 /// in hours that nobody recorded, from this one on.
 @derive(Copy, Eq, record.rows.Value)
@@ -27,11 +32,11 @@ pub struct ThreatChange { pub added: Option<i64>, pub until: Option<i32>, pub un
 /// The finding. `threats` by the rows of `log`.
 @derive(Eq, record.rows.Value)
 pub struct Threats { pub log: facts.kit.LogRows, pub threats: Vec<FoundThreat>, pub changes: Vec<ThreatChange>, pub texts: Vec<Vec<u8>> }
-priv fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
+fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
 impl facts.sweep.Lasting for Threats {
     fn memory(found: Threats) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.threats) + facts.sweep.list_bytes(found.changes) + facts.sweep.texts_bytes(found.texts) }
     fn name() -> str { "threats" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: Threats, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
         facts.sweep.is_sound_log(found.log, found.threats.len(), first, through) && found.changes.len() == found.log.amended.len()
@@ -155,7 +160,7 @@ priv fn ThreatSweep.take_new(mut sweep: ThreatSweep, source: Listed, hour: i32) 
     let (side, slot) = sweep.side_of(source.identity.country)
     let (against, target) = sweep.side_of(source.identity.second)
     if side == .Held { sweep.book.choose(row, THREAT_FILTER, slot.to_u64(), hour) }
-    sweep.found.threats.push(FoundThreat { side, slot, against, target, created: source.created, added: source.added, words: source.words })
+    sweep.found.threats.push(FoundThreat { side, slot, against, target, created: source.created, added: source.added, words: source.words, country: source.identity.country, second: source.identity.second, place: source.identity.place })
     sweep.listed.insert(source.identity, row)
     sweep.open.insert(row, Open { identity: source.identity, added: source.added })
 }
@@ -188,18 +193,18 @@ const UNREADABLE_THREAT: str = "This threat's cause could not be read from the r
 const ODD_THREAT: str = "This threat's cause holds characters that cannot be shown"
 
 /// Puts a source into a page as it is at the end of the page's hour, and below it a row for each amount it had while it was not older than
-/// its creation, for the marker on a chart. Returns how many rows it put. `found`: of the run that wrote the row; no other changes it.
+/// its creation, for the marker on a chart. Later runs can change the amount or end the listing.
 /// In a frame: as many rows as the page asks for, all sources of the shown hours for the markers; nothing while the log has no news.
-pub fn put_threat(found: Threats, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
-    let threat = found.threats[row.row.to_u64()]
-    let born = found.log.born[row.row.to_u64()].hour
+pub fn put_threat(found: Threats, row: facts.kit.LogRowAt, original: u32, changes: [(i32, ThreatChange)], mut answer: facts.kit.Answer) -> u32 {
+    let threat = found.threats[original.to_u64()]
+    let born = found.log.born[original.to_u64()].hour
     let date = threat.created ?? std.i32.MIN
     let readings: Vec<(i32, Option<i64>)> = []
     if threat.created is .Some(_) && born <= date { readings.push((born, threat.added)) }
     let (now, when) = (ThreatChange { added: threat.added, until: .None, unseen_from: .None }, born)
-    for change in row.changes {
-        now = found.changes[change.at.to_u64()]
-        when = found.log.amended[change.at.to_u64()].hour
+    for (hour, change) in changes {
+        now = change
+        when = hour
         let has_left = now.until is .Some(_) || now.unseen_from is .Some(_)
         if !has_left && threat.created is .Some(_) && when <= date { readings.push((when, now.added)) }
     }
@@ -284,7 +289,7 @@ pub fn without_codes(bytes: [u8]) -> value.Value<value.Text> {
     let trimmed = game.text.trim(whole).to_owned()
     let read = try value.Text.of(trimmed)
     let .Ok(text) = read else { return value.not_recorded(value.Reason.of(if is_odd { ODD_THREAT } else { BLANK_THREAT })) }
-    if is_odd { .Part { value: text, reason: value.Reason.of(ODD_THREAT), bound: .Partial } } else { .Known(text) }
+    .Known(text)
 }
 /// Where the letter that begins here ends, or the end of the text. The text is UTF-8.
 priv fn letter_end(bytes: [u8], at: u64) -> u64 {

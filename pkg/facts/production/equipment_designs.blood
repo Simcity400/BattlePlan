@@ -24,7 +24,9 @@ pub const CUSTOMISABLE: u64 = 0
 pub const DESIGN_COST: u64 = 1
 pub const RELIABILITY: u64 = 2
 pub const TOP_SPEED: u64 = 3
-const DESIGN_DECIMALS: [u8; 4] = [0, 5, 5, 5]
+/// Internal to the answer. Ship Designs needs the same classification as the speed column.
+pub const DESIGN_SHIP: u64 = 4
+const DESIGN_DECIMALS: [u8; 5] = [0, 5, 5, 5, 0]
 /// The places of its texts and pictures.
 pub const DESIGN_NAME: u64 = 0
 pub const DESIGN_EQUIPMENT: u64 = 1
@@ -50,8 +52,6 @@ priv const NO_STATS: str = "This design's stats and design company were not reco
 priv const NOT_CACHED: str = "The game held no value of this stat for this design at this hour"
 priv const SHIP_SPEED: str = "naval_speed"
 priv const DESIGNS_UNPLACED: str = "Some equipment designs could not be placed on a country at this hour"
-/// A capital ship, whatever its type.
-priv const CAPITAL_SHIP: i64 = 64
 
 pub fn designs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.VARIANT_DEFINITIONS, facts.kit.COUNTRY_LINKS]) }
 
@@ -92,8 +92,8 @@ pub fn designs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     let no_custom: u16 = if !modules.complete() { answer.say(.NotRecorded, value.Reason.of(modules.refusal().why)) } else if !upgrades.complete() { answer.say(.NotRecorded, value.Reason.of(upgrades.refusal().why)) } else { 0 }
     let not_cached = answer.say(.NotRecorded, value.Reason.of(NOT_CACHED))
     let no_row = answer.say(.NotRecorded, value.Reason.of(NO_STATS))
-    // Whether dockyards build a type, asked once for each.
-    let ships: Map<u32, bool> = Map.new()
+    // Only older designs without a recorded class need to consult a definition.
+    let ships: Map<u32, Result<bool, str>> = Map.new()
     let speed_place: Option<Result<u32, str>> = .None
     for (key, row) in found {
         let variant = key.low
@@ -102,7 +102,14 @@ pub fn designs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
         answer.push_said(CUSTOMISABLE, if no_custom == 0 && (has_rows_of(modules, variant) || has_rows_of(upgrades, variant)) { 1 } else { 0 }, no_custom)
         push_stat(mut answer, DESIGN_COST, stats, STAT_COST, held, no_stats, not_cached)
         push_stat(mut answer, RELIABILITY, stats, STAT_RELIABILITY, held, no_stats, not_cached)
-        if is_ship(tables, definitions, row, mut ships) {
+        let ship = is_ship(tables, definitions, row, mut ships)
+        match ship {
+            .Ok(naval) => answer.push_said(DESIGN_SHIP, if naval { 1 } else { 0 }, 0)
+            .Err(why) => answer.push(DESIGN_SHIP, facts.kit.Figure.missing(why))
+        }
+        if ship is .Err(why) {
+            answer.push(TOP_SPEED, facts.kit.Figure.missing(why))
+        } else if ship is .Ok(true) {
             if speed_place is .None { speed_place = .Some(place_of_stat(SHIP_SPEED)) }
             let place: Result<u32, str> = if speed_place is .Some(known) { known.clone() } else { .Err("") }
             answer.push(TOP_SPEED, ship_speed(definitions, row, place))
@@ -127,15 +134,20 @@ priv fn push_stat(mut answer: facts.kit.Answer, column: u64, stats: facts.kit.Ta
     let raw: Option<i64> = if row is .Some(own) { stats.number(field, own) } else { .None }
     if raw is .Some(units) { answer.push_said(column, units, 0) } else { answer.push_said(column, 0, not_cached) }
 }
-/// Whether dockyards build the design. One whose type the recording does not spell counts as none.
-priv fn is_ship(tables: facts.kit.Tables, definitions: facts.kit.TableAt, row: u32, mut ships: Map<u32, bool>) -> bool needs { facts.kit.Content } {
+/// Prefer the recorded class. Older recordings need the type from the recorded stack.
+priv fn is_ship(tables: facts.kit.Tables, definitions: facts.kit.TableAt, row: u32, mut ships: Map<u32, Result<bool, str>>) -> Result<bool, str> needs { facts.kit.Content } {
+    if definitions.number(DESIGN_FLAGS, row) is .Some(flags) {
+        return .Ok(record.tables.domains.economy.EquipmentDomain.of(flags.to_u64()) == .Naval)
+    }
     let token = (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32()
-    // The type's own answer, for a design that is no capital ship.
-    let known = ships.get_cloned(token)
-    if (definitions.number(DESIGN_FLAGS, row) ?? 0) & CAPITAL_SHIP != 0 { return facts.shared.spelled(tables, token) is .Ok(_) }
-    if known is .Some(held) { return held }
-    let own = if facts.shared.spelled(tables, token) is .Ok(kind) { if facts.shared.category_of(kind, false) is .Ok(.Some(category)) { category.is_naval() } else { false } } else { false }
-    ships.insert(token, own)
+    if ships.get_cloned(token) is .Some(held) { return held }
+    let kind = facts.shared.spelled(tables, token)?
+    let own: Result<bool, str> = match facts.shared.category_of(kind, false) {
+        .Ok(.Some(category)) => .Ok(category.is_naval())
+        .Ok(.None) => .Ok(false)
+        .Err(why) => .Err(why.clone())
+    }
+    ships.insert(token, own.clone())
     own
 }
 

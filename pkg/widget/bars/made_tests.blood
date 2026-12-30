@@ -4,7 +4,6 @@ namespace widget.bars
 
 priv fn entry(key: str, figure: i64) -> BarRow { BarRow { key: value.RowKey.of(key), name: widget.family.named(key), figure: .Some(widget.family.counted(figure)) } }
 priv fn heading(key: str) -> BarRow { BarRow { key: value.RowKey.of(key), name: widget.family.named(key), is_section: true } }
-priv fn at_least(n: i64) -> Option<value.Value<value.number.Fixed>> { .Some(.Part { value: value.number.Fixed.integer(n), reason: value.Reason.of("some"), bound: .AtLeast }) }
 priv fn unread_figure() -> Option<value.Value<value.number.Fixed>> { .Some(value.not_recorded(value.Reason.of("lost"))) }
 priv fn part_named(key: str) -> BarPart { BarPart { key: "$PART$key", label: "Part $key" } }
 priv fn counts(sizes: [i64]) -> Vec<Option<value.Value<value.number.Fixed>>> { [.Some(widget.family.counted(n)) for n in sizes] }
@@ -59,10 +58,9 @@ test "a ranking that is not whole says why and has no places" {
     let lost = [entry("a", 5), BarRow { figure: unread_figure(), ..entry("b", 0) }]
     let bars = built(spec, lost, .Some(.Descending))
     assert bars.spec.unranked == .Some("The ranking is incomplete: 1 contender is not recorded.") && ranks_of(bars) == "- -"
-    let open = [entry("a", 5), BarRow { figure: at_least(3), ..entry("b", 0) }, BarRow { figure: at_least(4), ..entry("c", 0) }]
-    assert built(spec, open, .Some(.Descending)).spec.unranked == .Some("The ranking is incomplete: 2 contenders are known only as a lower bound.")
-    // Alone below its heading a lower bound is the first in any case.
-    let apart = [entry("a", 5), heading("H"), BarRow { figure: at_least(3), ..entry("b", 0) }]
+    let open = [entry("a", 5), entry("b", 3), entry("c", 4)]
+    assert ranks_of(built(spec, open, .Some(.Descending))) == "1 2 3"
+    let apart = [entry("a", 5), heading("H"), entry("b", 3)]
     assert ranks_of(built(spec, apart, .Some(.Descending))) == "1 - 1"
     assert built(Spec { unranked: .Some("Said by the view."), ..spec }, lost, .Some(.Descending)).spec.unranked == .Some("Said by the view.")
 }

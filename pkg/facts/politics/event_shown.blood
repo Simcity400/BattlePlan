@@ -34,9 +34,10 @@ pub struct EventShown {
 /// Of the feed: the country through whose eyes it is told. `EventChoices`: a row says it itself.
 @derive(Copy, Eq)
 pub enum EventLog { Feed { side: Option<u32> }, Choices }
-/// The rows that the texts of an event come from: first that of the event, then those that its window may be among. They are called as they were in the hour of the window.
+/// The rows that the texts of an event come from: first that of the event, then those that its window may be among.
+/// `whose`: the slots of the countries whose rows the page showed, none for everybody's. The rows are called by their place among those (`facts.kit.PageRow.nth`), so whoever asks for them asks for these countries' rows.
 @derive(Eq)
-pub struct EventSource { pub log: EventLog, pub rows: Vec<facts.kit.RowNamed> }
+pub struct EventSource { pub log: EventLog, pub whose: Vec<u32> = [], pub rows: Vec<facts.kit.RowNamed> }
 /// What the window of an event says that nobody can tell now: what still waited stays without a text, for `why`.
 pub fn EventShown.given_up(event: EventShown, why: str) -> EventShown {
     let own = EventShown { source: .None, ..event.clone() }
@@ -95,20 +96,31 @@ priv fn put_without(mut out: std.bytes.Bytes, text: str, items: bool) {
     out.push_str(text[from..])
 }
 priv const SOURCE_BEGINS: str = "?"
-/// `?f5:3.700.12,2.700.14`: of the feed, for the country in slot 5, by position, birth and which of that hour. `?f-:`: for none. `?c:0.700.3`: a choice.
+/// `?f5:3.700.12,2.700.14`: of the feed, for the country in slot 5, by position, birth and which of that hour. `?f-:`: for none. `?c:0.700.3`: a choice. `?c@5,9:0.700.3`: on a page of the rows of
+/// the countries in slots 5 and 9.
 priv fn EventSource.spelled(source: EventSource) -> str {
     let log: str = match source.log { .Feed { side } => if side is .Some(slot) { "f$slot" } else { "f-" }, .Choices => "c" }
     let rows = ["${own.position}.${own.born}.${own.nth}" for own in source.rows]
-    "$SOURCE_BEGINS$log:${std.text.join(rows, ",")}"
+    let whose: str = if source.whose.is_empty() { "" } else { "@${std.text.join(["$slot" for slot in source.whose], ",")}" }
+    "$SOURCE_BEGINS$log$whose:${std.text.join(rows, ",")}"
 }
 /// The same way back. Nothing for a text that names no rows.
 priv fn source_of(text: str) -> Option<EventSource> {
     let parts = parted(text, ':')
     if parts.len() != 2 { return .None }
-    let log: EventLog = if parts[0] == "c" { .Choices } else if parts[0] == "f-" { .Feed { side: .None } } else {
-        if !parts[0].starts_with("f") { return .None }
-        let slot: Option<u32> = try std.num.parse_u32(parts[0][1..])
+    let head = parted(parts[0], '@')
+    if head.len() > 2 { return .None }
+    let log: EventLog = if head[0] == "c" { .Choices } else if head[0] == "f-" { .Feed { side: .None } } else {
+        if !head[0].starts_with("f") { return .None }
+        let slot: Option<u32> = try std.num.parse_u32(head[0][1..])
         .Feed { side: .Some(slot?) }
+    }
+    let whose: Vec<u32> = []
+    if head.len() == 2 {
+        for word in parted(head[1], ',') {
+            let slot: Option<u32> = try std.num.parse_u32(word)
+            whose.push(slot?)
+        }
     }
     let rows: Vec<facts.kit.RowNamed> = []
     for row in parted(parts[1], ',') {
@@ -119,7 +131,7 @@ priv fn source_of(text: str) -> Option<EventSource> {
         let nth: Option<u32> = try std.num.parse_u32(numbers[2])
         rows.push(facts.kit.RowNamed { position: position?, born: born?, nth: nth? })
     }
-    .Some(EventSource { log, rows })
+    .Some(EventSource { log, whose, rows })
 }
 /// Which log a window with this subject asks, for whoever has it made ready; nothing for one that has all of its texts. Next to nothing.
 pub fn awaited_log(subject: str) -> Option<EventLog> {

@@ -17,23 +17,21 @@ priv fn close_opened(move opened: Opened) needs { Library } {
     bgpu_core.Instance.close(move core)
 }
 priv fn close_made(move made: Made) needs { Library } {
-    let Made { core, .. } = move made
+    let Made { core, born, .. } = move made
+    if Native.broken() != born { Native.on_lost() }
     bgpu_core.Device.close(move core)
 }
 
-/// Whoever gets one of these closes it. A device created before an internal trap is no longer handed out.
+/// Whoever gets one of these closes it. A device that was there when the library failed is no longer handed out.
 fn device_at(device: u64) -> Option<bgpu_core.Device> needs { Native } {
     let found = with<Made, Option<bgpu_core.Device>>(device, DEVICES, |mut m: Made| -> Option<bgpu_core.Device> {
         if Native.broken() != m.born { .None } else { .Some(m.core.share()) }
     })
-    match move found {
-        .Some(inner) => match move inner {
-            .Some(core) => .Some(move core)
-            .None => .None
-        }
-        .None => .None
-    }
+    if move found is .Some(inner) { move inner } else { .None }
 }
+
+/// Whether the library failed since this device was made.
+fn is_lost(device: u64) -> bool needs { Native } { with<Made, bool>(device, DEVICES, |mut m: Made| -> bool { Native.broken() != m.born }) ?? false }
 fn instance_at(instance: u64) -> Option<bgpu_core.Instance> needs { Native } { with<Opened, bgpu_core.Instance>(instance, INSTANCES, |mut o: Opened| -> bgpu_core.Instance { o.core.share() }) }
 fn adapter_at(adapter: u64) -> Option<bgpu_core.Adapter> needs { Native } { with<bgpu_core.Adapter, bgpu_core.Adapter>(adapter, ADAPTERS, |mut a: bgpu_core.Adapter| -> bgpu_core.Adapter { a.share() }) }
 
@@ -42,17 +40,15 @@ fn refuse(device: u64, call: str, why: str) needs { Native } {
     let _ = with<Made, ()>(device, DEVICES, |mut m: Made| { m.faults.push((std.perf.thread_id(), "In $call\n  $why")) })
 }
 
-priv const BACKENDS: [(u64, u32); 3] = [(1, bgpu_types.Backends.VULKAN), (2, bgpu_types.Backends.GL), (8, bgpu_types.Backends.DX12)]
-
 /// AMD's driver tells stores of pipelines apart by the name of who made them, so ours is the Rust app's.
 priv fn create_instance(ask: CInstanceDescriptor) -> u64 needs { Library } {
-    let (backends, flags): (u32, u32) = (0, 0)
+    let backends = bgpu_types.Backends.VULKAN
+    let flags: u32 = 0
     if linked<CInstanceExtras>(ask.next, INSTANCE_EXTRAS) is .Some(extras) {
-        for i in 0..BACKENDS.len() { if extras.backends & BACKENDS[i].0 != 0 { backends |= BACKENDS[i].1 } }
+        if extras.backends != 0 && extras.backends & 1 == 0 { return 0 }
         // The two libraries count flags alike.
         flags = extras.flags.to_u32() & bgpu_types.InstanceFlags.ALL_BITS
     }
-    if backends == 0 { backends = bgpu_types.Backends.VULKAN | bgpu_types.Backends.DX12 | bgpu_types.Backends.GL }
     let core = bgpu_core.Instance.new("wgpu", bgpu_types.InstanceDescriptor { backends, flags })
     boxed<Opened>(INSTANCES, move Opened { core: move core, backends, fault: "" }, |move o: Opened| { close_opened(move o) })
 }
@@ -95,13 +91,8 @@ priv fn adapter_info(adapter: u64, mut info: CAdapterInfo) -> u32 needs { Librar
         .Other => 4
         .VirtualGpu => 5
     }
-    let backend: u32 = match about.backend {
-        .Dx12 => 4
-        .Gl => 7
-        _ => 6
-    }
     info = CAdapterInfo {
-        next: 0, vendor: told(about.driver), architecture: told(""), device: told(about.name), description: told(about.driver_info), backend, kind
+        next: 0, vendor: told(about.driver), architecture: told(""), device: told(about.name), description: told(about.driver_info), backend: 6, kind
         vendor_id: about.vendor, device_id: about.device, subgroup_min: about.subgroup_min_size, subgroup_max: about.subgroup_max_size
     }
     SUCCESS
@@ -169,10 +160,11 @@ priv fn CLimits.raw(asked: CLimits) -> bgpu_types.Limits {
 }
 
 /// C's numbers of the features that somebody asks for.
-priv const FEATURES: [(u32, bgpu_types.Features); 9] = [
+priv const FEATURES: [(u32, bgpu_types.Features); 10] = [
     (0x04, bgpu_types.Features.TEXTURE_COMPRESSION_BC), (0x09, bgpu_types.Features.TIMESTAMP_QUERY), (0x0E, bgpu_types.Features.FLOAT32_FILTERABLE)
     (0x11, bgpu_types.Features.DUAL_SOURCE_BLENDING), (0x0003_0002, bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
     (0x0003_0012, bgpu_types.Features.ADDRESS_MODE_CLAMP_TO_BORDER), (0x0003_0024, bgpu_types.Features.TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    (0x0003_0025, bgpu_types.Features.TIMESTAMP_QUERY_INSIDE_PASSES)
     (0x0003_002B, bgpu_types.Features.PIPELINE_CACHE), (0x0003_0036, bgpu_types.Features.PASSTHROUGH_SHADERS)
 ]
 priv fn feature_of(number: u32) -> Option<bgpu_types.Features> {
@@ -385,8 +377,8 @@ priv fn tick(device: u64) -> f32 needs { Library } {
 @export("wgpuDeviceGetQueue") pub fn c_queue(device: u64) -> u64 { provide { Native } { queue_of(device) } }
 @export("wgpuQueueRelease") pub fn c_release_queue(queue: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueRelease", || release_device(queue)) } } }
 @export("wgpuDeviceDestroy") pub fn c_destroy_device(device: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuDeviceDestroy", || destroy_device(device)) } } }
-@export("wgpuDevicePoll") pub fn c_poll(device: u64, waits: u32, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuDevicePoll", || poll(device, waits != 0, submission_at(submission))) } } }
-@export("wgpuDeviceHasFinished") pub fn c_has_finished(device: u64, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuDeviceHasFinished", || has_finished(device, submission)) } } }
+@export("wgpuDevicePoll") pub fn c_poll(device: u64, waits: u32, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during_high<u32>(c"wgpuDevicePoll", || poll(device, waits != 0, submission_at(submission))) } } }
+@export("wgpuDeviceHasFinished") pub fn c_has_finished(device: u64, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during_high<u32>(c"wgpuDeviceHasFinished", || has_finished(device, submission)) } } }
 @export("wgpuDeviceTakeFault") pub fn c_take_fault(device: u64, mut fault: CFault) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuDeviceTakeFault", || take_fault(device, mut fault)) } } }
 @export("wgpuFaultFreeMembers") pub fn c_free_fault(move fault: CFault) { provide { Native } { Native.free(fault.message.at) } }
 @export("wgpuGetHeldObjects") pub fn c_held(mut names: CText) { provide { Native } { names = told(held()) } }

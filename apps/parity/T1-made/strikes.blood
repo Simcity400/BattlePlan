@@ -57,6 +57,7 @@ priv fn impact(name: str, hour: i32) -> Option<record.derive.Held> fails { recor
             health.complete = true
         }
         if hour == 1 {
+            row.bombardment_order = .Value([2])
             let hit = record.tables.domains.events.MapEventCriticalBombardment { province: 2 }
             row.events.push(record.tables.domains.events.MapEvent { sequence: 1, hour, payload: .CriticalShoreBombardment(hit) })
         }
@@ -65,6 +66,7 @@ priv fn impact(name: str, hour: i32) -> Option<record.derive.Held> fails { recor
     if name == "NuclearStrikes" && hour == 1 {
         let strike: record.tables.domains.events.NuclearStrikeRow = record.rows.blank_row(record.tables.derived.key_field(1))?
         strike.hour = hour
+        strike.impact_order = .Value(1)
         strike.province = 1
         strike.state = 1
         strike.launcher = record.tables.domains.events.EventFeedCountry { reference: 801, id: 801, instance: 1 }

@@ -11,7 +11,7 @@ test "a world of some tables answers what they say, names the others, and takes 
     assert asked_of(nothing, facts, "has_dlc = \"Made DLC\"", ger) == "yes"
     let missing = asked_of(nothing, facts, "has_war_with = ENG", ger)
     assert missing.contains(record.derive.NOT_SELECTED)
-    let held: Vec<record.derive.Held> = [table_of(sample.country_links)?, table_of(sample.countries)?, table_of(sample.war_relations)?, table_of(sample.country_counter_inputs)?, table_of(sample.reserved_country_naming)?]
+    let held: Vec<record.derive.Held> = [table_of(sample.country_links)?, table_of(sample.countries)?, table_of(sample.war_relations)?, table_of(recorded_counts(sample.country_counter_inputs))?, table_of(sample.reserved_country_naming)?]
     let world = World.of_held(NOW, held)
     for other in ["ENG", "FRA"] { assert asked_of(world, facts, "has_war_with = $other", ger) == asked_of(sample_world(), facts, "has_war_with = $other", ger) }
     let peace: Vec<record.tables.domains.world.WarRelationRow> = []
@@ -82,4 +82,24 @@ test "tokens that come behind those of the hour before are found as if the list 
         let anew = World.of(move all)
         assert places_of(later, words) == places_of(anew, words) && places_of(later, ["beta"]) == [.Some((1u64, 6u64))] && places_of(later, ["zeta"]) == [.None]
     }
+}
+
+test "a war asked through the state owner keeps the missing table's reason and takes its replacement" {
+    let sample = sample_rows()
+    let facts = sample_facts()
+    let question = "owner = { has_war_with = FRA }"
+    let provinces = [record.tables.domains.world.ProvinceRow {
+        state: row.state, owner: row.owner, controller: row.controller, ..blank<record.tables.domains.world.ProvinceRow>(0, row.id)
+    } for row in sample.provinces]
+    let held = [table_of(sample.states)?, table_of(provinces)?, table_of(sample.country_links)?, table_of(sample.countries)?,
+        table_of(recorded_counts(sample.country_counter_inputs))?, table_of(sample.reserved_country_naming)?, table_of(sample.war_relations)?]
+    let whole = World.of_held(NOW, held)
+    assert asked_of(whole, facts, question, .State(2)) == "yes"
+    let lost = record.derive.Held.without(.WarRelations, .Unavailable { reason: "war history missing" })
+    let gap = whole.with_held(NOW + 1, [lost])
+    assert asked_of(gap, facts, question, .State(2)).contains("war history missing")
+    assert asked_of(gap, facts, "owner = { tag = GER }", .State(2)) == "yes"
+    let peace: Vec<record.tables.domains.world.WarRelationRow> = []
+    let restored = gap.with_held(NOW + 2, [table_of(peace)?])
+    assert asked_of(restored, facts, question, .State(2)) == "no"
 }

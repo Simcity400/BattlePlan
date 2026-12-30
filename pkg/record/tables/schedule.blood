@@ -36,7 +36,8 @@ pub fn Table.cadence(table: Table) -> Cadence {
         .CountryPowerDaily | .CountryPowerDailyCosts | .CountryIntel | .LogisticsEquipment | .EquipmentAvailability | .NavalSupremacy
             | .IntelNetworks | .IntelNetworkSummaries => .Daily(0)
         .DivisionEquipment | .ArmyUpgradeGroups | .ArmyUpgradeRequests | .ArmyUpgradeDeliveries | .ArmyUpgradeProduced => .Daily(2)
-        .StateBaseResources | .BuildingConstruction | .RailwayConstruction | .ConstructionLineOutput | .OccupationSettings | .StateOccupationLaws
+        // The state window uses one sample for construction, resources and the growth forecast.
+        .StateBaseResources | .StateBuildingInputs | .BuildingConstruction | .RailwayConstruction | .ConstructionLineOutput | .OccupationSettings | .StateOccupationLaws
             | .StateGarrisons | .StateAssignedManpower | .CountryOccupationReserveManpower | .CountryCollaboration => .Daily(3)
         .ProjectPrograms | .ProjectBreakthroughs | .ScientistDaily => .Daily(4)
         .AirStatistics => .Daily(5)
@@ -48,7 +49,6 @@ pub fn Table.cadence(table: Table) -> Cadence {
         .ResearchSlots => .Daily(11)
         .UnitLeaderTraitExperience => .Daily(COMMANDER_PROGRESS_HOUR)
         .LandTheatreGroups | .LandTheatreMembers | .AirTheatres | .AirTheatreGroups | .AirTheatreMembers => .Daily(13)
-        .StateBuildingInputs => .Daily(14)
         .OperativeMemberships | .CapturedOperativeReferences | .WingCumulative => .Daily(16)
         .CountryFuel | .CountryFuelConsumers | .FuelDemandParts | .FuelAwardRecipients | .CountryExperience | .HubMotorization | .DisruptedSupply
             | .ForeignHomebases | .PurchaseContracts => .Daily(17)
@@ -77,6 +77,9 @@ pub fn Cadence.is_refresh(cadence: Cadence, hour: i32) -> bool {
 }
 
 pub fn Table.is_refresh(table: Table, hour: i32) -> bool { table.cadence().is_refresh(hour) }
+
+/// At the daily state sample the sliced readers also have to visit every owner.
+pub fn state_window_due(hour: i32) -> bool { Table.StateBuildingInputs.is_refresh(hour) }
 
 /// The hour of the day at which a daily table is read.
 pub fn Table.refresh_slot(table: Table) -> Option<u32> { if table.cadence() is .Daily(slot) { .Some(slot) } else { .None } }

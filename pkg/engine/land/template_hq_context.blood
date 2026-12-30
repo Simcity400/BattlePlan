@@ -50,11 +50,15 @@ pub struct TemplateHqContextHeader { pub holder: u64, pub target: u64, pub state
 @derive(Default)
 pub struct TemplateHqContextPools { pub equipment: Vec<TemplateHqContextEquipment>, pub required: Vec<TemplateHqContextRequirement> }
 
+/// What lies in the army itself: where its holder is, its design, and whether the headquarters is deployed and queued. `.None` when it can't be read.
+pub fn TemplateHqContext.head(army: u64) -> Option<[u8; 19]> needs { engine.memory.Memory } {
+    let head: [u8; 19] = [0; 19]
+    if engine.memory.Memory.copy(army.wrapping_add(TemplateHqContext.HOLDER.offset), mut head) { .Some(head) } else { .None }
+}
 pub fn TemplateHqContext.header(root: engine.army.OrdersGroupRoot) -> TemplateHqContextHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
     let lost = "headquarters group context unreadable"
-    let bytes: [u8; 19] = [0; 19]
     let from = TemplateHqContext.HOLDER.offset
-    fill(need(plus(root.pointer, from), lost)?, mut bytes, lost)?
+    let bytes = need(TemplateHqContext.head(root.pointer), lost)?
     let header = TemplateHqContextHeader {
         holder: std.bytes.load_u64_le(bytes, 0)
         target: std.bytes.load_u64_le(bytes, TARGET.offset - from)

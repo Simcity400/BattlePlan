@@ -1,0 +1,145 @@
+/// What the leaves of a recording take and give (`facts.all.is_in_leaves`), and what comes of damaged and of wrong ones.
+namespace parity_decades_found
+
+priv fn runs_in(on: record.file.Recording) -> Vec<u32> { [run.directory.run for run in on.runs] }
+priv fn cut_ones(names: [str]) -> Vec<facts.all.Finding> { [finding for finding in facts.all.FINDINGS if finding.has_leaves() && (names.is_empty() || std.slice.any(names, { own => own == facts.all.name_of(finding) }))] }
+
+/// The blocks of a finding's leaves in all runs, and what they take.
+priv fn blocks_of(on: record.file.Recording, finding: facts.all.Finding) -> Vec<record.file.Extent> {
+    let (extents, name) = (Vec<record.file.Extent>.new(), facts.sweep.leaves_name(facts.all.name_of(finding)))
+    for run in on.runs {
+        for own in run.directory.tables {
+            let .Form(number) = own.table else { continue }
+            if on.container.root.forms[number.to_u64()].name == name { for block in own.log_blocks { extents.push(block.section.extent) } }
+        }
+    }
+    extents
+}
+/// Each finding that has leaves: what they take, and how long one country's take to read, for the slots 1 to 8 one after the other, each once.
+fn weigh_leaves(path: str, names: [str]) needs { publish.Outside } fails { Failed } {
+    for finding in cut_ones(names) {
+        // Opened anew for each: nothing that was read before is held.
+        let on = opened(path)?
+        defer on.close()
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        let (extents, runs) = (blocks_of(on, finding), runs_in(on))
+        if !facts.all.is_in_leaves(on, runs, [finding], .Slots([1])) { say("NONE|${facts.all.name_of(finding)}"); continue }
+        let (stored, raw) = (0u64, 0u64)
+        for one in extents { stored += one.stored.to_u64(); raw += one.raw.to_u64() }
+        let times: Vec<u64> = []
+        for slot in 1..9u32 {
+            let clock = std.time.Timer.start()
+            let made = try facts.all.find_part(on, runs, [], [finding], .Slots([slot]), record.write.Stop.new(), mut unpacker)
+            if made is .Err(why) { fail Failed { why: why.text() } }
+            times.push(clock.elapsed_ns())
+        }
+        let first = times[0]
+        times.sort_u64()
+        let clock = std.time.Timer.start()
+        let whole = std.tasks.par_map(on.runs) { run => facts.all.held_in(on, run, [finding]).has(finding) }
+        say("LEAVES|${facts.all.name_of(finding)}|${extents.len()} blocks|$stored|$raw|first ${told(first)}|middle ${told(times[4])}|most ${told(times[7])}|whole ${told(clock.elapsed_ns())}|${whole.all({ own => own })}")
+    }
+}
+
+/// Changes one bit after the other in the leaves, reads those of three countries behind each, and puts it back. They have to be refused or right.
+fn flip(path: str, count: u64, seed: u64) -> u64 needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    let (runs, right, places): (Vec<u32>, Vec<Vec<Vec<u8>>>, Vec<(u64, u64)>) = (runs_in(on), [], [])
+    let findings = cut_ones([])
+    for finding in findings {
+        for slot in [1u32, 2, 220] { right.push(from_leaves(on, runs, finding, slot) ?? []) }
+        for one in blocks_of(on, finding) { places.push((one.offset, one.stored.to_u64())) }
+    }
+    on.close()
+    if places.is_empty() || right.any({ own => own.is_empty() }) { fail Failed { why: "no leaves" } }
+    let (state, wrong, refused, same) = (seed | 1, 0u64, 0u64, 0u64)
+    for _ in 0..count {
+        state = next_of(state)
+        let place = places[(state >> 20) % places.len()]
+        state = next_of(state)
+        let (at, bit) = (place.0 + (state >> 20) % place.1, (state >> 12) & 7)
+        turn(path, at, bit)?
+        let damaged = opened(path)?
+        let asked: u64 = 0
+        for finding in findings {
+            for slot in [1u32, 2, 220] {
+                if from_leaves(damaged, runs, finding, slot) is .Some(own) { if own == right[asked] { same += 1 } else { wrong += 1 } } else { refused += 1 }
+                asked += 1
+            }
+        }
+        damaged.close()
+        turn(path, at, bit)?
+    }
+    say("FLIPPED|$count bits|$same parts right|$refused refused|$wrong wrong")
+    wrong
+}
+/// What the leaves alone say: nothing where one is refused.
+priv fn from_leaves(on: record.file.Recording, runs: [u32], finding: facts.all.Finding, slot: u32) -> Option<Vec<Vec<u8>>> needs { publish.Outside } {
+    let made = facts.all.part_from_leaves(on, runs, [finding], [slot])
+    let .Some(all) = move made else { return .None }
+    .Some([found.bytes_of(finding) ?? [] for found in all])
+}
+@overflow(wrap)
+priv fn next_of(state: u64) -> u64 {
+    let own = state
+    own ^= own << 13
+    own ^= own >> 7
+    own ^= own << 17
+    own
+}
+priv fn turn(path: str, at: u64, bit: u64) needs { publish.Outside } fails { Failed } {
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail Failed { why: "$error" } }
+    let held = std.bytes.Bytes.new()
+    let done = try {
+        let _ = std.sys.Fs.read_at(file, at, 1, mut held)?
+        let _ = std.sys.Fs.write_at(file, at, [held.view_of()[0] ^ (1u64 << bit).to_u8()])?
+    }
+    let _ = try std.sys.Fs.close(move file)
+    if done is .Err(error) { fail Failed { why: "$error" } }
+}
+
+/// Leaves that say something else than their finding does.
+fn plant(path: str, kind: str) needs { publish.Outside } fails { Failed } {
+    let tables = wrong_leaves(path, kind)?
+    let revised = publish.live.revise(path, publish.live.Added { found: tables, keeps_date: true, ..publish.live.Added.nothing() }) catch { why => fail Failed { why: why.text() } }
+    say("planted $kind; ${revised.left_out} had no room")
+}
+priv fn wrong_leaves(path: str, kind: str) -> Vec<record.write.FoundTable> needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    let tables: Vec<record.write.FoundTable> = []
+    for run in on.runs {
+        let found = facts.all.held_in(on, run, [.PowerSpending])
+        let .Some(own) = std.mem.replace(mut found.spending, .None) else { fail Failed { why: "run ${run.directory.run} has no power spending" } }
+        let spending = own
+        match kind {
+            "number" => {
+                // One of the country in slot 1, which every comparison asks about.
+                let own: Vec<u64> = [at for at in 0..spending.charges.len() if spending.items[spending.charges[at].item.to_u64()].payer == 1]
+                if !own.is_empty() { spending.charges[own[own.len() / 2]].amount += 1 }
+            }
+            "late" => {
+                for one in mut spending.charges { one.first += 1 }
+                for one in mut spending.gains { one.first += 1 }
+            }
+            "lost" => {
+                let last = 0i32
+                for one in spending.charges { if spending.items[one.item.to_u64()].payer == 1 { last = std.num.max(last, one.first) } }
+                spending.charges.retain { one => one.first != last || spending.items[one.item.to_u64()].payer != 1 }
+            }
+            "country" => {}
+            _ => fail Failed { why: USAGE }
+        }
+        found.spending = .Some(spending)
+        let .Some(made) = found.leaves_table(run.directory, .PowerSpending) else { fail Failed { why: "no leaves" } }
+        let table = made
+        if kind == "country" {
+            let (one, other) = (table.columns[0].bytes(record.write.leaf_row(1)).to_vec(), table.columns[0].bytes(record.write.leaf_row(2)).to_vec())
+            table.columns[0].put_bytes(record.write.leaf_row(1), other) catch { why => fail Failed { why: why.text() } }
+            table.columns[0].put_bytes(record.write.leaf_row(2), one) catch { why => fail Failed { why: why.text() } }
+        }
+        tables.push(table)
+    }
+    tables
+}

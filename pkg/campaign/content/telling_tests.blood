@@ -15,21 +15,19 @@ test "a late text reply leaves the new save's request at the very same hour in f
     let earlier = record.file.RevisionPlace { number: 1, length: 661, digest: (2, 3) }
     let current = record.file.RevisionPlace { number: 2, length: 1470, digest: (4, 5) }
     let waiting = waits(4000)
-    telling.kept.with { mut kept =>
-        let _ = kept.find(current, waiting.name, 4000)
-        kept.wait_for(waiting.clone())
-    }
+    let _ = telling.find(current, waiting.name, 4000)
+    telling.kept.with { mut kept => kept.wait_for(waiting.clone()) }
     assert telling.due() is .Some(_)
     let old = Stood { held: record.hour.Held.EVER, answer: .Ok("old") }
     let rewritten = record.file.RevisionPlace { digest: (8, 9), ..current }
     for (mount, revision) in [(7u64, earlier), (7u64, rewritten), (6u64, current)] {
         assert telling.take(TextsTold { mount, revision, order: 1, is_last: true, texts: [(waiting.clone(), old.clone())] }) is .None
     }
-    let still_waiting = telling.kept.with { mut kept => !kept.waiting.is_empty() && kept.find(current, waiting.name, 4000) is .None }
+    let still_waiting = telling.kept.with({ mut kept => !kept.waiting.is_empty() }) && telling.find(current, waiting.name, 4000) is .None
     assert still_waiting && telling.due() is .None
     let here = Stood { held: record.hour.Held.EVER, answer: .Ok("new") }
     assert telling.take(TextsTold { mount: 7, revision: current, order: 1, is_last: true, texts: [(waiting.clone(), here)] }) == .Some(true)
-    let received = telling.kept.with { mut kept => kept.find(current, waiting.name, 4000) }
+    let received = telling.find(current, waiting.name, 4000)
     assert received is .Some(stood) && stood.answer == .Ok("new")
 }
 
@@ -72,7 +70,7 @@ test "a world goes on from the one that is there as long as most of its tables s
 
 priv fn made_telling() -> (Telling, record.file.RevisionPlace) {
     let (telling, revision) = (Telling.beside(), record.file.RevisionPlace { number: 1, length: 661, digest: (2, 3) })
-    telling.kept.with { mut kept => { let _ = kept.find(revision, "", 0) } }
+    let _ = telling.find(revision, "", 0)
     (telling, revision)
 }
 priv fn Telling.waits_at(telling: Telling, hour: i32, name: str) { telling.kept.with { mut kept => kept.wait_for(Waiting { name: name.clone(), is_sent: kept.page.ordered.contains(name), ..waits(hour) }) } }
@@ -107,4 +105,64 @@ test "the hours that a page shows first are told first" {
         kept.is_newest_first = true
         assert [own.0.hour for own in kept.first_waiting(3)] == [6_800i32, 6_700, 6_650]
     }
+}
+
+test "shared tellings see each other's resolved texts and keep more than 4096 entries without eviction" {
+    let (primary, revision) = made_telling()
+    defer primary.close()
+    let worker = primary.share(false)
+    defer worker.close()
+    let beside = primary.share_for_mount(9, true)
+    defer beside.close()
+    assert beside.mount == 9 && beside.is_beside && !worker.is_beside
+    for i in 0..4500u64 { worker.keep_told(revision, "k$i", record.hour.Held.EVER, .Ok("v$i")) }
+    assert primary.find(revision, "k0", 100) is .Some(first) && first.answer == .Ok("v0")
+    assert beside.find(revision, "k4499", 100) is .Some(last) && last.answer == .Ok("v4499")
+    worker.forget_told()
+    assert primary.find(revision, "k0", 100) is .None
+}
+
+test "oracle from another branch is never used for country, tag or state names at the same hour" {
+    let ger_ops = record.derive.names.Operands { tag: "GER", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "_democratic", autonomy_suffix: "" }
+    let ger_naming = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    ger_naming.by_slot.insert(1, .Ok(ger_ops))
+    let by_slot: Map<u32, Vec<script.texts.SlotChange>> = Map.new()
+    by_slot.insert(1, [script.texts.SlotChange { since: 100, known: .Country(0) }])
+    let by_tag: Map<str, Vec<script.texts.TagChange>> = Map.new()
+    by_tag.insert("GER", [script.texts.TagChange { since: 100, known: .Slot(1) }])
+    let by_state: Map<u32, Vec<script.texts.StateChange>> = Map.new()
+    by_state.insert(10, [script.texts.StateChange { since: 100, known: .Named(0) }])
+    let branch_b = script.texts.CountryOracle {
+        known: [(100, 180)]
+        entries: [script.texts.KnownCountry { tag: "GER", operands: ger_naming }]
+        by_slot, by_tag
+        state_known: [(100, 180)]
+        renamed_states: [script.texts.RenamedState { custom: b"Petrograd".to_vec(), owner: [] }]
+        by_state
+        stretches: [(0, 100, 119), (2, 120, 180)]
+    }
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("GER_democratic", "German Republic"), ("STATE_10", "St. Petersburg")])?
+    let telling = Telling.new()
+    defer telling.close()
+    let branch_a_at = record.file.RunHour { run: 1, hour: 120 }
+    let state_event = facts.rules.Occurrence { scopes: [facts.rules.OccurrenceScope { holds: .State(10), root: 0, from: 0, prev: 0, names: .None }] }
+    // Pending Branch A (run 1) requests must never be answered by Branch B's oracle.
+    assert telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, branch_a_at, .About(.Country(1)), "k", "[Root.GetName]") is .None
+    assert telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, branch_a_at, .About(.Tag("GER")), "k", "[Root.GetName]") is .None
+    assert telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, branch_a_at, .About(.Occurrence(state_event.clone())), "k", "[Root.GetName]") is .None
+    // Run 0 after divergence is also rejected.
+    let diverged_at = record.file.RunHour { run: 0, hour: 120 }
+    assert telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, diverged_at, .About(.Country(1)), "k", "[Root.GetName]") is .None
+    // Shared prefix (run 0, hour 110) resolves and clamps held to [100, 120).
+    let shared_at = record.file.RunHour { run: 0, hour: 110 }
+    let shared_country = telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, shared_at, .About(.Country(1)), "k", "[Root.GetName]")
+    assert shared_country is .Some(stood) && stood.answer == .Ok("German Republic") && stood.held == (record.hour.Held { from: 100, until: 120 })
+    let shared_state = telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, shared_at, .About(.Occurrence(state_event.clone())), "k", "[Root.GetName]")
+    assert shared_state is .Some(stood) && stood.answer == .Ok("Petrograd") && stood.held == (record.hour.Held { from: 100, until: 120 })
+    // Matching Branch B (run 2, hour 120) resolves with held clamped to [120, 181).
+    let branch_b_at = record.file.RunHour { run: 2, hour: 120 }
+    let b_country = telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, branch_b_at, .About(.Country(1)), "k", "[Root.GetName]")
+    assert b_country is .Some(stood) && stood.answer == .Ok("German Republic") && stood.held == (record.hour.Held { from: 120, until: 181 })
+    let b_state = telling.probe_minimal("english", 10, texts, .Some(branch_b), .None, branch_b_at, .About(.Occurrence(state_event)), "k", "[Root.GetName]")
+    assert b_state is .Some(stood) && stood.answer == .Ok("Petrograd") && stood.held == (record.hour.Held { from: 120, until: 181 })
 }

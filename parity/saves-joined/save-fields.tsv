@@ -1,0 +1,70 @@
+table	evidence	writer and nearest saved data	key, units and rounding or reason for absence
+AirForceWingKinds	recount	CCountryAirContainer::Serialize, wings and equipment	Whole wings by slot, roster or effective ownership and signature number. Compare both rosters against the current wings.
+AirForceWingSignatures	recount	CAirWingPool::Serialize, wing equipment	One dictionary row for each distinct sorted set of positive-quantity variant handles. The save omits dictionary numbers.
+AirLossEvents	partial	CCountryAirContainer::Serialize, daily air statistics	Aggregate raw fixed-5 values to the family and cause fields by country tag, region and daily slot over the current and previous day. Event order and opponent are absent.
+AirLossTotals	recount	CCountryAirContainer::Serialize, daily air statistics	Sum event raw amounts by slot, holder, region, native cause, credit and known opponent. Maximum delay in hours. The save retains daily sums, not the full run.
+AirRegionWings	recount	CCountryAirContainer::Serialize, wing missions	Count each wing with a mission region once by its region id, with no row for zero.
+AirTheatreGroups	save	CAirGroup::Serialize, air_theatre groups	Group handle, parent theatre handle, ordinal and name. Exact integers and bytes.
+AirTheatreMembers	save	CAirGroup::Serialize, air group wings	Group and wing handles and exact ordinal in the roster.
+AirTheatres	save	CAirTheatre::Serialize, country air_theatre	Theatre handle, resolved country tag, ordinal and name. Exact integers and bytes.
+BombingTotals	recount	CCountryAirContainer::Serialize, daily air statistics	Sum raw air mission and air naval damage separately as dealt and taken by slot, holder and cause. Delay is the maximum nonnegative publication lag in hours.
+Campaign	save	CGameState::Serialize, game_unique_id and start_date	Single row. Compare id bytes and original start as an engine hour. The text clock is one-based within each day.
+CombatLogDropped	absent	CCombatManager::Serialize, surviving combat logs	No record of rows the recorder could not observe or that the log evicted.
+ConstructionProjects	absent	CBuildingProductionLine::Serialize, construction queue	Only surviving lines have progress. A project's observed lifetime and linked completions require successive queues.
+ConstructionSpend	absent	CBuildingProductionLine::Serialize, construction progress	No historical ledger of daily industrial costs by project and country.
+CountryCivilWars	save	CCountry::Write, civil_war_target	Country tag and exact target ordinal. Resolve target references to tag bytes and compare both lists.
+CountryDeployedManpower	absent	CArmyManpowerValues::manpower_serialize, CShip::Serialize, CAirWingPool::Serialize	Individual contributions survive. The five deployment totals by canonical slot require the current roster and requirements.
+CountryGameScores	recount	CCountry::Write, country units, factories and controlled provinces	Country id. Apply the verified fixed-5 multipliers to whole counts. Truncate each factory kind before transfers, scale wing statistics per plane and sum services for total. Signed division truncates towards zero. Check all six reasons.
+CountryLocalSubunits	absent	CCountry::Write, research, division templates	The game reconstructs country-specific subunit clones and requirement vectors on load.
+CountryOccupationReserveManpower	save	CCountryOccupationData::serialize, occupation_status.foreign_manpower	Compare by canonical country, ordinal and contributor tag. Exact whole persons.
+CountryProductionModifiers	absent	CCountry::Write, CMilitaryProductionLine::Serialize	Country modifier sources, cached MIO effects and runtime predicates are rebuilt. The line stores its factory allocation.
+DivisionEquipmentByDesign	absent	CArmy::serialize, division equipment	Inventory by division has no side and slot grouping by archetype and variant.
+DivisionEquipmentByTemplate	absent	CArmy::serialize, division equipment and template	A template does not save aggregate missing manpower, hit points or equipment by holder and side.
+DivisionEquipmentByType	absent	CArmy::serialize, division equipment	The side and type summary joins requirements, pool and stock at different read hours. The save lacks this aggregate.
+DivisionEquipmentCounts	absent	CArmy::serialize, division equipment	The save stores equipment in divisions. It omits owner and host counts of shortages, pool and stock read hours and unreadable designs.
+DivisionEvents	absent	CArmy::serialize, current divisions and division history	A roster and selected historical actions cannot identify all transfers, observed births or disappearances.
+DivisionKills	absent	CLandCombat::Serialize, division damage and combat log	No complete history of per-division damage inflicted or first unobserved hour.
+DockyardRepairRates	absent	CNavalProductionLine::Serialize, repair queue	Queue entries and progress survive. The recorder derives hourly repair rates from changing allocations and modifiers.
+EquipmentLossCoverage	absent	CCombatManager::Serialize, combat details	Continuity and gaps belong to the recorder.
+EquipmentLossTotals	absent	CCombatManager::Serialize, combat summaries and equipment losses	The save omits expired events and cumulative attribution across all observations.
+FactionAccountOwners	absent	NFactions::CFaction::Serialize, faction accounts and members	A current member tag does not identify the retained holder of a departed member's account.
+FeedEvents	absent	CGameState::Serialize, event history	The save retains selected event records. The recorder assigns links, publication hours and identities across lists.
+FuelDays	absent	CCountryFuelStatus::Serialize, fuel stock and consumption	The recorder's daily changes and ownership before the day boundary require earlier observations.
+GarrisonStrengths	absent	CCountryOccupationData::serialize, state garrisons and assigned manpower	Strength is computed using manpower, equipment and two powers from the defines. The save holds the operands.
+GovernmentChanges	partial	CCountry::Write, ruling party	The latest observed party per country tag must equal the current party token. Old parties, causes and execution hours are unavailable.
+LandBattleEnds	absent	CLandCombat::Serialize, active land combat and combat log	The save omits the recorder's last observed hour, disappearance and gap boundaries.
+LandBattles	absent	CLandCombat::Serialize, active land combat	An active combat has its members and status. The span from first observation through joins is recorder history.
+LeaderBattleTotals	absent	CUnitLeader::serialize, combat logs	A current leader and retained results omit the complete credited history of engagements.
+LeaderCommandSpans	absent	CArmyGroup::Serialize, leader references	The current assignment omits prior command intervals.
+LeaderTraitDates	absent	CUnitLeader::serialize, traits	The trait list omits the hour the recorder first saw each trait.
+LeaderTraitGains	absent	CUnitLeader::serialize, traits and experience	Current trait state does not identify all gains and their observation times.
+LogisticsEquipment	partial	CCountry::Write, logistics.history_queue	Country tag and history record index. Compare raw stock and balance in the latest loop slot, fixed-5 integers. No available amount, archetype names or AI history.
+MilitaryAid	absent	CCountry::Write, volunteers and expeditionaries	Lists retain individual references. The save omits per-channel host counts and unresolved links.
+NavalBattles	absent	CNavalCombat::Serialize, naval_combat_result	Live combat and retained results lack an ended combat's continuous identity and observed lifetime.
+NavalLossTotals	recount	CGameState::Serialize, history.sunk_ship and sunk_convoys_history	From first snapshot count new ship occurrences after the baseline and signed changes per convoy month, owner and killer. Whole units by slot, holder, attribution and kind. Ignore expiry.
+NavalRegionControl	absent	CCountry::Write, naval supremacy by strategic region	The viewer-specific friendly and hostile sums and ratios require current diplomatic and mission operands.
+NavalResultCountries	save	CNavalCombatResults::Serialize, shown_to_countries	Result handle and ordered admitted country tags, exact identity and ordinal.
+NavalResultObservations	absent	CNavalCombatResults::Serialize, naval_combat_result	Result dates survive, observation times and merged versions do not.
+NavalResultSources	absent	CNavalCombatResults::Serialize, naval_combat_result	No reference back to the live combat survives. The existing oracle checks transitions between recorded results.
+NavalResults	save	CNavalCombatResults::Serialize, naval_combat_result	Handle, province, result and discard engine hours, importance and strike flags. Subtype, readiness and side selectors have no saved fields.
+NuclearStrikes	absent	CGameState::Serialize, buildings, unit damage and war support	Surviving damage and stocks have no individual strike id, launcher or per-strike before and after values.
+OccupierTotals	absent	CCountryOccupationData::serialize, resistance, compliance and garrisons	State observations lack a controller's aggregate and coverage of all occupied garrisons.
+OperationCompletions	absent	COperationInstance::save, surviving operations	The outcome of a surviving instance is retained. Expired instances and the order and descriptions of completion events are lost.
+PeaceConferenceSpans	absent	CPeaceConference::Serialize, live conference and bids	A completed conference no longer has a resident object. No observation interval survives.
+PeaceOutcomes	absent	CPeaceConference::Serialize, final state owners and subjects	Final ownership omits intermediate recipients and which settlement or later script caused a transfer.
+PeaceSettlements	partial	CPeaceConference::Serialize, conference bids, state owners and subject relations	Compare previously resident conference ids and recipients of retained state and subject transfers by resolved tag. Completed conferences destroy action order and negotiator history.
+PowerItems	absent	CCountry::Write, political power and government	The balance and current effects do not retain individual debits with recorder attribution.
+PowerSpendCoverage	absent	CCountry::Write, political power	No recorder observation bounds, omissions or recovery times are serialized.
+PowerSpendDays	absent	CCountry::Write, political power	Current balance lacks earlier day buckets.
+PowerSpendGains	absent	CCountry::Write, political power and active effects	Current modifiers lack the sequence and provenance of realized credits.
+PowerSpendPayments	absent	CCountry::Write, political power and active decisions	Surviving effects omit historical payments and their execution contexts.
+ProductionLineConversions	partial	CEquipmentProductionLine::Serialize, conversion control and output	By live line handle check the most recently read source against eligible designs and recorded output in the same engine hour. The save omits source ranking and deleted lines.
+ResearchAssignments	absent	CCountry::Write, research slots and technologies	The save identifies the current technology. It lacks assignment lanes, interrupted intervals, first observation and completion attribution.
+ResearchCoverage	absent	CCountry::Write, research slots	Current slots carry no first continuous read per holder and member.
+ShipLosses	absent	CGameState::Serialize, history.sunk_ship	The retained list expires. The recorder's augmented loss keys and complete observation history are unavailable.
+StabilityPartKeys	absent	CCountry::Write, ideas, policies and modifiers	No recorder-assigned identity dictionary for contribution sources.
+StabilityParts	absent	CCountry::Write, stability and war support	Current values omit the evaluated contribution per measure and source handle.
+SunkShips	save	CGameState::Serialize, history.sunk_ship	Ordered entries in the singleton list. Match victim and attacker tags, ship name, class token, equipment and sink hour. Definition spelling comes from the lexical dictionary.
+TagHolders	recount	CCountry::Write, countries	Current tag and canonical link by country id, first-seen tag number and holder epoch per run. Save names holders by tag and drops the slot aliases and epochs.
+TagNames	recount	CCountry::Write, countries	New tag bytes numbered in country id order at first observation in each run. Old spellings disappear from the save.
+TerritoryRegionTotals	absent	CProvince::serializer and CState::Serialize, owners and controllers	Region membership comes from mounted content. Fractional state shares, areas and region-wide totals are computed.

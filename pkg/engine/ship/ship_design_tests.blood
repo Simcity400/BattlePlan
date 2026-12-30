@@ -176,6 +176,53 @@ test "a ship's model is the same when only its organisation changed" {
     assert pooled.ship.pool != other.ship.pool && pooled.ship.pool != moved.ship.pool
 }
 
+test "a ship that is held is judged where it lies as a new copy of it is" {
+    let made = carrier()
+    // The name of its picture lies apart, in more than one piece.
+    let name: u64 = 0x2400
+    made.put_u64(HOST + Ship.FALLBACK_SPRITE.offset, name)
+    made.put_u64(HOST + Ship.FALLBACK_SPRITE.offset + 16, 300)
+    made.put_u64(HOST + Ship.FALLBACK_SPRITE.offset + 24, 319)
+    for i in 0u64..300 { made.put_u8(name + i, 65) }
+    let places: Vec<u64> = [0x2000, 0x2008, name, name + 255, name + 256, name + 299]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for part in ship_parts() {
+            places.push(HOST + part.from)
+            places.push(HOST + part.from + part.length - 1)
+        }
+    }
+    let held = ship_held_of(made)
+    assert held.revalidation_complete() && held.ship.pool.place.length != 0 && held.ship.sprite.place.length > PIECE
+    let (stood, renewed): (u64, u64) = (0, 0)
+    for place in places {
+        let other = MadeGame { bytes: made.bytes.clone(), program: made.program.clone(), gone: made.gone.clone() }
+        other.put_u8(place, other.bytes[place] ^ 1)
+        let now = ship_held_of(other)
+        let looked = held.clone()
+        let stands = provide { engine.memory.Memory.Recorded(other.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { looked.renews(0) }
+        assert stands == now.same_model(held, 0)
+        // What is held then is the new copy, and else what it was.
+        assert looked.ship == (if stands { now.ship.clone() } else { held.ship.clone() })
+        if stands { stood += 1 } else { renewed += 1 }
+    }
+    assert stood >= 10 && renewed >= 20
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let looked = held.clone()
+        assert looked.renews(0) && looked == held && !looked.renews(1)
+    }
+    provide { engine.memory.Memory.Recorded(MadeGame.new(2).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let looked = held.clone()
+        assert !looked.renews(0) && looked == held
+    }
+}
+priv fn ship_held_of(made: MadeGame) -> HeldShip {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let fields = ShipFields.new()
+        fields.visit(HOST)
+        fields.held()
+    }
+}
+
 test "a design that is held with its power has changed when only its power did" {
     let made = carrier()
     let (plain, held) = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

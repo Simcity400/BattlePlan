@@ -41,6 +41,8 @@ linear struct Campaign {
     spool: record.spool.SpoolWriter
     frames: record.frame.FrameWriter
     run: record.journal.RunWriter
+    /// The branch that the run was begun for.
+    run_branch: Option<u64>
     /// The stretch whose hours the run holds.
     stretch: u64
     /// How many runs have begun, and whether a failure ended the last one.
@@ -80,7 +82,7 @@ fn Campaign.new(root: str, name: str, move start: Start, session: record.records
     match move made {
         .Ok(book) => Campaign {
             name: name.clone(), folder: folder.clone(), session: session.clone(), tracker, world, resumed, pending: [], spool: record.spool.SpoolWriter.new(folder, 0), frames: record.frame.FrameWriter.new(spooled_tables())
-            run: record.journal.RunWriter.new(), stretch: 0, runs: 0, is_broken: false, behind: .None, is_refused: false, disk_branch: .None, last_written: .None, whole_bytes: 0, book: move book, lease: move lease
+            run: record.journal.RunWriter.new(), run_branch: .None, stretch: 0, runs: 0, is_broken: false, behind: .None, is_refused: false, disk_branch: .None, last_written: .None, whole_bytes: 0, book: move book, lease: move lease
         }
         .Err(record.Invalid { why }) => {
             let_go(move lease)
@@ -247,10 +249,11 @@ fn Campaign.write_packet(mut campaign: Campaign, told: record.spool.SpoolRecord)
     campaign.book.note(records)
 }
 
-/// Brings the segment to the disk, every few seconds.
+/// Brings the segment and the journal to the disk, every few seconds.
 fn Campaign.sync(mut campaign: Campaign) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
     let now = std.sys.Clock.now()
     if !campaign.spool.is_sync_due(now) { return }
+    campaign.book.sync()
     let done = try campaign.spool.sync(now)
     if done is .Err(failed) {
         campaign.forget_segment()
@@ -322,15 +325,19 @@ priv fn Campaign.goes_on(campaign: Campaign, head: Head, branch: u64) -> bool {
 
 /// Begins a run, and answers why, in the numbers of the journal.
 priv fn Campaign.begin_run(mut campaign: Campaign, stretch: u64, branch: u64) -> u8 {
-    let is_other_branch = campaign.run.last() is .Some((own, _)) && own != branch
+    let is_other_branch = campaign.run_branch is .Some(own) && own != branch
     let why = if campaign.runs == 0 { record.columnar.section.RUN_START } else if campaign.is_broken { record.columnar.section.RUN_WRITE_FAILURE } else if is_other_branch { record.columnar.section.RUN_BRANCH } else { record.columnar.section.RUN_GAP }
     campaign.run = record.journal.RunWriter.new()
+    campaign.run_branch = .Some(branch)
     campaign.runs += 1
     campaign.stretch = stretch
     campaign.is_broken = false
     campaign.behind = .None
     why
 }
+
+/// Another campaign is played. Whoever comes back to this one begins a run with a whole hour, so what the last one held is nobody's: every table as it was, inside the game.
+fn Campaign.lets_go_of_run(mut campaign: Campaign) { if campaign.run.last().is_some() { campaign.run = record.journal.RunWriter.new() } }
 
 /// Takes the hour over as what the next one stands on, without writing it. Answers the tables that couldn't be taken over, or `.None` when the next hour has to be told whole.
 fn Campaign.take_up(mut campaign: Campaign, move hour: Hour) -> Option<Vec<(record.tables.Table, str)>> needs { codec.zstd.Library } {
@@ -387,9 +394,12 @@ fn Campaign.write(mut campaign: Campaign, move hour: Hour, branch: u64, unknown:
     let number = head.hour
     given.branch = branch
     let goes_on = campaign.goes_on(head, branch)
-    // Commands may have ended the journal's capture since the last hour.
-    if goes_on && campaign.behind.is_none() && campaign.book.journal.is_none() { campaign.fall_behind() }
     let begins: Option<u8> = if goes_on { campaign.behind } else { .Some(campaign.begin_run(head.stretch, branch)) }
+    // The journal alone can fail, also on a command between hours. Renew from the run only once it actually opens again.
+    if goes_on && begins.is_none() && campaign.book.journal.is_none() && campaign.book.try_open() {
+        campaign.forget_segment()
+        begins = .Some(record.columnar.section.RUN_WRITE_FAILURE)
+    }
     let is_whole_again = goes_on && begins.is_some()
     let prepared = try campaign.prepare(move given, !is_whole_again)
     let own = match move prepared {
@@ -434,7 +444,6 @@ fn Campaign.write(mut campaign: Campaign, move hour: Hour, branch: u64, unknown:
     let committed = try campaign.run.commit(own.ready)
     campaign.behind = .None
     campaign.is_refused = false
-    if !journaled.goes_on { campaign.fall_behind() }
     let failed: Option<str> = .None
     if committed is .Err(_) {
         campaign.is_broken = true

@@ -112,7 +112,7 @@ test "a session of the native game is known by its events" {
 priv const PLAYED: str = r#"#!/bin/sh
 echo "$*"
 echo "$BATTLEPLAN_GAME_DIR|$BATTLEPLAN_USER_DIR|$(dirname "$0")"
-printf '%s\n' '{"command":"dev record","ok":true,"result":{"exitCode":0},"schemaVersion":3}'
+printf '%s\n' '{"command":"dev record","ok":true,"result":{"exitCode":0},"schemaVersion":4}'
 "#
 
 test "a recording is made by the recorder in the cache, with the folders of the game" {

@@ -4,8 +4,6 @@
                                                                compiles and tests nothing
     python tools/ci.py changes --tier TIER --base REF ...      the workflow's plan: which jobs run, and on which runners
     python tools/ci.py job --tier TIER --group GROUP ...       one runner's share of it
-    python tools/ci.py warm --store NAME                       fills a store of kept checks and tests for the cache
-    python tools/ci.py shader-compiler --into DIR              the pinned shader compiler beside a program
 
 Exit 0 on success, 1 on a failure, 2 when a job that should have run could not. `.github/workflows/ci.yml` keeps its name and
 its jobs `changes` and `check`: a release asks for a green `check` by them, and so does the protection of main.
@@ -42,22 +40,17 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import tomllib
-import urllib.request
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
 import check_support
 import graph
-from linux_package import BLOOD_LINUX_SHADER_COMPILER, LOCAL_DXC
 
 PIPELINE_PATH = "tools/ci.toml"
 PIPELINE = ROOT / PIPELINE_PATH
@@ -67,133 +60,7 @@ REACHES = {"", "changed", "above"}
 ORDER = ("fail", "not run", "pass", "skipped", "later", "ci only")
 EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
-DOWNLOAD_RETRY_SECONDS = (2, 8, 30)
 FIELDS = {"name", "group", "tier", "toolchain", "kind", "reach", "inputs", "shared", "command", "whole", "base", "package", "programs", "shards", "ci-only", "after-draft"}
-
-
-@dataclass(frozen=True)
-class Download:
-    """A file from elsewhere that we name by its hash: the archive, and a member of it where only that is wanted."""
-    address: str
-    sha256: str
-    member: str = ""
-    member_sha256: str = ""
-
-
-SHADER_COMPILER = {
-    "windows": Download("https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/dxc_2026_07_29.zip",
-                        "a1dfb116ba3eeae6a1582291b53a8e7bf65ad760676bd3194685c8f7367cd241"),
-    "linux": Download(*BLOOD_LINUX_SHADER_COMPILER),
-}
-SHADER_COMPILER_FILES = {"windows": ("bin/x64/dxcompiler.dll", "bin/x64/dxil.dll"), "linux": (SHADER_COMPILER["linux"].member,)}
-
-
-def file_sha256(path):
-    """The SHA-256 of a file in small hexadecimal letters."""
-    with open(path, "rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
-
-
-def download_pinned(name, pin, archive, out):
-    """Fetches `pin` to the path `archive`, again after 2, 8 and 30 seconds, and refuses other bytes than the pinned ones.
-    Answers an exit code; why it failed goes to `out`, a file open for bytes.
-
-        with open(log, "ab") as out:
-            code = download_pinned("DXC", shader_compiler("linux"), folder / "dxc.tar.gz", out)
-    """
-    for wait in (*DOWNLOAD_RETRY_SECONDS, None):
-        try:
-            with urllib.request.urlopen(pin.address, timeout=120) as answer, open(archive, "wb") as file:
-                shutil.copyfileobj(answer, file, 1 << 20)
-            break
-        except OSError as error:
-            out.write(f"{name} download failed: {error}{'' if wait is None else f'; trying again in {wait} s'}\n".encode())
-            if wait is None:
-                return 1
-            time.sleep(wait)
-    if (found := file_sha256(archive)) != pin.sha256:
-        out.write(f"{name} archive SHA256 mismatch: expected {pin.sha256}, got {found}\n".encode())
-        return 1
-    return 0
-
-
-def shader_compiler(platform):
-    """The pinned shader compiler that a package for `windows` or `linux` ships, as a Download. Its version is one for both."""
-    return SHADER_COMPILER[platform]
-
-
-def unpacked(archive, members, folder):
-    """Writes these members of a zip or tar archive into a folder, without the folders they lie in. Answers those it lacks."""
-    zipped = zipfile.is_zipfile(archive)
-    with zipfile.ZipFile(archive) if zipped else tarfile.open(archive) as files:
-        names = set(files.namelist() if zipped else files.getnames())
-        for member in members:
-            if member in names:
-                with files.open(member) if zipped else files.extractfile(member) as held, open(folder / Path(member).name, "wb") as file:
-                    shutil.copyfileobj(held, file, 1 << 20)
-    return [member for member in members if member not in names]
-
-
-def stage_shader_compiler(folder, log, platform=None, *, folders=(), offline=False):
-    """Puts the pinned shader compiler beside the program in `folder`, out of a cache that all worktrees share, for this
-    computer's system or the named one. Answers an exit code."""
-    platform = platform or ("windows" if sys.platform == "win32" else "linux")
-    pin, members = shader_compiler(platform), SHADER_COMPILER_FILES[platform]
-    kept = check_support.git_common_dir(ROOT) / "blood" / "shader-compiler" / f"{platform}-{pin.sha256[:16]}"
-    name = "dxc.tar.gz" if platform == "linux" else Path(pin.address).name
-    with open(log, "ab") as out:
-        if kept.is_dir() and not valid_shader_files(kept, members, pin):
-            out.write(f"{kept} does not hold the pinned library any more\n".encode())
-            shutil.rmtree(kept)
-        if not kept.is_dir():
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-", ignore_cleanup_errors=True) as staged:
-                archive, new = Path(staged) / "archive", Path(staged) / "files"
-                new.mkdir()
-                local = next((path / name for path in folders if (path / name).is_file()), None)
-                if local:
-                    shutil.copyfile(local, archive)
-                    if file_sha256(archive) != pin.sha256:
-                        out.write(f"{local} does not have the pinned SHA-256 {pin.sha256}\n".encode())
-                        return 1
-                elif offline or (pin.address == LOCAL_DXC.as_uri() and not LOCAL_DXC.is_file()):
-                    out.write(f"Missing {name} ({pin.sha256}). Supply it with setup --from DIR".encode())
-                    if platform == "linux":
-                        out.write(b" or set BATTLEPLAN_LINUX_DXC_URL")
-                    return 1
-                elif code := download_pinned("DXC", pin, archive, out):
-                    return code
-                if missing := unpacked(archive, members, new):
-                    out.write(f"The DXC archive is missing {', '.join(missing)}\n".encode())
-                    return 1
-                if pin.member_sha256 and file_sha256(new / Path(pin.member).name) != pin.member_sha256:
-                    out.write(f"{pin.member} has another SHA256 than the pinned {pin.member_sha256}\n".encode())
-                    return 1
-                (new / ".pinned").write_text(shader_hashes(new, members))
-                if not kept.is_dir():
-                    new.rename(kept)
-    Path(folder).mkdir(parents=True, exist_ok=True)
-    for member in members:
-        beside = Path(folder) / Path(member).name
-        source = kept / beside.name
-        if not beside.is_file() or file_sha256(beside) != file_sha256(source):
-            with tempfile.TemporaryDirectory(dir=folder) as staged:
-                copied = Path(staged) / beside.name
-                shutil.copy2(source, copied)
-                os.replace(copied, beside)
-    return 0
-
-
-def shader_hashes(folder, members):
-    return " ".join(file_sha256(folder / Path(name).name) for name in members)
-
-
-def valid_shader_files(folder, members, pin):
-    try:
-        return (folder / ".pinned").read_text() == shader_hashes(folder, members) and (
-            not pin.member_sha256 or file_sha256(folder / Path(pin.member).name) == pin.member_sha256)
-    except (OSError, UnicodeError):
-        return False
 
 
 @dataclass(frozen=True)
@@ -424,8 +291,9 @@ def not_run_here(log_text):
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder."""
 
-    def __init__(self, folder, values, snapshot=None):
+    def __init__(self, folder, values, snapshot=None, phase="local"):
         self.folder, self.values, self.snapshot = folder, values, snapshot
+        self.phase = phase
 
     def execute(self, command, log):
         """The command's exit code, with its output in the log."""
@@ -443,10 +311,20 @@ class Runner:
         job, log, started = decision.job, self.folder / f"{decision.job.name}.log", time.monotonic()
         values = {**self.values, "files": decision.arguments, "packages": decision.arguments, "shard": decision.shard,
                   "programs": str(check_support.workspace(ROOT) / "build" / "release")}
-        code = next((code for program in job.programs if (code := self.execute([sys.executable, "tools/blood.py", "build", program], log))), 0)
+        builds = [[sys.executable, "tools/blood.py", "build", program] for program in job.programs]
+        whole = job.kind == "files" and decision.whole and job.whole
+        commands = list(batches(job.command, values, decision.arguments)) if job.kind == "files" and not whole else [expand(whole or job.command, values)]
+        if self.phase == "stage":
+            if job.programs:
+                commands = []
+            else:
+                commands[0].extend(["--stage", values["programs"]])
+        elif self.phase == "execute":
+            builds = []
+            if not job.programs:
+                commands = [[sys.executable, "tools/blood/kit.py", "run-tests", "--stage", values["programs"]]]
+        code = next((code for command in builds if (code := self.execute(command, log))), 0)
         if not code:
-            whole = job.kind == "files" and decision.whole and job.whole
-            commands = batches(job.command, values, decision.arguments) if job.kind == "files" and not whole else [expand(whole or job.command, values)]
             code = next(filter(None, [self.execute(command, log) for command in commands]), 0)
         seconds = time.monotonic() - started
         if code == 127:
@@ -470,12 +348,12 @@ def run_all(runner, decisions):
 
 
 def report(outcomes, title):
-    """Prints each failed job's log and one line for every job, and answers the verdict's exit code."""
+    """Show failures and remaining lint warnings, then summarize the jobs and return the verdict."""
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
-    for outcome in ordered:
-        if outcome.state in ("fail", "not run") and outcome.log:
-            lines = Path(outcome.log).read_text(encoding="utf-8", errors="replace").splitlines()
-            print(f"\n== {outcome.name} ({outcome.log})\n" + "\n".join(lines[-200:]), flush=True)
+    for outcome in reversed(ordered):
+        if outcome.log and (outcome.state in ("fail", "not run") or outcome.name in ("lint", "lint-windows")):
+            log = Path(outcome.log).read_text(encoding="utf-8", errors="replace")
+            print(f"\n== {outcome.name} ({outcome.log})\n{log}", flush=True)
     print("")
     for outcome in ordered:
         seconds = f"{outcome.seconds:6.1f}s" if outcome.seconds else "       "
@@ -567,21 +445,17 @@ def shares(decision):
     return {f"{at}/{count}/{digest}": share for at, share in enumerate(split, 1)}
 
 
-def store_of(job):
-    """The store that a job's runner begins with, by the name of its group; none for one that never runs the compiler."""
-    return job.group if compiles(job) else ""
-
-
-def leg(pipeline, group, name, jobs, shard="", packages=()):
+def leg(pipeline, group, name, jobs, shard=""):
     """One runner, with what the workflow has to know to make it ready."""
     table = pipeline.groups[group]
     files = {file for job in jobs for file in pipeline.toolchains[job.toolchain] if file.endswith("-requirements.txt")}
-    runner = table["runs-on"]
-    builds_app = any(job.programs or ("test" in job.command and "pkg/app" in packages) for job in jobs)
-    if table.get("target") and builds_app:
-        runner = os.environ.get(f"BATTLEPLAN_{table['target'].upper()}_BUILD_RUNNER") or runner
-    return dict(group=group, runs_on=runner, name=name, jobs=" ".join(job.name for job in jobs), shard=shard, target=table.get("target", ""),
-                packages=table.get("packages", ""), store=next(filter(None, map(store_of, jobs)), ""), requirements=" ".join(sorted(files)),
+    target = table.get("target", "")
+    native = any(job.programs or "test" in job.command for job in jobs)
+    stage = target == "windows" and native
+    packages = table.get("packages", "build") if native else "check"
+    artifact = name.replace(" ", "-").replace("/", "-") if stage else ""
+    return dict(group=group, runs_on=table["runs-on"], name=name, jobs=" ".join(job.name for job in jobs),
+                shard=shard, target=target, packages=packages, stage=stage, artifact=artifact, requirements=" ".join(sorted(files)),
                 after_draft=any(job.after_draft for job in jobs))
 
 
@@ -593,21 +467,12 @@ def matrix_legs(pipeline, decisions):
         if decision.state != "run":
             continue
         if split := shares(decision):
-            for shard, packages in split.items():
+            for shard in split:
                 label = f"{job.name} {'/'.join(shard.split('/')[:2])}"
-                legs.append(leg(pipeline, job.group, label, [job], shard, packages))
+                legs.append(leg(pipeline, job.group, label, [job], shard))
         else:
-            together.setdefault((job.group, job.after_draft), []).append(job)
-    return legs + [leg(pipeline, group, f"{group} after the draft" if held else group, jobs) for (group, held), jobs in together.items()]
-
-
-def without_compiler(pipeline, decisions):
-    """The decisions without those of a system whose compiler is hosted nowhere, and the names of the jobs that would have run there."""
-    def lacks(decision):
-        target = pipeline.groups[decision.job.group].get("target")
-        needed = [f"BATTLEPLAN_BLOOD_{target.upper()}_URL", *["BATTLEPLAN_LINUX_DXC_URL"] * (target == "linux")] if target else []
-        return decision.state == "run" and not all(map(os.environ.get, needed))
-    return [each for each in decisions if not lacks(each)], [each.job.name for each in decisions if lacks(each)]
+            together.setdefault((job.group, job.after_draft, bool(job.programs)), []).append(job)
+    return legs + [leg(pipeline, group, jobs[0].name if builds else group, jobs) for (group, held, builds), jobs in together.items()]
 
 
 def changes(args):
@@ -618,13 +483,6 @@ def changes(args):
     if args.tested:
         decisions = [decision for decision in decisions if decision.job.tier != "check"]
         print("a pull request's run already passed the check tier on these files and this parent, so it does not run again")
-    decisions, unhosted = without_compiler(ctx.pipeline, decisions)
-    if unhosted:
-        warned = f"NOT RUN HERE, because no archive of the pinned compiler is hosted (BATTLEPLAN_BLOOD_*_URL is not set): {', '.join(unhosted)}. Run them on a computer that has it."
-        print(f"::warning title=Blood was not compiled::{warned}")
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"**Blood was not compiled.** {warned}\n")
     legs = matrix_legs(ctx.pipeline, decisions)
     held = [each for each in legs if each["after_draft"]] if args.draft else []
     if held:
@@ -636,7 +494,10 @@ def changes(args):
         return EXIT["error"]
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as out:
-            out.write(f"run={json.dumps(legs, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
+            windows = [leg for leg in legs if leg["stage"]]
+            local = [leg for leg in legs if not leg["stage"]]
+            out.write(f"windows={json.dumps(windows, separators=(',', ':'))}\n")
+            out.write(f"run={json.dumps(local, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
     return 0
 
 
@@ -672,8 +533,12 @@ def job_group(args):
     if args.group not in ctx.pipeline.groups:
         sys.exit(f"{PIPELINE_PATH} has no group {args.group!r}")
     taken, refused = share_of(decisions, args.jobs.split(), args.group, args.shard)
+    for decision in taken:
+        staged = leg(ctx.pipeline, args.group, decision.job.name, [decision.job])["stage"]
+        if staged != (args.phase != "local"):
+            sys.exit(f"{decision.job.name} cannot run in phase {args.phase}")
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
-    outcomes = run_all(Runner(folder, values, write_snapshot(folder, ctx, values, taken, base)), taken)
+    outcomes = run_all(Runner(folder, values, write_snapshot(folder, ctx, values, taken, base), args.phase), taken)
     return report(outcomes + refused, f"group {args.group}" + (f" share {args.shard}" if args.shard else ""))
 
 
@@ -686,22 +551,6 @@ def check(args):
     folder = Path(tempfile.mkdtemp(prefix="ci-check-"))
     print(f"logs: {folder}", flush=True)
     return report(outcomes + run_all(Runner(folder, values, write_snapshot(folder, ctx, values, running, base)), running), "ci check (GitHub CI is the gate)")
-
-
-def warm(name, github_output=None):
-    """Fills the store of a group for the cache: runs its jobs of the check tier that keep what they find, over everything. Nothing is
-    saved when one fails, because every later change would meet what is missing again."""
-    pipeline = load_pipeline(PIPELINE.read_text(encoding="utf-8"))
-    jobs = [job for job in pipeline.jobs if store_of(job) == name and job.tier == "check" and not job.programs]
-    if not jobs:
-        sys.exit(f"{PIPELINE_PATH} has no job that keeps anything in a store {name!r}")
-    ctx = Context(set(), set(), packages_here(), pipeline, everything=True)
-    runner = Runner(Path(tempfile.mkdtemp(prefix="ci-warm-")), {"python": sys.executable, "base": "HEAD"})
-    code = report(run_all(runner, [decide_inputs(job, ctx) for job in jobs]), f"store {name}")
-    if github_output:
-        with open(github_output, "a", encoding="utf-8") as out:
-            out.write(f"save={'true' if code == 0 else 'false'}\n")
-    return code
 
 
 def main(argv=None):
@@ -725,25 +574,13 @@ def main(argv=None):
     grouped.add_argument("--group", required=True)
     grouped.add_argument("--jobs", required=True, help="the job names `changes` planned for this runner, space-separated")
     grouped.add_argument("--shard", default="", metavar="AT/COUNT", help="this runner's share of the one job planned")
-    warming = commands.add_parser("warm", help="fill a store of kept checks and tests")
-    warming.add_argument("--store", required=True, help="a group whose jobs run the compiler")
-    warming.add_argument("--github-output", metavar="FILE")
-    staging = commands.add_parser("shader-compiler", help="put the pinned shader compiler beside a program")
-    staging.add_argument("--into", required=True, metavar="DIR")
-    staging.add_argument("--platform", choices=sorted(SHADER_COMPILER))
+    grouped.add_argument("--phase", choices=("local", "stage", "execute"), default="local")
     args = parser.parse_args(argv)
     if args.command == "check":
         return check(args)
     if args.command == "changes":
         return changes(args)
-    if args.command == "job":
-        return job_group(args)
-    if args.command == "warm":
-        return warm(args.store, args.github_output)
-    with tempfile.TemporaryDirectory() as folder:
-        code = stage_shader_compiler(args.into, Path(folder, "log"), args.platform)
-        print(Path(folder, "log").read_text(encoding="utf-8", errors="replace"), end="", file=sys.stderr)
-    return code
+    return job_group(args)
 
 
 if __name__ == "__main__":

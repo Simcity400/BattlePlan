@@ -156,7 +156,7 @@ priv fn Weather.read_provinces(mut weather: Weather, at: collector.projection.At
 
 /// The tables of the hour that was read last. Once for each `read`.
 ///
-/// **Cost:** the two display bytes of every province are compared eight at a time with those of the hour before, and the temperatures of all are summed up. A row is made for province 0 and for those of which something was read that differs.
+/// **Cost:** the two display bytes of every province are compared eight at a time with those of the hour before. A row is made for province 0 and for those of which something was read that differs.
 pub fn Weather.tell(mut weather: Weather, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = weather.hour
     let regions = times.timed(REGION_TABLE) { mut _inner => weather.tell_areas(stretch.at(REGION_TABLE, hour)) }
@@ -176,7 +176,7 @@ priv fn Weather.tell_provinces(mut weather: Weather, at: collector.projection.Mo
     }
     if weather.provinces.display_failure.is_some() { weather.counts.displays_missing += 1 }
     let begins = true
-    if weather.words is .Some(words) { begins = weather.passes.go_on(weather.hour, words, weather.is_proved, weather.provinces.rows) } else { weather.passes.forget() }
+    if weather.words is .Some(words) { begins = weather.passes.go_on(weather.hour, words, weather.is_proved, weather.provinces.rows, weather.provinces.witness) } else { weather.passes.forget() }
     weather.provinces.tell(mut weather.told_provinces, at, begins, weather.passes)
 }
 pub fn Weather.missed(mut weather: Weather, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {

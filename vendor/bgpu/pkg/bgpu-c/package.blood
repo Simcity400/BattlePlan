@@ -3,6 +3,8 @@
 /// file that lies beside it decides. tools/blood/bgpu.py builds it: from the namespace `bgpu_c.any` for Windows, and for Linux from the
 /// whole package, which adds on_elf.blood.
 ///
+/// The C part binds `fmod` to the version of glibc 2.34 and older: a computer that builds with a newer one would ask the player for 2.38.
+///
 /// What it does otherwise: a handle that is used after its release is refused as a value and named, where wgpu-native ends the
 /// program. A mistake inside the library loses the card instead of the program, unless a handle was asked for.
 Package {
@@ -19,5 +21,6 @@ Package {
     ffi: Ffi {
         symbols: ["wgpu*", "bgpu_c_*", "noted_wgpu*", "free"]
         common: Link { c_sources: ["native/library.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        linux: Link { c_flags: ["-fPIC"] }
     }
 }

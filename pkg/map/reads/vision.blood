@@ -1,6 +1,15 @@
 /// The vision layer: what the country that looks at the map sees at the hour.
 namespace map.reads
 
+/// Only a borrowed HQ needs a sight check. Ask by handle as a row number belongs to just one hour.
+@derive(Copy, Eq)
+pub struct BorrowedHQ { pub unit: u64, pub owner: u32, pub province: u32 }
+
+pub fn shows_hq(hq: Option<BorrowedHQ>, vision: Option<view Vision>) -> bool {
+    let .Some(own) = hq else { return true }
+    vision is .Some(sight) && sight.seen.sees_land(own.unit, own.owner, own.province) == .Full
+}
+
 pub struct Vision {
     /// Every question that a card or a window asks (Rust: perspective.rs).
     pub seen: map.base.sight.Vision
@@ -28,6 +37,21 @@ priv const SHARES: u8 = 1
 priv const FIGHTS: u8 = 2
 
 pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], land_settled: false, navy_settled: false, is_plain: false, fold: Fold.new(), sides_of: .None, land_of: .None, navy_of: .None } }
+
+/// A copy for whoever only asks it, on another thread. What the next hour is worked out from stays behind: that is by far the most of it, and behind a jump half a dozen jobs take a copy each.
+pub fn Vision.to_ask(vision: Vision) -> Vision {
+    let out = Vision.nothing()
+    out.seen = vision.seen.clone()
+    out.land_levels = vision.land_levels.clone()
+    out.navy_levels = vision.navy_levels.clone()
+    out.landing_at = vision.landing_at.clone()
+    out.sides = vision.sides.clone()
+    out.land_settled = vision.land_settled
+    out.navy_settled = vision.navy_settled
+    out.is_plain = vision.is_plain
+    out.fold.doubt = vision.fold.doubt.clone()
+    out
+}
 
 pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.world.version(), given.fog())? }
 
@@ -112,6 +136,13 @@ pub fn Vision.shares(vision: Vision, slot: u32) -> bool { slot.to_u64() < vision
 /// Whether we are known to fight the country at a slot.
 @inline
 pub fn Vision.fights(vision: Vision, slot: u32) -> bool { slot.to_u64() < vision.sides.len() && vision.sides[slot.to_u64()] & FIGHTS != 0 }
+
+/// The layer can outlive the numbering of its rows while another worker rebuilds the shown hour.
+/// Use the unit numbers in seen until settle fills the new rows.
+pub fn Vision.use_unit_numbers(mut vision: Vision) {
+    vision.land_settled = false
+    vision.navy_settled = false
+}
 
 /// How much is seen of the division `unit` of the country at the slot `owner` in `province`, as `seen.sees_land` says. `row` is its row
 /// among the Divisions of the hour, so nothing has to be looked for.

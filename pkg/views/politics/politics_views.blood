@@ -58,11 +58,11 @@ pub fn PoliticsView.ask(view: PoliticsView, options: views.shared.Options, on: v
         .NationalSpirits => { let _ = asks.rows_of_country(.Politics(.ActiveIdeas), options, on) }
         .SpiritHistory => {
             let _ = asks.spans_of_country(.Politics(.Ideas), options, on)
-            let _ = asks.rows(.Politics(.IdeaNames))
+            let _ = asks.names_for_country(.Politics(.IdeaNames), options, on)
         }
         .IdeaTimeline => {
             let _ = asks.spans_of_country(.Politics(.Ideas), options, on)
-            let _ = asks.rows(.Politics(.IdeaNames))
+            let _ = asks.names_for_country(.Politics(.IdeaNames), options, on)
             let _ = asks.rows(.Politics(.IdeaCategories))
         }
         .Decisions => { let _ = asks.page(.Decisions, decisions_page(options, on)) }

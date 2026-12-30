@@ -104,6 +104,15 @@ pub fn Shelf.show(mut shelf: Shelf, source: Option<Source>, anew: bool) -> bool 
     if source is .Some(own) && !shelf.can_load { shelf.refuse(if own.game is .None { NO_GAME_FOLDER } else { NO_USER_FOLDER }) }
     shelf.can_load
 }
+/// What failed is tried once more, and what is there stays.
+pub fn Shelf.try_failed(mut shelf: Shelf) {
+    shelf.counts.unloaded = 0
+    shelf.entries.for_each_mut { _, mut entry =>
+        entry.is_missing = false
+        entry.tries.clear()
+    }
+    shelf.show_anew()
+}
 priv fn Shelf.forget_names(mut shelf: Shelf) {
     shelf.entries = Map.new()
     shelf.asked.with { mut asked => asked = Asked.nothing() }
@@ -358,38 +367,59 @@ fn Shelf.compared_picture(shelf: Shelf, era: u64, handle: str, size: [u32; 2]) -
     shelf.picture_from(compared_key(era, handle), handle, size, .Some(era))
 }
 priv fn Shelf.picture_from(shelf: Shelf, handle: str, original: str, size: [u32; 2], compared: Option<u64>) -> Option<draw.marks.ArtId> {
-    let found: Option<view Entry> = shelf.entries.get_view(handle)
-    let .Some(entry) = found else {
-        shelf.want(handle, original, size, compared)
-        return shelf.in_place_of(handle)
-    }
-    if entry.is_missing { return shelf.chequered() }
+    let (picture, is_wanted) = look_up(shelf.entries, shelf.blank, shelf.refused is .Some(_), handle, size)
+    if is_wanted { shelf.want(handle, original, size, compared) }
+    picture
+}
+/// What stands for a picture of this size, and whether it has to be ordered.
+priv fn look_up(entries: Map<str, Entry>, blank: Option<u32>, is_refused: bool, handle: str, size: [u32; 2]) -> (Option<draw.marks.ArtId>, bool) {
+    let nothing: Option<draw.marks.ArtId> = if blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None }
+    // Where nothing can be loaded the page says so at once.
+    let instead: Option<draw.marks.ArtId> = if is_refused && stored_name(handle) is .None { nothing } else { .None }
+    let found: Option<view Entry> = entries.get_view(handle)
+    let .Some(entry) = found else { return (instead, true) }
+    if entry.is_missing { return (nothing, false) }
     // The same picture in another size: the newest one.
     let best: Option<OnCard> = .None
     for held in entry.held {
-        if held.size == size { return .Some(draw.marks.ArtId { number: held.id }) }
+        if held.size == size { return (.Some(draw.marks.ArtId { number: held.id }), false) }
         let is_newer = if best is .Some(own) { held.scale > own.scale || held.scale == own.scale && held.pass >= own.pass } else { true }
         if is_newer { best = .Some(held) }
     }
-    if !entry.is_settled(size) { shelf.want(handle, original, size, compared) }
-    if best is .Some(own) { .Some(draw.marks.ArtId { number: own.id }) } else { shelf.in_place_of(handle) }
+    (if best is .Some(own) { .Some(draw.marks.ArtId { number: own.id }) } else { instead }, !entry.is_settled(size))
 }
 /// Whether the picture of this size is neither there nor refused. One that the card had no room for is not waited for: when something goes, everybody asks again.
-fn Shelf.is_coming(shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
-    if shelf.entries.get_view(handle) is .Some(entry) { !entry.is_missing && !entry.crowded.contains(size) && !entry.held.any({ own => own.size == size }) } else { true }
+fn Shelf.is_coming(shelf: Shelf, handle: str, size: [u32; 2]) -> bool { comes(shelf.entries, handle, size) }
+priv fn comes(entries: Map<str, Entry>, handle: str, size: [u32; 2]) -> bool {
+    if entries.get_view(handle) is .Some(entry) { !entry.is_missing && !entry.crowded.contains(size) && !entry.held.any({ own => own.size == size }) } else { true }
 }
 fn Shelf.chequered(shelf: Shelf) -> Option<draw.marks.ArtId> { if shelf.blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None } }
-/// Where nothing can be loaded the page says so at once.
-priv fn Shelf.in_place_of(shelf: Shelf, handle: str) -> Option<draw.marks.ArtId> { if shelf.refused is .Some(_) && stored_name(handle) is .None { shelf.chequered() } else { .None } }
-priv fn Shelf.want(shelf: Shelf, handle: str, original: str, size: [u32; 2], compared: Option<u64>) {
-    shelf.asked.with { mut asked =>
-        let is_known = if asked.seen.get_view(handle) is .Some(sizes) { sizes.contains(size) } else { false }
-        if !is_known {
-            asked.seen.push_entry(handle.clone(), size)
-            asked.list.push(Want { handle: original.clone(), size, source: shelf.source, compared })
-        }
-    }
+priv fn Shelf.want(shelf: Shelf, handle: str, original: str, size: [u32; 2], compared: Option<u64>) { shelf.asked.with { mut asked => asked.note(handle, Want { handle: original.clone(), size, source: shelf.source, compared }) } }
+priv fn Asked.note(mut asked: Asked, handle: str, want: Want) {
+    let is_known = if asked.seen.get_view(handle) is .Some(sizes) { sizes.contains(want.size) } else { false }
+    if is_known { return }
+    asked.seen.push_entry(handle.clone(), want.size)
+    asked.list.push(want.clone())
 }
+
+/// What stands on the shelf at one moment, for whoever lays widgets out beside the turns: he looks pictures up in it while the shelf itself goes on. Once `redrawn` says something else of the two, a number of it may belong to another
+/// picture, and what was laid out with it is laid out once more.
+pub struct ShelfSeen { priv entries: Map<str, Entry>, priv looks: Vec<Option<draw.icons.ArtLook>>, priv blank: Option<u32>, priv is_refused: bool, priv source: u64, priv revision: u64, priv invalidation: u64 }
+/// A copy: ask for one only when `revision` is another.
+pub fn Shelf.seen(shelf: Shelf) -> ShelfSeen { ShelfSeen { entries: shelf.entries.clone(), looks: shelf.looks.clone(), blank: shelf.blank, is_refused: shelf.refused is .Some(_), source: shelf.source, revision: shelf.revision, invalidation: shelf.invalidation } }
+pub fn Shelf.revision_now(shelf: Shelf) -> u64 { shelf.revision }
+/// Another number whenever a picture that was there has gone or changed.
+pub fn Shelf.redrawn(shelf: Shelf) -> u64 { shelf.invalidation }
+pub fn ShelfSeen.redrawn(seen: ShelfSeen) -> u64 { seen.invalidation }
+/// What was asked for beside the turns, each once in one list; the next `orders` orders what is still not there.
+pub struct Wishes { priv asked: std.sync.Mutex<Asked> }
+pub fn Wishes.new() -> Wishes { Wishes { asked: std.sync.Mutex.new(Asked.nothing()) } }
+pub fn Wishes.taken(move wishes: Wishes) -> Vec<Want> {
+    let Wishes { asked } = move wishes
+    let Asked { list, .. } = asked.into_inner()
+    list
+}
+pub fn Shelf.want_all(shelf: Shelf, wants: [Want]) { for want in wants { if want.source == shelf.source { shelf.asked.with { mut asked => asked.note(want.key(), want) } } } }
 
 /// What stands on the shelf. Asking for a picture that is not there orders it, and answers with the same one in another size if there is
 /// one, or with a chequered field where it can't be had.
@@ -400,6 +430,21 @@ pub layer Shelved(shelf: view Shelf): draw.icons.Atlas {
     fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { if sprite.number.to_u64() < shelf.looks.len() { shelf.looks[sprite.number.to_u64()] } else { .None } }
     fn revision() -> u64 { shelf.revision }
     fn invalidation_revision() -> u64 { shelf.invalidation }
+}
+
+/// The same beside the turns.
+pub layer ShelvedThen(seen: view ShelfSeen, wishes: view Wishes): draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { seen.picture(wishes, handle, size) }
+    fn is_coming(handle: str, size: [u32; 2]) -> bool { comes(seen.entries, handle, size) }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { seen.blank == .Some(sprite.number) }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { if sprite.number.to_u64() < seen.looks.len() { seen.looks[sprite.number.to_u64()] } else { .None } }
+    fn revision() -> u64 { seen.revision }
+    fn invalidation_revision() -> u64 { seen.invalidation }
+}
+priv fn ShelfSeen.picture(seen: ShelfSeen, wishes: Wishes, handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
+    let (picture, is_wanted) = look_up(seen.entries, seen.blank, seen.is_refused, handle, size)
+    if is_wanted { wishes.asked.with { mut asked => asked.note(handle, Want { handle: handle.clone(), size, source: seen.source }) } }
+    picture
 }
 
 /// A detail opened from a comparison uses the files held by that campaign.

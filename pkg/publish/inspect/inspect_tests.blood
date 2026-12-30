@@ -2,6 +2,34 @@ namespace publish.inspect
 
 priv fn is_said(lines: [str], start: str) -> bool { lines.any({ line => line.starts_with(start) }) }
 
+test "inspect accounts for each retained segment without taking it over" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (name, first) = (publish.made.CAMPAIGN, publish.made.FIRST)
+        let root = sys.files.join(folder.path(), name)
+        let segment = publish.made.segment_for(name, 1, [publish.made.Stretch { branch: 3, first, count: 2, load: 0, players: 1 }])?
+        publish.made.write_journal(root, 0, std.bytes.of_str(name), [segment], true)?
+        let journal = record.journal.Journal.open(root, 0, false)
+        defer journal.close()
+        let header = "${journal.path(0)}.kept"
+        let hours = "${journal.path(1)}.kept"
+        std.sys.Fs.write(hours, [7u8])?
+        assert journal.keep_apart(0, 2)?
+        let lines: Vec<str> = []
+        recording(header, { line => lines.push(line.clone()) })?
+        assert is_said(lines, "campaign=\"$name\"")
+        let path = "${journal.path(1)}.1.kept"
+        let bytes = std.sys.Fs.read(path)?
+        bytes.push(7u8)
+        std.sys.Fs.write(path, bytes)?
+        recording(path, { line => lines.push(line.clone()) })?
+        assert is_said(lines, "kept=$path bytes=${bytes.len()} unread_bytes=1 campaign_folder=$name")
+        assert is_said(lines, "branch=3 hours=$first..=${first + 1}")
+        assert std.sys.Fs.read(path)? == bytes && std.sys.Fs.read(hours)? == [7u8]
+    }
+}
+
 test "a recording is told of line by line" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("inspected")?

@@ -1,0 +1,8 @@
+/// Our own reader of the game's shaders beside DXC: the same stages, for `same.py` to hold against one another.
+Package {
+    name: "parity_own_hlsl"
+    entry: "parity_own_hlsl.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }]
+}

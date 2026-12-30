@@ -1,0 +1,56 @@
+how = """
+Every log's rows by country (29 December 2026, branch blood/whose-rows). Beside a finding lies a log with one row for each country, the finding as it is about that country alone: `finding.whose-NAME`, 14 findings behind 15 logs.
+A page of one country's rows is made of that row, through the same join over loads and the same page as before; the whole finding comes behind it.
+
+  parity_decades_found complete FILE                                puts the leaves into FILE, as the pass after play does
+  parity_whose_rows compare FILE GAME USER CACHE SEED CASES         pages drawn by a seed out of leaves beside pages of the whole: country, history, hour, number of rows, place, order
+  parity_whose_rows time FILE GAME USER CACHE 500 SLOT              18 pages at once (BATTLEPLAN_WHOLE=1: out of the whole findings; BATTLEPLAN_LOG=N: one log)
+  parity_whose_rows flip FILE 300 SEED                              one bit after the other in what the leaves take
+  parity_whose_rows sizes FILE x x
+"""
+folders = ["pkg/record/write", "pkg/facts/sweep", "pkg/facts/all", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/economy", "pkg/facts/intelligence", "pkg/facts/diplomacy", "pkg/facts/world", "pkg/facts/production", "pkg/facts/naval", "pkg/campaign/open", "pkg/recorder/after", "apps/parity/whose-rows", "apps/parity/decades_found"]
+
+rules = """WHO WRITES THEM. The pass after play, a minute after the game, and not the recorder beside the game: a country may come to have a part in a battle long after the battle's part of the finding was given out, so only a run that ended can be cut.
+While a run is recorded nothing is done for them, so an hour costs nothing more. Until the pass has run, and in recordings of the Rust app, a page is made as before.
+OVER A LOAD. What had to do with a country in the run before goes on being its. What it comes to have a part in only behind the load belongs to it before as well: the later run holds the earlier one's leaf with that in it.
+A history that somebody lets go on from another run than the recording names is read whole.
+THE NUMBER OF A BATTLE at its place depends on all battles before it, so the leaf of nobody has of each when and where it was, who fought and how it ended.
+DAMAGE. The key of each row is a checksum over whose it is and its bytes. A row that fails it is read out of the whole finding.
+WHAT A ROW IS CALLED on a page with a filter is its place among the rows of its hour that came under the filter, in the order in which they did: the leaf and the whole count alike, and a row that comes under it later takes no name from another. Whoever asks for a row by name (the window of an event) asks with the countries of the page.
+ROOM. Leaves go before any finding where all of them take more than MOST_GROWN (10 hundredths), and all runs' leaves of one log before those of another."""
+
+cost = """SIZE: uk8 299.6 to 326.2 MB with findings and leaves, leaves alone 1.4 %; 22 years in eight runs 26.7 MB, 1.5 %, in one run 11.3, 0.6 %. long8 (8 runs, findings 8.8 %): the leaves of land battles have no room under 10 %.
+THE PASS: 27 s of processors for all of uk8 (most of it the findings themselves).
+18 PAGES OF 500 ROWS, one country with much, a shared sandbox of 8 processors (load 9 to 12), three rounds by turns, file dropped from the system's cache, ms by the clock until all pages stand, leaves : whole
+  uk8                  8 threads 42 to 63 : 83 to 105        4 threads 43 to 50 : 81 to 98
+  22 years, 8 runs     8 threads 151 to 165 : 433 to 447     4 threads 152 to 158 : 461 to 466
+  22 years, one run    8 threads 174 to 273 : 528 to 566     4 threads 180 to 258 : 420 to 501
+Processors, 22 years in eight runs: 334 to 401 : 972 to 1,061 ms.
+ONE LOG AT A TIME, 22 years in eight runs, 8 threads, the better of two rounds, leaves : whole: land battles 160 : 446 (66 of them reading, 90 to 100 joining the runs: every battle's place is named to count it), raids 61 : 249 (nearly all of it joining),
+  naval battles 24 : 71, construction 16 : 105, decisions 18 : 23, event choices 13 : 583, feed 10 : 76, moments 10 : 73, division log 10 : 11, ledger 8 : 35, operations 8 : 9, sinkings 5 : 7, peace, threats and governments 2 to 3 : 2 to 3.
+NOT REACHED: the 16 ms of the order. NOT MEASURED: 16 threads (this computer was closed), and the page in the app's window."""
+
+[[case]]
+name = "pages"
+kind = "digests"
+what = "compare, every row, figure, reason, name, count and gap: fixture8, loads8 (60 pages a log), uk8, 22 years in one run (143,000 rows) and in eight (117,000), long8 (40 each), another branch than the shown one in every third: 0 of 4,160 pages differ. In long8 land battles had no room, so its other 14 logs"
+
+[[case]]
+name = "names"
+kind = "digests"
+what = "compare asks the whole finding for every row of a page of leaves by what it is called there, at the page's hour and at a later one: loads8 (60 pages a log) and long8 (30), leaves of 15 logs: 0 of 1,350 pages and 0 of their rows are other ones. BATTLEPLAN_WRONG=name asks without the countries, as it was before: 130 of 450 pages of loads8 are named, 11 of 30 of the event choices and 29 of 60 of the feed. The leaves are those of the pass of blood/whose-rows"
+
+[[case]]
+name = "wrong-values"
+kind = "digests"
+what = "BATTLEPLAN_WRONG: a figure, a lost row, the next country, the hour before: 107, 146, 247 and 7 of 300 pages are named"
+
+[[case]]
+name = "bits"
+kind = "digests"
+what = "flip: 600 bits in the leaves of fixture8 and loads8: 600 refused, 0 wrong rows"
+
+[[case]]
+name = "tests"
+kind = "test"
+what = "pkg/views/politics/politics_views_tests (the window of an event that was opened out of a country's rows alone: fails without the cure, as does the name of a row in pkg/campaign/open/whose_tests), pkg/facts/kit/answer_tests (the names in every hour, over a load), pkg/record/write/whose_tests (rows, sections, checksums, which go first), pkg/facts/all/whose_tests (over a load, both ways; another run chosen), pkg/campaign/open/whose_tests (the leaf first, the whole behind it, a file without leaves as before)"

@@ -2,8 +2,8 @@
 /// them until somebody has compared both. Only then the new ones move down over it, as after every compaction. So there is never a second file, and it is the same on every kind of drive.
 namespace record.write
 
-/// What says how far a recording is packed.
-priv const PACKED_NAME: str = "recorder.packed"
+/// What says how far a recording is packed. A writer that takes findings out of it takes this out too (`Writer.add_found`).
+const PACKED_NAME: str = "recorder.packed"
 
 /// The revision that this was written with, and the place before which everything is packed.
 @derive(Copy)
@@ -40,12 +40,11 @@ priv struct Unchanged { newest: record.file.RevisionPlace, facts: Vec<record.fil
 /// A packing that is in the file and not yet compared.
 pub struct Behind { before: Unchanged }
 
-/// Lays everything out that came since the last packing, or all of it when it is `whole`, and commits it behind the rest. `container` is the newest state of the very file that is written.
+/// Lays everything out that came since the last packing, or all of it where findings went out of the part that was packed, and commits it behind the rest. `container` is the newest state of the very file that is written.
 /// Nothing when that saves nothing. When it fails the recording is as it was.
-pub fn Writer.pack_behind(mut writer: Writer, container: record.file.Container, whole: bool, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
+pub fn Writer.pack_behind(mut writer: Writer, container: record.file.Container, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
     if !writer.runs.is_empty() || !writer.is_at_rest() { fail .Misused { why: "a recording that goes on is not packed for good" } }
-    let from = std.num.max(writer.facts_end, record.file.HEADER_BYTES)
-    if !whole { from = std.num.max(from, begins_unpacked(container)?) }
+    let from = std.num.max(std.num.max(writer.facts_end, record.file.HEADER_BYTES), begins_unpacked(container)?)
     let begun = Begun { length: container.length, from }
     if from >= begun.length { return .None }
     let image = lay_out_small(container, begun, stop)?
@@ -77,8 +76,35 @@ pub fn Writer.drop_packed(mut writer: Writer, move packing: Behind) needs { Writ
     writer.is_list_old = before.is_list_old
 }
 
-/// Notes that a packing begins, before anything of it is written. `container` is the newest state.
-pub fn Writer.note_packing(mut writer: Writer, container: record.file.Container) needs { Writing } fails { NotWritten } { writer.note(begins_unpacked(container)?, true)? }
+/// The packing starts from a revision that names only readable findings. Only derived tables can go.
+/// Check them before writing anything, then commit their directories with the mark even when packing will save no bytes.
+pub fn Writer.note_packing(mut writer: Writer, container: record.file.Container, stop: Stop) -> u64 needs { Writing } fails { NotWritten } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let changed: Vec<(u64, record.file.RunDirectory)> = []
+    let damaged: u64 = 0
+    for at in 0..writer.finished.len() {
+        stop.check()?
+        let directory = container.run_directory(writer.finished[at], mut unpacker) catch { why => fail .Held(why) }
+        let tables = std.mem.take(mut directory.tables)
+        let before = tables.len()
+        for table in move tables {
+            if finding_name(container.root.forms, table.table).is_some() && !is_whole(container, table, mut unpacker, stop)? {
+                damaged += 1
+            } else { directory.tables.push(move table) }
+        }
+        if directory.tables.len() != before { changed.push((at, move directory)) }
+    }
+    if changed.is_empty() { writer.note(begins_unpacked(container)?, true)?; return 0 }
+    writer.begin_findings()?
+    for (at, directory) in changed {
+        let extent = writer.put(.Live, encode_run_directory(directory))?
+        writer.finished[at].directory = .Some(extent)
+    }
+    writer.is_list_old = true
+    writer.note(0, true)?
+    damaged
+}
 
 /// Notes that nobody has to pack this state again. `is_done`: all of it is packed, and otherwise it stays as it is.
 pub fn Writer.note_packed(mut writer: Writer, is_done: bool, container: record.file.Container) needs { Writing } fails { NotWritten } { writer.note(if is_done { writer.settled()?.settled } else { begins_unpacked(container)? }, false)? }

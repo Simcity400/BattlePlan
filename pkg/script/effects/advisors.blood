@@ -37,14 +37,14 @@ fn Telling.advisor_character(telling: Telling, mut w: Work, token: str, scopes: 
 }
 
 /// The template that the game made the character from, or why nobody knows it.
-priv fn Telling.built_template(telling: Telling, character: record.tables.domains.intelligence.CharacterRow) -> Result<content.names.characters.BuiltTemplate, str> {
+priv fn Telling.built_template(telling: Telling, character: script.triggers.CharacterRow) -> Result<content.names.characters.BuiltTemplate, str> {
     let rows = telling.texts.rows()
     let spelled: Result<Option<Vec<u8>>, str> = if !telling.texts.given.world.is_complete(.LexicalTokens) { .Err("") } else if rows.lexical_tokens.place(character.template_tag) is .Some(at) { .Ok(.Some(rows.lexical_tokens.literal(at).to_vec())) } else { .Ok(.None) }
     match (try script.texts.countries.built_template(character, spelled)) { .Ok(built) => .Ok(built), .Err(lost) => .Err(lost.why.clone()) }
 }
 
 /// What an advisor does beside his modifiers: before them research and equipment, behind them what concerns single countries.
-priv fn Telling.advisor_fragments(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, role: record.tables.domains.intelligence.AdvisorRoleRow, scopes: script.triggers.Scopes) -> (str, str) fails { content.Refused } {
+priv fn Telling.advisor_fragments(telling: Telling, mut w: Work, character: script.triggers.CharacterRow, role: script.triggers.AdvisorRoleRow, scopes: script.triggers.Scopes) -> (str, str) fails { content.Refused } {
     let token = utf8(role.idea, "advisor idea token is not UTF-8")?
     let found = telling.templates(mut w, token)?.held_advisor(token, telling.built_template(character))?
     let .Some(template) = found else { fail refused("advisor $token research template is absent from recorded content") }
@@ -68,7 +68,7 @@ priv fn Telling.advisor_fragments(telling: Telling, mut w: Work, character: reco
     (before, targets)
 }
 /// An advisor's name and everything that he does.
-fn Telling.advisor_tooltip(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, token: str, scopes: script.triggers.Scopes, remove: bool, show: bool) -> str fails { content.Refused } {
+fn Telling.advisor_tooltip(telling: Telling, mut w: Work, character: script.triggers.CharacterRow, token: str, scopes: script.triggers.Scopes, remove: bool, show: bool) -> str fails { content.Refused } {
     telling.texts.given.world.look_at(.AdvisorRoles)
     let (start, end) = telling.advisor_roles(mut w, character.id)?
     let rows = telling.texts.given.world.rows.advisor_roles
@@ -131,7 +131,7 @@ fn Telling.activate_advisor(telling: Telling, mut w: Work, item: content.parser.
 }
 /// Older recordings don't say which tooltips the game had put behind an advisor's modifiers. Where only one can be meant it is taken from
 /// the traits.
-priv fn Telling.advisor_without_keys(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, role: record.tables.domains.intelligence.AdvisorRoleRow, entries: [record.tables.domains.intelligence.CachedModifier]) -> str fails { content.Refused } {
+priv fn Telling.advisor_without_keys(telling: Telling, mut w: Work, character: script.triggers.CharacterRow, role: script.triggers.AdvisorRoleRow, entries: [record.tables.domains.intelligence.CachedModifier]) -> str fails { content.Refused } {
     let token = utf8(role.idea, "advisor idea token is not UTF-8")?
     let found = telling.templates(mut w, token)?.held_advisor(token, telling.built_template(character))?
     let .Some(template) = found else { fail refused("advisor role $token is absent from content") }

@@ -2,15 +2,35 @@
 /// waited over a minute for the courses of all battles.
 namespace app.details
 
+/// A sinking whose summary and link are known, awaiting its single battle's details beside the frames.
+struct SinkingAsked { summary: game.model.naval_battle.SinkingSummary, link: game.model.battle_link.LinkResolution, battle: game.model.battle_link.NavalBattleKey }
+
 /// `line`: the history in which the window was opened, `loads`: the hours at which it goes on from a save, `scope`: which state and branch of the recording it is.
-struct BattleAsked { line: record.hour.Line, loads: Vec<i32>, scope: game.model.battle_link.Scope }
+struct BattleAsked { line: record.hour.Line, loads: Vec<i32>, scope: game.model.battle_link.Scope, sinking: Vec<SinkingAsked> = [] }
 
 /// As of `hour`. Its own hours are gone through once, for its own rows, however late the window's hour is, over every load that it was on at. It never fails: why something is not told stands in the
 /// answer, also where a part of the recording is damaged.
 fn BattleAsked.read(asked: BattleAsked, on: record.file.Recording, kept: record.hour.Kept, kind: Kind, subject: str, hour: i32, stop: record.write.Stop) -> BattleTold needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     if asked.line.stretches.is_empty() { return BattleTold { unlinked: .Some(NotTold { why: game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR }) } }
-    let .Some((name, row)) = battle_subject(subject) else { return refused_battle(NOT_A_BATTLE) }
     let branch = game.model.battle_link.HourSpan { first: asked.line.stretches[0].first, last: asked.line.through() }
+    if !asked.sinking.is_empty() {
+        let own = asked.sinking[0]
+        if stop.is_asked() { return BattleTold { sinking: [own.summary.clone()], ..unread(record.write.NotWritten.Stopped.text()) } }
+        if on.runs.any({ run => !run.directory.finished }) { return BattleTold { sinking: [own.summary.clone()], ..unread(campaign.open.UPDATES_WHEN_FINISHED) } }
+        let key = own.battle
+        let made = asked.pages(on, kept, .NavalBattle, facts.naval.battle_asked(key), .Naval(key), hour, stop) catch { refused => return BattleTold { sinking: [own.summary.clone()], ..unread(refused.text()) } }
+        if facts.naval.battle_behind(made.given.pages[0].page, key) is .Some(whole) {
+            made = asked.pages(on, kept, .NavalBattle, facts.naval.battle_asked(whole), .Naval(whole), hour, stop) catch { refused => return BattleTold { sinking: [own.summary.clone()], ..unread(refused.text()) } }
+            key = facts.naval.battle_keys(made.given.pages[0].page, whole)[0]
+        }
+        let told = naval_told(made.given, 0, 1, made.names, key, own.summary.occurrence, hour, asked.scope, branch, .Some(own.summary.sink_hour))
+        told.link = []
+        told.unlinked = .None
+        put_link(mut told, own.link, hour, branch, .Some(own.summary.sink_hour))
+        told.sinking = [own.summary.clone()]
+        return told
+    }
+    let .Some((name, row)) = battle_subject(subject) else { return refused_battle(NOT_A_BATTLE) }
     if kind is .LandBattle {
         let .Some(key) = game.model.battle_link.LandBattleKey.parse(name) else { return refused_battle(game.model.battle_link.OCCURRENCE_KEY_MISSING) }
         if stop.is_asked() { return unread(record.write.NotWritten.Stopped.text()) }

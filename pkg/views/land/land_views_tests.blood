@@ -20,19 +20,16 @@ fn made_names(texts: [Vec<str>], arts: u64) -> facts.kit.Names {
     names
 }
 fn whole(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
-fn in_part(count: i64, why: str) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(count), value.Reason.of(why), .Partial) }
 /// What a figure or a text says: itself, `~` before one that is known in part and `+` behind one that is at least so much, or why there is none.
 fn figure_said(own: value.Value<value.number.Fixed>) -> str {
     match own {
         .Known(x) => "$x"
-        .Part { value: x, bound, .. } => if bound == .AtLeast { "$x+" } else { "~$x" }
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
 fn words_said(own: value.Value<value.Text>) -> str {
     match own {
         .Known(text) => text.text().to_owned()
-        .Part { value: text, .. } => "~${text.text()}"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
@@ -108,7 +105,7 @@ test "rows that nobody could be given to are counted with their reason" {
     assert left_out(missed, "template", "") is .None
 }
 test "a number of percent is a share of its bar" {
-    assert figure_said(fraction(whole(40))) == "0.4" && figure_said(fraction(in_part(5, "late"))) == "~0.05" && figure_said(fraction(no_figure("gone"))) == "gone"
+    assert figure_said(fraction(whole(40))) == "0.4" && figure_said(fraction(whole(5))) == "0.05" && figure_said(fraction(no_figure("gone"))) == "gone"
 }
 
 // Losses.
@@ -120,12 +117,11 @@ priv fn month_part(key: str, amounts: [(i32, value.Value<value.number.Fixed>)]) 
 }
 test "months come together to years, and quiet ones that follow each other to one row" {
     let january = 1939 * 12
-    let ground = month_part("ground", [(january - 1, whole(5)), (january, whole(0)), (january + 1, in_part(7, "late"))])
+    let ground = month_part("ground", [(january - 1, whole(5)), (january, whole(0)), (january + 1, whole(7))])
     let months: Vec<i32> = [january - 1, january, january + 1]
     let years = loss_periods(months, [ground], false)
     assert [year.key for year in years] == [1938, 1939] && years[1].first == january && years[1].last == january + 1
-    // What is known in part is no more than a lower bound of the year.
-    assert figure_said(years[1].losses[0]) == "7+" && figure_said(years[1].losses[2]) == "0" && years[0].label(false) == "1938"
+    assert figure_said(years[1].losses[0]) == "7" && figure_said(years[1].losses[2]) == "0" && years[0].label(false) == "1938"
     let quiet = month_part("ground", [(january, whole(0)), (january + 1, whole(0)), (january + 3, whole(0))])
     let own: Vec<i32> = [january, january + 1, january + 3]
     let rows = joined_quiet(loss_periods(own, [quiet], true))
@@ -133,7 +129,7 @@ test "months come together to years, and quiet ones that follow each other to on
 }
 test "a share of the losses is cut off behind nine decimals, and at least nothing is no figure" {
     assert figure_said(share_of(whole(1), whole(3))) == "0.333333333" && share_of(whole(1), whole(0)).is_absent()
-    assert figure_said(shown_count(in_part(0, "nobody counted"))) == "nobody counted" && figure_said(shown_count(in_part(3, "late"))) == "~3" && figure_said(sum_at_least([])) == "0"
+    assert figure_said(loss_sum([no_figure("unread")])) == "unread" && figure_said(loss_sum([whole(3), no_figure("late")])) == "3" && figure_said(loss_sum([])) == "0"
 }
 
 // Equipment.
@@ -197,7 +193,7 @@ test "the same battle keeps its row when the full log replaces the early page" {
 test "the list of battles has those as well that the chosen country came into later" {
     let on = views.shared.Known { hour: HOUR, world: views.shared.World.nobody(), tenures: facts.shared.Tenures.none("nobody knows"), room: views.shared.Room {} }
     assert land_battles_page(made_options(.LandBattles, []), on).filter is .None
-    assert land_battles_page(made_options(.LandBattles, [(views.shared.COUNTRY, .Country(.Some("GER#5")))]), on).filter == .Some(facts.kit.Filter.of(facts.land.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
+    assert land_battles_page(made_options(.LandBattles, [(views.shared.COUNTRY, .Country(.Some("GER#5")))]), on).filter == .Some(facts.kit.Filter.of_countries(facts.land.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
 }
 test "battles are numbered by their place, and won or lost for the chosen country" {
     assert [ordinal(number) for number in [1i64, 2, 3, 4, 11, 12, 13, 21, 102, 111]] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th"]
@@ -220,7 +216,7 @@ test "whoever destroyed a division stands before it, and a country is named once
 test "the summary of a division tells what is known of it and why the rest is not" {
     assert words_said(summary_words(whole(1), whole(1204), whole(0))) == "1 medal · 1,204 kills · 0 casualties"
     let partly = summary_words(whole(2), no_figure("never counted"), whole(1))
-    assert words_said(partly) == "~2 medals · 1 casualty" && partly.reason() is .Some(why) && why.text() == "Kills: never counted"
+    assert words_said(partly) == "2 medals · 1 casualty"
     assert summary_words(no_figure("a"), no_figure("b"), no_figure("c")) == no_words("Medals: a; Kills: b; Casualties: c")
 }
 
@@ -250,7 +246,7 @@ test "the best commander of a country serves in its army, and equals are all nam
 }
 test "a line that the game writes with its value is taken apart at the last colon" {
     assert split_line("Infantry: Attack: +5%") == ("Infantry: Attack", Option<str>.Some("+5%")) && split_line("Attack") == ("Attack", Option<str>.None)
-    assert figure_said(experience_points(whole(250_000))) == "2" && figure_said(experience_points(in_part(199_999, "late"))) == "~1"
+    assert figure_said(experience_points(whole(250_000))) == "2" && figure_said(experience_points(whole(199_999))) == "1"
 }
 test "the heading of a career has its parts on one line" {
     assert battle_line(12, 7, 3) == "12 fought · 7 won · 3 lost · 2 unresolved · 70%" && battle_line(1, 0, 0) == "1 fought · 0 won · 0 lost · 1 unresolved · no results"
@@ -268,7 +264,7 @@ test "a career has its formations and traits by hour, each once and called as it
     let runs = career_runs(spans, LEADER, 100, 300, words)
     assert [run.id.clone() for run in runs] == ["c:0:4:90", "c:0:5:100", "t:120:8:1"]
     assert runs[0].start == 100 && runs[0].end == .Some(200) && runs[1].shape == .Event && runs[2].paint == .Some(.Series(1)) && runs[2].end == .Some(120)
-    assert [words_said(run.label.clone() ?? no_words("")) for run in runs] == ["First Army", "~Formation 5", "~Trait 8"]
+    assert [words_said(run.label.clone() ?? no_words("")) for run in runs] == ["First Army", "Formation 5", "Trait 8"]
 }
 test "hours that are not known are cut to those that are shown" {
     let gap = widget.chart.DarkSpan { first: 10, last: .Some(20), kind: .Gap, reason: value.Reason.of("gone") }
@@ -311,7 +307,8 @@ test "a click on a template takes its figures along" {
 }
 test "an order says how many divisions it trains and how far they are" {
     assert order_note(3, [whole(40), whole(12), no_figure("gone")]) == "3 Divisions · 12%–40%" && order_note(1, [whole(12)]) == "1 Division · 12%" && order_note(2, []) == "2 Divisions"
-    assert words_said(items_told(whole(40), whole(1200))) == "40 / 1,200" && words_said(items_told(no_figure("unread"), whole(120))) == "~120 needed" && words_said(items_told(whole(1), no_figure("unread"))) == NOT_AT_THIS_HOUR
+    assert words_said(items_told(whole(40), whole(1200))) == "40 / 1,200" && words_said(items_told(no_figure("unread"), whole(120))) == "120 needed" && words_said(items_told(whole(1), no_figure("unread"))) == "1 held, need unknown"
+    assert words_said(items_told(no_figure("unread"), no_figure("unread"))) == NOT_AT_THIS_HOUR
 }
 
 /// Nobody has the game's files: every name is the key that the recording has.

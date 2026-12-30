@@ -14,8 +14,10 @@ pub fn Sharing.of(saved: settings.machine.Persisted<settings.choices.Settings>, 
     let share = Sharing {}
     // Neither path is serialized in settings.json. A move (including a poll from the recorder)
     // must never rewrite the user's settings, even if they could not be opened at startup.
-    // After a save that was only partly done `before` doesn't say what settings.json holds.
-    if !saved.is_mixed() && (before.folders.recordings != next.folders.recordings || before.folders.user != next.folders.user) {
+    // A newer settings file refused the preferences. Undoing that edit can leave only
+    // folders to restore, even when the next value equals the last whole save.
+    let moved = before.folders.recordings != next.folders.recordings || before.folders.user != next.folders.user
+    if saved.wrote_only_folders() || (!saved.is_mixed() && moved) {
         let compared = before.to_owned()
         compared.folders.recordings = next.folders.recordings.clone()
         compared.folders.user = next.folders.user.clone()

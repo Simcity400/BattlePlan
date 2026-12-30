@@ -2,7 +2,7 @@
 ///
 /// The table is made like that of the equipment lost by month (`losses_months.blood`), out of another ledger of the same log: what the log
 /// holds at the hour, and for months that it no longer holds or that are over what the finding keeps. The lines tell only of the running
-/// month and count only armies that are still there.
+/// month and count the armies in the log, even if they have since been disbanded.
 namespace facts.land
 
 const MEN_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("date")
@@ -132,8 +132,14 @@ priv fn add_men(mut amounts: Vec<Amount>, part: u32, lost: i32, unknown: u8) {
 pub struct MenLost { pub log: EquipmentLosses }
 impl facts.sweep.Lasting for MenLost {
     fn name() -> str { "men-lost" }
-    fn version() -> u32 { 3 }
+    fn version() -> u32 { 5 }
     fn is_sound(found: MenLost, first: i32, through: i32) -> bool { facts.sweep.Lasting.is_sound(found.log, first, through) }
+    fn joined(mut parts: Vec<MenLost>) -> Option<MenLost> {
+        let logs: Vec<EquipmentLosses> = []
+        for part in move std.mem.take(mut parts) { let MenLost { log } = part; logs.push(log) }
+        let log: Option<EquipmentLosses> = facts.sweep.Lasting.joined(mut logs)
+        .Some(MenLost { log: log? })
+    }
     fn memory(found: MenLost) -> u64 { facts.sweep.Lasting.memory(found.log) }
 }
 /// `sweep`: one that `LossSweep.of_men` began.
@@ -141,8 +147,8 @@ pub fn MenLost.of(move sweep: LossSweep) -> MenLost { MenLost { log: LossSweep.f
 
 // `land.losses-month-totals`.
 
-pub fn men_lost_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit) -> facts.kit.Answer needs { facts.kit.Content } { book_shown(tables, at, found.log, entry, .Men, split.stack()) }
-pub fn men_lost_handed_on(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit) -> LossTotals needs { facts.kit.Content } { book_handed_on(tables, at, found.log, entry, .Men, split.stack()) }
+pub fn men_lost_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { book_shown(tables, at, found.log, entry, .Men, split.stack(), which) }
+pub fn men_lost_handed_on(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit, which: facts.kit.Which = .All) -> LossTotals needs { facts.kit.Content } { book_handed_on(tables, at, found.log, entry, .Men, split.stack(), which) }
 /// The part of the rows and its name.
 pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { losses_names(answer, rows, split.stack()) }
 
@@ -263,15 +269,9 @@ priv fn MenLostDrawing.list_armies(mut drawing: MenLostDrawing, tables: facts.ki
     drawing.held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
     drawing.armies = Map.new()
     drawing.slots = Map.new()
-    let groups: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_GROUPS)
-    let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
-    for row in groups.rows() {
-        let key = groups.key(row)
-        let .Some(order) = orders.find(0, key.low) else { continue }
-        if orders.number(IS_GROUP, order) != .Some(0) { continue }
-        let .Some(slot) = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), key.high.to_u32()) else { continue }
-        let army = army_key(key.high.to_u32(), (key.low >> 32).to_u32())
-        if drawing.slots.contains(army) { continue }
+    let active = active_armies(tables, drawing.held, Scope { slots: .None, month: .None })
+    active.for_each { army, owner =>
+        let slot = owner.slot
         drawing.slots.insert(army, slot)
         let own: Vec<u64> = drawing.armies.get_cloned(slot) ?? []
         own.push(army)
@@ -300,7 +300,7 @@ priv fn MenLostDrawing.put_slot(drawing: MenLostDrawing, tables: facts.kit.Table
     for by in 0..3u64 {
         let reading: facts.kit.Reading = if unknown[by] != .Nothing { .Missing(out.why(unknown[by].text())) } else if doubt == .Nothing { .Value(sums[by].to_i64()) } else {
             let why = out.why(doubt.text())
-            if sums[by] == 0 { .Missing(why) } else { .AtLeast { units: sums[by].to_i64(), why } }
+            if sums[by] == 0 { .Missing(why) } else { .Value(sums[by].to_i64()) }
         }
         out.put((slot.to_u64() << 32) | by, reading)
     }

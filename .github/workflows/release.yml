@@ -2,6 +2,8 @@ name: Release
 run-name: Release ${{ inputs.channel || 'nightly' }}${{ inputs.draft && ' (dry run)' || '' }}
 
 on:
+  schedule:
+    - cron: "8,38 * * * *"
   workflow_dispatch:
     inputs:
       channel:
@@ -31,6 +33,10 @@ on:
         description: Stable only; build the candidate now, so the release later only promotes it
         type: boolean
         default: false
+      notes:
+        description: Additional Markdown for this release page, such as upgrade steps and known issues
+        type: string
+        default: ""
       discord_replay_tag:
         description: Repost one existing published release to Discord without building or publishing anything
         type: string
@@ -46,7 +52,9 @@ permissions:
 
 jobs:
   resolve:
-    if: ${{ inputs.discord_replay_tag == '' }}
+    if: >-
+      inputs.discord_replay_tag == '' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.BATTLEPLAN_NIGHTLY == 'on')
     name: Resolve the release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -84,7 +92,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           VERSION: ${{ inputs.version }}
           FLAGS: >-
-            ${{ inputs.scheduled && '--scheduled' || '' }}
+            ${{ (inputs.scheduled || github.event_name == 'schedule') && '--scheduled' || '' }}
             ${{ inputs.draft && '--draft' || '' }}
             ${{ inputs.prepare && '--prepare' || '' }}
         run: python tools/release.py resolve --channel "$CHANNEL" --sha "$SHA" --version "$VERSION" $FLAGS --github-output
@@ -104,10 +112,43 @@ jobs:
     secrets:
       LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
 
+  signer:
+    name: Compile the release signer
+    needs: resolve
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/blood
+        with:
+          target: cross
+          windows-sdk: 'true'
+      - name: Install Windows imports for the signer
+        run: python tools/blood/libs.py --signer
+      - name: Build the signer from this workflow's checkout
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: |
+          PYTHONPATH=tools python tools/blood/join.py
+          python tools/blood/kit.py --kit "$RUNNER_TEMP/compilers/kit" build battleplan_release_signer.main --target windows -o "$RUNNER_TEMP/battleplan-release-signer.exe"
+          python tools/leak-gate.py "$RUNNER_TEMP/battleplan-release-signer.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signer-${{ github.run_id }}
+          path: ${{ runner.temp }}/battleplan-release-signer.exe
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish
-    needs: [resolve, build]
-    if: ${{ !cancelled() && needs.resolve.outputs.publish == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    needs: [resolve, build, signer]
+    if: ${{ !cancelled() && needs.signer.result == 'success' && needs.resolve.outputs.publish == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     environment: ${{ inputs.channel == 'stable' && 'release-stable' || 'release' }}
@@ -144,33 +185,11 @@ jobs:
       - name: Install what checks the signatures
         run: python -m pip install --disable-pip-version-check --quiet cryptography==50.0.2
 
-      - name: Restore the release signer
-        id: signer-cache
-        uses: actions/cache/restore@v6
+      - name: Take this run's release signer
+        uses: actions/download-artifact@v8
         with:
-          path: build/battleplan-release-signer.exe
-          key: release-signer-blood-${{ hashFiles('apps/signer/**', 'pkg/signer/**', 'pkg/game/**', 'toolchain/pin.toml', 'toolchain/patches/**', 'tools/blood.py') }}
-
-      - name: Make the runner ready for Blood
-        if: steps.signer-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/blood
-        env:
-          BATTLEPLAN_BLOOD_ARCHIVE: ${{ vars.BATTLEPLAN_BLOOD_WINDOWS_URL }}
-        with:
-          target: windows
-
-      - name: Build the release signer from this checkout
-        if: steps.signer-cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p build
-          python tools/blood.py build battleplan_release_signer.main --final -o "$(cygpath -w "$GITHUB_WORKSPACE/build/battleplan-release-signer.exe")"
-
-      - name: Save the release signer
-        if: steps.signer-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: build/battleplan-release-signer.exe
-          key: release-signer-blood-${{ hashFiles('apps/signer/**', 'pkg/signer/**', 'pkg/game/**', 'toolchain/pin.toml', 'toolchain/patches/**', 'tools/blood.py') }}
+          name: signer-${{ github.run_id }}
+          path: build
 
       - name: Take the candidate
         uses: actions/download-artifact@v8
@@ -188,6 +207,7 @@ jobs:
           COMMIT: ${{ needs.resolve.outputs.commit }}
           VERSION: ${{ needs.resolve.outputs.version }}
           DRAFT: ${{ inputs.draft && '--draft' || '' }}
+          BATTLEPLAN_RELEASE_NOTES: ${{ inputs.notes }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -205,7 +225,7 @@ jobs:
   announce_discord:
     name: Announce release on Discord
     needs: publish
-    if: ${{ !cancelled() && (needs.publish.outputs.discord_release_tag != '' || (github.event_name == 'workflow_dispatch' && inputs.discord_replay_tag != '')) }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.draft && (needs.publish.outputs.discord_release_tag != '' || (github.event_name == 'workflow_dispatch' && inputs.discord_replay_tag != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

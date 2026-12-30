@@ -1,0 +1,319 @@
+/// Hours that only the spool has. The collector writes each hour there before it writes the journal, so the game, the power or the disk may go in between. Such hours are written into a journal behind the others
+/// and then go the way of every hour: what was decided about their load holds for them, and their branch has the number that it has in the recording.
+///
+/// The spool holds the tables that name a campaign and those whose numbers go on. The others are unavailable in such an hour, and say why.
+///
+/// A recording has the hours of a branch in their order. An hour that lies before one that the journal has can't go in any more: the journal names it as a gap, and the spool stays.
+namespace publish.session
+
+priv const LACKING: str = "The game or the computer stopped, or the disk was full, before this was recorded"
+
+/// What came of it.
+pub struct Brought {
+    /// What the user has to know of these hours.
+    pub told: Vec<str>
+    /// Campaigns of which it could not be done now, and why. The session has to be ended once more.
+    pub owed: Vec<(str, str)>
+}
+
+/// Brings them into the journals of a session whose collector writes no more. A second call finds nothing to do, and one that was stopped is gone on with.
+fn bring_all_spools(places: Places) -> Brought needs { publish.Outside } fails { publish.Failed } {
+    let brought = Brought { told: [], owed: [] }
+    let admissions = session_admissions(places.session)?
+    let completed = read_json_if_whole(sys.files.join(places.session, SessionEnd.file_name(.Completed)))
+    let discarded: Option<str> = if completed is .Some(held) { game.json.text_at(held, "discarded_campaign") } else { .None }
+    // The user has deleted a recording of this session, or moved it.
+    let is_deleted = false
+    if completed is .Some(held) && held.get_view("replays") is .Some(.List { items }) { for at in 0..items.len() { if !is_file(items[at].as_str() ?? "") { is_deleted = true } } }
+    for name in folders_in(places.session)? {
+        if !record.witness.is_campaign_uuid(std.bytes.of_str(name)) || discarded == .Some(name.clone()) || is_unwanted(admissions, name) { continue }
+        match (try bring_spool(places, name, admissions, is_deleted)) {
+            .Ok(words) => if words is .Some(own) { brought.told.push("Campaign $name: $own") }
+            .Err(publish.Failed { why }) => brought.owed.push((name.clone(), why.clone()))
+        }
+    }
+    brought
+}
+
+/// The loads of the campaign that were refused. `None` stands for hours that name no load.
+fn refused_of(admissions: Option<Admissions>, campaign: str) -> Vec<Option<i64>> {
+    let loads: Vec<Option<i64>> = []
+    if admissions is .Some(decided) { decided.refused.for_each { key, _ => if key.0 == campaign { loads.push(.Some(key.1)) } } }
+    loads
+}
+
+/// Whether nobody wanted any load of the campaign.
+fn is_unwanted(admissions: Option<Admissions>, campaign: str) -> bool { admissions is .Some(decided) && decided.has_refused(campaign) && !decided.holds(campaign) }
+
+/// One file of the spool, and the stretches of hours that the heads of its frames name.
+priv struct Looked { path: str, seen: record.spool.Glance }
+
+/// Nothing when it can't be read. Then it stays and is told of (`has_spooled`), and holds up nobody.
+priv fn look_into(folder: str) -> Option<Vec<Looked>> needs { publish.Outside } {
+    let .Ok(files) = try record.spool.segment_files(folder) else { return .None }
+    let looked: Vec<Looked> = []
+    for file in files {
+        let .Ok(seen) = try record.spool.glance(file.path) else { return .None }
+        looked.push(Looked { path: file.path.clone(), seen })
+    }
+    .Some(looked)
+}
+
+/// Whether a stretch has an hour that none of `held` has.
+priv fn has_more(stretch: (u64, i32, i32), held: [(u64, i32, i32)]) -> bool {
+    let next = stretch.1.to_i64()
+    let goes_on = true
+    while goes_on && next <= stretch.2.to_i64() {
+        goes_on = false
+        for (branch, first, last) in held { if branch == stretch.0 && first.to_i64() <= next && last.to_i64() >= next { next = last.to_i64() + 1; goes_on = true } }
+    }
+    next <= stretch.2.to_i64()
+}
+
+priv fn last_of(held: [(u64, i32, i32)], branch: u64) -> Option<i32> {
+    let last: Option<i32> = .None
+    for (own, _, through) in held { if own == branch && !(last is .Some(before) && before >= through) { last = .Some(through) } }
+    last
+}
+
+priv fn has_load(loads: [Option<i64>], load: Option<i64>) -> bool { loads.any({ own => own == load }) }
+
+/// Whether all hours of the branch follow loads that nobody wants.
+priv fn is_left_out(seen: record.spool.Glance, branch: u64, unwanted: [Option<i64>]) -> bool { !unwanted.is_empty() && !seen.loads.any({ own => own.0 == branch && !has_load(unwanted, own.1) }) }
+
+/// Whether the campaign's spool has something that no recording has: whole hours, or an end that can't be read. Without `recordings` every hour counts. Those that follow a load of `unwanted` are never missing.
+fn has_spooled(session: str, recordings: Option<str>, campaign: str, unwanted: [Option<i64>]) -> bool needs { publish.Outside } {
+    let .Some(files) = look_into(sys.files.join(session, campaign)) else { return true }
+    if !files.any({ file => !file.seen.is_whole || !file.seen.hours.is_empty() }) { return false }
+    let held = if recordings is .Some(folder) { recorded_of(Places { session: session.clone(), recordings: folder.clone() }, campaign) } else { Recorded { hours: [], gaps: [], is_sure: false } }
+    for file in files {
+        if file.seen.hours.any({ stretch => !is_left_out(file.seen, stretch.0, unwanted) && has_more(stretch, held.hours) }) { return true }
+        // Where the file only ends within an hour, that hour followed the load that was told last.
+        if file.seen.is_whole || (file.seen.is_cut && file.seen.last_load.is_some() && has_load(unwanted, file.seen.last_load)) { continue }
+        // The disk may have refused the rest. Then the collector went on behind it, or said which hours are missing.
+        if file.seen.hours.is_empty() { return true }
+        let (branch, _, last) = file.seen.hours[file.seen.hours.len() - 1]
+        let is_passed = held.hours.any({ span => span.0 == branch && span.2 > last }) || held.gaps.any({ span => span.0 == branch && span.2 > last })
+        if !is_passed { return true }
+    }
+    false
+}
+
+/// What the recording has of a branch that the spool tells of.
+priv enum HeldOf { Hours(Vec<(i32, i32)>), Unclear }
+
+/// The recording may call the branch by another number. When nobody knows by which, only its beginning tells.
+priv fn Holding.of_branch(holding: Holding, told: record.records.BranchStart) -> HeldOf {
+    let number: Option<u64> = .None
+    for own in holding.numbers { if own.told.id == told.id && own.told.session == told.session { number = .Some(own.start.id) } }
+    if number.is_none() {
+        let alike = [start.id for start in holding.records.branches if start.id >= told.id && publish.live.same_beginning(start, told) && !holding.numbers.any({ own => own.start.id == start.id })]
+        if alike.len() > 1 { return .Unclear }
+        if alike.is_empty() { return .Hours([]) }
+        number = .Some(alike[0])
+    }
+    .Hours([(span.1, span.2) for span in holding.spans if number == .Some(span.0)])
+}
+
+priv fn bring_spool(places: Places, campaign: str, admissions: Option<Admissions>, is_deleted: bool) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    let folder = places.campaign(campaign)
+    let .Some(files) = look_into(folder) else { return .None }
+    if !files.any({ file => !file.seen.hours.is_empty() }) { return .None }
+    // What was set apart may come back, and with every table.
+    if has_kept(folder) || is_producing(folder)? { return .None }
+    let writing = read_writing(folder)?
+    if writing is .Some(noted) && noted.is_discarding { return .None }
+    let segments = record.journal.segments(folder) catch { error => fail refused(folder, error) }
+    // Whoever takes a segment over notes what it writes first. Without the note the beginning of the journal wasn't let go of but lost, and nobody can read the rest.
+    let is_headless = !segments.is_empty() && segments[0].segment != 0 && writing.is_none()
+    let journaled: Vec<(u64, i32, i32)> = if is_headless { [] } else { record.journal.hours_in(folder, .None) catch { error => fail refused(folder, error) } }
+    let ends_there = files.all({ file => file.seen.hours.all({ stretch => last_of(journaled, stretch.0) is .Some(last) && last >= stretch.2 }) })
+    if ends_there { return .None }
+    let source = source_of(places.session)?
+    let located = locate(places.recordings, campaign)?
+    let holding: Option<Holding> = .None
+    if located is .Some(path) {
+        match move holding_of(path, source) {
+            .Ok(held) => holding = .Some(move held)
+            .Err(why) => if why.is_damage() { return .None } else { fail failure(path, why.text()) }
+        }
+    }
+    // The hours that the journal let go of have to be in this recording. Otherwise it is another one, or the user has deleted it.
+    let has_all = !segments.is_empty() && segments[0].capture == 0 && segments[0].segment == 0
+    let is_known = holding is .Some(own) && own.records.cursors.any({ cursor => cursor.source == source })
+    if !has_all && !is_known && (writing.is_some() || is_deleted) { return .None }
+    let first: u64 = 0
+    // Nobody has to read the rows of a file of which everything is there.
+    if !(segments.is_empty() && holding.is_none()) {
+        let held = journaled.clone()
+        if holding is .Some(own) {
+            let recorded = own.recorded(source)
+            if recorded.is_sure { for span in recorded.hours { held.push(span) } }
+        }
+        while first < files.len() && !files[first].seen.hours.any({ stretch => has_more(stretch, held) }) { first += 1 }
+        if first == files.len() { return .None }
+    }
+    let packets = record.journal.packets_in(folder) catch { error => fail refused(folder, error) }
+    let cursors: Vec<record.records.JournalCursor> = if holding is .Some(own) { own.records.cursors.clone() } else { [] }
+    let to = free_capture(folder, cursors, source)?
+    let bringing = SpoolBringing { folder: folder.clone(), campaign: campaign.clone(), capture: to, holding, admissions: admissions.clone(), last: [], unclear: [], told: [], journaled, packets, session: .None, journal: .None, count: 0, first: .None }
+    let done: Result<(), publish.Failed> = .Ok(())
+    for at in first..files.len() { if done is .Ok(_) { done = try bringing.read(files[at].path, (segments.is_empty() || is_headless) && first == 0) } }
+    let SpoolBringing { journal, count, first: from, .. } = move bringing
+    if move journal is .Some(own) {
+        if done is .Ok(_) { done = try own.tell() }
+        if done is .Ok(_) { done = try own.finish() } else { own.close() }
+    }
+    done?
+    let .Some(hour) = from else { return .None }
+    say("Campaign $campaign: ${if count == 1 { "1 hour that only the spool had goes" } else { "$count hours that only the spool had go" }} into the recording.")
+    let when = publish.live.moment(hour)
+    .Some(if count == 1 { "$when was only partly recorded when the game or the computer stopped. The recording has what was saved of it." } else { "$count hours from $when on were only partly recorded when the game or the computer stopped. The recording has what was saved of them." })
+}
+
+priv linear struct SpoolBringing {
+    folder: str
+    campaign: str
+    capture: u32
+    holding: Option<Holding>
+    admissions: Option<Admissions>
+    /// By the spool's numbers, the last hour that is there, for each branch that was asked about.
+    last: Vec<(u64, Option<i32>)>
+    /// Branches of which nobody can say what the recording has.
+    unclear: Vec<u64>
+    /// What was told in this capture already.
+    told: Vec<record.spool.SpoolRecord>
+    journaled: Vec<(u64, i32, i32)>
+    /// The packets of commands that the journals have.
+    packets: Vec<record.records.PacketHead>
+    session: Option<record.records.Session>
+    journal: Option<publish.rebuilt.Rebuilding>
+    count: u64
+    first: Option<i32>
+}
+
+/// Reads a segment up to its end, or to where it can't be read. Fails only where the journal can't be written. `is_alone`: nothing of the session was in a journal, so whatever the spool tells of it is news.
+priv fn SpoolBringing.read(mut own: SpoolBringing, path: str, is_alone: bool) needs { publish.Outside } fails { publish.Failed } {
+    let opened = try record.spool.SegmentReader.open(path)
+    let reader = match move opened {
+        .Ok(reader) => reader
+        .Err(_) => return
+    }
+    let done = try own.read_all(mut reader, is_alone)
+    reader.close()
+    done?
+}
+
+priv fn SpoolBringing.read_all(mut own: SpoolBringing, mut reader: record.spool.SegmentReader, is_alone: bool) needs { publish.Outside } fails { publish.Failed } {
+    let witness: Option<(i32, record.journal.Witness)> = .None
+    let late: Option<record.spool.SpoolRecord> = .None
+    let waiting: Vec<record.spool.SpoolRecord> = []
+    while (try reader.next()) is .Ok(.Some(found)) {
+        match found {
+            .Record(.SessionStart(session)) => {
+                if own.session is .Some(before) && before != session { return }
+                own.session = .Some(session.clone())
+            }
+            .Record(.Control(.ClockWitness { qpc, hour, load_signal, .. })) => witness = .Some((hour, record.journal.Witness { qpc, load_signal }))
+            .Record(.Control(.Late { .. })) => if found is .Record(told) { late = .Some(told.clone()) }
+            .Record(told) => {
+                if told is .BranchStart(start) { own.ask(start) }
+                let is_news = match told {
+                    .BranchStart(_) | .Gap(_) | .Control(.EventLoss { .. }) => !own.told.contains(told)
+                    .Control(.PlayerCommands { packet, .. }) => !own.has_commands(packet.head)
+                    .Control(.Detach { .. }) => false
+                    _ => is_alone
+                }
+                if is_news {
+                    own.told.push(told.clone())
+                    waiting.push(told.clone())
+                }
+            }
+            .Frame(frame) => {
+                let hour = frame.head.hour
+                let seen: Option<record.journal.Witness> = if witness is .Some((at, clock)) && at == hour { .Some(clock) } else { .None }
+                let load = if seen is .Some(clock) && clock.load_signal.is_some() { clock.load_signal } else { frame.load_signal }
+                if own.takes(frame.head.branch, hour, load) {
+                    if late is .Some(told) { waiting.push(told.clone()) }
+                    if !is_of(reader.tables(), own.campaign) { return }
+                    own.begin()?
+                    if std.mem.replace(mut own.journal, .None) is .Some(journal) {
+                        for told in std.mem.take(mut waiting) { journal.waiting.push(told.clone()) }
+                        let clock = seen ?? record.journal.Witness { qpc: 0, load_signal: load }
+                        let written = try write_one(mut journal, reader.tables(), frame.head, if seen.is_some() || load.is_some() { .Some(clock) } else { .None })
+                        if std.mem.replace(mut own.journal, .Some(move journal)) is .Some(nobody) { nobody.close() }
+                        // Whatever is odd about the hour, nothing behind it stands on more than this one did.
+                        if !written? { return }
+                    }
+                    own.count += 1
+                    if own.first.is_none() { own.first = .Some(hour) }
+                }
+                late = .None
+            }
+        }
+    }
+    // Orders that were given behind the last hour.
+    if std.mem.replace(mut own.journal, .None) is .Some(journal) {
+        for told in waiting { journal.waiting.push(told.clone()) }
+        if std.mem.replace(mut own.journal, .Some(move journal)) is .Some(nobody) { nobody.close() }
+    }
+}
+
+/// Whether the hour itself says that it is of this campaign.
+priv fn is_of(tables: record.frame.FrameDecoder, campaign: str) -> bool { tables.view(.Campaign) is .Rows(.Campaign(rows)) && rows.len() == 1 && std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(rows[0].id), campaign) }
+
+/// False when the hour is at fault.
+priv fn write_one(mut journal: publish.rebuilt.Rebuilding, tables: record.frame.FrameDecoder, head: record.frame.FrameHead, witness: Option<record.journal.Witness>) -> bool needs { publish.Outside } fails { publish.Failed } {
+    journal.hour(tables, head, witness, .Some(LACKING)) catch {
+        record.Invalid { .. } => return false
+        publish.Failed { why } => fail publish.Failed { why }
+    }
+    true
+}
+
+/// Looks up how far a branch is there.
+priv fn SpoolBringing.ask(mut own: SpoolBringing, start: record.records.BranchStart) {
+    if own.unclear.contains(start.id) || own.last.any({ known => known.0 == start.id }) { return }
+    let last = last_of(own.journaled, start.id)
+    if own.holding is .Some(holding) {
+        match holding.of_branch(start) {
+            .Unclear => {
+                own.unclear.push(start.id)
+                return
+            }
+            .Hours(spans) => for (_, through) in spans { if !(last is .Some(before) && before >= through) { last = .Some(through) } }
+        }
+    }
+    own.last.push((start.id, last))
+}
+
+/// Whether this hour is brought in. Each is once.
+priv fn SpoolBringing.takes(mut own: SpoolBringing, branch: u64, hour: i32, load: Option<i64>) -> bool {
+    let marker: Option<i64> = if load is .Some(raw) { record.records.load_marker(raw) } else { .None }
+    if marker is .Some(mark) && own.admissions is .Some(decided) && decided.refused.contains((own.campaign.clone(), mark)) { return false }
+    let .Some(at) = own.last.find_index({ known => known.0 == branch }) else { return false }
+    if own.last[at].1 is .Some(last) {
+        if last >= hour { return false }
+    }
+    own.last[at].1 = .Some(hour)
+    true
+}
+
+/// Whether the journals or the recording have a packet of commands.
+priv fn SpoolBringing.has_commands(own: SpoolBringing, head: record.records.PacketHead) -> bool {
+    if own.packets.any({ held => is_packet(held, head) }) || own.told.any({ told => told is .Control(.PlayerCommands { packet, .. }) && is_packet(packet.head, head) }) { return true }
+    let .Some(holding) = own.holding else { return false }
+    let .Some(session) = own.session else { return false }
+    holding.records.controls.any({ told => told is .PlayerCommands { session: other, packet } && other == session.id && is_packet(packet.head, head) })
+}
+
+/// The recording may have exchanged the branch.
+priv fn is_packet(held: record.records.PacketHead, head: record.records.PacketHead) -> bool { held.capture == head.capture && held.world == head.world && held.ordinal == head.ordinal }
+
+/// The capture begins with the first hour.
+priv fn SpoolBringing.begin(mut own: SpoolBringing) needs { publish.Outside } fails { publish.Failed } {
+    if own.journal.is_some() { return }
+    let .Some(session) = own.session else { fail failure(own.folder, "the spool names no session") }
+    let journal = publish.rebuilt.Rebuilding.begin(own.folder, own.capture, std.bytes.of_str(own.campaign), session)?
+    if std.mem.replace(mut own.journal, .Some(move journal)) is .Some(nobody) { nobody.close() }
+}

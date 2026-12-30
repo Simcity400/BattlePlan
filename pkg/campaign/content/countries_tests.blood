@@ -12,15 +12,15 @@ fn spain() -> Countries {
 }
 /// The holder's number, the look's, and its first and last hour.
 fn time(number: u32, look: u32, first: i32, last: i32) -> LookTime { LookTime { number, slot: 7, first, last, look } }
-fn said(look: facts.rules.Identity) -> str { match look.name { .Known(text) => text.text().to_owned(), .Part { value: text, reason, .. } => "${text.text()}: ${reason.text()}", .Absent { reason, .. } => reason.text().to_owned() } }
+fn said(look: facts.rules.Identity) -> str { match look.name { .Known(text) => text.text().to_owned(), .Absent { reason, .. } => reason.text().to_owned() } }
 
 test "a tag names its country, unless two have it or nobody" {
     let all = spain()
     assert said(all.at("SPR", .None, 5)) == "Spain" && said(all.at("SPR", .None, 15)) == "Republican Spain"
-    assert said(all.at("SPR", .None, 25)) == "SPR: $AMBIGUOUS" && said(all.at("SPR", .Some(90), 25)) == "Nationalist Spain" && said(all.at("SPR", .Some(5), 25)) == "Republican Spain"
-    assert said(all.at("SPR", .Some(90), 5)) == VACANT && said(all.at("SPR", .Some(7), 5)) == "SPR: $NO_TAG" && said(all.at("ITA", .None, 5)) == "ITA: $NO_TAG"
-    assert said(all.at("SPR", .None, 35)) == "SPR: $NOT_COVERED" && said(all.at("SPR", .Some(5), 45)) == "SPR: $NOT_THEN"
-    assert said(Countries.unknown("No file").at("SPR", .None, 5)) == "SPR: No file" && all.len() == 1
+    assert said(all.at("SPR", .None, 25)) == "SPR" && said(all.at("SPR", .Some(90), 25)) == "Nationalist Spain" && said(all.at("SPR", .Some(5), 25)) == "Republican Spain"
+    assert said(all.at("SPR", .Some(90), 5)) == VACANT && said(all.at("SPR", .Some(7), 5)) == "SPR" && said(all.at("ITA", .None, 5)) == "ITA"
+    assert said(all.at("SPR", .None, 35)) == "SPR" && said(all.at("SPR", .Some(5), 45)) == "SPR"
+    assert said(Countries.unknown("No file").at("SPR", .None, 5)) == "SPR" && all.len() == 1
 }
 test "the hours are told in which no country looks another way" {
     let all = spain()
@@ -66,4 +66,23 @@ test "a row is there from its birth to the hour before its end" {
     open.set(0, true, 7)
     open.end(10)
     assert open.spans == [[(7, 10)], [(0, 8)]]
+}
+priv fn blank_look(slot: u32) -> record.derive.names.Look { record.derive.names.Look { slot, id: slot, colour: .None, chain: [], built: .None, flag: record.derive.names.FlagInputs { appearance: .None, ruling: .None, group: .None } } }
+test "country oracle marks vacant, overlapping and gap hours as fallback" {
+    let asked: Vec<AskedLook> = [
+        AskedLook { key: [1], look: blank_look(5), tag: "SPR", is_vacant: false }
+        AskedLook { key: [2], look: blank_look(90), tag: "SPR", is_vacant: true }
+        AskedLook { key: [3], look: blank_look(90), tag: "SPR", is_vacant: false }
+    ]
+    let shown: Vec<Shown> = [
+        Shown { holder: 5, first: 0, last: 30, run: 0, made: 0 }
+        Shown { holder: 90, first: 0, last: 19, run: 0, made: 1 }
+        Shown { holder: 90, first: 20, last: 30, run: 0, made: 2 }
+    ]
+    let oracle = build_oracle(asked, ["SPR"], shown, [(0, 30)])
+    // Slot 5 is unique on [0, 30]; slot 90 is vacant on [0, 19] (Fallback) and unique on [20, 30].
+    assert oracle.by_slot.get_cloned(5) == .Some([script.texts.SlotChange { since: 0, known: .Country(0) }, script.texts.SlotChange { since: 31, known: .Fallback }])
+    assert oracle.by_slot.get_cloned(90) == .Some([script.texts.SlotChange { since: 0, known: .Fallback }, script.texts.SlotChange { since: 20, known: .Country(1) }, script.texts.SlotChange { since: 31, known: .Fallback }])
+    // Tag SPR has two holders on [0, 30] (slot 5 + slot 90, vacant or active), so by_tag falls back throughout.
+    assert oracle.by_tag.get_cloned("SPR") == .Some([script.texts.TagChange { since: 0, known: .Fallback }])
 }

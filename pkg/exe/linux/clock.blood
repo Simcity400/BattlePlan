@@ -40,8 +40,8 @@ priv struct Moment {
     /// The state was marked busy, and after that its hour was moved on by one.
     is_busy: bool
     is_advanced: bool
-    /// On one way at least the mark still stands, or the hour was written before.
-    may_be_busy: bool
+    /// On at least one way an update has started without a proved count and clear, or the hour was written before.
+    may_be_unfinished: bool
     may_be_written: bool
 }
 /// Keeps what holds here and there, and what may be so on one of them. False if that is what was known here.
@@ -64,8 +64,8 @@ priv fn Moment.meet(mut here: Moment, there: Moment) -> bool {
         here.is_advanced = here.is_advanced && there.is_advanced
         is_less = true
     }
-    if there.may_be_busy && !here.may_be_busy || there.may_be_written && !here.may_be_written {
-        here.may_be_busy = here.may_be_busy || there.may_be_busy
+    if there.may_be_unfinished && !here.may_be_unfinished || there.may_be_written && !here.may_be_written {
+        here.may_be_unfinished = here.may_be_unfinished || there.may_be_unfinished
         here.may_be_written = here.may_be_written || there.may_be_written
         is_less = true
     }
@@ -139,7 +139,7 @@ priv fn Moment.forget(mut moment: Moment, register: x86.Register) {
     else if register.size() >= 16 && register.number() < 32 { moment.zeros &= ~(1u32 << register.number().to_u32()) }
 }
 @overflow(wrap)
-priv fn reaches(from: i64, width: u64, at: i64) -> bool { from <= at && (width == 0 || at < from + width.to_i64()) }
+priv fn overlaps(from: i64, width: u64, at: i64, length: i64) -> bool { from < at + length && (width == 0 || at < from + width.to_i64()) }
 @overflow(wrap)
 priv fn Moment.store(mut moment: Moment, to: Known, width: u64, value: Known) {
     if to.origin == .Frame {
@@ -150,13 +150,14 @@ priv fn Moment.store(mut moment: Moment, to: Known, width: u64, value: Known) {
     }
     if to.origin != .State { return }
     // A store that is wider than the member, or of a width that nobody knows, writes over it as well.
-    if reaches(to.at, width, BUSY) {
+    if overlaps(to.at, width, BUSY, 1) {
         moment.is_busy = to.at == BUSY && width == 1 && value == known(.Number, 1)
-        moment.may_be_busy = value != known(.Number, 0)
+        moment.may_be_unfinished = !(moment.is_advanced && to.at == BUSY && width == 1 && value == known(.Number, 0))
     }
-    if reaches(to.at, width, HOUR) {
+    if overlaps(to.at, width, HOUR, 4) {
         moment.is_advanced = moment.is_busy && !moment.may_be_written && to.at == HOUR && width == 4 && value == member(HOUR, 4, 1)
         moment.may_be_written = true
+        moment.may_be_unfinished = true
     }
 }
 /// Goes on behind the instruction.
@@ -197,27 +198,28 @@ priv fn Moment.step(mut moment: Moment, i: x86.Instruction, root: Option<u32>) {
     }
 }
 
-/// Something that a function writes into the state or the program. `is_advanced` if the hour was moved on before.
+/// Something that a function writes into the state or the program.
 @derive(Copy)
-priv struct Stored { to: Known, width: u64, value: Known, is_advanced: bool }
+priv struct Stored { to: Known, width: u64, value: Known }
 /// What a function does, wherever in it that stands.
 priv struct Deeds {
     stores: Vec<Stored>
     /// The members of the state, and the places in the program, whose address it hands to a call as the first argument.
     receivers: Vec<Known>
-    /// On one way at least it ends while the state is marked busy.
-    may_end_busy: bool
+    /// Some ways may return before starting the update. Every way that starts one must finish it.
+    wrote_hour: bool
+    may_end_unfinished: bool
 }
 
 /// Follows a function on all its ways. `first` is what it gets as its first argument. A function that can't be read does nothing, and neither does one that jumps where a table says: nobody
 /// knows its ways.
 priv fn deeds_of(program: exe.program.Program, start: u32, first: Known, root: Option<u32>) -> Deeds {
-    let deeds = Deeds { stores: [], receivers: [], may_end_busy: false }
+    let deeds = Deeds { stores: [], receivers: [], wrote_hour: false, may_end_unfinished: false }
     let .Ok(instructions) = try program.function_instructions(start) else { return deeds }
     if instructions.is_empty() || instructions[0].ip() != program.address_of(start) { return deeds }
     let indexes: Map<u64, u64> = Map.new()
     for at in 0..instructions.len() { indexes.insert(instructions[at].ip(), at) }
-    let entry = Moment { registers: [UNKNOWN; 16], zeros: 0, slots: [], is_busy: false, is_advanced: false, may_be_busy: false, may_be_written: false }
+    let entry = Moment { registers: [UNKNOWN; 16], zeros: 0, slots: [], is_busy: false, is_advanced: false, may_be_unfinished: false, may_be_written: false }
     entry.registers[x86.Register.RDI.number()] = first
     entry.registers[x86.Register.RSP.number()] = known(.Frame, 0)
     let before: Vec<Option<Moment>> = Vec.from_fn(instructions.len()) { _ => .None }
@@ -248,7 +250,10 @@ priv fn deeds_of(program: exe.program.Program, start: u32, first: Known, root: O
         let i = instructions[at]
         let flow = i.flow_control()
         let is_way_out = flow is .Return || flow is .ConditionalBranch | .UnconditionalBranch && !indexes.contains(i.near_branch_target())
-        if is_way_out && moment.may_be_busy { deeds.may_end_busy = true }
+        if is_way_out {
+            if moment.may_be_written { deeds.wrote_hour = true }
+            if moment.may_be_unfinished { deeds.may_end_unfinished = true }
+        }
         if flow is .Call | .IndirectCall {
             let receiver = moment.registers[x86.Register.RDI.number()]
             if receiver.origin is .State | .Image { deeds.receivers.push(receiver) }
@@ -257,7 +262,7 @@ priv fn deeds_of(program: exe.program.Program, start: u32, first: Known, root: O
         let to = moment.target(i)
         let width = i.memory_size().size()
         if to.origin is .State | .Image {
-            deeds.stores.push(Stored { to, width, value: part_of(moment.outcome(i, root), width), is_advanced: moment.is_advanced })
+            deeds.stores.push(Stored { to, width, value: part_of(moment.outcome(i, root), width) })
         }
     }
     deeds
@@ -284,7 +289,7 @@ priv fn Deeds.constructs_clock(deeds: Deeds, tables: (u32, u32)) -> bool {
 }
 /// The hourly update marks the state busy, moves its hour on by one, once, and takes the mark away after that, on whichever way it ends.
 priv fn counts_hour(deeds: Deeds) -> bool {
-    !deeds.may_end_busy && deeds.stores.any({ stored => stored.is_advanced && stored.to == known(.State, BUSY) && stored.width == 1 && stored.value == known(.Number, 0) })
+    deeds.wrote_hour && !deeds.may_end_unfinished
 }
 /// Where a session that begins notes what time it is. The game keeps three numbers in a row for a session: when it began, which a call
 /// writes to that address, what time it is now, and the time played before it, which comes from the state. Nothing if there are two such rows.

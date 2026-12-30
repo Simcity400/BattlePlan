@@ -1,8 +1,8 @@
-/// `parity_map_behind behind GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. SPEED,.. SECONDS`: how many hours each layer of a playing map is behind the playhead (behind.blood of unit M2's program).
+/// `parity_map_behind behind GAME USER CACHE OUT RECORDING HOUR X,Z,HEIGHT;.. SPEED,.. SECONDS`: how many hours each layer of a playing map is behind the playhead (behind.blood of unit M2's program).
 namespace parity_map_behind
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } {
         parity_m2.behind_the_hand()
-    } } }
+    } }
 }

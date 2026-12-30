@@ -93,6 +93,35 @@ test "the simulator's page is waited for while the ships are read, without a cam
     let seen = with_parts<app.agent.Seen>(spoken, app.agent.MapSeen {}, [], now, { parts => look(parts, app.agent.Look {}) })
     assert !seen.is_pictured() && seen.awaited.len() == 1 && seen.awaited[0].title == "Simulator" && seen.awaited[0].reason == .Some("the game\u{2019}s ships are still being read")
 }
+test "E386: an open export dialog with a stale, rendering, or failed preview is not pictured until shown" {
+    let spoken = a_window(.None)
+    let now = app.agent.an_app()
+    let role = settings.campaigns.Role { number: 0 }
+    let path = settings.paths.Path.of("a.battleplan")
+    let _ = try now.step(.Load(path.clone()))
+    let .Some(slot) = now.campaigns().slot(role) else { assert false; return }
+    let .Some(token) = slot.awaited() else { assert false; return }
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first: 0, last: 5 }, gaps: [], fork: .None, joins: [], main: true, doubts: [] }
+    let recording = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "r" }, origin: "o", revision: "v1", path, name: "a", branches: [branch], notices: [], map_levels: .Unread }
+    let _ = try now.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording })))
+    let _ = try now.step(.ExportOf(.Map))
+    let ready_map = app.agent.MapSeen { is_open: true, hour: .Some(0), hour_wanted: .Some(0) }
+    let stale = with_parts<app.agent.Seen>(spoken, ready_map.clone(), [], now, { parts => look(parts, app.agent.Look {}) })
+    assert !stale.is_pictured() && stale.awaited.any({ own => own.title == "Export Preview" })
+    let _ = try now.step(.Export(.Viewport([800, 600])))
+    let .Ok(effects) = try now.step(.Export(.Preview)) else { assert false; return }
+    let .Export(.RenderPreview { token: ptoken, .. }) = effects[0] else { assert false; return }
+    let rendering = with_parts<app.agent.Seen>(spoken, ready_map.clone(), [], now, { parts => look(parts, app.agent.Look {}) })
+    assert !rendering.is_pictured() && rendering.awaited.any({ own => own.title == "Export Preview" })
+    let _ = try now.step(.Export(.PreviewFailed(settings.campaigns.Failed { token: ptoken, why: "No game folder" })))
+    let failed = with_parts<app.agent.Seen>(spoken, ready_map.clone(), [], now, { parts => look(parts, app.agent.Look {}) })
+    assert !failed.is_pictured() && failed.awaited.any({ own => own.title == "Export Preview" && own.reason == .Some("No game folder") })
+    let .Ok(effects2) = try now.step(.Export(.Preview)) else { assert false; return }
+    let .Export(.RenderPreview { token: ptoken2, .. }) = effects2[0] else { assert false; return }
+    let _ = try now.step(.Export(.PreviewShown(settings.map.Answer { token: ptoken2 })))
+    let shown = with_parts<app.agent.Seen>(spoken, ready_map, [], now, { parts => look(parts, app.agent.Look {}) })
+    assert shown.is_pictured() && shown.awaited.is_empty()
+}
 test "the snapshot has the names of the Rust app, and what the program adds" {
     provide { draw.icons.Atlas.Empty(), value.missing.Met.Nowhere(), sys.maths.C } {
         let (spoken, now) = (a_window(.Some(key("play"))), app.agent.an_app())

@@ -10,8 +10,7 @@ pub struct SplitPart { pub count: i64, pub power: i64, pub impact: i64 }
 /// Stands for a rate put together from several importers in one slot. `impact` is then the place of its parts in `TradeRates.splits`.
 priv const POWER_SPLIT: i64 = std.i64.MIN + 1
 
-/// The key of a rate: the exporter's slot, the importer's, and 1 more than the resource's number, or 0 for all resources together. Each has a
-/// key of its own, because each is a lower bound for reasons of its own (`independent_rates` in Rust).
+/// Each rate has the exporter's slot, the importer's slot and one more than the resource's number, or 0 for all resources together.
 ///
 /// `unread`: why powers were not known (`POWER_UNREAD`). `splits`: parts of shared-slot rates (`POWER_SPLIT`).
 @derive(Eq, record.rows.Value)
@@ -26,6 +25,18 @@ impl facts.sweep.Lasting for TradeRates {
             && found.inputs.steps.all({ step => step.power != POWER_SPLIT || (step.impact >= 0 && step.impact.to_u64() < found.splits.len()) })
             && found.splits.all({ parts => parts.all({ part => part.power != POWER_UNREAD || (part.impact >= 0 && part.impact.to_u64() < unread) }) })
     }
+    fn joined(mut parts: Vec<TradeRates>) -> Option<TradeRates> {
+        let every: Vec<facts.shared.RateInputs> = []
+        let all = TradeRates.nothing()
+        for part in move std.mem.take(mut parts) {
+            let TradeRates { inputs, unread, splits } = part
+            every.push(inputs)
+            all.unread = unread
+            all.splits = splits
+        }
+        all.inputs = joined_inputs(every)
+        .Some(all)
+    }
     fn memory(found: TradeRates) -> u64 {
         let bytes = inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) + facts.sweep.list_bytes(found.splits)
         for parts in found.splits { bytes += facts.sweep.list_bytes(parts) }
@@ -35,7 +46,7 @@ impl facts.sweep.Lasting for TradeRates {
 /// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
 pub fn TradeRates.priced(found: TradeRates) -> facts.shared.RateRows needs { facts.kit.Content } {
     let speed = facts.shared.CivilianSpeed.read()
-    found.inputs.priced(1, true, { input =>
+    found.inputs.priced(1, { input =>
         if input.power == POWER_SPLIT { split_industry(found.splits[input.impact.to_u64()], found.unread, speed) } else { industry_of(input, found.unread, speed, "importer", true) }
     })
 }
@@ -120,6 +131,8 @@ impl facts.sweep.Sweep for TradeSweep {
         let splits = std.mem.replace(mut sweep.splits, [])
         sweep.found = TradeRates { inputs, unread, splits }
     }
+    /// The splits are looked for again, as the reasons are, and stand in the last part.
+    fn shed(mut sweep: TradeSweep) -> Option<Vec<u8>> { facts.sweep.part_of(TradeRates { inputs: sweep.book.shed()?, unread: [], splits: [] }) }
 }
 impl facts.sweep.Parted for TradeSweep {
     fn begin() -> TradeSweep { TradeSweep.new() }
@@ -131,20 +144,24 @@ impl facts.sweep.Parted for TradeSweep {
             darks.push(own.book.is_dark)
             founds.push(own.found())
         }
-        whole.found = TradeRates.joined(founds, darks, firsts)
+        whole.found = TradeRates.of_stretches(founds, darks, firsts)
         whole
     }
 }
 /// The steps of stretches of a run as one sweep through all of them puts them down. In its first hour a stretch puts down every rate that goes: one that went on from the stretch before is no step,
 /// and one that is not there any more has ended. Texts and parts of splits stand in the order in which the hours came upon them. `darks`: whether nobody
 /// could tell the last hour of each.
-fn TradeRates.joined(parts: [TradeRates], darks: [bool], firsts: [i32]) -> TradeRates {
+fn TradeRates.of_stretches(parts: [TradeRates], darks: [bool], firsts: [i32]) -> TradeRates {
     let whole = TradeRates.nothing()
     let steps: Vec<(facts.shared.RateInput, u64)> = []
     for part in 0..parts.len() {
         let own: view TradeRates = parts[part]
         // A stretch that begins in the dark goes on with that of the one before.
         let goes_on = part > 0 && darks[part - 1] && !own.inputs.lost.is_empty() && own.inputs.lost[0].hour == firsts[part]
+        if part > 0 && darks[part - 1] && !goes_on {
+            let previous = whole.inputs.lost[whole.inputs.lost.len() - 1]
+            whole.inputs.resume(firsts[part], previous.why)
+        }
         let is_used: Vec<bool> = [false for _ in own.inputs.reasons]
         for at in (if goes_on { 1u64 } else { 0 })..own.inputs.lost.len() { is_used[own.inputs.lost[at].why.to_u64()] = true }
         for step in own.inputs.steps { if step.why > 0 { is_used[step.why.to_u64() - 1] = true } }
@@ -157,7 +174,11 @@ fn TradeRates.joined(parts: [TradeRates], darks: [bool], firsts: [i32]) -> Trade
             moved.sort_by_key { one => (one.power, one.impact) }
             splits.push((if whole.splits.find_index({ one => one == moved }) is .Some(at) { at } else { whole.splits.push(moved); whole.splits.len() - 1 }).to_i64())
         }
-        for at in (if goes_on { 1u64 } else { 0 })..own.inputs.lost.len() { let loss = own.inputs.lost[at]; whole.inputs.lost.push(facts.shared.RateLoss { why: reasons[loss.why.to_u64()], ..loss }) }
+        for at in (if goes_on { 1u64 } else { 0 })..own.inputs.lost.len() {
+            let loss = own.inputs.lost[at]
+            let why = if !loss.every_measure { whole.inputs.lost[whole.inputs.lost.len() - 1].why } else { reasons[loss.why.to_u64()] }
+            whole.inputs.lost.push(facts.shared.RateLoss { why, ..loss })
+        }
         for step in own.inputs.steps {
             let impact = if step.power == POWER_UNREAD { unread[step.impact.to_u64()] } else if step.power == POWER_SPLIT { splits[step.impact.to_u64()] } else { step.impact }
             steps.push((facts.shared.RateInput { impact, why: if step.why > 0 { reasons[step.why.to_u64() - 1] + 1 } else { 0 }, ..step }, part))
@@ -320,13 +341,26 @@ pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: fac
         answer.keys.push(facts.kit.RowKey { high: key.from.to_u64(), low: key.to.to_u64() })
         answer.push(TOTALS_FROM, .Known(key.from.to_i64()))
         answer.push(TOTALS_TO, .Known(key.to.to_i64()))
-        answer.push(TOTALS_SINCE, .Known(since.to_i64()))
+        answer.push(TOTALS_SINCE, rate_since(all.view_of()[first..end], since))
         push_measure(mut answer, (TOTALS_RATE, TOTALS_BANKED), all.view_of()[first..end], 0, since)
         for part in 0..named.len() { push_measure(mut answer, (TOTALS_BANKED + 1 + part, TOTALS_BANKED + 1 + named.len() + part), all.view_of()[first..end], named[part].1.to_u64() + 1, since) }
         first = end
     }
     answer.held = rates_held(rates, at.hour)
     answer
+}
+/// An active measured rate needs its boundary to extend its total. A stopped
+/// rate alone cannot tell when an unpriced payment last changed.
+fn rate_since(pair: [facts.shared.RateAt], since: i32) -> facts.kit.Figure {
+    let unknown = false
+    for one in pair {
+        for rate in one.rates {
+            if rate is .Known(0) { continue }
+            if rate is .Known(_) || rate is .Large(_) { return .Known(since.to_i64()) }
+            unknown = true
+        }
+    }
+    if unknown { facts.kit.Figure.missing("Rate not recorded") } else { .Known(since.to_i64()) }
 }
 /// One of the rates of a pair, or nothing a day for a resource that it never dealt in.
 priv fn push_measure(mut answer: facts.kit.Answer, columns: (u64, u64), pair: [facts.shared.RateAt], of: u64, since: i32) {

@@ -46,6 +46,8 @@ test "numbers of a list are sorted, and anything else says which list it is" {
     let numbers = numbers_of(list) ?? []
     assert numbers == [2u32, 4]
     list.value = "4,x"
+    let invalid = try chosen("air.losses", [("regions", "4,x")])
+    assert invalid is .Err(failure) && failure.code == "param.choice" && failure.class == .Usage && failure.message.contains("4,x")
     let wrong = try numbers_of(list)
     assert wrong is .Err(refused) && refused.why == "The region filter \"4,x\" is not a list of region ids"
 }
@@ -58,7 +60,7 @@ test "the list and the description of datasets" {
         assert sys.json.text(descriptor_json(own.descriptor)).contains("\"content\":true")
     }
     let lines = chosen("production.lines", [])?
-    assert !lines.descriptor.key.is_empty() && !lines.descriptor.missing.is_empty()
+    assert !lines.descriptor.key.is_empty()
     assert !lines.descriptor.columns.any({ column => column.meaning.is_empty() })
     // Both are binary figures. Their public descriptors declare different decimal counts.
     let day = chosen("economy.fuel-day", [])?
@@ -112,27 +114,27 @@ test "cells as JSON and as CSV" {
     let reasons = agent.Reasons.new()
     let cells: Vec<Cell> = [
         .Empty, number(1_250_000, 5), number(3, 0), text("Ger, \"many\""), .Word("#0a0b0cff"), .Whole(-7)
-        .Figure(.Part { value: value.number.Fixed.integer(5), reason: value.Reason.of("in part"), bound: .AtLeast }), .Text(value.not_applicable(value.Reason.of("none"))), .Text(value.pending(value.Reason.of("in part")))
+        .Figure(.Known(value.number.Fixed.integer(5))), .Text(value.not_applicable(value.Reason.of("none"))), .Text(value.pending(value.Reason.of("in part")))
         .List([value.text_or(.Some("a"), value.Reason.of("x")), value.not_recorded(value.Reason.of("none"))])
     ]
     let told: Vec<str> = []
     for cell in cells { told.push(sys.json.text(cell_json(cell, mut reasons))) }
-    assert told == ["null", "12.5", "3", "\"Ger, \\\"many\\\"\"", "\"#0a0b0cff\"", "-7", "{\"atLeast\":5,\"reason\":0}", "{\"notApplicable\":1}", "{\"pending\":0}", "[\"a\",{\"notRecorded\":1}]"]
-    assert sys.json.text(reasons.to_json()) == "[\"in part\",\"none\"]"
+    assert told == ["null", "12.5", "3", "\"Ger, \\\"many\\\"\"", "\"#0a0b0cff\"", "-7", "5", "null", "{\"pending\":0}", "[\"a\",null]"]
+    assert sys.json.text(reasons.to_json()) == "[\"in part\"]"
     let lines: Vec<str> = []
     for cell in cells {
         let own = cell_csv(cell)
         lines.push("${csv_field(own.shown)},${csv_field(own.state)}")
     }
-    assert lines == [",empty", "12.5,recorded", "3,recorded", "\"Ger, \"\"many\"\"\",recorded", "#0a0b0cff,recorded", "-7,recorded", "5,atLeast: in part", "notApplicable,notApplicable: none", "pending,pending: in part", "a; notRecorded,notRecorded: none"]
+    assert lines == [",empty", "12.5,recorded", "3,recorded", "\"Ger, \"\"many\"\"\",recorded", "#0a0b0cff,recorded", "-7,recorded", "5,recorded", ",empty", "pending,pending", "a; ,empty"]
 }
 test "what isn't known stands behind, whichever way the rest is sorted" {
-    let cells: Vec<Cell> = [.Empty, .Text(value.not_recorded(value.Reason.of("x"))), number(2, 0), .Figure(.Part { value: value.number.Fixed.integer(9), reason: value.Reason.of("x"), bound: .Partial }), number(10, 0)]
+    let cells: Vec<Cell> = [.Empty, .Text(value.not_recorded(value.Reason.of("x"))), number(2, 0), .Figure(.Known(value.number.Fixed.integer(9))), number(10, 0)]
     for descending in [false, true] {
         let keys: Vec<SortKey> = [sort_key(cell) for cell in cells]
         let order: Vec<u64> = [at for at in 0..cells.len()]
         order.sort_by { a, b => keys[a].compare(keys[b], descending) }
-        let expected: Vec<u64> = if descending { [4, 2, 3, 1, 0] } else { [2, 4, 3, 1, 0] }
+        let expected: Vec<u64> = if descending { [4, 3, 2, 1, 0] } else { [2, 3, 4, 1, 0] }
         assert order == expected
     }
 }
@@ -162,12 +164,12 @@ test "the lines of a series are called by who holds their slots, or held them la
     assert [row.key.clone() for row in named.rows] == ["#0:total", "GER#1:total", "GER#1:army", "ITA#2:total", "#3:total"]
     let names: Vec<str> = []
     for row in named.rows { names.push(cell_csv(row.cells[0]).shown.clone()) }
-    assert names == ["Total Score", "Germany", "Germany", "Italy", "notRecorded"]
+    assert names == ["Total Score", "Germany", "Germany", "Italy", ""]
     // Army stands in its own column, slot, part and key behind the measures.
     let army: view Row = named.rows[2]
     assert army.cells[3] == .Empty && army.cells[4] == number(50_000, 5) && army.cells[9] == .Whole(1) && army.cells[10] == .Whole(1) && army.cells[11] == .Whole((1i64 << 32) | 1)
     let unknown = who_holds(descriptor, series_sheet(descriptor, score_answer()), Holders.of(Sheet.untold("gone")))
-    assert unknown.rows.len() == 6 && unknown.rows[1].key == "#1:total" && cell_csv(unknown.rows[1].cells[0]).state == "notRecorded: gone"
+    assert unknown.rows.len() == 6 && unknown.rows[1].key == "#1:total" && cell_csv(unknown.rows[1].cells[0]).state == "empty"
 }
 
 priv fn column(key: str, kind: facts.all.CellKind) -> facts.all.Column { facts.all.Column { key: key.clone(), label: key.clone(), kind } }
@@ -212,20 +214,21 @@ test "factions are called by their names, and by none when it isn't known" {
     let names = Sheet { columns: ["name", "faction", "since"], rows: [Row { key: "faction#12", cells: [text("Axis"), .Empty, .Empty] }, Row { key: "faction#13/at/1", cells: [text("Old"), .Empty, .Empty] }] }
     let named = name_factions(move sheet, names)
     assert named.rows[0].cells[0] == text("Axis") && named.rows[0].cells[6] == number(12, 0)
-    assert cell_csv(named.rows[1].cells[0]).state == "notRecorded: wars.faction-names holds no name for this line at this hour."
+    assert cell_csv(named.rows[1].cells[0]).state == "empty"
 }
 
 /// Tables at three hours, a log of three rows and a history.
 priv fn staged_sheet(asked: Mutex<Vec<str>>, dataset: Chosen, hour: i32) -> Sheet fails { agent.Failure } {
     asked.with { mut all => all.push("${dataset.descriptor.name} $hour") }
     if dataset.descriptor.name != "world.score" { return holders_sheet() }
-    if hour == 101 { return Sheet.untold("a gap") }
+    if hour == 101 { return Sheet { is_gap: true, ..Sheet.untold("a gap") } }
     if hour == 103 { fail agent.Failure.failed("data.unreadable", "torn") }
     let answer = score_answer()
     if hour == 104 { answer.note = .Some("counts since the load") }
     series_sheet(dataset.descriptor, answer)
 }
 priv fn staged_page(hour: i32, offset: u64, limit: u32, is_bare: bool) -> LogPage {
+    if hour == std.i32.MIN { return LogPage { total: 1, gaps: [], rows: [] } }
     let born: [i32; 3] = [90, 100, 110]
     let total: u64 = 0
     for own in born { if own <= hour { total += 1 } }
@@ -278,16 +281,16 @@ priv fn said(name: str, ask: Ask, is_csv: bool) -> str fails { agent.Failure } {
     text
 }
 const HEAD: str = "{\"branch\":3,\"dataset\":\"world.score\",\"from\":{\"date\":null,\"hour\":100},\"instance\":\"world.score\",\"kind\":\"series\",\"recording\":\"a.battleplan\",\"to\":{\"date\":null,\"hour\":101},\"version\":1"
-test "a count lost at a load is explained beside the affected hour in JSON and CSV" {
+test "JSON and CSV show the reading across a load" {
     let ask = Ask { from_: 104, to: 104, columns: ["total"], keys: ["GER"] }
     let json = said("world.score", ask, false)?
-    assert json.contains("\"notes\":{\"missing\":{\"partial\":null,\"reason\":0}}") && json.contains("\"reasons\":[\"counts since the load\"")
+    assert !json.contains("counts since the load") && !json.contains("\"notes\"")
     assert json.contains("\"GER#1:total\",\"Germany\"")
-    assert said("world.score", ask, true)?.contains(",*,*,missing,,partial: counts since the load\n")
+    assert !said("world.score", ask, true)?.contains("counts since the load")
 }
 test "a series as JSON" {
     let ask = Ask { from_: 100, to: 101, columns: ["army", "slot"], keys: ["GER", "JAP"], sort: .Some("army") }
-    assert said("world.score", ask, false)? == "$HEAD,\"readings\":[{\"date\":null,\"hour\":100,\"quality\":\"exact\",\"rows\":[[\"GER#1:army\",\"Germany\",0.5,1],[\"GER#1:total\",\"Germany\",null,1]],\"shownDate\":null,\"shows\":100},{\"date\":null,\"hour\":101,\"notes\":{\"missing\":{\"notRecorded\":0}},\"quality\":\"exact\",\"rows\":[],\"shownDate\":null,\"shows\":101}],\"note\":\"$SERIES_ROW\",\"columns\":[{\"decimals\":5,\"key\":\"army\",\"kind\":\"value\",\"label\":\"Army\",\"unit\":\"Points\"},{\"decimals\":0,\"key\":\"slot\",\"kind\":\"value\",\"label\":\"Slot\",\"unit\":null}],\"unmatchedKeys\":[\"JAP\"],\"reasons\":[\"a gap\"],\"truncated\":false}|2 2 JAP"
+    assert said("world.score", ask, false)? == "$HEAD,\"readings\":[{\"date\":null,\"hour\":100,\"quality\":\"exact\",\"rows\":[[\"GER#1:army\",\"Germany\",0.5,1],[\"GER#1:total\",\"Germany\",null,1]],\"shownDate\":null,\"shows\":100},{\"date\":null,\"hour\":101,\"quality\":\"gap\",\"rows\":[]}],\"note\":\"$SERIES_ROW\",\"columns\":[{\"decimals\":5,\"key\":\"army\",\"kind\":\"value\",\"label\":\"Army\",\"unit\":\"Points\"},{\"decimals\":0,\"key\":\"slot\",\"kind\":\"value\",\"label\":\"Slot\",\"unit\":null}],\"unmatchedKeys\":[\"JAP\"],\"reasons\":[],\"truncated\":false}|2 2 JAP"
 }
 test "a cut reply says where it goes on, and reads no hour more than it needs" {
     let all = wanted("world.score", Ask { from_: 100, to: 102, columns: ["slot"], limit: 2, after: 1 }, false)?
@@ -296,43 +299,27 @@ test "a cut reply says where it goes on, and reads no hour more than it needs" {
     assert whole.ends_with(",\"reasons\":[],\"truncated\":true,\"next\":\"r3\"}|1 2 ") && whole.contains("\"rows\":[[\"GER#1:total\",\"Germany\",1],[\"GER#1:army\",\"Germany\",1]]")
     assert Mutex.into_inner(move log) == ["0 of 3", "world.score 100", "economy.fuel 100"]
 }
-/// The hours up to `last` that a page of the score tells, of which each hour but the empty 101 has five rows.
-priv fn hours_told(ask: Ask, last: i32) -> Vec<i32> fails { agent.Failure } {
-    let all = wanted("world.score", ask, false)?
-    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
-    let told = try told_through(all, ask.from_, last, { asked => staged(log, asked) })
-    let _ = Mutex.into_inner(move log)
-    told?
+test "a log entry at the first representable hour counts once" {
+    let csv = said("politics.feed", Ask { from_: std.i32.MIN, to: std.i32.MIN }, true)?
+    assert csv.contains(",occurrences,1,recorded\n")
 }
-test "an hour that is not on the page is not told, so nothing is said of it" {
-    let ask = Ask { from_: 100, to: 102, limit: 5 }
-    assert hours_told(ask, 102)? == [100i32] && hours_told(Ask { limit: 6, ..ask.clone() }, 102)? == [100i32, 101, 102] && hours_told(Ask { after: 5, ..ask.clone() }, 102)? == [101i32, 102]
-    // Without a page, or behind the last marked hour, nothing is read for it: 103 can't be.
-    assert hours_told(Ask { from_: 100, to: 103 }, 103)? == [100i32, 101, 102, 103] && hours_told(Ask { to: 103, limit: 99, ..ask.clone() }, 102)? == [100i32, 101, 102] && hours_told(ask, std.i32.MIN)?.is_empty()
-}
-test "a run of a history that began in a marked hour before the asked ones is told with that hour" {
-    let cases: Vec<(Ask, i32, i32, Vec<i32>)> = [
-        (Ask { from_: 98, to: 100 }, 95, 95, [95, 96]), (Ask { from_: 98, to: 100, limit: 1 }, 95, 99, [95, 98, 99]), (Ask { from_: 98, to: 100, after: 1 }, 95, 98, [96, 98]), (Ask { from_: 98, to: 100 }, 98, 98, [98]), (Ask { from_: 90, to: 100 }, 20, 91, [90, 91])
-    ]
-    for (ask, first, last, wanted) in cases {
-        let all = past_wanted(ask, false)?
-        let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
-        let told = try told_through(all, first, last, { asked => staged(log, asked) })
-        let _ = Mutex.into_inner(move log)
-        assert told? == wanted
+test "a log with no observed hours has no count, a quiet recorded hour has zero" {
+    for (first, last) in [(80i32, 85i32), (81, 82), (104, 105)] {
+        let ask = Ask { from_: first, to: last }
+        let json = said("politics.feed", ask, false)?
+        let csv = said("politics.feed", ask, true)?
+        assert json.contains("\"count\":null") && csv.contains(",occurrences,,empty\n")
     }
-    let doubt = record.records.Doubt { branch: 1, first: 4, last: 6, how: .Newer }
-    assert before([record.records.Doubt { first: 5, last: 9, how: .HalfDone, ..doubt }, doubt], 8) == [4i32, 5, 6, 7] && before([doubt], 4).is_empty()
-}
-test "a warning names the hours, what that means and the tables" {
-    let mark = campaign.open.HourMark { how: .Newer, tables: ["players"] }
-    let hours = [MarkedHour { hour: 5, mark: mark.clone() }, MarkedHour { hour: 7, mark: campaign.open.HourMark { how: .HalfDone, tables: [] } }, MarkedHour { hour: 9, mark: campaign.open.HourMark { how: .Newer, tables: ["provinces", "players"] } }]
-    let told: Vec<str> = [warning.message.clone() for warning in mark_warnings(hours)]
-    assert told == ["2 of the hours from 5 to 9 · ${mark.how.words()} · players, provinces", "Hour 7 · ${record.records.Lateness.HalfDone.words()}"] && mark_warnings([]).is_empty()
+    for (first, last) in [(80i32, 86i32), (103, 105), (106, 106)] {
+        let ask = Ask { from_: first, to: last }
+        let json = said("politics.feed", ask, false)?
+        let csv = said("politics.feed", ask, true)?
+        assert json.contains("\"count\":0") && csv.contains(",occurrences,0,recorded\n")
+    }
 }
 test "the same as CSV" {
     let ask = Ask { from_: 100, to: 101, columns: ["total"], keys: ["#3", "ITA"] }
-    assert said("world.score", ask, true)? == "hour,date,shows,key,name,column,value,state\n100,not a date,100,ITA#2:total,Italy,total,2,recorded\n100,not a date,100,#3:total,notRecorded,name,notRecorded,\"notRecorded: $TWO_NOW\"\n100,not a date,100,#3:total,notRecorded,total,3,recorded\n101,not a date,101,*,*,missing,notRecorded,notRecorded: a gap\n|2 2 "
+    assert said("world.score", ask, true)? == "hour,date,shows,key,name,column,value,state\n100,not a date,100,ITA#2:total,Italy,total,2,recorded\n100,not a date,100,#3:total,,name,,empty\n100,not a date,100,#3:total,,total,3,recorded\n101,not a date,,*,*,*,,gap\n|2 2 "
 }
 test "nothing goes out when the first hour can't be read, and a later one breaks it off" {
     assert said("world.score", Ask { from_: 103, to: 103 }, false)? == "|data.unreadable false"
@@ -363,8 +350,8 @@ test "a land battle step has its own date independent of its first figure and th
 test "a log tells its rows from the oldest on, and counts those that it keeps back" {
     let ask = Ask { from_: 90, to: 111, columns: ["date"] }
     let whole = said("politics.feed", ask, false)?
-    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":111},\"occurrences\":[{\"amended\":null,\"born\":100,\"cells\":[100],\"children\":[],\"date\":null,\"id\":8,\"position\":1},{\"amended\":null,\"born\":110,\"cells\":[110],\"children\":[{\"cells\":[111],\"date\":null,\"hour\":111}],\"date\":null,\"id\":9,\"position\":2}],\"gaps\":[{\"first\":{\"date\":null,\"hour\":104},\"kind\":\"blind\",\"last\":{\"date\":null,\"hour\":105},\"reason\":1}],\"count\":{\"atLeast\":3,\"reason\":0},\"hidden\":{\"count\":1,\"reason\":2}")
-    assert whole.ends_with("\"reasons\":[\"$IN_PART\",\"dim\",\"$HELD_BACK\"],\"truncated\":false}|0 2 ")
+    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":111},\"occurrences\":[{\"amended\":null,\"born\":100,\"cells\":[100],\"children\":[],\"date\":null,\"id\":8,\"position\":1},{\"amended\":null,\"born\":110,\"cells\":[110],\"children\":[{\"cells\":[111],\"date\":null,\"hour\":111}],\"date\":null,\"id\":9,\"position\":2}],\"gaps\":[{\"first\":{\"date\":null,\"hour\":104},\"kind\":\"blind\",\"last\":{\"date\":null,\"hour\":105}}],\"count\":3,\"hidden\":{\"count\":1,\"reason\":0}")
+    assert whole.ends_with("\"reasons\":[\"$HELD_BACK\"],\"truncated\":false}|0 2 ")
     // What is older than the asked hours isn't counted.
     let later = said("politics.feed", Ask { from_: 95, to: 100, columns: ["date"] }, true)?
     assert later == "record,position,born,id,hour,date,column,value,state\noccurrence,1,100,8,100,not a date,date,100,recorded\ncount,*,*,*,100,not a date,occurrences,1,recorded\n|0 1 "
@@ -381,9 +368,9 @@ test "a history" {
     let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
     let (whole, lines) = (told(json, log), told(csv, log))
     let _ = Mutex.into_inner(move log)
-    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":100},\"runFields\":[\"key\",\"lane\",\"id\",\"start\",\"end\",\"heldBefore\",\"unseen\"],\"runs\":[[4,2,-1,95,null,true,false]],\"runDates\":[[null,null]],\"gaps\":[{\"first\":{\"date\":null,\"hour\":97},\"kind\":\"blind\",\"last\":null,\"reason\":0}],\"count\":2,")
+    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":100},\"runFields\":[\"key\",\"lane\",\"id\",\"start\",\"end\",\"heldBefore\",\"unseen\"],\"runs\":[[4,2,-1,95,null,true,false]],\"runDates\":[[null,null]],\"gaps\":[{\"first\":{\"date\":null,\"hour\":97},\"kind\":\"blind\",\"last\":null}],\"count\":2,")
     assert whole.ends_with("\"truncated\":true,\"next\":\"r1\"}|0 1 ")
-    assert lines == "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state\nrun,4,2,-1,95,not a date,open,open,true,false,recorded\nrun,5,2,-1,96,not a date,99,open,true,true,recorded\nblind,*,*,*,97,not a date,open,open,*,*,notRecorded: dim\n|0 2 "
+    assert lines == "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state\nrun,4,2,-1,95,not a date,open,open,true,false,recorded\nrun,5,2,-1,96,not a date,99,open,true,true,recorded\nblind,*,*,*,97,not a date,open,open,*,*,empty\n|0 2 "
 }
 
 test "the text of a table inside a text of JSON, and more than can be sent" {
@@ -403,20 +390,9 @@ test "the text of a table inside a text of JSON, and more than can be sent" {
 }
 test "the envelope that a command line prints has its warnings before the result" {
     let head = Head { recording: "a", branch: 1, warnings: [agent.Warning { code: "recording.damaged", message: "torn" }] }
-    assert head.envelope("data read") == "{\"schemaVersion\":3,\"ok\":true,\"command\":\"data read\",\"warnings\":[{\"code\":\"recording.damaged\",\"message\":\"torn\"}],\"result\":"
+    assert head.envelope("data read") == "{\"schemaVersion\":4,\"ok\":true,\"command\":\"data read\",\"warnings\":[{\"code\":\"recording.damaged\",\"message\":\"torn\"}],\"result\":"
 }
-test "carry note stays off whole refusals and adjacent equal log gaps merge across load seams" {
-    let whole = Sheet { missing: .Some(value.missing.Missing.whole("Bombing damage is not available at this hour")), carry: .Some("counts from start") }
-    assert missing_for_reply(whole) == .Some(value.missing.Missing.whole("Bombing damage is not available at this hour"))
-    let part = Sheet { missing: .Some(value.missing.Missing.part("partial")), carry: .Some("counts from start") }
-    assert missing_for_reply(part) == .Some(value.missing.Missing.part("partial. counts from start"))
-    // Two reasons are two sentences, and the same one is said once.
-    let dotted = Sheet { missing: .Some(value.missing.Missing.part("partial.")), carry: .Some("counts from start") }
-    assert missing_for_reply(dotted) == .Some(value.missing.Missing.part("partial. counts from start"))
-    let same = Sheet { missing: .Some(value.missing.Missing.part("counts from start")), carry: .Some("counts from start") }
-    assert missing_for_reply(same) == .Some(value.missing.Missing.part("counts from start"))
-    let only_carry = Sheet { carry: .Some("counts from start") }
-    assert missing_for_reply(only_carry) == .Some(value.missing.Missing.part("counts from start"))
+test "adjacent equal log gaps merge across load seams" {
     let merged = merge_log_gaps([
         LogGap { first: 24, last: 24, is_gap: false, why: "Peace settlements are not available at this hour" }
         LogGap { first: 0, last: 23, is_gap: false, why: "Peace settlements are not available at this hour" }

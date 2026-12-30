@@ -69,7 +69,8 @@ pub fn Simulation.witness(simulation: Simulation) -> u64 {
     sum
 }
 
-priv fn province_witness(slot: u32, temperature: i64) -> u64 { mixed(mixed(slot.to_u64().wrapping_add(0x9e37_79b9_7f4a_7c15)) ^ temperature.to_u64()) }
+/// What one province adds to the sum, so that whoever moves some of them on takes the old one away and adds the new one.
+pub fn province_witness(slot: u32, temperature: i64) -> u64 { mixed(mixed(slot.to_u64().wrapping_add(0x9e37_79b9_7f4a_7c15)) ^ temperature.to_u64()) }
 
 priv fn mixed(word: u64) -> u64 {
     let first = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)

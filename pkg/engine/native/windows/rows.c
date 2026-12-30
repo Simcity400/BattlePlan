@@ -4,7 +4,6 @@
 #include <string.h>
 #include <windows.h>
 
-#define ALONE static __declspec(noinline)
 enum { AHEAD = 16, LINES = 32, LINE = 64 };
 #define USER_END (1ull << 47)
 
@@ -54,7 +53,8 @@ static inline void copy(uint8_t *to, const uint8_t *from, uint64_t length) {
     }
 }
 
-ALONE void copy_rows(Rows *rows) {
+static void copy_rows(void *of) {
+    Rows *rows = of;
     uint64_t lines[LINES];
     size_t line_count = lines_of(rows, lines);
     for (size_t i = 0; i < rows->count && i < AHEAD; i++) hint(rows->objects[i], lines, line_count);
@@ -78,7 +78,9 @@ void engine_guard_again(uint64_t at) {
     }
 }
 
-static int refused(const EXCEPTION_RECORD *fault, const Rows *rows) {
+int32_t sys_guarded(void (*what)(void *of), void *of, int (*refused)(const EXCEPTION_RECORD *fault, const void *of));
+static int refused(const EXCEPTION_RECORD *fault, const void *of) {
+    const Rows *rows = of;
     DWORD code = fault->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;
     if (fault->NumberParameters < 2 || rows->whole >= rows->count) return EXCEPTION_CONTINUE_SEARCH;
@@ -92,8 +94,7 @@ static int refused(const EXCEPTION_RECORD *fault, const Rows *rows) {
 
 uint64_t engine_copy_rows(const uint64_t *objects, size_t count, const Part *parts, size_t part_count, uint64_t stride, uint8_t *to) {
     Rows rows = {objects, count, parts, part_count, stride, to, 0};
-    __try { copy_rows(&rows); }
-    __except (refused(GetExceptionInformation()->ExceptionRecord, &rows)) { }
+    sys_guarded(copy_rows, &rows, refused);
     return rows.whole;
 }
 
@@ -114,7 +115,8 @@ static inline void hint_span(const Span *span) {
     _mm_prefetch((const char *)(uintptr_t)(span->address + span->length - 1), _MM_HINT_T0);
 }
 
-ALONE void copy_spans(Spans *all) {
+static void copy_spans(void *of) {
+    Spans *all = of;
     for (size_t i = 0; i < all->count; i++) {
         const Span *span = &all->spans[i];
         if (i + AHEAD < all->count) hint_span(span + AHEAD);
@@ -124,7 +126,8 @@ ALONE void copy_spans(Spans *all) {
     }
 }
 
-static int span_refused(const EXCEPTION_RECORD *fault, const Spans *all) {
+static int span_refused(const EXCEPTION_RECORD *fault, const void *of) {
+    const Spans *all = of;
     DWORD code = fault->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;
     if (fault->NumberParameters < 2 || all->whole >= all->count) return EXCEPTION_CONTINUE_SEARCH;
@@ -137,8 +140,7 @@ static int span_refused(const EXCEPTION_RECORD *fault, const Spans *all) {
 
 uint64_t engine_copy_spans(const Span *spans, size_t count, uint8_t *to, size_t room) {
     Spans all = {spans, count, to, room, 0};
-    __try { copy_spans(&all); }
-    __except (span_refused(GetExceptionInformation()->ExceptionRecord, &all)) { }
+    sys_guarded(copy_spans, &all, span_refused);
     return all.whole;
 }
 

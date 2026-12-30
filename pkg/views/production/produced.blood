@@ -6,11 +6,16 @@
 namespace views.production
 
 /// `lines_ic`, `lines_units`, `sites_ic`, `sites_units`: the numbers of the reasons why nothing is known of what its production lines or its
-/// rocket sites made, or 0. `missed`: a load missed hours, so that every total is at least its amount.
-struct ProducedCountry { slot: u32, lines_ic: u16, lines_units: u16, sites_ic: u16, sites_units: u16, is_recorded: bool, lacks_categories: bool, missed: Option<value.Reason> }
+/// rocket sites made, or 0.
+struct ProducedCountry { slot: u32, lines_ic: u16, lines_units: u16, sites_ic: u16, sites_units: u16, is_recorded: bool, lacks_categories: bool }
 /// An equipment type within a category. `key`: its word, or "" where the recording has none. `can_rework`: some design of it can be converted or
 /// refitted. `row`: the first of its rows, which names it.
-struct ProducedKind { category: facts.shared.Category, key: str, name: value.Value<value.Text>, can_rework: bool, row: u32 }
+struct ProducedKind { group: facts.production.ModelGroup, key: str, name: value.Value<value.Text>, can_rework: bool, row: u32 }
+fn ProducedKind.is_naval(kind: ProducedKind) -> bool { kind.group.domain == .Naval }
+fn ProducedKind.row_key(kind: ProducedKind) -> str {
+    let first = if kind.group.category is .Some(category) { category.token() } else { match kind.group.domain { .Land => "land", .Air => "air", .Naval => "naval" } }
+    "$first/${kind.key}"
+}
 /// A design of a country. `country`, `kind`: places in the lists.
 @derive(Copy)
 struct ProducedDesign { variant: u64, country: u32, kind: u32, row: u32 }
@@ -23,7 +28,6 @@ struct Produced { countries: Vec<ProducedCountry>, kinds: Vec<ProducedKind>, des
 priv const NO_PURPOSE: str = "The recording does not say whether this production line made new equipment or converted it."
 priv const NO_KIND_NAME: str = "The recording holds no equipment type for this design."
 const NO_MODEL_NAME: str = "The recording holds no name for this design."
-priv const MISSED: str = "A load missed hours, so every total is at least its amount."
 
 /// Puts it together from question `ask_at`. Some 100 us for the 4,000 designs of all countries, 5 for one country.
 fn Produced.of(on: views.shared.Ground, ask_at: u64, mut work: views.shared.Work) -> Produced needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -54,7 +58,7 @@ fn Produced.unnamed(answer: facts.kit.Answer, hour: i32) -> (Produced, record.ho
             .Rocket(design) => (design, true)
         }
         let .Some(country) = countries.get_cloned(slot) else { continue }
-        let .Some(category) = facts.production.model_category(answer, at) else {
+        let .Some(group) = facts.production.model_group(answer, at) else {
             own.countries[country.to_u64()].lacks_categories = true
             continue
         }
@@ -62,7 +66,7 @@ fn Produced.unnamed(answer: facts.kit.Answer, hour: i32) -> (Produced, record.ho
         let kind = kinds.get_cloned(word) ?? own.kinds.len().to_u32()
         if kind.to_u64() == own.kinds.len() {
             kinds.insert(word, kind)
-            own.kinds.push(ProducedKind { category, key: "", name: missing_words(NO_KIND_NAME), can_rework: false, row: at.to_u32() })
+            own.kinds.push(ProducedKind { group, key: "", name: missing_words(NO_KIND_NAME), can_rework: false, row: at.to_u32() })
         }
         // One of which nobody knows whether it can is offered all the same.
         if !(answer.figure(facts.production.MODEL_REWORKS, at).is_zero()) { own.kinds[kind.to_u64()].can_rework = true }
@@ -87,11 +91,7 @@ priv fn Produced.why(mut own: Produced, text: str) -> u16 {
 priv fn Produced.why_unknown(mut own: Produced, unknown: Option<game.model.production_detail.ProducedUnknown>) -> u16 { if unknown is .Some(why) { own.why(why.reason_text()) } else { 0 } }
 priv fn Produced.add_country(mut own: Produced, answer: facts.kit.Answer, row: u64, slot: u32, hour: i32, mut held: record.hour.Held) {
     let flags = answer.figures[facts.production.MODEL_FLAGS].units[row]
-    let country = ProducedCountry { slot, lines_ic: 0, lines_units: 0, sites_ic: 0, sites_units: 0, is_recorded: flags & facts.production.WAS_RECORDED != 0, lacks_categories: false, missed: .None }
-    if flags & facts.production.MISSED_A_LOAD != 0 {
-        let told = answer.figure(facts.production.MODEL_FLAGS, row)
-        country.missed = .Some(if told.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(MISSED) })
-    }
+    let country = ProducedCountry { slot, lines_ic: 0, lines_units: 0, sites_ic: 0, sites_units: 0, is_recorded: flags & facts.production.WAS_RECORDED != 0, lacks_categories: false }
     // 0: all production lines, 1: the country's own rocket sites, 2: all rocket sites.
     let coverages: Vec<Option<game.model.production_detail.ProductionCoverage>> = [facts.production.model_coverage(answer, row, of) for of in 0..3u64]
     for coverage in coverages {
@@ -145,10 +145,10 @@ fn Produced.name_kinds(mut own: Produced, names: facts.kit.Names) {
         let kind = own.kinds[at].clone()
         kind.key = if names.texts[facts.production.MODEL_TYPE_KEY][at] is .Some(word) { text_of_name(word) ?? "" } else { "" }
         kind.name = views.shared.text_at(names, facts.production.MODEL_TYPE, at, NO_KIND_NAME)
-        if !own.categories.any({ held => held.order == place_in_order(kind.category) }) {
-            own.categories.push(InCategory { order: place_in_order(kind.category), key: kind.category.token(), name: views.shared.text_at(names, facts.production.MODEL_CATEGORY, at, NO_MODEL_NAME), art: names.arts[facts.production.MODEL_CATEGORY_ART][at].clone() })
+        if kind.group.category is .Some(category) && !own.categories.any({ held => held.order == place_in_order(category) }) {
+            own.categories.push(InCategory { order: place_in_order(category), key: category.token(), name: views.shared.text_at(names, facts.production.MODEL_CATEGORY, at, NO_MODEL_NAME), art: names.arts[facts.production.MODEL_CATEGORY_ART][at].clone() })
         }
-        let place = kinds.find_index({ held => held.category == kind.category && held.key == kind.key }) ?? kinds.len()
+        let place = kinds.find_index({ held => held.group == kind.group && held.key == kind.key }) ?? kinds.len()
         if place == kinds.len() { kinds.push(kind) } else if kind.can_rework { kinds[place].can_rework = true }
         places.push(place.to_u32())
     }
@@ -183,11 +183,10 @@ fn CountSum.add(mut sum: CountSum, units: i64, why: u16) {
 fn CountSum.add_ic(mut sum: CountSum, leaf: ProducedLeaf) { sum.add(leaf.ic, leaf.ic_why) }
 fn CountSum.add_units(mut sum: CountSum, leaf: ProducedLeaf) { sum.add(leaf.units, leaf.units_why) }
 priv const SUM_TOO_LARGE: str = "The sum is too large to show"
-/// `decimals`: 5 for IC, 0 for units. `missed`: why every whole amount is at least that much.
-fn CountSum.value(sum: CountSum, produced: Produced, decimals: u8, missed: Option<value.Reason>) -> value.Value<value.number.Fixed> {
-    let why: Option<value.Reason> = if sum.why == 0 { missed.clone() } else { .Some(value.Reason.of(produced.whys[sum.why.to_u64() - 1])) }
-    if sum.why != 0 && sum.measured == 0 { if why is .Some(told) { return value.not_recorded(told) } }
+/// `decimals`: 5 for IC, 0 for units.
+fn CountSum.value(sum: CountSum, produced: Produced, decimals: u8) -> value.Value<value.number.Fixed> {
+    if sum.why != 0 && sum.measured == 0 { return missing_figure(produced.whys[sum.why.to_u64() - 1]) }
     let amount: Option<value.number.Fixed> = (try value.number.Fixed.from_wide(sum.units, decimals)).ok()
     let .Some(x) = amount else { return missing_figure(SUM_TOO_LARGE) }
-    if why is .Some(told) { bounded(x, told, .AtLeast) } else { .Known(x) }
+    .Known(x)
 }

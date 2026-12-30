@@ -52,7 +52,10 @@ pub fn Sections.watch_beside<W: Watcher>(sections: Sections, entry: EpochEntry, 
 /// Goes on from the epoch's first part with the ones behind it.
 priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
     let due = parts_due(parts, hour)
-    for part in due[1..] { plane.replay_part(own_bytes(sections.raw(part.section.extent)?, part.section)?, entry, part, hour, wanted, mut watcher)? }
+    for part in due[1..] {
+        watcher.hours_go_on()
+        plane.replay_part(own_bytes(sections.raw(part.section.extent)?, part.section)?, entry, part, hour, wanted, mut watcher)?
+    }
     plane.since = std.num.max(plane.since, entry.first)
     plane.until = std.num.min(plane.until, entry.last.saturating_add(1))
     // What the parts behind these change is not read, only when it can begin.
@@ -64,11 +67,15 @@ priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry:
 /// The cells of the epoch at `hour`, as `Sections.cells_in` gives them. `later` has the sections of the parts behind the first one. The columns
 /// of one section should follow one another: it is unpacked once, and what the columns of a bundle share is read once.
 pub fn Walker.cells(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks) -> Plane needs { Reading } fails { Refused } {
+    let nobody = Unwatched {}
+    walker.cells_for(on, place, later, hour, wanted, mut nobody)?
+}
+/// The same beside somebody who hears of them or passes over some rows.
+pub fn Walker.cells_for<W: Watcher>(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks, mut watcher: W) -> Plane needs { Reading } fails { Refused } {
     check_parts(place.entry, place.parts)?
     if walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)? { walker.shared = .None }
-    let nobody = Unwatched {}
-    let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], hour, wanted, mut walker.events, mut nobody)?
-    later.go_on(plane, place.entry, place.parts, hour, wanted, mut nobody)?
+    let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], hour, wanted, mut walker.events, mut watcher)?
+    later.go_on(plane, place.entry, place.parts, hour, wanted, mut watcher)?
 }
 
 /// What a name means of its section: all of it, or a slot of a pack.

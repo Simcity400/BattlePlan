@@ -56,7 +56,7 @@ pub fn Stability.new() -> Stability {
     }
 }
 
-/// Behind the closed gate. **Every hour** the list of countries and what all of them share are read, and then the countries that were touched or whose turn it is, about one in 24. Their lines are the dear part, and the crew
+/// Behind the closed gate. **Every hour** the list of countries and what all of them share are read, and then the countries that were touched or whose turn it is. The daily state window also needs every controller's mobilisation. Their lines are the dear part, and the crew
 /// shares them when at least two countries need theirs.
 ///
 /// `sees_manpower` is `collector.core.is_watched(.CountryStability)`: how many are drafted, and what a government in exile has, may only be told while the hooks see it change. Without them the rows say that nobody knows.
@@ -68,13 +68,18 @@ pub fn Stability.read(mut stability: Stability, at: collector.projection.At, see
     let read = times.timed(.CountryStabilityInputs) { mut _inner => try stability.walk(at, sees_manpower) }
     stability.end = .Some(if read is .Err(refused) { engine.memory.Outcome.Unavailable(refused.why.clone()) } else { engine.memory.Outcome.Rows(0) })
 }
+fn Stability.scan_country(mut stability: Stability, country: u32) {
+    stability.chosen.scan(mut stability.prints, country, .Some(0))
+    // Ask for the inputs while keeping the independent proof for unchanged lines.
+    if record.tables.state_window_due(stability.chosen.hour) { stability.chosen.select(country) }
+}
 priv fn Stability.walk(mut stability: Stability, at: collector.projection.At, sees_manpower: bool) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
     let (countries, context) = read_shared(mut stability.keys, mut stability.withheld, at.game, sees_manpower)?
     let all: Vec<engine.memory.Country> = []
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         all.push(country)
-        stability.chosen.scan(mut stability.prints, country.id, .Some(0))
+        stability.scan_country(country.id)
     }
     stability.chosen.finish(mut stability.prints, true)
     stability.look = at.look
@@ -122,7 +127,6 @@ priv fn walk_all(game: u64, context: engine.politics.CountryStabilityContext, wa
     else {
         let errands: Vec<Errand> = []
         for part in move divided(wanted, std.num.min(threads + 1, full)) { errands.push(Errand { game, context: context.clone(), wanted: move part }) }
-        // One that trapped has ended the recording, and this capture is given up.
         let .Some(done) = collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.stability_part(), move errands) else { fail engine.memory.Refused { why: "stability partition acquisition incomplete" } }
         shared = move done
     }
@@ -212,8 +216,7 @@ pub fn Stability.tell(mut stability: Stability, at: collector.projection.At, str
         let count = lines.len()
         StabilityTables { inputs: stability.held_inputs.tell_whole(inputs_at, .Rows(inputs.len()), move inputs), lines: stability.held_lines.tell_whole(lines_at, .Rows(count), move lines) }
     } else {
-        for owner in stability.owners {
-            if stability.chosen.is_there(owner) { continue }
+        for owner in stability.chosen.gone(stability.owners) {
             covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityInputRow>(owner))
             covers_lines.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityLineRow>(owner))
         }

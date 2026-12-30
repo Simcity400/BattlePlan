@@ -142,7 +142,7 @@ priv fn Content.entries_of(own: Content, mut files: Files, recording: content.ai
         warnings.append_cloned(plan.warnings)
         return []
     }
-    let layers = files.mounts[0].layers().stopped_by(stop)
+    let layers = files.mounts[0].layers_as_found().stopped_by(stop)
     let read: Result<Result<Vec<content.aircraft.model.AircraftEntry>, content.Failure>, content.Refused> = try own.with_any_texts({ texts =>
         let input = content.aircraft.PresentationInput { layers, localisation: .Some(texts), language: own.language.clone(), visual_mods: [], visual_revision: plan.revision.clone(), visual_warnings: plan.warnings.clone() }
         .Ok(try content.aircraft.installed_entries(recording, input, "visual:${choice.id}"))

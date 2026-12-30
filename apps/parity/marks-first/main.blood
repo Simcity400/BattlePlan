@@ -1,4 +1,4 @@
-/// `parity_marks_first COMMAND GAME USER CACHE OUT DXC RECORDING HOUR [COUNT [SECONDS]]`: what the map works out over many hours, without a map: only the two parts of the still map that it hangs on are read.
+/// `parity_marks_first COMMAND GAME USER CACHE OUT RECORDING HOUR [COUNT [SECONDS]]`: what the map works out over many hours, without a map: only the two parts of the still map that it hangs on are read.
 ///
 /// `alone`  the walk from the first hour of the run of HOUR to its last or for COUNT hours, then 200 of these hours each by itself and from nothing, as the map asks for one that somebody looks at: how long each takes, and whether every raid,
 ///          mark and standing of a strait is what the walk says.
@@ -12,15 +12,15 @@ pub bundle All = { std.sys.Stdio, map.world.Loading, map.world.PartReader, sys.m
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    if args.len() < 8 {
-        std.sys.Stdio.eprintln("usage: alone|play|age GAME USER CACHE OUT DXC RECORDING HOUR [COUNT [SECONDS]]")
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: alone|play|age GAME USER CACHE OUT RECORDING HOUR [COUNT [SECONDS]]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } {
         let done = try run(args)
         if done is .Err(broken) { std.sys.Stdio.eprintln("refused: ${broken.why}") }
         if done is .Err(_) { 1 } else { 0 }
-    } } }
+    } }
 }
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -33,10 +33,10 @@ struct Bench { args: view Vec<str>, on: view record.file.Recording, line: view r
 
 priv fn run(args: Vec<str>) needs { All, std.sys.Env } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
-    let opened = try record.file.Recording.open_runs(args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(args[5], .Today, mut unpacker)
     unpacker.close()
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let done = try of_recording(args, on)
@@ -46,12 +46,12 @@ priv fn run(args: Vec<str>) needs { All, std.sys.Env } fails { Broken } {
     }
 }
 priv fn of_recording(args: Vec<str>, on: record.file.Recording) needs { All, std.sys.Env } fails { Broken } {
-    let hour = number_of(args[7]).to_i32()
+    let hour = number_of(args[6]).to_i32()
     let line = line_with(on, hour)?
     let bench = Bench { args, on, line, hour }
     if args[0] == "age" { return ages(bench) }
     let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let done = try with_files(bench, shaders, mut card)
     shaders.close()
     card.close()

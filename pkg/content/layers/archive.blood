@@ -169,34 +169,37 @@ priv fn Archive.find_wide_end(mut archive: Archive, locator: u64, offset: u64) -
     fail unmounted("no Zip64 end record at the locator offset or in the preceding scan")
 }
 
-/// The folders and files named so far. `.1` says that a record of its own named it.
-priv fn grow(mut tree: Map<Vec<u8>, (bool, bool)>, name: [u8], directory: bool) -> bool fails { content.Failure } {
+@derive(Copy, Eq)
+priv enum EntryKind { Parent, Folder, File }
+
+/// Children establish a folder even if its own record comes later without a slash.
+priv fn grow(mut tree: Map<Vec<u8>, EntryKind>, name: [u8], directory: bool) -> bool fails { content.Failure } {
     let key = name.to_vec()
-    if !tree.contains(key) {
-        let end = name.len()
-        while true {
-            while end > 0 && name[end - 1] != '/' { end -= 1 }
-            if end == 0 { break }
-            end -= 1
-            let parent = name[..end].to_vec()
-            if tree.get_cloned(parent) is .Some((folder, _)) {
-                if !folder { fail unmounted("record ${display(name)} lies below ${display(parent)}, a file") }
-                break
-            }
-            tree.insert(parent, (true, false))
-        }
-        tree.insert(name.to_vec(), (directory, false))
+    if tree.get_cloned(key) is .Some(kind) {
+        if kind != .Parent { fail unmounted("two records name ${display(name)}") }
+        tree.insert(key, .Folder)
+        return true
     }
-    let (folder, named) = tree.get_cloned(key) ?? (directory, false)
-    if named { fail unmounted("two records name ${display(name)}") }
-    tree.insert(key, (folder, true))
-    folder
+    let end = name.len()
+    while end > 0 {
+        while end > 0 && name[end - 1] != '/' { end -= 1 }
+        if end == 0 { break }
+        end -= 1
+        let parent = name[..end].to_vec()
+        if tree.get_cloned(parent) is .Some(kind) {
+            if kind == .File { fail unmounted("record ${display(name)} lies below ${display(parent)}, a file") }
+            break
+        }
+        tree.insert(parent, .Parent)
+    }
+    tree.insert(key, if directory { .Folder } else { .File })
+    directory
 }
 
 priv fn archive_contents(mut archive: Archive) -> Contents needs { std.sys.Fs } fails { content.Failure } {
     let directory = archive.directory()?
-    let tree: Map<Vec<u8>, (bool, bool)> = Map.new()
-    tree.insert([], (true, false))
+    let tree: Map<Vec<u8>, EntryKind> = Map.new()
+    tree.insert([], .Parent)
     let records: Vec<Record> = []
     archive.pos = directory.offset
     let crypto = false
@@ -215,7 +218,7 @@ priv fn archive_contents(mut archive: Archive) -> Contents needs { std.sys.Fs } 
     for index in 0..records.len() { if !records[index].directory { at.insert(records[index].name.clone(), .Some(index)) } }
     Contents { records, at, crypto }
 }
-priv fn Archive.record(mut archive: Archive, directory: Directory, mut tree: Map<Vec<u8>, (bool, bool)>) -> Record needs { std.sys.Fs } fails { content.Failure } {
+priv fn Archive.record(mut archive: Archive, directory: Directory, mut tree: Map<Vec<u8>, EntryKind>) -> Record needs { std.sys.Fs } fails { content.Failure } {
     if archive.u32()? != CENTRAL { fail unmounted("a central record lacks its signature") }
     let made_by = archive.u16()?
     let version_needed = archive.u16()?

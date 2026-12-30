@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 static DWORD WINAPI one_of_ours(void *run) {
+    core_is_ours = 1;
     hooks_ours_begins();
     DWORD code = ((LPTHREAD_START_ROUTINE)run)(NULL);
     hooks_ours_ends();
@@ -86,16 +87,6 @@ static void write_beside(HMODULE module, const wchar_t *name, const char *text) 
 
 static u64 session;
 void core_session_is(u64 id) { session = id; }
-static void tell_plainly(void) {
-    static char error[600], text[1200];
-    Account account;
-    u64 length = 0;
-    core_account(&account);
-    core_reason((uint8_t *)error, sizeof error - 1, &length);
-    for (char *c = error; *c; c++) if (*c < ' ' || *c > '~' || *c == '"' || *c == '\\') *c = '?';
-    int n = snprintf(text, sizeof text, "{\"state\":\"%s\",\"session\":%llu,\"drain_complete\":false,\"error\":\"%s\",\"hours\":%llu,\"dropped_frames\":%llu}", *stays ? "pinned" : "detached", session, error, account.written, account.lost);
-    core_file_write(STATUS_FILE, (const uint8_t *)text, (size_t)n);
-}
 
 #define OWN "the collector's own thread"
 static u32 step(u32 (*what)(void *), void *of) {
@@ -129,7 +120,7 @@ static _Atomic(u32) questions_over;
 static DWORD WINAPI answer_questions(void *unused) {
     enum { WAITS = 2, SOON = 20, LATER = 100 };
     (void)unused;
-    for (u32 looked = 0, no = 0; !atomic_load(&questions_over); WaitOnAddress(&questions_over, &no, sizeof no, looked == WAITS ? SOON : LATER)) {
+    for (u32 looked = 0; !atomic_load(&questions_over); core_waits_idle(&questions_over, 0, looked == WAITS ? SOON : LATER)) {
         looked = core_try(looks_for_requests, NULL, QUESTIONS);
         if (!looked && (core_is_gone() || !core_outlives_trap(QUESTIONS, spool_is_whole))) break;
     }
@@ -150,11 +141,16 @@ static int end_questions(void) {
 }
 
 static void watch_over(HMODULE module) {
+    core_is_ours = 1;
+    HANDLE low_memory = CreateMemoryResourceNotification(LowMemoryResourceNotification);
     begin_questions();
     core_answer(tells, NULL, OWN);
     core_step("ready", NULL, -1);
     SetEvent(held[READY]);
     for (u64 told = GetTickCount64(), looked = told; WaitForSingleObject(held[DETACH], 20) == WAIT_TIMEOUT && !atomic_load(&core_stopped) && !core_is_called_off();) {
+        core_side_looks();
+        core_word_looks();
+        core_heap_pressure(low_memory);
         if (!core_admitted() && GetTickCount64() - looked >= 100) {
             core_answer(looks_for_unseen, module, OWN);
             looked = GetTickCount64();
@@ -163,6 +159,7 @@ static void watch_over(HMODULE module) {
         told = GetTickCount64();
         core_answer(tells, NULL, OWN);
     }
+    if (low_memory) CloseHandle(low_memory);
 }
 
 enum { THE_HOUR, MOST, WORLDS };
@@ -190,6 +187,7 @@ static void finish(HMODULE module) {
     void core_walk_ends(void);
     core_walk_ends();
     core_phase = P_TEARDOWN;
+    core_side_ends();
     core_step("detach_requested", NULL, -1);
     core_step("hourly_restored", NULL, take_out(THE_HOUR));
     for (u64 until = 0; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off(); Sleep(1)) {
@@ -228,12 +226,12 @@ static void finish(HMODULE module) {
 
     u32 core_has_session(void);
     core_phase = P_STATUS;
-    if (core_has_session() && !step(tells, module)) tell_plainly();
+    if (core_has_session() && !step(tells, module)) core_tell_plainly(session, *stays != 0);
     if (!*stays) core_reader_close();
     if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
     if (*stays) write_beside(module, L"collector.resident.txt", stays);
     core_step("done", NULL, -1);
-    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS);
+    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS); let_go(RESTS);
     if (held[DONE]) SetEvent(held[DONE]);
     let_go(READY); let_go(DETACH); let_go(DONE);
     if (!*stays) { let_go(NAME); let_go(IDLE); }
@@ -241,6 +239,7 @@ static void finish(HMODULE module) {
 
 static DWORD WINAPI run(void *module) {
     core_phase = P_BOOTSTRAP;
+    core_threads_lie_ready();
     if (core_answer(begins, module, OWN)) {
         core_phase = P_CALLBACK;
         watch_over(module);

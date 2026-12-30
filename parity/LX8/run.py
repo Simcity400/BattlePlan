@@ -13,7 +13,7 @@ Blood runs on Linux, with clang.
 DIR is an empty folder to work in, and the same one for `game`, `library` and `play`. FROM names other trees (folders that hold a `blood`) whose files come before those of this one, for as long as the
 shared C of the core isn't merged here.
 
-alone/hooks.def   nine hooks in the place of the real ones, one of each kind that the native game has.
+alone/hooks.def   ten hooks in the place of the real ones, one of each kind that the native game has.
 alone/game.S      the game: places that lead into the library by the very bytes that collector/hook/crossing.blood writes, and a function that fills every
                   register, comes by such a place and writes down what it finds behind it.
 alone/blood.c     what Blood does in the library, as little of it as the C needs: callbacks, notes, an hour that is read and written.

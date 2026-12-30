@@ -1,0 +1,383 @@
+table	checks	columns held	columns that only show in a sum	columns unseen	whole rows seen
+AceRangeInputs	air_missions visibility	wing alive type_combat_flags		range type_range combat_modifiers_known speed_modifier_raw attack_modifier_raw type_speed_modifier_raw	next row
+ActiveIdeas	governance				next row, other country
+AdvisorRoles	characters	country			next row, other country
+AdvisorTokens	politics				next row, other country
+AgencyUpgradeLevels	intel	upgrade_token branch_token level identity_status		definition_pointer branch_pointer	next row, other country
+AirAces	air	country ordinal assigned_wing alive handled kill_type		aircraft_type_mask	next row, other country
+AirBaseRegistrations	fog	fuel_demand_raw fuel_allocated_raw		capacity_raw	next row
+AirBases	air	state host capacity kind		province	next row, other country
+AirCountryRelations	air_missions	other			next row, other country
+AirDailyRoster	nothing			eligible	""
+AirForceParts	recount:AirForceParts	planes			next row
+AirForceTotals	recount:AirForceTotals	roster_planes roster_wings effective_planes effective_wings			next row, other country
+AirForceWingKinds	recount:AirForceWingKinds	wings			""
+AirForceWingSignatures	recount:AirForceWingSignatures				next row
+AirGroundCrews	nothing			enabled supply_severity supply_needed supply_supplied supply_deficit_extra	""
+AirLossTotals	recount:AirLossTotals	late			""
+AirMissionCounts	air_missions	wings mission_0 mission_1 mission_2 mission_3 mission_4 mission_9 mission_10 mission_14			next row, other country
+AirMissionInputs	air_missions	reassignment_penalty_raw reached_count current_type effective_aircraft		coverage_raw last_target_province definition_map_flags cas_ratio_raw interception_alert_gate detection_stat_13 detection_stat_14 patrol_disruption_raw	next row, other country
+AirNavalPatrolHistories	air_missions	enemy_ships_sunk_raw		our_fighters_lost_raw	next row
+AirReferenceWitnesses	air_missions	host_without_task_force		host_owner	""
+AirRegionCombat	air	owner			next row, other country
+AirRegionWings	recount:AirRegionWings	wings			""
+AirRegionalMissions	air_missions	ordinal		active_order	next row, other country
+AirSortieBaseCountries	nothing			capacity_raw supply_raw fuel_demand_raw fuel_allocated_raw	""
+AirSortieModifierMetadata	air_missions	callback_kind		flags feature_selector	""
+AirSortieModifiers	air_missions	raw			""
+AirSortieSpecialBases	nothing			carrier_stance leader_modifier_raw task_force_combats	""
+AirStatistics	air	year_slot year_window_wrapped channels[0] channels[1] channels[2] channels[3] channels[4] channels[5] channels[6] channels[7] channels[8] channels[9] channels[10] channels[11] channels[12] channels[13] channels[14] channels[15] channels[16] channels[17] channels[18] channels[19] channels[20] channels[21] channels[22] channels[23]			next row, other country
+AirTransferInputs	air_missions	base ordinal progress_raw		distance_raw	next row, other country
+AirWingGameScoreStats	game_score	planes		stat_raw mission_index	next row, other country
+AirWings	air_missions military	owner air_base base_override country_override planes mission_mask mission_region ace pool_ordinal pool_subunit acquired_manpower exile_country fuel_current_type fuel_effective_aircraft fuel_context_mode fuel_capacity_class		base_range_raw mission_active eligibility_veto eligibility_counter eligibility_limit attached_orders_group map_flags fuel_base_raw fuel_override_resolved strategic_bombing_raw	next row, other country
+ArmyGroupMembers	naval_history	child			next row
+ArmyGroupTotals	recount:ArmyGroupTotals	divisions strength_raw manpower			next row
+ArmyIconInputs	map_inputs	alternate_template		separate_counter	next row, other country
+ArmyMix	recount:ArmyMix	battalions			next row, other country
+ArmyOrderPlans	plans	front section segment_start segment_end blitz withdraw fallback owner_override invasion_transports		front_valid virtual_order has_child	next row
+ArmyOrders	military	country order_type active paradrop_target			next row, other country
+ArmyTotals	recount:ArmyTotals	owner_divisions owner_strength_raw host_divisions host_strength_raw owner_battalions host_battalions owner_manpower host_manpower			next row, other country
+ArmyUpgradeDeliveries	production	country status progress_raw total_progress_raw allow_zero_entries			next row, other country
+ArmyUpgradeGroups	production	country priority			next row, other country
+ArmyUpgradeProduced	production	country equipment amount_raw			next row, other country
+ArmyUpgradeRequests	production	country equipment request_raw total_raw			next row, other country
+Autonomy	intel	score last_modified_bits		lower_score upper_score	next row, other country
+AvailableAdvisors	politics	character			next row, other country
+AvailableEquipmentVariants	production	variant			next row, other country
+BattleSounds	nothing			center_x center_z radius sounding object	""
+BombingTotals	recount:BombingTotals	dealt			""
+BuildingBombingDamage	air_ledger	game_hour building_type		attacker victim state province native_cause cause amount_raw credited_raw	""
+BuildingConstruction	construction	country queue_ordinal active_factories cost speed produced priority amount created_hour building_type target_flags target_location target_state target_country repair_levels			next row, other country
+Campaign	core	start			""
+Capitulation	intel	capitulated selected_collaboration		capitulated_hour last_surrender_hour faction_join_hour legitimacy_raw exile_army_leaders cached_held_core_weight cached_total_core_weight cached_held_territory_weight cached_total_territory_weight surrender_limit_modifier forced_surrender_limit_modifier max_surrender_limit_offset	next row, other country
+CapturedOperativeReferences	intel	operative		owner	next row, other country
+CasualtyLifetimes	recount:CasualtyLifetimes	taken_a taken_b unknown_a unknown_b			next row
+CasualtyTotals	recount:CasualtyTotals	dealt taken		unknown partial	next row, other country
+CharacterOperatives	characters	reference		resolved category owner skill_level	next row, other country
+CharacterPortraits	counters				next row, other country
+CharacterRoleTraits	characters				next row, other country
+Characters	characters	country name_token_id roster ordinal template_tag gender		template_present template_line template_generated	next row, other country
+Clock	session	speed		hour play_time play_session_started_at seed debug_current_ref_id unit order_index front_index theatre_index theater_group_index military_deployment_line_index military_deployment_conveyor_index equipment_variant_index country_leader_index navy_id land_combat_id multiplayer_random_count production_sample construction_sample	""
+CombatLogBattleCountries	combat_log	country			next row, other country
+CombatLogBattleEquipment	combat_log	variant amount_raw			next row, other country
+CombatLogBattleSides	combat_log	manpower air_factor_raw leader pool_flags			next row
+CombatLogBattles	combat_log	reference_count date province			next row, other country
+CombatLogEnemyEquipment	combat_log	variant amount_raw			next row
+CombatLogEquipment	combat_log	date amount_raw			next row
+CombatLogGroups	combat_log	ordinal			next row
+CombatLogManpower	combat_log	reason date losses_0 losses_1 losses_2			next row
+CombatLogMonths	combat_log	reason date allow_zero			next row
+CombatLogReferences	combat_log	battle		attacker	next row
+CombatLogState	combat_log	prune_observed		viewing_country_raw	""
+CombatLogTemplates	combat_log	template date wins total			next row
+CompletedFocuses	governance				next row, other country
+ConstructionLineOutput	construction_output	count_reset		railway construction_raw repair_raw bank_raw instant_raw carry_raw ticks since_hour observed_since_creation linked ended exact repair_ticks country building_type target_flags target_location target_state target_country route_first route_last built_levels repaired_levels	""
+ConvoyClients	construction	category owner other route_class route_country route_other convoys_assigned convoys_required owner_ordinal other_ordinal efficiency_a efficiency_b convoys_base		bad	next row, other country
+CoreSupplyAccess	nothing				""
+Countries	air core	canonical_slot political_power_raw command_power_raw stability_raw war_support_raw convoys_raw manpower_residual		peace_conference_participant	next row, other country
+CountryAppearance	map_inputs	leader_character original_tag_reference		red green blue alpha overlord ui_red ui_green ui_blue ui_alpha	next row, other country
+CountryBuildingResources	construction	entry building count resource amount			next row, other country
+CountryCollaboration	construction	progress			""
+CountryCommandPower	recount:CountryStability		allocated_command_power_raw max_command_power max_command_power_factor	ace_effectiveness_factor air_ace_bonuses_factor	next row, other country
+CountryCounterInputs	pass_inputs	pride_of_the_fleet owned_state_count controlled_state_count first_division		air_superiority_efficiency air_cas_efficiency air_nav_efficiency air_attack_factor air_combat_modifiers_known air_intercept_efficiency air_strategic_bomber_defence_factor	next row, other country
+CountryEquipmentModules	production				next row, other country
+CountryExperience	economy	army_raw army_daily_raw army_daily_training_raw navy_raw navy_daily_raw navy_daily_training_raw air_raw air_daily_raw armies_for_training_raw			next row, other country
+CountryExperienceGains	event_feed	complete		army_raw navy_raw air_raw	""
+CountryFactories	factories recount:FactionTotals	military_levels naval_levels civilian_levels civilian_used civilian_unavailable civilian_to_overlord civilian_to_others consumer_goods special_projects license_imports trade_imports contract_payments	military_to_overlord military_to_others	military_total_raw military_controlled_raw military_owned_raw military_damaged_raw military_used military_unavailable military_from_subjects military_from_others naval_total_raw naval_controlled_raw naval_owned_raw naval_damaged_raw naval_used naval_unavailable naval_from_subjects naval_to_overlord naval_from_others naval_to_others civilian_total_raw civilian_controlled_raw civilian_owned_raw civilian_damaged_raw civilian_from_subjects civilian_from_others civilian_license_exports civilian_trade_exports	next row, other country
+CountryFuel	economy	current_raw maximum_raw lend_lease_gain_raw ring_gain_raw ring_consumed_raw ring_other_raw ring_received_0_raw ring_received_1_raw ring_received_2_raw		gain_raw cost_raw gain_from_states_raw lend_lease_consumption_raw gain_per_oil_raw history_index remaining_hours ring_requested_0_raw ring_requested_1_raw ring_requested_2_raw country_instance	next row, other country
+CountryFuelConsumers	economy	priority requested_raw received_raw			next row, other country
+CountryGameScoreInputs	game_score	army_count navy_count land_count air_state			next row, other country
+CountryGameScores	recount:CountryGameScores	total			""
+CountryIntel	relations	army air civilian navy			next row, other country
+CountryLeaderRoles	characters	country			next row, other country
+CountryLinks	air_ledger	canonical_slot			next row, other country
+CountryMarket	economy			subsidy_total_raw auto_accept_market_access auto_send_market_access auto_accept_purchase	next row, other country
+CountryNukeTotals	recount:CountryNukeTotals	total ready			""
+CountryPowerChanges	power_ledger	currency balance_before_raw cause realized_delta_raw		epoch hour operation balance_after_raw requested_delta_raw site instance	next row
+CountryPowerDaily	power_ledger	epoch day_hour pp_gross_gain_raw pp_cost_raw pp_net_gain_raw pp_sequence		pp_realized_delta_raw cp_gain_raw cp_realized_delta_raw cp_sequence instance	next row, other country
+CountryPowerDailyCosts	power_ledger	epoch day_hour pp_sequence component cost_raw		cause site instance	next row, other country
+CountryResources	economy	produced adjustment imported used special_total production_demand to_export base_export exported			next row, other country
+CountryStability	recount:CountryStability	stability war_support max_command_power			next row, other country
+CountryStabilityInputs	recount:CountryStability stability	stability_raw war_support_raw at_war offensive_war defensive_war propaganda_stability_q15 coastal_protection_stability_raw bombing_war_support_q15 heroes_war_support_q15 convoys_war_support_q15 propaganda_war_support_q15 recruitment_ratio exile_host exile_legitimacy exile_leaders exile_manpower exile_manpower_cap	war_support_tension_impact base_max_command_power stability_factor party_popularity_stability_factor war_stability_factor offensive_war_stability_factor defensive_war_stability_factor war_support_factor	ruling_party_popularity_raw interception_sum_raw world_tension_raw base_stability_war_factor base_stability_party_popularity_factor min_stability max_stability war_support_offensive_war war_support_defensive_war min_war_support max_war_support interception_war_support_scale_q15 interception_bombing_war_support_impact stability_weekly war_support_weekly children	next row, other country
+CountryStabilityLines	nothing			kind identity_id secondary value	""
+CountryTacticUnlocks	governance				next row, other country
+CountryTemplateState	military	selected_staff lock_all next_hq_order garrison_priority			next row, other country
+CountryUnitBonuses	military	source_kind source_id source_number			next row, other country
+CountryUnitSpeedEntries	nothing				""
+CountryVisibility	nothing			unit_modifier	""
+CountryWargoals	wars	handle actor recipient goal_type expires name_token			next row, other country
+CountryWars	nothing			can_occupy_non_war enemies_read	""
+Cryptology	intel	amount_raw		bonus_days bonus_active decrypting ordinal	next row, other country
+DecisionCounts	governance	taken re_enable remove timed targeted_timed targeted			next row, other country
+DecisionRandomItems	governance	count target			next row, other country
+Decisions	governance	days lifecycle target_kind country_target numeric_target ignore			next row, other country
+DeploymentConveyors	production	country ordinal template amount location priority role_token closed exile_country			next row, other country
+DeploymentEquipment	production	variant_handle amount_raw			next row
+DeploymentLines	production	conveyor ordinal name_order amount training_raw max_training_raw max_manpower allow_zero_entries distributable_priority halting_reason_present custom_flag_b		country equipment_allocations halting_reason custom_flag_a	next row, other country
+DeploymentManpower	production	source_country amount			next row
+DesignCountryModifiers	production	failure		value	""
+DesignCountryTemplates	production	failure			next row, other country
+DesignOrganisationLiveness	nothing			live	""
+DisruptedSupply	economy	value			next row
+DivisionCensus	combat_log	grouped ungrouped			next row, other country
+DivisionHistory	military	amount kind target_country hour multiplier orders medal_token		available medal_count inherit medal_enabled medal_definition	next row
+DivisionLandInputs	land			received_supply maximum_grace remaining_grace naval_transfer	next row, other country
+DivisionMovement	military	source target numerator combat_count path_total alternate_total movement_priority fuel queued_actions		retreat strategic_redeployment naval_transfer combat_role combat_province map_entity transport_speed	next row, other country
+DivisionPanelStats	nothing			panel_stats[0] panel_stats[1] panel_stats[2] panel_stats[3] panel_stats[4] panel_stats[5] panel_stats[6] panel_stats[7] panel_stats[8] panel_stats[9] panel_stats[10] panel_stats[11] panel_stats[12] panel_stats[13] panel_stats[14] panel_stats[15] panel_stats[16] panel_stats[17] panel_stats[18] panel_stats[19] panel_stats[20] panel_stats[21] suppression	""
+DivisionStatus	military selected_routes	entrenchment entrenchment_cap move_flags supply_grace_maximum supply_grace_remaining country_ordinal out_of_supply_days supply_grace_exact experience pending_template officer_experience career_counter organisation_exact		supply_ratio attrition_value attrition_threshold exercising has_order invalid_orders strength_factor model_number invalid_orders_reason dig_in_factor weather_factor supply_ratio_exact maximum_organisation_exact	next row, other country
+DivisionTemplateIcons	military	custom_icon country foreign_country model_unreadable manpower_exile		priority_unit custom_icon_nato representative representative_local formation_division_count base_width	next row, other country
+DivisionTemplates	military	owner		unit_type	next row, other country
+Divisions	military naval_history	roster_owner logical_owner expeditionary_owner province template hit_points organisation orders_group theatre		reveal_skip	next row, other country
+DoctrineCostReductions	governance	uses cost_factor folder			next row, other country
+DoctrineCountries	governance	country		expiry_events	next row, other country
+DoctrineEquipmentBonuses	governance	id index equipment_bonus			next row
+DoctrineFolders	governance	folder grand_doctrine			next row, other country
+DoctrineLeaderMastery	governance	leader mastery			next row
+DoctrineMasteryGrants	governance	daily_mastery bonus days_at_anchor expiry_events_at_anchor			next row, other country
+DoctrineTracks	governance	sub_doctrine rewards mastery mastery_bank daily_mastery		effective_daily_mastery	next row
+DynamicModifiers	governance	scope_country scope_state days_remaining enabled			next row, other country
+EquipmentAvailability	nothing			token state	""
+EquipmentDestruction	equipment_destruction	coverage		amount_raw	""
+EventFeedHistory	nothing			generation read_hour outstanding script_refusals	""
+FacilityMapFlags	nothing			flag	""
+FactionAccounts	relations	statistic_raw initiative_raw contribution_raw contribution_gain_a_raw contribution_gain_b_raw previous_war_score_raw		country influence_share_raw projection_share_raw projection_rank initiative_product_raw initiative_steps influence_numerator_raw influence_denominator_raw influence_refresh projection_numerator_raw projection_denominator_raw projection_refresh projection_derived influence_faction rank_derived rank_faction rank_input_raw rank_input_order rank_members influence_supplied influence_total_raw contribution_subject_gain population_growth	next row, other country
+FactionAdvisorModifiers	relations	kind country date modifier raw date_present		character	next row, other country
+FactionAdvisors	politics				next row
+FactionDoctrine	relations	token			next row
+FactionGoalEntries	relations	token status date slots		progress_raw	next row
+FactionGoalStatus	relations	manifest			next row, other country
+FactionManpower	relations	country value			next row, other country
+FactionMembers	relations	faction ordinal			next row, other country
+FactionMinimumUpgrades	relations	token		group	""
+FactionPrograms	relations	reference			next row
+FactionProjection	relations	effects_raw		projection_raw influence_raw influence_phase influence_members influence_awards_raw rank_phase rank_members projection_phase influence_share_phase	next row, other country
+FactionResearch	relations	bonus_raw		scientist_base_raw	next row
+FactionResources	relations	token raw			next row
+FactionRules	relations	token			next row
+FactionTheatres	faction_theatres	country_count owner commander			next row, other country
+FactionTotals	recount:FactionTotals	owned_states controlled_states occupied_states owned_provinces controlled_provinces occupied_provinces owned_victory_points controlled_victory_points occupied_victory_points owned_area controlled_area occupied_area free1 free2 free3 free4 free5 free6 free7 built1 built2 built3 built4 built5 built6 built7 top_bar1 top_bar2 top_bar3 top_bar4 top_bar5 top_bar6 top_bar7			next row, other country
+FactionUnlocks	relations	research manpower			next row, other country
+FactionVariables	relations	value_raw seed			next row
+Factions	relations	template_token color_alpha color_overridden		color_red color_green color_blue	next row, other country
+FleetCounterInputs	pass_inputs	mission_region_count		red green blue alpha	next row, other country
+Fleets	military	owner home_base leader			next row, other country
+Focus	governance	progress completed_count		paused	next row, other country
+ForeignHomebases	economy	province supply start penalty duration hours decay base		added_penalty	next row, other country
+Fronts	plans				next row, other country
+FuelDemandParts	economy	position			next row
+GameScoreMultipliers	game_score	total_raw army_raw navy_raw air_raw industry_raw land_raw			""
+GlobalSavedEventTargets	saved_event_targets	state country character live			next row, other country
+HiredAdvisors	modifiers	character			next row, other country
+HubMotorization	economy	node_index map_entry_index level			next row
+HumanControllers	nothing			count	""
+IndustrialOrganisationDetails	production	country state.funds_raw state.size state.points state.research_bonus_raw state.task_capacity state.research_assign_cost_raw state.production_assign_cost_raw state.design_team_change_cost state.funds_gain_factor_raw state.policy state.cooldown_hour		state.size_cost_factor_raw state.upgrades state.queue_index	next row, other country
+IndustrialOrganisationHistory	production	units design_hour			next row
+IndustrialOrganisationPolicies	nothing			cost_modifier_raw	""
+IndustrialOrganisations	production	country ordinal owner token			next row, other country
+IntelContributions	intel	target civilian army navy air			next row
+IntelNetworkAuxiliaries	intel	kind subnetwork ordinal country count_a count_b count_c first second third			next row, other country
+IntelNetworkSummaries	intel	covered_core_states covered_controlled_states covered_worth controlled_strength_sum core_strength_sum max_state_strength ordinal			next row, other country
+IntelNetworks	intel	strength_raw subnetwork_selector local_strength_raw gain_raw gain_from_operatives_raw gain_from_adjacency_raw local_quiet gain_factor_raw strength_target_raw target_from_operatives_raw target_from_counterintelligence_raw subnetwork_quiet			next row
+IntelSources	intel	target civilian army navy air id removed next_id discriminant count other_count reference_country reference_pool			next row
+IntelligenceAgencies	intel	upgrade_progress_raw defense_raw active_count admission_ceiling unknown_f0 created upgrade_identity_status upgrade_token upgrade_level		upgrade_branch_token upgrade_time_modifier_raw upgrade_factory_use_raw upgrade_factories_available upgrade_shared_slots	next row, other country
+InvasionPreparations	plans	progress		target country_term relation_term relation_bonus leader_applies days_term unit_owner zero_war_present zero_war_retired zero_co_belligerent	next row
+LandCombatDetails	combat_details	province		phase width_factor attacker_bonus defender_bonus stored_terrain_valid	next row, other country
+LandCombatDivisionModifiers	combat_details	division			next row
+LandCombatDivisions	combat_details	role province division		commander scales[0] scales[1] scales[2] scales[3] direction_group categories reinforcement_speed	next row
+LandCombatEdges	nothing			kind hour division side manpower casualties_before casualties_after withheld pending_strength_raw	""
+LandCombatProgress	combat_log	attacker_manpower_loss defender_manpower_loss		attacker_progress defender_progress direction_attacker direction_province	next row, other country
+LandCombatResults	nothing			combat province day duration end_hour winners border_war	""
+LandCombatSides	nothing			indicator	""
+LandCombats	military	province duration day			next row, other country
+LandDivisionDamage	nothing			hour target attacker army strength_raw	""
+LandEventCoverage	nothing			epoch from_hour to_hour complete lost_events	""
+LandTheatreGroups	naval_history	theatre ordinal priority			next row, other country
+LandTheatreMembers	naval_history	ordinal			next row
+LandTheatres	naval_history	owner ordinal volunteers_theatre			next row, other country
+LeaderPortraitPaths	pass_inputs	tag_reference		country	""
+LeaderPortraits	nothing			character	""
+LendLeaseAgreements	economy	receiver active_since last_delivery fuel_daily_raw fuel_percentage_raw fuel_sent_raw fuel_sunk_raw last_fuel_delivered_raw		revision	next row
+LendLeaseEquipment	combat_log	receiver amount_raw			next row
+LexicalTokens	nothing				""
+LocalPlayer	visibility	country observer_country			""
+MapEvents	nothing			epoch from_hour to_hour first_sequence next_sequence	""
+MarketContractTerms	economy	buyer speed runtime.route_length runtime.route_type runtime.route_request runtime.route_sunk_convoys_raw runtime.period_days runtime.meta_cic_raw runtime.meta_convoys_raw runtime.meta_efficiency_raw runtime.history_factory_raw runtime.history_equipment_raw runtime.history_collected_raw variable_state			next row
+MarketEvents	nothing			occurrence hour agreement country receiver kind mode ordinal variant amount_raw auxiliary_raw date flags total_raw lost_total_raw	""
+ModifierDefinitions	modifiers production	token eligibility		flags category_mask feature_selector precision	""
+MovementStateTerms	nothing				""
+NavalBases	construction	level healthy_level countries_unreadable		country	next row, other country
+NavalCombatDetails	combat_details	province day duration progress custom_sea_error			next row, other country
+NavalCombatParticipants	military	ship owner state			next row, other country
+NavalCombatShips	combat_details	ship owner state member_source group_index member_index convoy subunit_index formation_type build_cost_ic cached_strength_ratio pride variant arrival_hours received_criticals evacuation_state detection_state escape_progress strength organisation		is_convoy escape_speed_base live_ship live_convoy base_organisation maximum_hit_points formation_flags	next row, other country
+NavalCombatTransfers	military				next row, other country
+NavalCombats	military	province attacker_positioning defender_positioning attacker_anti_air defender_anti_air		registry_ordinal	next row, other country
+NavalLossTotals	recount:NavalLossTotals	total			""
+NavalMissionCountries	pass_inputs	escort		coordination raiding range_factor detection weather_reduction spotting night_spotting visibility speed	""
+NavalMissionLedgers	pass_inputs	ring positive total			next row, other country
+NavalModifierTrees	nothing				""
+NavalPatrolMissionInputs	pass_inputs	target target_live progress chance radar_cache air_cache		surface_detection carrier_detection local_detection_known weather_detection_known weather_detection leader headquarters_known submarine_detection carrier_submarine_detection targeted_spotting_known surface_visibility submarine_visibility formation_class mission_owner	next row, other country
+NavalProvinceCombats	nothing				""
+NavalRefitProgress	naval_history	progress_raw			next row, other country
+NavalRefitShips	naval_history	line			next row, other country
+NavalRegionAccess	visibility	mode			next row, other country
+NavalRegionalMines	air_missions	amount			""
+NavalRepairBases	naval_history	priority		allocated_dockyards	next row, other country
+NavalRepairChildren	naval_history	child			next row
+NavalRepairCountries	naval_history	max_factories_for_repair max_allowed_dockyards_to_repair num_used_dockyards			next row, other country
+NavalRepairFleets	naval_history			automated_homebase	next row, other country
+NavalRepairQueue	naval_history	ship			next row, other country
+NavalRepairTaskForces	naval_history	repair_mode repair_split repair_target refit_variant refit_after_repair composition_token		auto_reinforcement merge_after_repair	next row, other country
+NavalSupremacy	naval_history	region_slot current base_target target individual_ratio previous decline_from			next row, other country
+NavalTaskForceComposition	naval_history	sub_unit role amount		definition	next row
+NavalTransferUnits	military				next row, other country
+NavyClasses	recount:NavyClasses	ships strength_raw			next row, other country
+NavyTotals	recount:NavyTotals	roster_ships roster_strength_raw roster_max_strength_raw logical_ships logical_strength_raw logical_max_strength_raw			next row, other country
+Nukes	projects	amount_raw ready			""
+OccupationSettings	construction	garrison_template default_law_present			next row, other country
+OperationAssignments	intel	operative		selection	next row
+OperationTokens	intel				next row, other country
+Operations	intel	owner target target_province definition_token preparation_current preparation_required terminal start_hour duration_days phase_count assigned_slots bonus detected equipment_allow_zero		flag_40 auto_repeat	next row, other country
+OperativeMemberships	intel	assignment experience_raw skill capturer_country ordinal action_variant target_country operation		owner_country legacy_description_length captured_hour	next row
+OperativeMissions	intel	ordinal assignment variant target_country target_state		owner_country	next row
+OrdersGroupCounterInputs	pass_inputs	withdrawing hq_distance invasion_source_distance hq_nearest_front		leader_enroute_days	next row, other country
+OrdersGroupMembers	naval_history	unit			next row
+OrdersGroupPlans	plans			red green blue alpha	next row, other country
+OrdersGroups	counters naval_history	motorization_level theatre theatre_ordinal theater_group parent leader hq_provider		country is_army_group	next row, other country
+PartyLeaders	politics	character leader_id role			next row
+Players	core	country flags		ordinal	""
+PoliticalParties	governance politics	popularity is_ruling tag name_default			next row, other country
+Politics	governance	last_election capital ruling_party original_capital election_interval		election_frequency elections_allowed has_elections	next row, other country
+PoliticsCaptureCoverage	power_ledger	through_hour		epoch since_hour streams instance	""
+PowerBalanceMembers	governance	country		daily_raw weekly_raw daily_present weekly_present daily_flags weekly_flags	next row, other country
+PowerBalanceModifierBreakdowns	modifier_breakdowns				next row, other country
+PowerBalanceOverrides	governance				next row, other country
+PowerBalanceRanges	nothing				""
+PowerBalances	governance	value_raw			next row, other country
+PreferredTactics	governance	tactic_id			next row, other country
+ProducedValues	recount:ProducedValues	units units_without_refits ic ic_without_refits since as_of		units_reason units_without_refits_reason ic_reason ic_without_refits_reason	next row, other country
+ProductionCountryTotals	recount:ProductionCountryTotals	units units_inexact spent units_without_refits units_without_refits_inexact spent_without_refits			next row, other country
+ProductionCoverage	recount:ProducedValues		observation_since	spending_reason	""
+ProductionLicenseRecords	production	giver lended_cic required_cic start_date parent		operand_raw	next row, other country
+ProductionLicenses	production	variant			next row, other country
+ProductionLineModifiers	production	country variant organisation kind active_factories converting		resource_penalty_raw organisation_dirty conversion naval_efficiency naval_output licensed conversion_output refit_output	next row, other country
+ProductionLineOutput	production	country ended		variant mio units mio_credit since_hour observed_since_creation exact spent_raw purpose	next row, other country
+ProductionLines	production	country kind variant mio active_factories requested_factories cost_raw speed_raw priority amount efficiency_raw		produced_raw max_factories	next row, other country
+ProductionTotals	recount:ProductionTotals recount:ProductionTypeTotals	units inexact_rows spent	archetype	spent_reason unproven	next row
+ProductionTypeTotals	recount:ProductionTypeTotals	units units_inexact spent units_without_refits units_without_refits_inexact spent_without_refits			next row, other country
+ProjectBreakthroughs	projects	points			next row, other country
+ProjectHistory	projects	prototype_reward_handle option_handle date context.province context.progress context.character_reference context.country_reference context.scientist_reference context.state_reference		context.country_present context.scientist_present context.state_present	next row
+ProjectPrograms	projects	owner province active_project scientist unread_rewards			next row, other country
+Projects	projects	definition_id program_reference started state.current_offset state.state_enums[0] state.phase_progress state.prototype_progress state.iterations		completed state.state_enums[1] state.state_enums[2] state.state_enums[3] state.not_completed state.phase_target	next row, other country
+PropagandaEfforts	intel	stability war_support derived_drift country			next row, other country
+ProvinceNames	core				next row, other country
+ProvinceSupply	nothing			controller_index capital_country_index supply_node_level naval_base_level flags	""
+ProvinceUnitOrder	counters				next row, other country
+Provinces	core selected_routes	state owner controller victory_points controller_area owner_area		fort_positive move_gate port_sea fort_bunker	next row, other country
+PurchaseContracts	economy	seller buyer speed route_efficiency_sum_raw route_days factory_cic_progress_raw equipment_transfer_progress_raw collected_raw completed_deliveries		convoys_assigned convoys_total	next row, other country
+RadarCoverage	nothing			state radius	""
+RaidAirScores	nothing			friendly enemy impact friendly_missions enemy_missions air_spotting_scale	""
+RaidAirSites	nothing			list base container_capacity_raw	""
+RaidCooldowns	projects	raid_type scope.province scope.state scope.leader_reference scope.leader_province scope.building_type scope.building_location days		scope.building_flags scope.building_country	next row, other country
+RaidCountries	projects	country			next row, other country
+RaidCountryInputs	nothing			air_range_factor naval_commando_range_factor autonomous	""
+RaidEquipment	projects	phase nukes			next row, other country
+RaidFacilities	projects	id owner province active_project project_definition			next row, other country
+RaidIntelInputs	intel	strategic_present		country_defense crypto_strength	""
+RaidPathDistances	projects	distance ok			""
+RaidSpeedInputs	projects	phase outcome		army_max_speed transport_from_country transport_fallback ace_present ace_alive ace_speed ace_type_speed	""
+RaidTargetStatuses	projects	scope.province scope.state scope.leader_reference scope.leader_province scope.building_type scope.building_location		valid scope.building_flags scope.building_country scope.leader_country	next row, other country
+RaidTargets	projects	scope.province scope.state scope.leader_reference scope.leader_province scope.building_type scope.building_location raid_type		scope.building_flags scope.building_country scope.leader_country detected	next row, other country
+RaidTooltipOperands	projects	kind		key raw	next row
+Raids	projects	parent_slot ordinal phase outcome source.kind source.kind_present source.province source.ship_reference_type source.ship_reference_id source.country source.building_type source.building_location unit air_wing travelled preparation_hours end_hour completion_country		source.building_country completion_recorded	next row, other country
+RailCooldowns	naval_history	cooldown_ticks selection_hour			next row, other country
+RailEdges	naval_history	level			next row, other country
+RailwayConstruction	construction	country queue_ordinal active_factories cost speed produced priority amount created_hour base_level target_level cancelled current_segment remaining_cost			next row, other country
+RailwayGunCounterInputs	naval_history railway_guns	roster_owner expeditionary_owner logical_owner province transfer_action_status exiled strategic_redeployment reference_entry_count assignee_group current_strength target combat_role combat_province combat_count attacking theatre queued_actions		naval_transfer retreat subunit_token maximum_strength received_supply_ratio	""
+RegionalConvoyEfficiency	construction	efficiency			next row, other country
+RelationLinks	visibility	links			next row, other country
+RelationOpinions	relations	opinion			next row, other country
+RelationTuples	relations	first_country second_country start_hour end_hour cancel		retired	next row
+ResearchAppliedBonuses	nothing			technology_handle id resolved ahead_reduction_raw speed_bonus_raw	""
+ResearchInputs	recount:ResearchInputs	technology_handle technology_present classifier level progress_raw cost_raw cost_scale_raw cost_debug research_speed_raw banked_days_raw applied_days_raw ahead_reduction_raw speed_bonus_raw bonus_count database_index			next row, other country
+ResearchModifiers	governance	kind raw auxiliary count source_id		technology_handle	next row
+ResearchSlots	governance	technology_handle technology_present research_speed_raw banked_days_raw applied_days_raw database_index			next row, other country
+ResearchTechnologies	governance	level progress_raw ahead_reduction_years_raw technology_handle applied_bonus_count		classifier researched	next row, other country
+ReserveModifierTrees	combat_details				next row, other country
+ReservedCountryNaming	map_inputs naval_history	owned_state_count land_theatre_count		overlord built original_tag_reference dynamic_tag_boundary faction	""
+ResourceDefinitions	construction	token		active factory_cost	next row, other country
+ResourceExchanges	economy	exporter importer resource convoys_assigned convoys_required efficiency_a efficiency_b delivered required_factories assigned_factories		import_ordinal export_ordinal no_trade_influence no_resources	next row, other country
+ResourceOrigins	construction	list efficiency bad convoys_assigned convoys_required ordinal convoys_base		route_factor local_resources_factor	next row, other country
+ResourceRights	construction	holder ordinal			next row, other country
+RocketProductionOutput	nothing			spent_raw instant_raw since_hour exact ticks inexact_ticks unknown_design_ticks unknown_country_ticks units units_exact deliveries inexact_deliveries	""
+ScientistDaily	projects	country injury_days			next row, other country
+ScientistSkills	projects	token level experience_raw			next row, other country
+Scientists	projects	country trait_count skill_count		ordinal	next row, other country
+ScriptFlags	intel	set_hour value remaining_days			next row, other country
+ScriptVariableNames	intel				next row, other country
+ScriptVariableValues	intel	value_raw			next row, other country
+ScriptVariables	intel	seed			next row, other country
+ShipModels	map_inputs	variant has_criticals		model_number formation_flags subunit_index air_capacity_kind	next row, other country
+Ships	military recount:NavyClasses	task_force strength organisation experience sunk_convoys acquired_manpower required_manpower	class_id	category	next row, other country
+SimulationFeatures	nothing			dlc_mask human_ai state_array_len	""
+SliceReads	nothing			sample_hour	""
+StateAssignedManpower	construction	occupied source_country amount			next row
+StateBaseResources	construction	ordinal amount			next row, other country
+StateCores	construction				next row, other country
+StateDynamicModifiers	construction	scope_country scope_state			next row, other country
+StateFlags	core	demilitarized border_conflict_active			next row, other country
+StateGarrisons	construction	occupied required_manpower strength_ratio garrison_required serialized_flag			next row, other country
+StateOccupationLaws	construction				next row
+StateResistance	construction	country level speed compliance compliance_speed		active	next row, other country
+StateResourceInputs	construction	infrastructure_level		gate global_factor origin infrastructure_modifier supply_route local_manpower local_noncore_manpower recruitment_add recruitment_factor	next row, other country
+StateResources	construction	pool		additive factor cost	next row, other country
+States	construction core	owner controller manpower_available railway_infrastructure population category manpower_locked		movement_infrastructure continent	next row, other country
+StockByVariant	recount:StockByVariant	amount positions			next row
+StockpileArchetypes	visibility	units			next row, other country
+Stockpiles	production recount:StockByVariant	amount_raw	variant_handle		next row, other country
+StrategicOperatives	intel	slot mission_activity operation_activity			next row, other country
+Subjects	intel	start_hour cancel autonomy_ratio		end_hour	next row, other country
+SubunitDesigns	military			cost_modifier	next row, other country
+SunkConvoys	naval_history	convoys ordinal			next row
+SupplyHealth	recount:SupplyHealth	no_supply strained in_supply			next row, other country
+SupplyNodes	supply_trains	province parent route_from route_to		kind flag available consumed break_after	next row, other country
+TagHolders	recount:TagHolders				next row
+TagNames	recount:TagNames				next row
+TaskForceCounterInputs	pass_inputs	engagement_rule mission_region_count bombardment_region repair_parent detached_activity repair_last_mission attached_headquarters		is_in_regions running_away received_supply_ratio	next row, other country
+TaskForceMapMotion	pass_inputs	target combat_role movement_numerator			next row, other country
+TaskForceMissions	pass_inputs	current_region		owner	next row, other country
+TaskForces	military	fleet roster_owner logical_owner expeditionary_owner province mission route_count		combat_references	next row, other country
+TechSharingGroups	governance	member_count		base_bonus	next row, other country
+TechSharingMembers	governance	country bonus			next row, other country
+TechnologyDefinitions	governance recount:ResearchInputs	technology_handle	research_cost_raw	year max_level	next row, other country
+TerritoryTotals	recount:FactionTotals recount:TerritoryTotals	owned_states controlled_states occupied_states owned_provinces controlled_provinces occupied_provinces owned_victory_points controlled_victory_points occupied_victory_points	owned_area controlled_area occupied_area		next row, other country
+ThreatCountryAggregates	recount:ThreatTotals		total_raw		next row, other country
+ThreatSources	session	country second_country current_raw final_raw daily_raw date			next row, other country
+ThreatTotals	recount:ThreatTotals	sum			""
+TimedIdeas	governance	days			next row, other country
+TradeFlows	recount:TradeFlows	delivered factories convoys_assigned convoys_required deals			next row
+TradeRoutes	construction	kind from to source_state destination_state			next row, other country
+TrainInventory	supply_trains	node_count		allocated_trucks required_trucks_raw required_trains	next row, other country
+UnitIntel	fog	viewer level			next row
+UnitLeaderTraitExperience	characters	token_id experience		definition_ordinal	next row
+UnitLeaderTraits	characters	token_id		definition_ordinal	next row
+UnitLeaders	characters	character_type character_id category experience skill_level components[0] components[1] components[2] components[3] owner captured exile_country		kind skill_status skill_valid skill_required_experience skill_category visibility_choice template_visibility formation_reference deployment_command_power	next row, other country
+VariantBonusSnapshots	production				next row, other country
+VariantDefinitions	production	equipment_token creator_link origin_link archetype_token version		append_variant_name obsolete classifier_flags mission_mask icon_active icon_kind	next row, other country
+VariantModules	production	slot definition_token		definition_active	next row, other country
+VariantStats	production	organisation organisation_trait_count		values[0] values[1] values[2] values[3] values[4] values[5] values[6] values[7] values[8] values[9]	next row, other country
+VariantUpgrades	production	definition_token level			next row
+WarCapturedProvinces	wars	credited			""
+WarLendLeaseHistories	wars	industry_sent fuel_sent industry_received fuel_received			next row, other country
+WarNameRules	nothing			viewpoint	""
+WarOverviewCountries	wars	major		divisions factories view_subject score_available	next row, other country
+WarOwnedRelations	wars	first_country second_country retired first_goal_count second_goal_count			next row, other country
+WarParticipation	wars	first_country second_country equipment_damage province_capture air_damage strategic_bombing sunk_ships sunk_convoys casualties lend_lease_sent lend_lease_received		unknown_casualties	next row
+WarRelationGoals	wars	handle resolved type_token actor recipient state_count first_state country_count		first_country	next row
+WarRelations	relations	start_hour cancel first_casualties second_casualties first_unknown_casualties second_unknown_casualties first_was_instigator		end_hour	next row, other country
+WargoalJustifications	wars	actor recipient goal_type total_cost_raw daily_cost_raw progress_raw start end threat_raw		pay_upfront	next row, other country
+WargoalTargets	wars	value			next row
+WeatherProvinces	weather	snow temperature.temperature clock.local_hour clock.night_factor clock.source temperature.drift temperature.working		permanent_snow display_snow display_mud raw_mud temperature.staged	next row, other country
+WeatherRegions	weather	snow blizzard sandstorm arctic_water		max_snow light_rain heavy_rain map_modifiers_known naval_detection	next row, other country
+WingCumulative	air	accidents experience			next row, other country
+WingEquipment	air	variant amount_raw			next row
+WorldTension	session	source_count		total_raw country_aggregate_count	""

@@ -120,7 +120,9 @@ test "the steps make the rows that the walk makes, also where a part can't be re
         for turn in [roots.all(), roots.turn(HOUR)?] {
             let read: Vec<ScoredRow> = []
             for slot in turn { roots.read_region(slot, [0, 1, 2], mut read)? }
-            table.put(turn, move read)
+            // The second time all rows are there already.
+            let places = table.put(turn, move read)
+            assert places.is_some() == (turn.len() < 19)
             assert table.rows.len() == walked.rows.len() && walked.rows.len() > 7
             for i in 0..table.rows.len() { assert table.rows[i].row == walked.rows[i] }
         }

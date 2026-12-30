@@ -6,7 +6,12 @@ namespace app.details.games
 /// What a window was written for last: the user's changes, the hour that was read, its scale, and what had come of pictures and files.
 @derive(Copy, Eq)
 struct Written { changes: u64, hours: u64, scale: f32, art: u64, stage: (u64, u64) }
+/// What the task beside the frames has written a whole window for: its hour, if it needs one, the user's changes and the scale.
+@derive(Copy, Eq)
+struct Drafted { of: Option<HourAsked>, changes: u64, scale: f32 }
 
+/// The hours of a window that has closed, one for each menu or tab, and the tables that its effects had asked for.
+struct KeptHours { hours: Vec<GameHour> = [], tables: Vec<record.tables.Table> = [] }
 struct GameHeld {
     state: State
     // One of them, once it was written for the first time. `refusals`: the game's popup with the reason, while the window can't be shown.
@@ -21,6 +26,8 @@ struct GameHeld {
     hours: Vec<GameHour> = []
     hours_read: u64 = 0
     follows: bool = false
+    /// A newer window is about to take its place: it stands as it is and reads nothing more.
+    is_replaced: bool = false
     asked: Option<HourAsked> = .None
     tables: Vec<record.tables.Table> = []
     needs: Option<HourAsked> = .None
@@ -29,6 +36,8 @@ struct GameHeld {
     // What came of writing it. `refused`: why the window can't be shown. `is_unnamed`: the popup that should say so can't be shown either. `failed`: the card refused it. `current`: for which
     // changes and hour the window is that is shown.
     written: Option<Written> = .None
+    /// The task beside the frames has written the window for this, and nobody has shown it yet.
+    drafted: Option<Drafted> = .None
     is_waiting: bool = false
     lacks_sources: bool = false
     refused: Option<str> = .None
@@ -45,6 +54,9 @@ struct GameHeld {
     /// Pixels of the screen for one of the interface. `is_whole`: it was there once at the size that it is shown at.
     scale: f32 = 1.0
     is_whole: bool = false
+    /// Starts with the first complete picture. Rewriting the form as its hour or hovered slot changes keeps its clock.
+    opening: Option<map.gui.files.Fade> = .None
+    clock: Option<f32> = .None
     spread: Spread = Spread { corner: draw.marks.Point {}, scale: 1.0 }
     /// The place, the room and the pixels of a point that its scale was found for.
     fitted_for: Option<(settings.details.Area, Option<settings.details.Area>, f32)> = .None
@@ -67,6 +79,48 @@ struct GameHeld {
     nothing: Vec<map.windows.host.Region> = []
 }
 fn GameHeld.of(kind: app.details.Kind, subject: str, hour: i32, unlocked_only: bool) -> GameHeld { GameHeld { state: State.of(kind, subject, hour, unlocked_only), pointing: map.windows.host.Pointing.new() } }
+
+/// The window as the task beside the frames writes it for itself.
+fn GameHeld.trial(state: State, scale: f32, tables: Vec<record.tables.Table>) -> GameHeld { GameHeld { state: state.clone(), scale, tables: tables.clone(), pointing: map.windows.host.Pointing.new() } }
+/// Its first hour, for which it hasn't asked itself.
+fn GameHeld.take_first(mut g: GameHeld, move own: GameHour) {
+    g.asked = .Some(own.of)
+    g.take_hour(move own)
+}
+/// For the marks of a journey.
+fn GameHeld.scripts_look_at(g: GameHeld) -> str { if g.hours.is_empty() { "" } else { std.text.join([table.name() for table in g.hours[0].shown().looked_at()], ", ") } }
+/// What is left of it for the window itself: its hour, one or none, the tables that its effects have asked for, and the window as it was written.
+fn GameHeld.into_parts(move g: GameHeld) -> (Vec<GameHour>, Vec<record.tables.Table>, Draft) {
+    let whole: Option<(u64, f32)> = .None
+    if g.written is .Some(own) && !g.is_waiting && !g.lacks_sources && g.refused is .None { whole = .Some((own.changes, own.scale)) }
+    let GameHeld { hours, tables, events, organisations, designers, divisions, .. } = move g
+    let of: Option<HourAsked> = if hours.is_empty() { .None } else { .Some(hours[0].of) }
+    (hours, tables, Draft { of, events, organisations, designers, divisions, whole })
+}
+/// A window that the task beside the frames has written for its hour: one of the four. `whole`: for which changes of the user and at which scale nothing of it was missing. What was worked out for it counts in any case.
+pub struct Draft {
+    of: Option<HourAsked>
+    events: Vec<map.windows.event.EventWindow>
+    organisations: Vec<map.windows.organisation.OrganisationWindow>
+    designers: Vec<map.windows.equipment.EquipmentWindow>
+    divisions: Vec<map.windows.division.DivisionWindow>
+    whole: Option<(u64, f32)>
+}
+/// Goes on with it instead of writing the same window again. What stands on the screen gives way only to a finished one that is what the user asks for by now.
+fn GameHeld.take_draft(mut g: GameHeld, move own: Draft) {
+    if own.of is .Some(_) && own.of != g.hour_held() { return }
+    if g.composition() is .Some(_) && own.whole != .Some((g.state.changes, g.scale)) { return }
+    let Draft { events, organisations, designers, divisions, whole, .. } = move own
+    g.events = events
+    g.organisations = organisations
+    g.designers = designers
+    g.divisions = divisions
+    g.drafted = if whole is .Some(own) { .Some(Drafted { of: g.hour_held(), changes: own.0, scale: own.1 }) } else { .None }
+}
+/// The hour that it would be written with now.
+priv fn GameHeld.hour_held(g: GameHeld) -> Option<HourAsked> { if g.hours.is_empty() { .None } else { .Some(g.hours[0].of) } }
+/// Whether the window that is to be written now is the drafted one. The draft of another hour stays when the newer one can't be shown or lacks a picture, but it is never taken for that hour's window.
+fn GameHeld.is_drafted(g: GameHeld) -> bool { g.drafted == .Some(Drafted { of: g.hour_held(), changes: g.state.changes, scale: g.scale }) }
 
 // What is shown
 
@@ -137,8 +191,36 @@ fn GameHeld.has_hour(g: GameHeld) -> bool {
     true
 }
 fn GameHeld.at_target(g: GameHeld) -> bool {
+    if g.is_replaced { return true }
     let .Some(own) = g.needs else { return true }
     g.has_hour() && g.hours[0].of == own
+}
+/// What it has read, for the next window that asks the same of the recording; it is left without.
+fn GameHeld.give_hours(mut g: GameHeld) -> KeptHours {
+    let hours = std.mem.replace(mut g.hours, [])
+    for back in 0..hours.len() {
+        let at = hours.len() - 1 - back
+        if hours[at].lost is .Some(_) { let _ = try hours.remove(at) }
+    }
+    KeptHours { hours, tables: g.tables.clone() }
+}
+/// What no other one has taken.
+fn GameHeld.take_back(mut g: GameHeld, move kept: KeptHours) {
+    g.hours = kept.hours
+    g.hours_read += 1
+    g.turn_to_hour()
+}
+fn GameHeld.wants_kept(g: GameHeld) -> bool { !g.is_replaced && g.hours.is_empty() && g.asked is .None && g.needs is .Some(_) }
+/// Goes on from what another window of the same history had read. Only one that has read nothing itself; what is not for it stays there.
+fn GameHeld.take_kept(mut g: GameHeld, mut kept: KeptHours) {
+    let .Some(own) = g.needs else { return }
+    if !g.hours.is_empty() || g.asked is .Some(_) { return }
+    let .Some(at) = std.slice.find_index(kept.hours, { hour => hour.of.what == own.what }) else { return }
+    if (try kept.hours.remove(at)) is .Ok(held) {
+        g.tables = kept.tables.clone()
+        g.hours.push(move held)
+        g.hours_read += 1
+    }
 }
 /// The hour that was read for what it is asked for now: it is the first.
 fn GameHeld.turn_to_hour(mut g: GameHeld) {
@@ -156,8 +238,17 @@ fn GameHeld.next_hour(mut g: GameHeld) -> Option<GameAsk> {
     g.asked = .Some(own)
     let before: Option<Box<GameHour>> = .None
     if std.slice.find_index(g.hours, { hour => hour.of.what == own.what }) is .Some(at) && (try g.hours.remove(at)) is .Ok(held) { before = .Some(Box.new(held)) }
-    .Some(.Hour { of: own, seen: g.state.asked_view(1.0), tables: g.tables.clone(), before })
+    let is_shown = before is .Some(_) && g.is_whole && g.current is .Some(shown) && shown.0 == g.state.changes
+    .Some(.Hour { of: own, state: g.state.clone(), scale: g.scale, tables: g.tables.clone(), before, is_shown })
 }
+/// The same where there is nothing yet that a window could be drawn with: the first one is read with it.
+fn GameHeld.begin(mut g: GameHeld, installation: u64) -> GameAsk {
+    let of: Option<HourAsked> = if g.at_target() { .None } else { g.needs }
+    g.asked = of
+    .Begin { of, state: g.state.clone(), scale: g.scale, tables: g.tables.clone(), installation }
+}
+/// The answer has come, with an hour or without one.
+fn GameHeld.is_answered(mut g: GameHeld) { g.asked = .None }
 fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
     if g.asked != .Some(own.of) { return }
     g.asked = .None
@@ -172,8 +263,9 @@ fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
 /// The same as it comes from the task beside the frames.
 fn GameHeld.take_done(mut g: GameHeld, move piece: GameDone) needs { wgpu.Gpu } {
     match move piece {
-        .Hour(own) => {
+        .Hour { own, tables } => {
             let held = own
+            if g.asked == .Some(held.view().of) { g.tables = tables }
             g.take_hour(held.take())
         }
         other => other.discard()
@@ -184,13 +276,15 @@ fn GameHeld.begin_anew(mut g: GameHeld) {
     g = GameHeld { state: g.state.clone(), at: g.at, focus: g.focus, revision: g.revision + 1, pointing: map.windows.host.Pointing.new() }
 }
 
-/// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames.
-fn GameHeld.put_waits(g: GameHeld, is_out: bool, mut out: Vec<str>) {
-    if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
+/// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames. With `runs_on`, tooltip delays do not count.
+fn GameHeld.put_waits(g: GameHeld, is_out: bool, runs_on: bool, mut out: Vec<str>) {
+    if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if !runs_on && g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
 }
 
 // Its size
 
+/// Until it was written once it goes by the pixels of a point. Models are drawn as large as they are shown, so whoever reads them ahead of that has to know it.
+fn GameHeld.expect_scale(mut g: GameHeld, density: f32) { if g.written is .None && g.composition() is .None && density > 0.0 { g.scale = density } }
 /// The size and the place that the app's window needs for it, in points, and the scale at which it is written then. `place`: where it is to stand, its own place or that of the window that it
 /// comes instead of. `density`: pixels of a point.
 fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, room: Option<settings.details.Area>, density: f32) -> settings.details.Area {
@@ -305,6 +399,9 @@ fn GameHeld.back(mut g: GameHeld) -> bool {
 }
 /// What the pointer rests on is tried out. True: the window is to be written once more.
 fn GameHeld.try_out(mut g: GameHeld, focused: Option<u64>) -> bool {
+    // A preview can replace the controls while its pictures arrive. Keep the
+    // view that received the press until the release has been hit-tested.
+    if g.is_held { return false }
     let over = g.pointing.over()
     let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
     let is_other = state.look_at(g.regions(), over, focused)

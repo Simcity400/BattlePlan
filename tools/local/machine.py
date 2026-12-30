@@ -401,7 +401,7 @@ class OwnedJob:
         while self.active():
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(0.25)
+            time.sleep(0.01)
         return True
 
     def close(self):

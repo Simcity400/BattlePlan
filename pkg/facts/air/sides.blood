@@ -323,7 +323,7 @@ priv fn factions_named(desk: facts.shared.Desk, recipe: str) -> value.Value<valu
         if lack is .None && name.reason() is .Some(why) { lack = .Some(why.to_owned()) }
     }
     let joined = try value.Text.of(std.text.join(parts, " / "))
-    if lack is .Some(why) { if joined is .Ok(text) { .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
+    if lack is .Some(why) { if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
 }
 /// The name of the side's first country, "and allies" behind it when others stand beside, and its colour.
 priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut names: facts.kit.Names) needs { facts.kit.Content } {
@@ -411,6 +411,7 @@ pub struct SidesDrawing {
 }
 pub fn SidesDrawing.new() -> SidesDrawing { SidesDrawing { books: [], boards: [], tally: Tally.nothing(0), operands: game.air.Operands.new(), lines: Map.new(), is_unkeyed: false } }
 impl facts.sweep.Drawing for SidesDrawing {
+    fn is_plain(_drawing: SidesDrawing) -> bool { true }
     fn looks_at(_drawing: SidesDrawing) -> Vec<facts.kit.Field> { sides_reads() }
     /// When a truce runs out.
     fn wake(drawing: SidesDrawing) -> i32 { if drawing.books.is_empty() { std.i32.MAX } else { drawing.books[0].held.until } }

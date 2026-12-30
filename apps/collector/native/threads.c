@@ -1,30 +1,45 @@
 #include "core.h"
 
+#if defined(_WIN32) && !defined(__clang__)
+__asm__(".section .tls$,\"dw\"\n.balign 8\n.globl core_own\ncore_own:\n.quad 0\n.text\n");
+#else
 __declspec(thread) Thread *core_own;
+#endif
 _Atomic(Thread *) core_threads;
 static _Atomic(u32) arriving;
 static Thread spare;
+static Thread ready[16];
+static _Atomic(u32) ready_used;
+void core_threads_lie_ready(void) { for (u32 i = 0; i < ARRAYSIZE(ready); i++) ready[i].wakes = CreateEventW(NULL, FALSE, FALSE, NULL); }
+static Thread *new_record(void) {
+    Thread *t = core_zeroed(sizeof *t);
+    if (t && (t->wakes = CreateEventW(NULL, FALSE, FALSE, NULL))) return t;
+    core_free(t);
+    while (atomic_load(&ready_used) < ARRAYSIZE(ready)) {
+        u32 at = atomic_fetch_add(&ready_used, 1);
+        if (at < ARRAYSIZE(ready) && ready[at].wakes) return &ready[at];
+    }
+    return NULL;
+}
 
 static Thread *adopt(void) {
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
         u32 nobody = 0;
         if (atomic_compare_exchange_strong(&t->owned, &nobody, 1)) return t;
     }
-    Thread *t = core_zeroed(sizeof *t);
+    Thread *t = new_record();
     if (!t) return NULL;
-    t->wakes = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!t->wakes) { core_free(t); return NULL; }
     atomic_store(&t->owned, 1);
     t->next = atomic_load(&core_threads);
     while (!atomic_compare_exchange_weak(&core_threads, &t->next, t)) {}
     return t;
 }
 
-__declspec(noinline) Thread *core_arrive(u32 family) {
+COLLECTOR_NOINLINE Thread *core_arrive(u32 family) {
     atomic_fetch_add(&arriving, 1);
     Thread *t = adopt();
     if (!t) { core_stop(NO_MEMORY, "a new thread", "no memory for its record"); return &spare; }
-    bump(&t->entered[family]);
+    bump(&t->passed[family].entered);
     atomic_store(&t->id, GetCurrentThreadId());
     core_cursor_is(t);
     core_own = t;
@@ -76,7 +91,7 @@ void core_traffic(u32 family, Traffic *sum) {
     *sum = (Traffic){0};
     sum->entered = core_noted(family);
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
-        u64 left = atomic_load(&t->left[family]), escaped = atomic_load(&t->escaped[family]), entered = atomic_load(&t->entered[family]);
+        u64 left = atomic_load(&t->passed[family].left), escaped = atomic_load(&t->passed[family].escaped), entered = atomic_load(&t->passed[family].entered);
         sum->entered += entered;
         sum->escaped += escaped;
         sum->inside += entered - left;
@@ -93,7 +108,7 @@ u32 core_occupied(void) {
     if (atomic_load(&arriving) || core_waiting()) return 1;
     for (Thread *t = atomic_load(&core_threads); t; t = t->next)
         for (u32 family = 0; family < FAMILIES; family++)
-            if (atomic_load(&t->entered[family]) != atomic_load(&t->left[family])) return 1;
+            if (atomic_load(&t->passed[family].entered) != atomic_load(&t->passed[family].left)) return 1;
     return 0;
 }
 
@@ -139,12 +154,15 @@ void core_thread_ends(void) {
     core_cursor_goes(t);
     release_kept(t);
     for (u32 family = 0; family < FAMILIES; family++) {
-        atomic_store(&t->left[family], atomic_load(&t->entered[family]));
-        atomic_store(&t->escaped[family], 0);
+        atomic_store(&t->passed[family].left, atomic_load(&t->passed[family].entered));
+        atomic_store(&t->passed[family].escaped, 0);
     }
     atomic_store(&t->inside, 0);
     core_own = NULL;
     atomic_store(&t->owned, 0);
 }
 void core_callbacks(u64 *asked, u64 *run) { *asked = atomic_load(&callbacks_used); *run = atomic_load(&callbacks_run); }
-void core_threads_end(void) { for (Thread *t = atomic_load(&core_threads); t; t = t->next) { release_kept(t); core_let_go(t->wakes); } }
+void core_threads_end(void) {
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) { release_kept(t); core_let_go(t->wakes); }
+    for (u32 i = atomic_load(&ready_used); i < ARRAYSIZE(ready); i++) if (ready[i].wakes) core_let_go(ready[i].wakes);
+}

@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: sight|marks|plain|units|glides|splits|moves|straits|clock|forms|whole|walk|rows|silent GAME USER CACHE OUT RECORDING HOURS [FULL | COUNT EACH FROM [rewritten]]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { written(args) } } }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } { written(args) } }
 }
 
 pub struct Broken { why: str }
@@ -79,7 +79,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open("", .None)
+    let shaders = shade.Store.open(.None)
     let begun = std.perf.now_ns()
     let basis = map.world.Basis.load(move mount, ask, shaders, content.layers.Stop.new()) catch {
         content.Failure { why, .. } | map.world.Changed { why } => {

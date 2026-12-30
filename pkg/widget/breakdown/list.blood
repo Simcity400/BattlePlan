@@ -53,7 +53,7 @@ priv fn amounts_in(c: Scene, rows: [RowOf], form: Option<value.format.Shared>, c
     for row in rows {
         let s = row_shown(c, row)
         let words: Option<str> = .None
-        if form is .Some(own) && s.figure.figure() is .Some(x) { if !(s.figure is .Part { bound: .AtLeast, .. }) { words = (try value.format.format_shared(x, format, own)).ok() } }
+        if form is .Some(own) && s.figure.figure() is .Some(x) { words = (try value.format.format_shared(x, format, own)).ok() }
         let text = words ?? amount_words(c, s, is_short)
         if s.amount is .Some(_) || is_missing(s) { widest = widest.max(cx.width(text, if is_missing(s) { st.share_font } else if row.is_sub { st.sub_value_font } else { st.value_font })) }
         texts.push(text)

@@ -1,8 +1,7 @@
 /// `air.losses`: aircraft that each country lost and shot down, and what it lost them to.
 ///
-/// The recorder counts them from nothing in every run, by country, strategic region and cause, so a line takes along what the runs before
-/// had counted. Whether something is missing from that count tells the log of losses, which is a finding. The hour of a load is the
-/// parent's.
+/// The opening regional history supplies the days already recorded by the game. Individual losses
+/// then add to those readings by country, region and cause. At a load the shared day counts once.
 namespace facts.air
 
 /// Which regions and causes count, each in rising order; an empty list stands for all. It comes with the question and changes nothing in
@@ -47,7 +46,6 @@ const TAKEN_UNKNOWN: facts.kit.Field = facts.kit.AIR_LOSS_TOTALS.field("taken_un
 /// An hour in which a loss could not be credited because the links of the countries were not whole.
 @derive(Copy, Eq, record.rows.Value)
 pub struct StrayLoss { pub hour: i32, pub area: Option<u32>, pub cause: Option<u32> }
-priv fn StrayLoss.counts_for(stray: StrayLoss, wanted: LossesWanted) -> bool { if stray.area is .Some(area) && stray.cause is .Some(cause) { wanted.takes(area, cause) } else { true } }
 /// The finding: what the totals lack. `read`: the first hour in which the log of losses was whole; before that nobody expects anything of
 /// it. `dark`: hours in which it was not whole.
 @derive(Eq, record.rows.Value)
@@ -99,17 +97,6 @@ fn note_dark(mut dark: Vec<facts.kit.DarkHours>, mut texts: Vec<Vec<u8>>, hour: 
 }
 /// The run ends after this hour.
 fn end_dark(mut dark: Vec<facts.kit.DarkHours>, through: i32) { let count = dark.len(); if count > 0 && dark[count - 1].last == std.i32.MAX { dark[count - 1].last = through } }
-/// Notes the dark hours from one to another as only partly recorded. True when there are any.
-fn miss_hours(mut uncounted: facts.kit.Uncounted, dark: [facts.kit.DarkHours], from: i32, through: i32) -> bool {
-    let any = false
-    for hours in dark {
-        let (first, last) = (std.num.max(hours.first, from), std.num.min(hours.last, through))
-        if last < first { continue }
-        any = true
-        for missed in first..=last { uncounted.missed(missed) }
-    }
-    any
-}
 /// The hours around one in which what `dark` and `struck` say stays the same: every hour that cannot be told is one more to be named.
 fn held_around(dark: [facts.kit.DarkHours], struck: [i32], hour: i32) -> record.hour.Held {
     let held = record.hour.Held.EVER
@@ -118,16 +105,6 @@ fn held_around(dark: [facts.kit.DarkHours], struck: [i32], hour: i32) -> record.
     }
     for other in struck { if other <= hour { held.from = std.num.max(held.from, other) } else { held.until = std.num.min(held.until, other) } }
     held
-}
-/// How a run goes on from the one before, for a count to which the hour of a load belongs once: only hours that nobody recorded, or in which
-/// the count could not be read, may lack something. True when they do. (`Uncounted.taken_over` also doubts a run that goes on with the very
-/// next hour, as other datasets of the Rust app do.)
-fn joined_by_load(mut uncounted: facts.kit.Uncounted, over: facts.kit.Handover) -> bool {
-    let .Some(seam) = over.seam else { return true }
-    if !over.whole { uncounted.missed(seam.last) }
-    uncounted.joined(seam)
-    for hour in seam.last.saturating_add(1)..seam.first { uncounted.gap(hour) }
-    !over.whole || seam.missed()
 }
 
 /// Whose losses a row of `AirLossTotals` holds.
@@ -140,11 +117,8 @@ priv struct LossCount { dealt: Option<game.number.Wide>, taken: Option<game.numb
 priv fn both(one: Option<i64>, other: Option<i64>) -> Option<game.number.Wide> { .Some(game.number.Wide.from_i64(one?).wrapping_add(game.number.Wide.from_i64(other?))) }
 priv fn count_in(table: facts.kit.TableAt, row: u32) -> LossCount { LossCount { dealt: both(table.number(DEALT_KNOWN, row), table.number(DEALT_UNKNOWN, row)), taken: both(table.number(TAKEN_KNOWN, row), table.number(TAKEN_UNKNOWN, row)) } }
 
-/// What the runs before had counted: dealt, taken, and how many of each were not recorded, in every region and by every cause. `read`: they
-/// had the log of losses, so an hour without it lacks something. `strays`: their hours of losses that were credited to nobody, each with the
-/// cause it had in its run; which of them count follows from the filter.
-pub struct AirLossEntry { from: i32, before: facts.kit.Banked<AirLossKey>, read: bool, strays: Vec<(StrayLoss, facts.kit.Hole)> }
-pub fn AirLossEntry.first(from: i32) -> AirLossEntry { AirLossEntry { from, before: facts.kit.Banked.nothing(4), read: false, strays: [] } }
+pub struct AirLossEntry { before: facts.kit.Banked<AirLossKey> }
+pub fn AirLossEntry.first(from: i32) -> AirLossEntry { AirLossEntry { before: facts.kit.Banked.nothing(4) } }
 pub fn AirLossEntry.handed_on(entry: AirLossEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: AirLossHoles) -> AirLossEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
     let (keys, counts): (Vec<AirLossKey>, Vec<i64>) = ([], [])
@@ -155,20 +129,7 @@ pub fn AirLossEntry.handed_on(entry: AirLossEntry, tables: facts.kit.Tables, ove
         }
     }
     let before = entry.before.handed_on(keys, counts, over, !table.complete())
-    let hour = over.at.hour
-    let (uncounted, is_dark) = entry.holes(found, hour)
-    let stray_cause = uncounted.clone()
-    let lost = joined_by_load(mut uncounted, over)
-    before.uncounted = uncounted
-    before.missed = entry.before.missed || is_dark || lost || !table.complete()
-    let strays = entry.strays.clone()
-    for stray in found.strays {
-        if stray.hour >= entry.from && stray.hour <= hour {
-            let cause = stray_cause.cause_of(stray.hour)
-            if cause != .Paused { strays.push((stray, cause)) }
-        }
-    }
-    AirLossEntry { from: over.counted_from, before, read: entry.read || found.is_read(hour), strays }
+    AirLossEntry { before }
 }
 priv fn push_count(count: LossCount, mut counts: Vec<i64>) {
     let (dealt, taken) = (small(count.dealt), small(count.taken))
@@ -178,27 +139,6 @@ priv fn push_count(count: LossCount, mut counts: Vec<i64>) {
     counts.push(if taken is .None { 1 } else { 0 })
 }
 fn small(units: Option<game.number.Wide>) -> Option<i64> { if units is .Some(own) { (try own.to_i64()).ok() } else { .None } }
-priv fn AirLossHoles.is_read(found: AirLossHoles, hour: i32) -> bool { found.read is .Some(first) && first <= hour }
-/// The hours up to one in which the log of losses was not whole, on top of those of before, and whether there are any in this run.
-priv fn AirLossEntry.holes(entry: AirLossEntry, found: AirLossHoles, hour: i32) -> (facts.kit.Uncounted, bool) {
-    let uncounted = entry.before.uncounted.clone()
-    let begun: i32 = if entry.read { entry.from } else if found.read is .Some(first) { std.num.max(first, entry.from) } else { std.i32.MAX }
-    let any = miss_hours(mut uncounted, found.dark, begun, hour)
-    (uncounted, any)
-}
-/// Why the totals of an hour may lack something, for these regions and causes.
-fn AirLossEntry.lack(entry: AirLossEntry, found: AirLossHoles, hour: i32, wanted: LossesWanted) -> Option<str> {
-    let (uncounted, is_dark) = entry.holes(found, hour)
-    let lost = entry.before.missed || is_dark
-    for (stray, cause) in entry.strays { if stray.counts_for(wanted) { uncounted.note_cause(stray.hour, cause); lost = true } }
-    for stray in found.strays {
-        if stray.hour >= entry.from && stray.hour <= hour && stray.counts_for(wanted) {
-            let cause = uncounted.cause_of(stray.hour)
-            if cause != .Paused { uncounted.note_cause(stray.hour, cause); lost = true }
-        }
-    }
-    if lost { .Some(uncounted.reason() ?? MISSED_LOSSES) } else { .None }
-}
 priv fn AirLossHoles.struck(found: AirLossHoles) -> Vec<i32> { [stray.hour for stray in found.strays] }
 
 /// The places of the figures, with five decimals. Behind them stands a part column for each cause that is wanted: the six that are
@@ -212,7 +152,6 @@ pub const SHOT_DOWN_LINE: u32 = 1
 const CAUSE_COLUMN: u64 = 6
 const CAUSE: str = "cause:"
 
-const MISSED_LOSSES: str = "Air losses in hours not recorded or only partly recorded are not counted"
 const UNATTRIBUTED: str = "Some events since the totals' start have no recorded country; this country's share of them is not known"
 const LOSS_OVERFLOW: str = "This air loss total was not recorded or is too large to show"
 const LOSSES_UNPLACED: str = "Some air losses could not be placed on a country at this hour"
@@ -261,26 +200,18 @@ pub fn air_losses(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.
         if !wanted.takes(key.area, key.cause) { continue }
         add_loss(earlier(entry.before, at), key, walk.owner(tables, countries, key.slot, key.country), causes, countries, mut sums, mut nobody)
     }
-    let lack = entry.lack(found, at.hour, wanted)
-    let (lost, shot) = (at_least(nobody.0.is_any(), lack), at_least(nobody.1.is_any(), lack))
-    let said_lost: u16 = if lost is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
-    let said_shot: u16 = if shot is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
     for cause in causes { let _ = answer.add_part(CAUSE_COLUMN, "$CAUSE$cause", .Number(cause.to_u64()), .Decimal(5)) }
     for place in 0..countries.len() {
         answer.keys.push(facts.kit.RowKey { high: countries[place].to_u64(), low: 0 })
         answer.ids.push(.Number(countries[place].to_u64()))
-        for column in 0..columns { push_sum(mut answer, column, sums[place * columns + column], if column == SHOT_DOWN { said_shot } else { said_lost }, LOSS_OVERFLOW) }
+        for column in 0..columns { push_sum(mut answer, column, sums[place * columns + column], LOSS_OVERFLOW) }
     }
     answer.population.unplaced = walk.lost
     if nobody.0.is_any() || nobody.1.is_any() { answer.population.refused = .Some(value.Reason.of(UNATTRIBUTED)) } else { say_unplaced(mut answer, walk.lost, LOSSES_UNPLACED, desk.holding()) }
     answer
 }
 /// Puts in a sum, or that it is not known.
-fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: LossSum, said: u16, unknown: str) { if sum.unknown { answer.push(column, facts.kit.Figure.missing(unknown)) } else { answer.push_wide(column, sum.units, said) } }
-priv fn at_least(unattributed: bool, lack: Option<str>) -> Option<str> {
-    if !unattributed { return lack.clone() }
-    if lack is .Some(why) { .Some("$UNATTRIBUTED; $why") } else { .Some(UNATTRIBUTED) }
-}
+fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: LossSum, unknown: str) { if sum.unknown { answer.push(column, facts.kit.Figure.missing(unknown)) } else { answer.push_wide(column, sum.units, 0) } }
 /// Adds a count to the country that it belongs to. `nobody`: what no country is named for, lost and shot down.
 priv fn add_loss(count: LossCount, key: AirLossKey, owner: Owner, causes: [u32], countries: [u32], mut sums: [LossSum], mut nobody: (LossSum, LossSum)) {
     if key.slot == NO_COUNTRY && key.country == NO_COUNTRY {
@@ -356,16 +287,12 @@ pub struct AirLossDrawing {
     sums: Vec<PairSum>
     /// By row of the table: what was added for it.
     added: Vec<LossCount>
-    /// Why the totals may lack something, and until when that is the reason.
-    lack: Option<str>
-    lack_until: i32
-    nobody: (bool, bool)
 }
-pub fn AirLossDrawing.of(move wanted: LossesWanted) -> AirLossDrawing { AirLossDrawing { wanted: move wanted, countries: [], walk: OwnerWalk.nothing(), pairs: Map.new(), sums: [], added: [], lack: .None, lack_until: std.i32.MAX, nobody: (false, false) } }
+pub fn AirLossDrawing.of(move wanted: LossesWanted) -> AirLossDrawing { AirLossDrawing { wanted: move wanted, countries: [], walk: OwnerWalk.nothing(), pairs: Map.new(), sums: [], added: [] } }
 priv const NOTHING_ADDED: LossCount = LossCount { dealt: .Some(game.number.Wide.ZERO), taken: .Some(game.number.Wide.ZERO) }
 impl facts.sweep.Drawing for AirLossDrawing {
     fn looks_at(drawing: AirLossDrawing) -> Vec<facts.kit.Field> {
-        let _ = drawing.lack_until
+        let _ = drawing.wanted
         let fields: Vec<facts.kit.Field> = [DEALT_KNOWN, DEALT_UNKNOWN, TAKEN_KNOWN, TAKEN_UNKNOWN]
         for field in facts.kit.HOLDING_READS { fields.push(field) }
         for field in facts.kit.COUNTRY_READS { fields.push(field) }
@@ -377,8 +304,7 @@ impl facts.sweep.Drawing for AirLossDrawing {
         let .AirLosses(brought) = entry.brought else { out.blind(NOT_MADE_READY); return }
         drawing.draw(own, brought.view(), mut past, mut out)
     }
-    /// Another hour is missing in the totals from then on.
-    fn wake(drawing: AirLossDrawing) -> i32 { drawing.lack_until }
+    fn wake(drawing: AirLossDrawing) -> i32 { let _ = drawing.wanted; std.i32.MAX }
 }
 priv const NOT_MADE_READY: str = "air.losses was asked before the recording was made ready for it"
 /// Puts in the lines of an hour of the run in which `found` was found and into which the line brought `entry`.
@@ -386,7 +312,6 @@ pub fn AirLossDrawing.draw(mut drawing: AirLossDrawing, found: AirLossHoles, ent
     let table: view facts.kit.TableAt = past.at(facts.kit.AIR_LOSS_TOTALS)
     if air_losses_refused(past.tables) is .Some(why) {
         // It is asked again when one of the tables stands otherwise.
-        drawing.lack_until = std.i32.MAX
         out.blind(if table.complete() { why.why } else { table.refusal().why })
         return
     }
@@ -397,17 +322,10 @@ pub fn AirLossDrawing.draw(mut drawing: AirLossDrawing, found: AirLossHoles, ent
     let slots: Vec<u32> = []
     let rows = if anew { table.rows() } else { past.moves(facts.kit.AIR_LOSS_TOTALS).all() }
     for row in rows { drawing.take(past.tables, table, row, mut slots) }
-    let nobody = drawing.nobody_has()
-    let is_other = nobody != drawing.nobody
-    drawing.nobody = nobody
-    if past.hour >= drawing.lack_until || anew {
-        drawing.lack_until = held_around(found.dark, found.struck(), past.hour).until
-        let lack = entry.lack(found, past.hour, drawing.wanted)
-        if lack != drawing.lack { is_other = true }
-        drawing.lack = lack
+    if anew {
+        out.start_over()
+        slots = drawing.countries.clone()
     }
-    if anew { out.start_over() }
-    if anew || is_other { slots = drawing.countries.clone() }
     slots.sort()
     slots.dedup()
     drawing.put_countries(slots, mut out)
@@ -454,12 +372,6 @@ priv fn AirLossDrawing.take(mut drawing: AirLossDrawing, tables: facts.kit.Table
     drawing.sums[pair].change(before, now)
     if drawing.sums[pair].slot is .Some(slot) { slots.push(slot) }
 }
-/// Whether something was lost, or shot down, that no country is named for.
-priv fn AirLossDrawing.nobody_has(drawing: AirLossDrawing) -> (bool, bool) {
-    let .Some(at) = drawing.pairs.get_cloned(std.u64.MAX) else { return (false, false) }
-    let sum = drawing.sums[at.to_u64()]
-    (sum.taken_unknown > 0 || sum.taken != game.number.Wide.ZERO, sum.dealt_unknown > 0 || sum.dealt != game.number.Wide.ZERO)
-}
 priv fn AirLossDrawing.put_countries(drawing: AirLossDrawing, slots: [u32], mut out: facts.kit.Points) {
     if slots.is_empty() { return }
     let taken: Vec<LossSum> = Vec.filled(slots.len(), NO_LOSS)
@@ -471,18 +383,17 @@ priv fn AirLossDrawing.put_countries(drawing: AirLossDrawing, slots: [u32], mut 
         taken[at].add(if sum.taken_unknown > 0 { .None } else { .Some(sum.taken) })
         dealt[at].add(if sum.dealt_unknown > 0 { .None } else { .Some(sum.dealt) })
     }
-    let (lost, shot) = (at_least(drawing.nobody.0, drawing.lack), at_least(drawing.nobody.1, drawing.lack))
     for at in 0..slots.len() {
         if !has_slot(drawing.countries, slots[at]) { continue }
-        let own = sum_reading(taken[at], lost, LOSS_OVERFLOW, mut out)
+        let own = sum_reading(taken[at], LOSS_OVERFLOW, mut out)
         out.put(facts.shared.part_line(slots[at], LOST_LINE), own)
-        let theirs = sum_reading(dealt[at], shot, LOSS_OVERFLOW, mut out)
+        let theirs = sum_reading(dealt[at], LOSS_OVERFLOW, mut out)
         out.put(facts.shared.part_line(slots[at], SHOT_DOWN_LINE), theirs)
     }
 }
-fn sum_reading(sum: LossSum, lack: Option<str>, unknown: str, mut out: facts.kit.Points) -> facts.kit.Reading {
+fn sum_reading(sum: LossSum, unknown: str, mut out: facts.kit.Points) -> facts.kit.Reading {
     let units = (try sum.units.to_i64()).ok()
     let .Some(known) = units else { return .Missing(out.why(unknown)) }
     if sum.unknown { return .Missing(out.why(unknown)) }
-    if lack is .Some(why) { .AtLeast { units: known, why: out.why(why) } } else { .Value(known) }
+    .Value(known)
 }

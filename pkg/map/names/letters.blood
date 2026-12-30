@@ -24,7 +24,7 @@ const INSIDE: u8 = 1
 const WATER: u8 = 2
 
 /// A province's pixels, counted from the south: how many, their sums, and the box around them.
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 struct ProvinceShape {
     n: u32
     sx: u64
@@ -67,7 +67,7 @@ pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     land.validate()?
     let count = basis.geometry.end()
     basis.provinces.definitions.for_each { province, _ => if province < MOST_PROVINCES { count = std.num.max(count, province + 1) } }
-    let near = Near.read(land, basis.geometry.borders, basis.adjacencies, count.to_u64())
+    let near = Near.held(basis, land, count.to_u64())?
     let defined = map.base.BitMask.of(count.to_u64())
     let kinds: Vec<u8> = Vec.filled(count.to_u64(), OUTSIDE)
     basis.provinces.definitions.for_each { province, own =>
@@ -108,10 +108,16 @@ fn Letters.is_defined(letters: Letters, province: u64) -> bool { letters.defined
 fn Letters.is_alone(letters: Letters, province: u32) -> bool { letters.first[province.to_u64()] == letters.first[province.to_u64() + 1] }
 
 /// Which provinces lie side by side, and the pixels of each.
+@derive(Eq, content.kept.Keep)
 struct Near {
     first: Vec<u32>
     beside: Vec<u32>
     shapes: Vec<ProvinceShape>
+}
+
+/// What an earlier opening has kept of `Near`, or worked out now.
+fn Near.held(basis: map.world.Basis, land: map.base.ProvinceMap, count: u64) -> Near needs { content.Reading } fails { content.Failure } {
+    basis.layers().recorded_only().kept_after("letters", "1 $count", ["provinces", "adjacencies"], { _ => .Ok(Near.read(land, basis.geometry.borders, basis.adjacencies, count)) })?
 }
 
 /// Two provinces lie side by side when two of their pixels do; the map's east end lies beside its west end. Where four different ones meet in
@@ -205,7 +211,7 @@ fn FloatingStyles.read(given: map.world.LoadGiven) -> FloatingStyles needs { map
     let basis = given.basis
     let (objects, refusals) = basis.interface.registry.objects_and_refusals()
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let read = basis.layers().graphics_define("floating map text", shown, basis.rules, { rules => try rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF") })
+    let read = basis.layers().graphics_define("floating map text", shown, basis.drawing_rules(), { rules => try rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF") })
     let cutoff: Result<f32, str> = match move read {
         .Ok(value) => .Ok(value.to_f32() / 100_000.0f32)
         .Err(failure) => .Err("NGraphics.PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF: ${failure.why}")

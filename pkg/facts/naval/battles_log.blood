@@ -29,14 +29,13 @@ pub const BATTLES_DEFENDER_IC_COLUMN: u8 = 13
 /// Behind the figures above stands the country by which rows are only looked up.
 priv const BATTLES_LOOKUP: u64 = 13
 
-priv const SO_FAR: str = "Observed losses so far: a lower bound until the battle result is recorded"
 priv const SHIPS_MISSING: str = "Engaged ships were not recorded"
 priv const CONVOYS_MISSING: str = "Engaged convoys were not recorded"
 priv const SUNK_MISSING: str = "Ships sunk were not recorded"
 priv const CONVOYS_SUNK_MISSING: str = "Convoys sunk were not recorded"
 priv const IC_MISSING: str = "IC lost was not recorded"
 
-/// Everything that a row shows. `why`: the places of the reasons why a side has no country, in the log's `reasons`. `so_far`: the losses may go on.
+/// Everything that a row shows. `why`: the places of the reasons why a side has no country, in the log's `reasons`.
 /// `is_result`: the row is known from its result alone, whose number is in `combat`.
 @derive(Copy, Eq)
 struct BattleShown {
@@ -51,7 +50,6 @@ struct BattleShown {
     convoys_sunk: [Option<u32>; 2]
     ic: [Option<i64>; 2]
     status: u8
-    so_far: bool
     is_result: bool
     combat: u64
     first_hour: i32
@@ -91,16 +89,22 @@ priv fn ActiveBattle.twin(own: ActiveBattle) -> ActiveBattle { ActiveBattle { co
 pub fn OpenBattles.breaks_off(mut open: OpenBattles) { open = OpenBattles { next: open.next, reasons: open.reasons.clone(), ..OpenBattles.nothing() } }
 
 /// The rows of the log in one run, ready for pages, with what the run did to those of the runs before it. It is made once, when a recording is
-/// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`. `begun`: as in `OpenBattles`.
-pub struct BattlesLog { begun: Map<(u64, i32), i32>, pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles }
+/// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`. `begun`: as in `OpenBattles`. `end`: what was open in its last hour.
+pub struct BattlesLog { begun: Map<(u64, i32), i32>, pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles, end: Option<(i32, OpenBattles)> = .None }
+/// Releases the cached end-of-run state once all runs of the log have been joined.
+pub fn BattlesLog.drop_end(mut log: BattlesLog) { log.end = .None }
 /// When the battle of a row of `naval.battle-links` began, if it was on at a load and the run dates it by its own first hour.
 pub fn BattlesLog.began(log: BattlesLog, links: BattleLinks, row: u32) -> Option<i32> { let link: view LinkShown = links.rows[row.to_u64()]; if link.is_result { .None } else { log.begun.get_cloned((link.combat, link.start)) } }
 /// About the bytes that it takes.
 pub fn BattlesLog.memory(log: BattlesLog) -> u64 {
-    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.start.battles) + facts.sweep.list_bytes(log.start.active)
+    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + log.start.memory() + (if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 })
     for reason in log.reasons { bytes += reason.len() }
-    for own in log.start.battles { bytes += facts.sweep.list_bytes(own.slots[0]) + facts.sweep.list_bytes(own.slots[1]) + facts.sweep.list_bytes(own.under) + facts.sweep.list_bytes(own.lost) }
-    for own in log.start.active { bytes += facts.sweep.list_bytes(own.ships) }
+    bytes
+}
+priv fn OpenBattles.memory(open: OpenBattles) -> u64 {
+    let bytes = facts.sweep.list_bytes(open.battles) + facts.sweep.list_bytes(open.active)
+    for own in open.battles { bytes += facts.sweep.list_bytes(own.slots[0]) + facts.sweep.list_bytes(own.slots[1]) + facts.sweep.list_bytes(own.under) + facts.sweep.list_bytes(own.lost) }
+    for own in open.active { bytes += facts.sweep.list_bytes(own.ships) }
     bytes
 }
 /// The log of hours that nobody has told yet, for those in front of the newest battles (`facts.all.NewestLog`).
@@ -145,11 +149,12 @@ pub struct BattleSpan { pub run: u32, pub first: i32, pub last: i32 }
 ///     let log = facts.naval.battles_log(found, span, move start)
 pub fn battles_log(found: NavalBattles, span: BattleSpan, move start: OpenBattles) -> BattlesLog {
     let begun = start.twin()
-    let (log, _) = replay_battles(found, span, move start)
-    BattlesLog { start: move begun, ..log }
+    let (log, open) = replay_battles(found, span, move start)
+    BattlesLog { start: move begun, end: .Some((span.last, move open)), ..log }
 }
 /// What was open at the end of the span of a run.
 pub fn battles_open(found: NavalBattles, log: BattlesLog, span: BattleSpan) -> OpenBattles {
+    if facts.all.lent(log.end) is .Some(end) && end.0 == span.last { return end.1.twin() }
     let (_, open) = replay_battles(found, span, log.start.twin())
     open
 }
@@ -310,7 +315,7 @@ priv fn BattleReplay.go_through(mut replay: BattleReplay, found: NavalBattles, m
 priv fn blank_battle(date: i32) -> BattleShown {
     BattleShown {
         date, province: .None, port_strike: false, leads: [.None, .None], why: [.None, .None], ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None]
-        ic: [.None, .None], status: GOES_ON, so_far: true, is_result: false, combat: 0, first_hour: 0
+        ic: [.None, .None], status: GOES_ON, is_result: false, combat: 0, first_hour: 0
     }
 }
 priv fn OpenBattles.add(mut open: OpenBattles, now: BattleShown, result: Option<u64>) -> u32 {
@@ -417,12 +422,13 @@ priv fn OpenBattles.apply(mut open: OpenBattles, found: NavalBattles, place: u32
     open.battles[at].now.status = sight.status
     let is_first = open.battles[at].result is .None
     open.battles[at].result = .Some(sight.result)
-    if sight.is_seen || is_first {
+    if open.battles[at].now.is_result { open.battles[at].now.date = sight.result_hour }
+    if sight.has_counts || is_first {
         open.battles[at].now.ships = sight.ships
         open.battles[at].now.convoys = sight.convoys
         open.battles[at].now.sunk = sight.sunk
         open.battles[at].now.convoys_sunk = sight.convoys_sunk
-        open.count_ic(at)
+        if sight.copied_ic is .Some(ic) { open.battles[at].now.ic = ic } else { open.count_ic(at) }
     }
     for side in 0..2u64 { open.place_side(found, at, side, sight.sides[side]) }
 }
@@ -432,7 +438,6 @@ priv fn BattleReplay.publish(mut replay: BattleReplay, mut open: OpenBattles, ho
     touched.sort()
     for place in touched {
         let at = place.to_u64()
-        open.battles[at].now.so_far = open.battles[at].result is .None && open.battles[at].now.status != NO_LOSS
         let now = open.battles[at].now
         let is_new = open.battles[at].shown is .None
         if is_new {
@@ -487,11 +492,11 @@ pub fn BattleNow.put(now: BattleNow, run: u32, mut answer: facts.kit.Answer) -> 
     for side in 0..2u64 {
         let lead: facts.kit.Figure = if own.leads[side] is .Some(slot) { .Known(slot.to_i64()) } else if own.why[side] is .Some(_) { facts.kit.Figure.missing(now.whys[side]) } else { .Nothing }
         answer.push(BATTLES_ATTACKER + side, lead)
-        answer.push(BATTLES_ATTACKER_SHIPS + side, count_figure(own.ships[side], false, SHIPS_MISSING))
-        answer.push(BATTLES_ATTACKER_CONVOYS + side, count_figure(own.convoys[side], false, CONVOYS_MISSING))
-        answer.push(BATTLES_ATTACKER_SUNK + side, count_figure(own.sunk[side], own.so_far, SUNK_MISSING))
-        answer.push(BATTLES_ATTACKER_CONVOYS_SUNK + side, count_figure(own.convoys_sunk[side], own.so_far, CONVOYS_SUNK_MISSING))
-        answer.push(BATTLES_ATTACKER_IC + side, so_far_figure(own.ic[side], own.so_far, IC_MISSING))
+        answer.push(BATTLES_ATTACKER_SHIPS + side, count_figure(own.ships[side], SHIPS_MISSING))
+        answer.push(BATTLES_ATTACKER_CONVOYS + side, count_figure(own.convoys[side], CONVOYS_MISSING))
+        answer.push(BATTLES_ATTACKER_SUNK + side, count_figure(own.sunk[side], SUNK_MISSING))
+        answer.push(BATTLES_ATTACKER_CONVOYS_SUNK + side, count_figure(own.convoys_sunk[side], CONVOYS_SUNK_MISSING))
+        answer.push(BATTLES_ATTACKER_IC + side, loss_figure(own.ic[side], IC_MISSING))
     }
     answer.push(BATTLES_LOOKUP, .Nothing)
     answer.ids.push(if own.province is .Some(province) { .Number(province.to_u64()) } else { .Nothing })
@@ -502,10 +507,10 @@ pub fn BattleNow.put(now: BattleNow, run: u32, mut answer: facts.kit.Answer) -> 
     answer.ids.push(word)
     1
 }
-priv fn count_figure(count: Option<u32>, so_far: bool, missing: str) -> facts.kit.Figure { so_far_figure(if count is .Some(number) { .Some(number.to_i64()) } else { .None }, so_far, missing) }
-priv fn so_far_figure(units: Option<i64>, so_far: bool, missing: str) -> facts.kit.Figure {
+priv fn count_figure(count: Option<u32>, missing: str) -> facts.kit.Figure { if count is .Some(number) { .Known(number.to_i64()) } else { facts.kit.Figure.missing(missing) } }
+priv fn loss_figure(units: Option<i64>, missing: str) -> facts.kit.Figure {
     let .Some(number) = units else { return facts.kit.Figure.missing(missing) }
-    if so_far { .Incomplete { units: number, remark: .AtLeast, why: SO_FAR } } else { .Known(number) }
+    .Known(number)
 }
 
 /// Place, result and the battle's key.

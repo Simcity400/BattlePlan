@@ -207,9 +207,19 @@ priv fn ModuleSlot.allows(rule: ModuleSlot, category: [u8]) -> bool {
 
 /// What the designer would say against the modules.
 pub fn Database.validate_modules(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment]) -> content.names.equipment.validity.ModuleValidity fails { content.Refused } {
+    let known = KnownAllowances.nothing()
+    database.validate_more(equipment, assignments, mut known)?
+}
+/// The same for whoever asks for one design after the other: what an equipment's slots allow each other is worked out once.
+pub struct KnownAllowances { priv of: Vec<(u64, Vec<Allowance>)> }
+pub fn KnownAllowances.nothing() -> KnownAllowances { KnownAllowances { of: [] } }
+pub fn Database.validate_more(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment], mut known_: KnownAllowances) -> content.names.equipment.validity.ModuleValidity fails { content.Refused } {
     if database.lost is .Some(reason) { fail content.Refused { why: reason.clone() } }
-    let chain = database.chain(database.index_of(equipment)?)?
-    let allowances = database.allowances(equipment)
+    let place = database.index_of(equipment)?
+    let chain = database.chain(place)?
+    if !known_.of.any({ own => own.0 == place }) { known_.of.push((place, database.allowances(equipment))) }
+    let at_place = known_.of.find_index({ own => own.0 == place }) ?? 0
+    let allowances: [Allowance] = known_.of[at_place].1.view_of()
     let result = content.names.equipment.validity.ModuleValidity.default()
     for at in 0..equipment.module_slots.len() {
         let slot = equipment.module_slots[at].clone()

@@ -188,26 +188,19 @@ priv fn compare_routes(rows: [record.tables.domains.economy.TradeRouteRow], save
     recorded.for_each { key, _ => let _ = keys.insert(key.clone()) }
     saved.for_each { key, _ => let _ = keys.insert(key.clone()) }
     keys.for_each { key => let _ = tags.insert(key.0.clone()) }
-    let unread: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     tags.for_each { tag =>
         let known = countries.by_tag(tag)
         let read: Option<i32> = if known is .Some(country) { slices.read_hour(.TradeRoutes, country.id) } else { .None }
-        if read != .Some(hour) {
-            let _ = unread.insert(tag.clone())
-            let told = if read is .Some(earlier) { "read at $earlier" } else if known.is_some() { "never read" } else { "no recorded country" }
-            report.difference("TradeRoutes.${std.text.from_utf8_lossy(tag)}", told, "read at the oracle hour $hour")
-        }
+        check_read("TradeRoutes.${std.text.from_utf8_lossy(tag)}", read, hour, mut report)
     }
     let compared: u64 = 0
     keys.for_each { key =>
-        if !unread.contains(key.0) {
-            let subject = "TradeRoutes.${std.text.from_utf8_lossy(key.0)}.origin.${key.1}"
-            let (own, written) = (recorded.get_cloned(key), saved.get_cloned(key))
-            if own is .Some(at) && written is .Some(place) && save.construction.country_resources.get_view(key.0) is .Some(resources) && oracle.there(origin_at(resources, place.list, place.index).route) is .Some(route) {
-                compared += 1
-                report.equal({ => subject.clone() }, (rows[at].kind, rows[at].r#from, rows[at].to, rows[at].path.clone()), drawn(route))
-            } else { report.difference(subject, presence(own.is_some()), presence(written.is_some())) }
-        }
+        let subject = "TradeRoutes.${std.text.from_utf8_lossy(key.0)}.origin.${key.1}"
+        let (own, written) = (recorded.get_cloned(key), saved.get_cloned(key))
+        if own is .Some(at) && written is .Some(place) && save.construction.country_resources.get_view(key.0) is .Some(resources) && oracle.there(origin_at(resources, place.list, place.index).route) is .Some(route) {
+            compared += 1
+            compare_route(subject, rows[at], route, mut report)
+        } else { report.difference(subject, presence(own.is_some()), presence(written.is_some())) }
     }
     report.compared("TradeRoutes", compared)
     report.limitation(
@@ -281,11 +274,18 @@ priv fn route_of_contract(trade: Trade, contract: content.save.economy.Purchase,
         return .None
     }
     let read = slices.read_hour(.TradeRoutes, trade.routes[route].country)
-    if read != .Some(hour) {
-        report.difference(subject, read, "read at the oracle hour $hour")
-        return .None
-    }
+    check_read(subject, read, hour, mut report)
     .Some(route)
+}
+/// The collector sends a country's routes on change. Check the carried value against
+/// the save too. Missing or impossible provenance is a separate failure.
+priv fn check_read(subject: str, read: Option<i32>, hour: i32, mut report: oracle.Report) {
+    if read is .Some(when) && when <= hour {
+        if when < hour { report.limitation("route unchanged since its last recorded read; compared with the save", "$subject read at $when") }
+    } else { report.difference(subject, read, "a route read by hour $hour") }
+}
+priv fn compare_route(subject: str, row: record.tables.domains.economy.TradeRouteRow, route: content.save.construction.SavedRoute, mut report: oracle.Report) {
+    report.equal({ => subject.clone() }, (row.kind, row.r#from, row.to, row.path.clone()), drawn(route))
 }
 priv fn tell_unsaved_ends(row: record.tables.domains.economy.TradeRouteRow, subject: str, mut report: oracle.Report) {
     report.limitation(
@@ -454,6 +454,24 @@ test "a way without an end is drawn as nothing" {
     assert drawn(land) == (1, 3, 4, [5, 6])
     let sea = content.save.construction.SavedRoute { kind: 2, from_state: .Some(3), to_state: .Some(4), from_port: .Some(7), to_port: .Some(8), land_path: [5, 6], naval_path: [9] }
     assert drawn(sea) == (2, 7, 8, [9])
+}
+test "a carried route is compared including its path and needs a valid read hour" {
+    let report = oracle.Report.new(.None)
+    let saved = content.save.construction.SavedRoute { kind: 1, from_state: .Some(3), to_state: .Some(4), from_port: .None, to_port: .None, land_path: [5, 6], naval_path: [] }
+    let row: record.tables.domains.economy.TradeRouteRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.kind = 1
+    row.r#from = 3
+    row.to = 4
+    row.path = [5, 6]
+    check_read("route", .Some(7), 8, mut report)
+    compare_route("route", row, saved, mut report)
+    assert report.differences.is_empty()
+    row.path[1] = 9
+    compare_route("route", row, saved, mut report)
+    assert report.differences.len() == 1
+    check_read("route", .None, 8, mut report)
+    check_read("route", .Some(9), 8, mut report)
+    assert report.differences.len() == 3
 }
 test "an operand that is not recorded is told by the answer" {
     let report = oracle.Report.new(.None)
