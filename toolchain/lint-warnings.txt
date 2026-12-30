@@ -282,7 +282,7 @@ pkg/record/hour/following.blood silent_catch 2
 pkg/record/hour/rows.blood silent_catch 1
 pkg/record/tables/domains/weather/temperature/simulation.blood silent_catch 1
 pkg/record/write/whose.blood silent_catch 1
-pkg/recorder/after/after_tests.blood clone_in_loop 3
+pkg/recorder/after/after_tests.blood clone_in_loop 2
 pkg/recorder/native/examples_tests.blood conditional_assert 1
 pkg/recorder/proton/examples_tests.blood conditional_assert 1
 pkg/recorder/proton/prefix.blood empty_catch_swallow 1
