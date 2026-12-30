@@ -35,7 +35,7 @@ priv fn trial_on(folder: str, how: How, draw: (mut Line) -> ()) -> (str, Vec<str
     during(how, { mut line =>
         let next = scores.try_recv()
         if move next is .Ok(score) { line.play_from(move score) }
-        beside({ => files.serve(mount.layers()) }, { =>
+        sys.called.beside({ => files.serve(mount.layers()) }, { =>
             draw(mut line)
             line.status().lines([], .None, .None, .None, mut told)
             line.forget()
@@ -495,7 +495,7 @@ test "a stand-in device captures battle, click, song end and device change" {
         let all_done = false
         during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 20_000_000 }, { mut line =>
             if move scores.try_recv() is .Ok(score) { line.play_from(move score) }
-            beside({ => files.serve(mount.layers()) }, { =>
+            sys.called.beside({ => files.serve(mount.layers()) }, { =>
                 line.tap("brief", .Some(1))
                 for _ in 0..1250u64 {
                     line.picture(Shown {
@@ -568,7 +568,7 @@ test "default device switch reports stream invalidated and unplug reports unavai
         let (saw_d0, saw_inv, saw_d1, saw_unavail, saw_d2) = (false, false, false, false, false)
         during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 150_000_000 }, { mut line =>
             if move scores.try_recv() is .Ok(score) { line.play_from(move score) }
-            beside({ => files.serve(mount.layers()) }, { =>
+            sys.called.beside({ => files.serve(mount.layers()) }, { =>
                 line.tap("brief", .Some(1))
                 for _ in 0..1250u64 {
                     line.picture(Shown {
@@ -662,7 +662,7 @@ test "mixed device samples follow click cutoff, loop, fade while paused, jump, a
         let (click_once, faded_paused, music_and_loop, jumped_clean, music_after_jump, brief_once, switched_camp) = (false, false, false, false, false, false, false)
         during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 20_000_000 }, { mut line =>
             if move scores.try_recv() is .Ok(first) { line.play_from(move first) }
-            beside({ => files.serve(mount.layers()) }, { =>
+            sys.called.beside({ => files.serve(mount.layers()) }, { =>
                 // Double click on the same control: cut off to a single click (~1500 frames).
                 line.tap("brief", .Some(5))
                 line.tap("brief", .Some(5))
@@ -703,7 +703,7 @@ test "mixed device samples follow click cutoff, loop, fade while paused, jump, a
                 line.forget()
             })
             if move scores.try_recv() is .Ok(second) { line.play_from(move second) }
-            beside({ => files2.serve(mount.layers()) }, { =>
+            sys.called.beside({ => files2.serve(mount.layers()) }, { =>
                 line.tap("brief", .Some(9))
                 switched_camp = draw_until(mut line, { mut line => line.status().device == .Some(.Ok("Camp2")) && frames_heard(p1) >= 1490 })
                 line.forget()
@@ -730,7 +730,7 @@ test "a player that runs beside a loop of somebody's own comes back once the lin
         let (line, player) = open(How { silent: true, log: .None })
         let lines: std.sync.Channel<Line> = std.sync.Channel.unbounded()
         match move lines.send(move line) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-        beside({ => play(player) }, { =>
+        sys.called.beside({ => play(player) }, { =>
             if move lines.try_recv() is .Ok(own) {
                 own.picture(listened(1, .None))
                 own.close()

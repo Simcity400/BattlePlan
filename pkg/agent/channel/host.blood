@@ -10,11 +10,11 @@ pub const DEFAULT_PARTIAL: u64 = 5_000_000_000
 /// frames must let session stop through within its two-second deadline.
 pub const OVERFLOW_IDLE: u64 = CANCEL_CHECK_EVERY
 
-/// A blocked worker still counts against the Blood pool's thread ceiling.
+/// A blocked worker still counts against the Blood pool's thread ceiling, of which two are the pool's own.
 /// Use six eighths for commands, one for control and one for the rest of
-/// the program. More processors also give the host more room.
+/// the program. More processors also give the host more room, and a process limit of Linux less.
 priv fn reserved() -> u64 needs { std.tasks.Tasks } {
-    std.num.max(256u64, std.tasks.Tasks.width().saturating_mul(16)) / 8
+    std.num.max((std.tasks.Tasks.carrier_limit() + 2) / 8, 1)
 }
 pub fn default_limit() -> u64 needs { std.tasks.Tasks } { reserved() * 6 }
 
@@ -410,8 +410,7 @@ priv fn serve_with_accepter(mut listener: Listener, limits: Limits) -> Option<st
             return .Some("Couldn't start the connection owner.")
         }
     }
-    let lost = scope {
-        let owner = fork { run_owner(owner_handoff, incoming, admitted, limits) }
+    let lost = sys.called.beside({ => run_owner(owner_handoff, incoming, admitted, limits) }) { =>
         let lost = loop {
             match move Accepter.next_stream(mut listener) {
                 .Ok(.Some(stream)) => {
@@ -437,10 +436,9 @@ priv fn serve_with_accepter(mut listener: Listener, limits: Limits) -> Option<st
         }
         listener.stopper.share().stop()
         let _ = inbox_teller.tell(.AcceptEnded)
-        inbox_teller.close()
-        std.tasks.Task.join_ok(move owner)
         lost
     }
+    inbox_teller.close()
     incoming.close_drain { move s => s.close() }
     owner_handoff.close_drain { move o => o.close() }
     admitted.release()

@@ -63,6 +63,52 @@ test "the makers together make what one task makes alone, go on when the page is
     }
 }
 
+/// Linux gives a program in a small container so few threads that a sleeper for each processor on every list took all of them, and nobody else began any more (30 December 2026). Here others hold all places but eight, for
+/// twenty seconds at most.
+test "an open campaign for which nothing is to be made leaves others a place in a small pool" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native, sys.process.Native } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let never = record.write.Stop.new()
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
+        defer own.close()
+        let (work, out, known) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<Told>(), own.known())
+        let (asleep, over) = (std.sync.Channel.unbounded<()>(), std.sync.Channel.unbounded<()>())
+        let others = std.tasks.Tasks.carrier_limit().saturating_sub(8)
+        let (is_settled, is_heard, heard) = (false, false, std.sync.Channel.unbounded<()>())
+        scope {
+            let holding = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..others { holding.push_linear(fork {
+                let _ = asleep.send(())
+                let _ = over.recv_timeout(20_000_000_000)
+            }) }
+            let sleep = 0u64
+            for _ in 0..others { if asleep.recv_timeout(10_000_000_000).is_ok() { sleep += 1 } }
+            assert sleep == others
+            let making = fork { make_beside(known, work, out, never) }
+            own.want([.ProductionLines, .FeedMoments, .Subjects, .PoliticalPower], [.LandBattlesLog, .FactionHistory])
+            send(work, Work.make(own.known(), own.missing()))
+            while !is_settled {
+                let .Ok(told) = move (try out.recv()) else { break }
+                match move told { .Made(made) => { let _ = own.take(move made) }, .Settled { .. } => is_settled = true, _ => {} }
+            }
+            let another = fork { let _ = heard.send(()) }
+            is_heard = heard.recv_timeout(5_000_000_000).is_ok()
+            over.close()
+            another.join_ok()
+            send(work, Work.stop())
+            std.tasks.Task.join_ok(move making)
+            for one in move holding { one.join_ok() }
+        }
+        assert others > 0 && is_settled && own.missing().left() == 0 && is_heard
+        work.close_drain { move left => left.discard() }
+        out.release()
+        heard.release()
+        asleep.release()
+        over.release()
+    }
+}
+
 /// The charts of a page, as the task that draws sends them.
 priv fn charts_of(own: campaign.open.Campaign, datasets: [facts.all.Dataset], hour: i32) -> Option<campaign.open.LinesJob> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let board = campaign.open.Board.nothing()
@@ -232,15 +278,17 @@ test "a finished chart queued behind a live save cannot free the new worker" {
             let stop = record.write.Stop.new()
             let later = make_all(own.recording, mut missing, mut names, work, Setting {}, stop, out)
             assert later is .Some(_)
-            let jobs = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
-            let ahead = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
+            let jobs = sys.called.Called.new<(campaign.open.Job, Vec<Named>)>()
+            let ahead = sys.called.Called.new<(campaign.open.Job, Vec<Named>)>()
             let charts = std.sync.Channel.unbounded<ChartWork>()
             let ahead_charts = std.sync.Channel.unbounded<ChartWork>()
             let (fresh, hours) = (Behind.new(), record.hour.HoursShelf.new())
             let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, hours, charts, ahead_charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
             let pending = fresh.wanted.load(.Acquire)
-            jobs.close_drain { move left => discard_job(move left) }
-            ahead.close_drain { move left => discard_job(move left) }
+            jobs.close()
+            jobs.drop({ move left => discard_job(move left) })
+            ahead.close()
+            ahead.drop({ move left => discard_job(move left) })
             charts.close_drain { move left => left.discard() }
             ahead_charts.close_drain { move left => left.discard() }
             hours.close()

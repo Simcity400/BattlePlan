@@ -382,9 +382,7 @@ priv fn App.rounds_beside(
     mut a: App, around: Around, with_: RoundGiven, mut parts: map.world.Parts, mut hours: StillHours, mut benches: map.input.MapBenches, mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, signs: MapSigns
     raw: std.sync.Channel<map.world.Arrival>, read: () -> (), serve: () -> (),
 ) needs { Drawing } {
-    scope {
-        let reading = fork { read() }
-        let serving = fork { serve() }
+    sys.called.beside(serve) { => sys.called.beside(read) { =>
         a.go_rounds(around, with_, mut parts, mut hours, mut benches, mut left, mut notes, signs)
         // Nothing new is begun, and what is being read is waited for in turns.
         if !a.own.maps.is_used() { a.close_live() }
@@ -397,9 +395,8 @@ priv fn App.rounds_beside(
         a.end_sounds(signs)
         // A file that is just being read may lie on a slow drive.
         a.turns_until(around, signs, .SoundsOver)
-        reading.join_ok()
+    }
         around.inbox.holds.with({ own => own.clear_ending() })
-        serving.join_ok()
     }
 }
 /// The basis was read before the driver was there, or the card was lost meanwhile and another one is on its way.
@@ -411,8 +408,7 @@ priv fn read_all_parts(given: map.world.LoadGiven, order: [Vec<map.world.Step>],
     // A task gets what has to be closed through a channel.
     let hands = std.sync.Channel.unbounded<wgpu.Card>()
     match move hands.send(given.card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-    scope {
-        let passes = fork { pass_arrivals(raw, hands, signs.arrivals, inbox) }
+    sys.called.beside({ => pass_arrivals(raw, hands, signs.arrivals, inbox) }) { =>
         let begun = inbox.marks.begin()
         // What stands on the ground gets its pipelines with the relief that came with the shown parts.
         let relief: std.sync.Mutex<Vec<map.world.Relief>> = std.sync.Mutex.new([])
@@ -432,7 +428,6 @@ priv fn read_all_parts(given: map.world.LoadGiven, order: [Vec<map.world.Step>],
         let _ = relief.into_inner()
         if signs.has_changed() { inbox.marks.end(begun, { => "files changed under the parts of the map" }) }
         raw.close()
-        passes.join_ok()
     }
     hands.close_drain { move left => left.close() }
     signs.are_parts_over.store(true, std.sync.Ordering.Release)
@@ -498,8 +493,7 @@ priv fn App.go_rounds(
     let content_own = Vec.new_linear<campaign.content.Content>()
     let edition: u64 = 0
     let asked = HoursAsked { options: with_.base.ask.opening.options.clone(), reads: 0 }
-    scope {
-        let passes = fork { pass_done(raw, signs, around.inbox) }
+    sys.called.beside({ => pass_done(raw, signs, around.inbox) }) { =>
         loop {
             a.settle_still(with_, mut parts, mut hours, mut left, mut notes, mut asked, signs)
             for note in with_.shades.store.take_notes() { Errands.send(.DevTell(note.clone())) }
@@ -514,7 +508,6 @@ priv fn App.go_rounds(
             around.inbox.marks.end(from, { => "round" })
         }
         raw.close()
-        passes.join_ok()
     }
     raw.close_drain { move one => one.discard() }
     for one in move content_own { one.close() }
@@ -602,23 +595,14 @@ priv fn work_lane(queue: map.input.MapQueue, which: map.input.MapLane, room: std
 }
 /// The turns of a round, beside them the steps of the hours and the five lanes. Behind the turns the queue is closed, so all of them end.
 priv fn App.turns_beside(mut a: App, around: Around, still: MapStill, read: () -> (), tell: () -> (), tell_cards: () -> (), work_scripts: () -> (), make: () -> (), work_out_next: () -> (), work_out_more: () -> ()) needs { Drawing } {
-    map.input.beside_hours(work_out_next, work_out_more) { => scope {
-        let reading = fork { read() }
-        let telling = fork { tell() }
-        let carding = fork { tell_cards() }
-        let working = fork { work_scripts() }
-        let making = fork { make() }
+    let from = around.inbox.marks.begin()
+    map.input.beside_hours(work_out_next, work_out_more) { => sys.called.beside(read) { => sys.called.beside(tell) { => sys.called.beside(tell_cards) { => sys.called.beside(work_scripts) { => sys.called.beside(make) { =>
         let _ = a.turns(around, still)
         a.turns_with_found(around, still)
-        let from = around.inbox.marks.begin()
+        from = around.inbox.marks.begin()
         still.end()
-        reading.join_ok()
-        telling.join_ok()
-        carding.join_ok()
-        working.join_ok()
-        making.join_ok()
-        around.inbox.marks.end(from, { => "round: its lanes have left" })
-    } }
+    } } } } } }
+    around.inbox.marks.end(from, { => "round: its lanes have left" })
 }
 /// The hours themselves change only between two rounds, and a round lasts as long as the longest thing in it. So what was found of the shown hour is lent to the turns beside them, and they go on with it until the round is over.
 priv fn App.turns_with_found(mut a: App, around: Around, still: MapStill) needs { Drawing } {

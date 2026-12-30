@@ -96,26 +96,15 @@ fn Strand.new(player: Player) -> Strand needs { std.sys.Clock, std.sys.Fs } {
 /// second and a half at most.
 pub fn during<T>(how: How, app: (mut Line) -> T) -> T needs { std.tasks.Tasks, window.sound.Native, sys.threads.Native, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
     let (line, player) = open(how)
-    let answer = beside({ => play(player) }, { =>
+    let answer = sys.called.beside({ => play(player) }) { =>
         let answer = app(mut line)
         line.told.close()
         answer
-    })
+    }
     line.close()
     player.close()
     answer
 }
-/// Runs `work` on a task of its own while `go_on` runs here. A `fork` cannot be lent what has to be closed, a callback can: `work` only
-/// reads what it captures, `go_on` may change what it likes.
-fn beside<T>(work: () -> (), go_on: () -> T) -> T needs { std.tasks.Tasks } {
-    scope {
-        let working = fork { work() }
-        let answer = go_on()
-        std.tasks.Task.join_ok(move working)
-        answer
-    }
-}
-
 /// Plays what the `Line` tells, until it is closed. While nothing sounds it sleeps. Without a device it goes on without sound, says so once
 /// in the status and tries again every three seconds. No driver holds it up for longer than a second and a half.
 pub fn play(player: Player) needs { window.sound.Native, sys.threads.Native, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
