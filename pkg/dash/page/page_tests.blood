@@ -1243,6 +1243,13 @@ test "what can be chosen is that of the hour of the menu, also for a widget that
             let _ = page.offers(0, "faction", hour, track, own)?
             let .Some(stand) = page.stands.find_index({ held => held.of is .Offered }) else { assert false; return }
             assert page.stands[stand].at is .Some(at) && at.hour == hour
+            // The picker opened before the names were ready. Its missing answer would otherwise last the whole hour.
+            for names_arrived in [true, false] {
+                page.offered[0].offers = Offers { rows: [], missing: .Some(value.missing.Missing.whole("still loading")), held: record.hour.Held.EVER }
+                if names_arrived { track.naming += 1 } else { track.edition += 1 }
+                let fresh = page.offers(0, "faction", hour, track, own)?
+                assert !(fresh.missing is .Some(why) && why.why == "still loading")
+            }
         }
     }
 }

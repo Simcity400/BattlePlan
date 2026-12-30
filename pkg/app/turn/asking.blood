@@ -199,7 +199,7 @@ priv fn are_answered(wanted: [dash.groups.Wanted], known: [dash.groups.Known]) -
 
 /// What the rows of a widget's open menu are read for.
 @derive(Eq)
-struct ListedFor { placement: settings.pages.PlacementId, popover: settings.app.Popover, changes: u64, edition: u64, line: u64 }
+struct ListedFor { placement: settings.pages.PlacementId, popover: settings.app.Popover, changes: u64, naming: u64, edition: u64, line: u64 }
 
 /// The rows that the open menu of a widget chooses from. Read when it opens and when the hour leaves those in which they stay the same; up to some thousand names, so some ms, but never while
 /// the hour is pulled, because no menu is open then.
@@ -219,7 +219,7 @@ priv fn App.follow_lists(mut a: App) needs { Drawing } {
     let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
     let now: i32 = if a.state.read_by(own.reads) is .Some(there) { there.1 ?? sample.hour() } else { sample.hour() }
     let hour = dash.groups.shown_hour(own.time, now, shown.branch.extent)
-    let key = ListedFor { placement, popover, changes: a.state.changes(), edition: a.own.held[at].edition, line: a.own.held[at].line ?? 0 }
+    let key = ListedFor { placement, popover, changes: a.state.changes(), naming: a.own.held[at].naming, edition: a.own.held[at].edition, line: a.own.held[at].line ?? 0 }
     if a.said.listed_for == .Some(key.clone()) && a.said.lists_held.holds(hour) { return }
     let options = app.menus.widgets.wanted_lists(a.kinds, a.state.pages().catalogue(), own, popover)
     let wants_factions = app.menus.widgets.wants_factions(a.kinds, a.state.pages().catalogue(), own, popover)
@@ -229,7 +229,7 @@ priv fn App.follow_lists(mut a: App) needs { Drawing } {
     if a.page.at(placement) is .Some(tile) && !options.is_empty() {
         let track = dash.page.Track {
             kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch: shown.branch.id, extent: shown.branch.extent, offset: .Some(now.saturating_sub(sample.hour()))
-            follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups, naming: a.own.held[at].naming
+            follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups, naming: key.naming, edition: key.edition
         }
         let shows_hidden = a.state.settings().value().show_hidden
         for option in options { made.listed.push(offered_by(a.own.held[at], mut a.page, tile, option, hour, track, shows_hidden, mut until)) }

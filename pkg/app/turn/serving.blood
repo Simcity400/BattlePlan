@@ -227,12 +227,20 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     // A command can follow ChooseBranch before the next turn has changed the header.
     let shown = a.state.campaigns().shown_role()
     let has_heading = false
+    let same_countries = false
     if shown is .Some(role) && a.place_of(role) is .Some(at) && a.line_shown(at) is .Some(line) {
         let held: view Held = a.own.held[at]
         let id = held.campaign.lines[line].id
         if held.listed_of == .Some(id) { countries = first(held.listed) }
-        has_heading = a.head.role == shown && held.line == .Some(id) && a.head.edition == held.edition
-        if !a.head.countries.is_empty() && a.state.sample() is .Some(sample) && !a.head.held.holds(sample.hour()) { has_heading = false }
+        let same_line = a.head.role == shown && held.line == .Some(id)
+        has_heading = same_line && a.head.edition == held.edition
+        if !a.head.countries.is_empty() && a.state.sample() is .Some(sample) {
+            if !a.head.held.holds(sample.hour()) { has_heading = false }
+            // News between commands can change the edition without changing a single country in the last picture.
+            else if ask.is_snapshot_wanted && !has_heading && same_line && a.head.listed_line == .Some(id) && countries is .Some(current) {
+                same_countries = a.head.countries == current.listed(sample.hour()).countries
+            }
+        }
     }
     let zoom = settings.choices.interface_zoom(a.state.interface_scale())
     let map_typing = if a.own.maps.stands() is .Some(own) { own.is_typing } else { false }
@@ -263,7 +271,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
         seen.awaited.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
     }
     if a.state.page() is .Simulator { for why in a.own.stage.awaits() { seen.awaited.push(app.agent.Awaited { title: "Simulator", reason: .Some(why.clone()) }) } }
-    if ask.is_snapshot_wanted { provide { campaign.art.Shelved(a.own.art) } { seen.snapshot = [app.agent.seen.snapshot(parts, a.known_here(inbox, still, has_heading))] } }
+    if ask.is_snapshot_wanted { provide { campaign.art.Shelved(a.own.art) } { seen.snapshot = [app.agent.seen.snapshot(parts, a.known_here(inbox, still, has_heading || same_countries))] } }
     seen
 }
 priv fn held_work(inbox: Inbox, work: app.agent.script.MapWork) -> Vec<app.agent.script.MapHeld> {

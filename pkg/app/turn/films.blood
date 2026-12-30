@@ -63,7 +63,7 @@ struct StillWait { ticket: u64, whom: StillFor }
 struct CatalogueOf { recording: settings.campaigns.RecordingId, revision: str, ask: app.film.StillAsk, shown: content.settings.map_display.ResolvedMapSettings }
 /// What the rows of the widget that is chosen in the dialog were read for.
 @derive(Eq)
-struct FilmListsOf { placement: settings.pages.Placement, changes: u64, edition: u64 }
+struct FilmListsOf { placement: settings.pages.Placement, changes: u64, naming: u64, edition: u64 }
 
 /// What a load has read, for whoever may not take it apart (`app.film`, for a command): it goes into the two lists. Why there is nothing, or nothing to say.
 fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> {
@@ -750,7 +750,7 @@ priv fn App.tell_chosen(mut a: App, at: u64) needs { Drawing } {
     let place: Option<u64> = if a.own.films.studio.page() is .Some(page) { page.at(id) } else { .None }
     let .Some(own) = place else { return }
     if a.own.films.studio.page() is .Some(page) { a.own.films.facts = [page.facts(a.kinds, own)] }
-    let key = FilmListsOf { placement, changes: a.state.changes(), edition: a.own.held[at].edition }
+    let key = FilmListsOf { placement, changes: a.state.changes(), naming: a.own.held[at].naming, edition: a.own.held[at].edition }
     if a.own.films.lists_of == .Some(key.clone()) && a.own.films.lists_held.holds(hour) { return }
     let .Some(campaign.open.LineIndex { index: line }) = a.own.held[at].campaign.line_of(record.hour.BranchId { number: branch }) else { return }
     let version: u64 = if a.own.films.lists.is_empty() { 1 } else { a.own.films.lists[0].version + 1 }
@@ -761,7 +761,7 @@ priv fn App.tell_chosen(mut a: App, at: u64) needs { Drawing } {
     let player: Option<u32> = if a.state.campaigns().shown_in(role) is .Some(shown) { shown.branch.player_slot } else { .None }
     let track = dash.page.Track {
         kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch, extent, follow: a.own.held[at].follow, player, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups
-        colours: a.state.notes().value().country_colours(recording)
+        colours: a.state.notes().value().country_colours(recording), naming: key.naming, edition: key.edition
     }
     let shows_hidden = a.state.settings().value().show_hidden
     for option in options { made.listed.push(offered_by(a.own.held[at], mut a.own.films.studio.painters[0].page, own, option, hour, track, shows_hidden, mut until)) }

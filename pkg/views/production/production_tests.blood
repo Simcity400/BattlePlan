@@ -56,9 +56,26 @@ test "civilian IC starts at the first measured rate without inventing an earlier
     let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 32 }, [0, 0, 0, 5, 5, 0, 0])
     answer.push(facts.production.USE_SINCE, .Known(32))
     answer.push(facts.production.USE_IC, .Known(1_400_000))
+    answer.push(facts.production.USE_FACTORY_SUM, .Known(0))
     answer.push(facts.production.USE_IC_SUM, facts.kit.Figure.missing("No earlier output"))
     assert given_by(answer, 0, 32).is_absent()
     assert given_by(answer, 0, 56) == amount(14)
+}
+
+test "a stopped use with unpriced hours stays beside construction and prevents a partial whole" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 60819105 }, [0, 0, 0, 5, 5, 0, 0])
+    answer.push(facts.production.USE_SINCE, .Known(60816742))
+    answer.push(facts.production.USE_IC, .Known(0))
+    answer.push(facts.production.USE_FACTORY_SUM, .Known(17_309_000_000))
+    answer.push(facts.production.USE_IC_SUM, facts.kit.Figure.missing("Earlier work was unpriced"))
+    let projects = part_like("national-projects", 0, [])
+    projects.part.figure = given_by(answer, 0, 60819105)
+    assert projects.part.figure.is_absent()
+    let built = part_like("construction", 17, [])
+    assert civilian_total([built.clone(), projects]).is_absent()
+    assert civilian_total([built, part_like("consumer-goods", 4, [])]) == amount(21)
+    answer.figures[facts.production.USE_IC].units[0] = 500_000
+    assert given_by(answer, 0, 60819105).is_absent()
 }
 
 test "a conversion says what became what, below its type" {

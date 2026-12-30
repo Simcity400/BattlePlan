@@ -93,12 +93,13 @@ fn given_by(answer: facts.kit.Answer, row: u64, hour: i32) -> value.Value<value.
     let banked = answer.figure(facts.production.USE_IC_SUM, row)
     let rate = answer.figure(facts.production.USE_IC, row)
     let since = answer.figure(facts.production.USE_SINCE, row)
-    let units = if banked.figure() is .Some(held) { held.trunc() } else { game.number.Wide.ZERO }
-    if rate.figure() is .Some(_) && since.figure() is .Some(_) {
-        let hours = std.num.max(hour.to_i64() - answer.figures[facts.production.USE_SINCE].units[row], 0)
-        if hours == 0 && banked.is_absent() { return banked }
-        units = units.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(game.number.Wide.from_i64(hours)))
-    } else if banked.is_absent() { return banked }
+    if rate.is_absent() { return rate }
+    if since.is_absent() { return since }
+    let hours = std.num.max(hour.to_i64() - answer.figures[facts.production.USE_SINCE].units[row], 0)
+    // A first measured stretch can stand alone. An idle stretch cannot price earlier work.
+    if banked.is_absent() && (hours == 0 || rate.is_zero() || !answer.figure(facts.production.USE_FACTORY_SUM, row).is_zero()) { return banked }
+    let before = if banked.figure() is .Some(held) { held.trunc() } else { game.number.Wide.ZERO }
+    let units = before.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(game.number.Wide.from_i64(hours)))
     views.shared.ic_of_hours(units)
 }
 /// What construction spent takes the place of the factories that were set aside for it, split into new buildings and repairs. Where nobody
@@ -128,7 +129,12 @@ priv fn put_construction(on: views.shared.Ground, options: views.shared.Options,
         for other in tree.parts { parts.push(other.clone()) }
         tree.parts = parts
     }
-    tree.whole = summed(tree.parts)
+    tree.whole = civilian_total(tree.parts)
+}
+/// Actual construction replaces its allocation. The adjusted whole needs the cost of every other use.
+fn civilian_total(parts: [views.shared.TreePart]) -> value.Value<value.number.Fixed> {
+    for own in parts { if own.part.figure.is_absent() { return own.part.figure.clone() } }
+    summed(parts)
 }
 
 /// A project of the country as the list beside its building shows it.

@@ -158,25 +158,27 @@ pub fn Page.facts(page: Page, kinds: dash.kinds.Kinds, at: u64) -> WidgetFacts n
 /// every row, up to some thousand. Kept by the page while the picker is open and the hours hold. `within`: the keys that can be chosen now, where the widget is about some
 /// countries only; the others are there too, so that a chosen one keeps its name.
 pub struct Offers { pub rows: Vec<dash.kinds.Offered>, pub within: Option<Vec<str>> = .None, pub missing: Option<value.missing.Missing> = .None, pub held: record.hour.Held }
-struct HeldOffers { placement: settings.pages.PlacementId, option: str, era: u64, line: u64, stamp: draw.marks.Stamp, offers: Offers }
+struct HeldOffers { placement: settings.pages.PlacementId, option: str, names: draw.marks.Stamp, edition: u64, stamp: draw.marks.Stamp, offers: Offers }
 priv fn no_offers(why: str) -> Offers { Offers { rows: [], missing: .Some(value.missing.Missing.whole(why)), held: record.hour.Held { from: 1, until: 0 } } }
 /// `track`: the campaign that the widget reads, as the last `read` was given it. `hour`: the one at which something is chosen (`dash.groups.shown_hour`), also of a widget that has shown nothing yet.
 pub fn Page.offers(mut page: Page, at: u64, option: str, hour: i32, track: Track, campaign: campaign.open.Campaign) -> view Offers from { page } needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    // A picker opened while files are loading may have no rows yet, even at an hour that its answer covers.
+    let names = track.names()
     if page.is_blank() || at >= page.listed.len() {
         // The widget has gone while its picker was open.
-        page.offered = Vec.filled(1, HeldOffers { placement: settings.pages.PlacementId { number: 0 }, option: "", era: track.era, line: track.line, stamp: draw.marks.Stamp { bits: 0 }, offers: no_offers(NOT_BUILT) })
+        page.offered = Vec.filled(1, HeldOffers { placement: settings.pages.PlacementId { number: 0 }, option: "", names, edition: track.edition, stamp: draw.marks.Stamp { bits: 0 }, offers: no_offers(NOT_BUILT) })
         return page.offered[0].offers
     }
     let own = page.at
     let id = page.leaves[own].tiles[at].id
     let stamp = page.leaves[own].tiles[at].stamp
-    let is_kept = page.offered.any({ held => held.placement == id && held.option == option && held.era == track.era && held.line == track.line && held.stamp == stamp && held.offers.held.holds(hour) })
+    let is_kept = page.offered.any({ held => held.placement == id && held.option == option && held.names == names && held.edition == track.edition && held.stamp == stamp && held.offers.held.holds(hour) })
     if !is_kept {
         let stands = std.mem.replace(mut page.stands, [])
         let made = try list_offers(page.leaves[own].tiles[at], mut stands, option, track, campaign, hour)
         page.stands = stands
         match move made {
-            .Ok(offers) => page.offered = Vec.filled(1, HeldOffers { placement: id, option: option.clone(), era: track.era, line: track.line, stamp, offers })
+            .Ok(offers) => page.offered = Vec.filled(1, HeldOffers { placement: id, option: option.clone(), names, edition: track.edition, stamp, offers })
             .Err(why) => fail why
         }
     }

@@ -641,6 +641,15 @@ test "same hour in another history: late countries and factions never reach the 
             own.names(token, lines[0])
             own.hand(token, .Listed { line: lines[0], countries: lists[0].clone() })
             let initial = own.shown_names()
+            // A hidden session takes in news between commands without drawing a new header.
+            own.hand(token, .Listed { line: lines[0], countries: lists[0].clone() })
+            assert own.head.edition != own.own.held[0].edition
+            let same = own.see(app.agent.Look { is_snapshot_wanted: true }, inbox, MapStill.none())
+            assert same.snapshot[0].get_view("countries") is .Some(shown) && shown.get_view("list") is .Some(.List { items }) && items.len() == 2
+            own.hand(token, .Listed { line: lines[0], countries: lists[1].clone() })
+            let changed = own.see(app.agent.Look { is_snapshot_wanted: true }, inbox, MapStill.none())
+            assert changed.snapshot[0].get_view("countries") is .Some(.Null)
+            own.hand(token, .Listed { line: lines[0], countries: lists[0].clone() })
             for next in [1u64, 0u64] {
                 let old = 1 - next
                 let (line, previous) = (lines[next], lines[old])
