@@ -802,7 +802,7 @@ fn App.follow_sight(mut a: App, at: u64, has_read: bool) -> bool {
         if known.0 == sight && (plans is .None || known.1 == plans) { return false }
     }
     a.own.held[at].seen_at = .Some((sight, plans))
-    let seen: Vec<facts.all.Dataset> = if has_read { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
+    let seen: Vec<facts.all.Dataset> = if has_read { a.page.datasets_asked(a.kinds, role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
     for dataset in a.datasets_over(role) { if !seen.contains(dataset) { seen.push(dataset) } }
     let is_other = a.own.held[at].campaign.want_seen(seen)
     a.follow_lacking(at)

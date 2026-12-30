@@ -85,6 +85,16 @@ test "a part below zero takes the breakdown of its row, a whole below zero its b
     for part in row_keyed(bars, "b").parts { assert why_missing(part) == "Factories is below zero here (-3), so it cannot be drawn as a bar split into its parts." }
     assert parts_text(row_keyed(bars, "c")) == "2 ?" && why_missing(row_keyed(bars, "c").parts[1]) == NOT_A_FIGURE
 }
+test "an unrecorded country keeps a known zero or a partial sum out of the total" {
+    for form in [Form.Shares, .Race] {
+        for units in [0i64, 3i64] {
+            let unknown = BarRow { figure: .Some(value.not_recorded(value.Reason.of("Unknown battalions"))), ..entry("b", 0) }
+            let bars = answered(Spec { form }, [entry("a", units), unknown], Ask { summed: .Some(.Integer), top: .Some(1) })
+            assert bars.spec.total is .Some(total) && total.figure.is_absent()
+        }
+    }
+}
+
 test "hidden parts go before the rows are ranked and summed, and the widget still knows them" {
     let spec = Spec { form: .Shares, unit: .Some("Ships"), parts: [part_named("p"), part_named("q")], hidden: ["${PART}p"] }
     let rows = [BarRow { parts: counts([9, 1]), ..entry("a", 10) }, BarRow { parts: counts([0, 5]), ..entry("b", 5) }]

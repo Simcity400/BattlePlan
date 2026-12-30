@@ -328,5 +328,11 @@ priv fn summed(spec: Spec, rows: [BarRow], format: value.format.Format) -> Optio
     if !(spec.form is .Race | .Shares) { return .None }
     let figures = [known(row.figure) for row in rows]
     let whole = value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(UNSUMMED)) }
+    // The foot promises a total over all countries, even those outside the ranking.
+    if whole is .Known(_) {
+        for figure in figures {
+            if figure is .Absent { gap: .NotRecorded, .. } { whole = figure.clone(); break }
+        }
+    }
     .Some(widget.core.Total { figure: whole, format: format.clone(), unit: spec.unit.clone() })
 }

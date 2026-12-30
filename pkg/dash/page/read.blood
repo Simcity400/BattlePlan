@@ -241,11 +241,11 @@ pub fn Page.unannounced(page: Page, role: settings.campaigns.Role, own: campaign
     let .Some(place) = page.leaves[at].fields.find_index({ field => field.role == role }) else { return [] }
     page.leaves[at].fields[place].board.unannounced(own)
 }
-/// A number that is another one whenever other widgets of the page are in sight, or another page is: `in_sight` says what they are then. In a frame: a step for each widget and no memory.
+/// A number that is another one whenever other widgets or prompts are in sight, or another page is: `in_sight` says what they are then. In a frame: a step for each widget and no memory.
 pub fn Page.sight(page: Page) -> u64 {
     if page.is_blank() { return 0 }
     let seen: u64 = page.visits
-    for tile in page.leaves[page.at].tiles { seen = ((seen ^ (if tile.is_hidden { 1u64 } else { 2 })) & 0xff_ffff_ffff) * 1_099_511 }
+    for tile in page.leaves[page.at].tiles { seen = ((seen ^ (if tile.is_hidden { 1u64 } else if tile.given.body is .Choose(_) { 3 } else { 2 })) & 0xff_ffff_ffff) * 1_099_511 }
     seen
 }
 /// The same of what they have asked this campaign (`datasets_asked`).
@@ -257,10 +257,24 @@ pub fn Page.plans(page: Page, role: settings.campaigns.Role) -> u64 {
 /// The widgets in sight as they are drawn, for `datasets_of`.
 pub fn Page.in_sight(page: Page) -> Vec<settings.pages.Placement> { if page.is_blank() { [] } else { [tile.drawn.clone() for tile in page.leaves[page.at].tiles if !tile.is_hidden && !tile.is_preview] } }
 /// What they ask this campaign, once they have asked.
-pub fn Page.datasets_asked(page: Page, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+pub fn Page.datasets_asked(page: Page, kinds: dash.kinds.Kinds, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
     if page.is_blank() { return [] }
-    let .Some(at) = page.leaves[page.at].fields.find_index({ field => field.role == role }) else { return [] }
-    page.leaves[page.at].fields[at].board.datasets()
+    let leaf: view Leaf = page.leaves[page.at]
+    let .Some(at) = leaf.fields.find_index({ field => field.role == role }) else { return [] }
+    let asked = leaf.fields[at].board.datasets()
+    // A widget asking for a choice has no question on the board yet. Its picker still needs the rows that can answer the prompt.
+    for tile in leaf.tiles {
+        if tile.is_hidden || tile.is_preview || tile.role != .Some(role) || !(tile.given.body is .Choose(_)) { continue }
+        let .Some(index) = tile.view else { continue }
+        let sheet: view views.shared.Sheet = kinds.sheet(index)
+        let .Some(prompt) = sheet.prompt else { continue }
+        for offer in sheet.offers {
+            let .Some(choices) = offer.choices() else { continue }
+            if offer.name != prompt.option && !choices.unset.follows() { continue }
+            if !asked.contains(choices.dataset) { asked.push(choices.dataset) }
+        }
+    }
+    asked
 }
 /// Whether the shown page has told its questions to this campaign since somebody turned to it. Not in the turn of the click, for they are found out beside the frames, and not while they are on their way: an empty list of them means nothing then.
 pub fn Page.has_asked(page: Page, role: settings.campaigns.Role) -> bool {

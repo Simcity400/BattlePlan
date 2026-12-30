@@ -88,8 +88,11 @@ test "a conversion says what became what, below its type" {
 }
 
 test "a loss belongs to the branch of its category, and ships to the navy whatever they are" {
-    assert branch_of("combat-log-0", "interface_category_armor") == .Some(.Land) && branch_of("combat-log-0", "interface_category_air") == .Some(.Air)
-    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY) is .None
+    assert branch_of("combat-log-0", "interface_category_armor", .None) == .Some(.Land) && branch_of("combat-log-0", "interface_category_air", .Some(.Land)) == .Some(.Air)
+    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY, .None) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY, .None) is .None
+    assert branch_of("destruction-land_combat", UNKNOWN_CATEGORY, .Some(.Land)) == .Some(.Land)
+    assert branch_of("destruction-attrition", UNKNOWN_CATEGORY, .Some(.Air)) == .Some(.Air)
+    assert branch_of("destruction-stockpile", UNKNOWN_CATEGORY, .Some(.Naval)) == .Some(.Naval)
     assert Lost.LandAndAir.takes(.Air) && !Lost.LandAndAir.takes(.Naval) && !Lost.Land.takes(.Air)
     assert is_missed("sunk-ships", .Naval, "") && !is_missed("sunk-ships", .Air, "") && is_missed("~combat-log-unread", .Land, SOURCE_COMBAT_LOG) && !is_missed("~destruction-unread", .Land, SOURCE_COMBAT_LOG)
 }

@@ -19,7 +19,17 @@ pub fn lost_name_reads() -> Vec<facts.kit.Field> { let fields = design_and_type_
 /// The places of the figures: units and what they had cost.
 pub const LOST_UNITS: u64 = 0
 pub const LOST_IC: u64 = 1
-const LOST_DECIMALS: [u8; 2] = [5, 5]
+/// Internal to the answer, like MODEL_KIND. A design's recorded domain survives a change to its production category.
+priv const LOST_DOMAIN: u64 = 2
+const LOST_DECIMALS: [u8; 3] = [5, 5, 0]
+pub fn lost_domain(answer: facts.kit.Answer, row: u64) -> Option<record.tables.domains.economy.EquipmentDomain> {
+    match answer.figures[LOST_DOMAIN].units[row].to_u8() {
+        KIND_LAND => .Some(.Land)
+        KIND_AIR => .Some(.Air)
+        KIND_NAVAL => .Some(.Naval)
+        _ => .None
+    }
+}
 
 priv const NOTHING_LOST: str = "No equipment losses recorded"
 priv const LOSSES_UNPLACED: str = "Some equipment losses could not be placed on a country at this hour"
@@ -353,16 +363,24 @@ pub fn lost(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         push_whole_row(mut answer, slot, beside, mut whys)
         whole.push(mut answer, LOST_UNITS, mut whys)
         cost.push(mut answer, LOST_IC, mut whys)
+        answer.push_said(LOST_DOMAIN, KIND_UNKNOWN.to_i64(), 0)
         let words = PartWords.new()
         for node in tree.nodes() {
             push_part_row(mut answer, slot, node, mut words)
             node.sum.amount().push(mut answer, LOST_UNITS, mut whys)
             node.cost.amount().push(mut answer, LOST_IC, mut whys)
+            answer.push_said(LOST_DOMAIN, lost_kind(tables, node), 0)
         }
     }
     say_unplaced(desk, LOSSES_UNPLACED, mut answer)
     answer.held = held
     answer
+}
+priv fn lost_kind(tables: facts.kit.Tables, node: PartNode) -> i64 {
+    let name = node.parts[node.depth - 1].name
+    if name & LOST_MARK == 0 { return KIND_UNKNOWN.to_i64() }
+    let kind = kind_of(tables.at(facts.kit.VARIANT_DEFINITIONS), whole_design(name.to_u32()))
+    kind_number(kind).to_i64()
 }
 /// The rows of a slot in the table of losses.
 priv fn losses_of(losses: facts.kit.TableAt, slot: u32) -> Vec<u32> { [row for row in losses.between(record.file.Key { high: slot.to_u64() << 9, low: 0 }, record.file.Key { high: (slot.to_u64() << 9) | 0x1ff, low: std.u64.MAX }) if losses.holds(row)] }

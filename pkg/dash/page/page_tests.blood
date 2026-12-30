@@ -1238,6 +1238,11 @@ test "what can be chosen is that of the hour of the menu, also for a widget that
         let follow: dash.countries.Follow = .Player
         let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
         let _ = page.read(track, own, Moment.resting(extent.first))
+        assert page.leaves[0].tiles[0].given.body is .Choose(_)
+        assert page.datasets_asked(kinds, role) == [facts.all.Dataset.Factions]
+        page.leaves[0].tiles[0].is_hidden = true
+        assert page.datasets_asked(kinds, role).is_empty()
+        page.leaves[0].tiles[0].is_hidden = false
         assert extent.first < extent.last
         for hour in [extent.first, extent.last] {
             let _ = page.offers(0, "faction", hour, track, own)?
