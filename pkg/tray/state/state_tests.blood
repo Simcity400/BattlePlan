@@ -421,3 +421,17 @@ test "after damage the next campaign names the new file and explains why" {
     assert course.snapshot().phase is .Recording
     assert course.snapshot().problem is .Some(note) && note.title == NEW_FILE && note.problem is .Some(.NewFile) && note.details == .Some(refused.reason.clone())
 }
+
+test "only a disk without room for packing is told, not over another notice, and it goes once there is room" {
+    let course = Course.new()
+    course.not_packed("one damaged table")
+    assert course.snapshot().problem.is_none()
+    course.not_packed("not enough space on the disk to pack it: that takes 84 MB for a while, and 12 MB are free")
+    assert course.snapshot().problem is .Some(notice) && notice.title == NOT_PACKED && !notice.is_failure()
+    course.packed()
+    assert course.snapshot().problem.is_none()
+    course.not_added("the recorder's helper ended with code 1")
+    course.not_packed("no space left on the disk")
+    course.packed()
+    assert course.snapshot().problem is .Some(notice) && notice.title == "Last Hours Not Added Yet"
+}

@@ -293,15 +293,16 @@ pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> Vec<LeftOut
     pressed.retain { table => !hopeless.any({ one => one.run == table.run && one.name == table.name }) }
     let findings = bytes_of(plain)
     let given_up: Vec<LeftOut> = []
+    let earliest_gone: u64 = std.u64.MAX
     while findings + stays + others > most {
-        let gone = writer.give_up(mut directories, mut pressed, tables)
+        let gone = writer.give_up(mut directories, mut pressed, tables, mut earliest_gone)
         if gone.is_empty() { break }
         for one in gone { others += one.name.len() + LEFT_OUT_BYTES }
         given_up.append_move(gone)
         stays = writer.found_bytes(directories, tables).1
     }
     let gone = drop_beyond(mut pressed, most.saturating_sub(stays + others))
-    let done = try writer.put_found(directories, tables, pressed, given_up)
+    let done = try writer.put_found(directories, tables, pressed, given_up, earliest_gone)
     writer.or_shut(move done)?
     gone.append_move(hopeless)
     gone.append_move(given_up)
@@ -312,7 +313,7 @@ pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> Vec<LeftOut
 priv fn gives_way(name: str) -> bool { is_steps(name) || is_leaves(name) || is_of_leaves(name) }
 /// Takes the longest log of whole steps out of the directories. Without one the leaves of a finding go, those that take most: of every run and also those that would come now, for a history reads them only where each of its
 /// runs has them. Nothing when there is neither, but for what `tables` replace anyway.
-priv fn Writer.give_up(writer: Writer, mut directories: Vec<record.file.RunDirectory>, mut pressed: Vec<PressedTable>, tables: [FoundTable]) -> Vec<LeftOut> {
+priv fn Writer.give_up(writer: Writer, mut directories: Vec<record.file.RunDirectory>, mut pressed: Vec<PressedTable>, tables: [FoundTable], mut earliest_gone: u64) -> Vec<LeftOut> {
     let (longest, bytes): (Option<(u64, u64)>, u64) = (.None, 0)
     let leaves: Map<str, u64> = Map.new()
     let most: Option<str> = .None
@@ -335,6 +336,9 @@ priv fn Writer.give_up(writer: Writer, mut directories: Vec<record.file.RunDirec
     }
     let gone: Vec<LeftOut> = []
     if longest is .Some((run, at)) {
+        let extents: Vec<record.file.Extent> = []
+        table_extents(directories[run].tables[at], mut extents)
+        for extent in extents { earliest_gone = std.num.min(earliest_gone, extent.offset) }
         if finding_name(writer.forms, directories[run].tables[at].table) is .Some(name) { gone.push(LeftOut { run: directories[run].run, name: name.clone(), version: writer.version_of(name) }) }
         let _ = directories[run].tables.remove(at) catch { std.NotFound {} => return [] }
         return gone
@@ -342,6 +346,9 @@ priv fn Writer.give_up(writer: Writer, mut directories: Vec<record.file.RunDirec
     let .Some(name) = most else { return gone }
     for run in 0..directories.len() {
         if directories[run].tables.find_index({ table => finding_name(writer.forms, table.table) == .Some(name.clone()) }) is .Some(at) {
+            let extents: Vec<record.file.Extent> = []
+            table_extents(directories[run].tables[at], mut extents)
+            for extent in extents { earliest_gone = std.num.min(earliest_gone, extent.offset) }
             let _ = directories[run].tables.remove(at) catch { std.NotFound {} => return gone }
             gone.push(LeftOut { run: directories[run].run, name: name.clone(), version: writer.version_of(name) })
         }
@@ -403,17 +410,23 @@ fn named_bytes(named: [record.file.NamedExtent]) -> u64 {
 }
 
 /// Declares the forms anew, stores the tables and names them in the directories of their runs. `given_up`: what these lost before.
-priv fn Writer.put_found(mut writer: Writer, move directories: Vec<record.file.RunDirectory>, tables: [FoundTable], pressed: [PressedTable], given_up: [LeftOut]) needs { Writing } fails { NotWritten } {
+priv fn Writer.put_found(mut writer: Writer, move directories: Vec<record.file.RunDirectory>, tables: [FoundTable], pressed: [PressedTable], given_up: [LeftOut], earliest_gone: u64) needs { Writing } fails { NotWritten } {
     let forms = writer.forms.clone()
     for table in tables {
         if writer.forms.find_index({ held => held.name == table.name }) is .Some(at) { writer.forms[at] = table.form() } else { writer.forms.push(table.form()) }
     }
-    // What goes leaves bytes behind that nobody names, mostly in the part that is packed: then none of it is, and the next packing takes them out.
-    let (at, is_gone): (u64, bool) = (0, !given_up.is_empty())
+    let (at, is_gone, hole): (u64, bool, u64) = (0, !given_up.is_empty(), earliest_gone)
     for held in move directories {
         let directory = held
         let before = directory.tables.len()
         let run = directory.run
+        for table in directory.tables {
+            if !stays_beside(forms, table.table, run, tables, pressed) {
+                let extents: Vec<record.file.Extent> = []
+                table_extents(table, mut extents)
+                for extent in extents { hole = std.num.min(hole, extent.offset) }
+            }
+        }
         directory.tables.retain { table => stays_beside(forms, table.table, run, tables, pressed) }
         if directory.tables.len() != before { is_gone = true }
         let is_other = directory.tables.len() != before || given_up.any({ own => own.run == run })
@@ -431,7 +444,7 @@ priv fn Writer.put_found(mut writer: Writer, move directories: Vec<record.file.R
         }
         at += 1
     }
-    if is_gone { writer.named.retain { held => held.name != PACKED_NAME } }
+    if is_gone { writer.retreat_packed(hole)? }
 }
 
 /// Whether a table of the recording stays. One of the same version does when there was no room for the one that would come.

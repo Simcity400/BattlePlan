@@ -190,7 +190,7 @@ pub fn Notice.of_recording(failed: recorder.session.Failed) -> Notice {
     notice.details = worth_showing(failed.why)
     notice
 }
-priv fn is_disk_full(why: str) -> bool {
+fn is_disk_full(why: str) -> bool {
     let small = game.text.lower(why)
     small.contains("os error 112") || small.contains("not enough space on the disk") || small.contains("no space left")
 }

@@ -218,6 +218,8 @@ priv fn Held.treat_with(held: Held, treating: recorder.session.Treating, files: 
         while treating.next() is .Some(done) {
             left.retain({ path => path != done.path })
             if done.line() is .Some(line) { std.sys.Stdio.eprintln(line) }
+            if done.outcome is .Unpacked(why) { held.known.with { mut known => known.course.not_packed(why); held.settle(mut known) } }
+            if done.outcome is .Completed(_) { held.known.with { mut known => known.course.packed(); held.settle(mut known) } }
             if done.outcome is .Completed(_) || done.outcome is .Unpacked(_) { held.tell(.Recordings) }
         }
         is_done.store(true, .Release)

@@ -134,7 +134,7 @@ priv fn Room.look(mut room: Room, session: str) needs { Helping } {
     let now = std.sys.Clock.now()
     if room.looked != 0 && now.saturating_sub(room.looked) < LOOK_FOR_ROOM { return }
     room.looked = now
-    let .Some(free) = free_space(session) else { return }
+    let .Some(free) = sys.files.free_space(session) else { return }
     room.weigh(waiting_on_disk(session), free)
 }
 /// The bytes of all journals and spools of a session.

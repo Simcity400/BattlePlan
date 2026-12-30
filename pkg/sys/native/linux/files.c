@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -62,6 +63,15 @@ static int is_text(const uint8_t *at, size_t length) {
 }
 
 static uint64_t date(struct timespec at) { return (uint64_t)at.tv_sec * 1000000000u + (uint64_t)at.tv_nsec; }
+
+uint64_t sys_free_space(const uint8_t *folder, size_t length) {
+    char *text = text_of(folder, length);
+    struct statvfs found;
+    if (!text) return UINT64_MAX;
+    int refused = statvfs(text, &found);
+    free(text);
+    return refused ? UINT64_MAX : (uint64_t)found.f_bavail * found.f_frsize;
+}
 
 uint64_t sys_open_folder(const uint8_t *path, size_t length, uint64_t *told, size_t counted) {
     if (counted < 4) return 0;

@@ -299,15 +299,25 @@ test "steps of charts that lie in the recording give way to a finding that comes
         defer writer.close()
         let most = std.sys.Fs.read("a")?.len() / 100 * MOST_GROWN
         // Together they leave a tenth of the room.
-        writer.put_named(PACKED_NAME, [1, 1, 0])?
         assert writer.add_found([large_named("${STEPS}16.one", most / 2)?, large_named("${STEPS}256.one", most * 4 / 10)?])?.is_empty()
+        let frontier = writer.len()
+        writer.put_named(PACKED_NAME, PackedTo { revision: 1, until: frontier, goes_on: false, runs: [0] }.encode())?
+        let before_mark = writer.named_extent(PACKED_NAME)
         assert [own.name.clone() for own in writer.add_found([large_named("${STEPS}16.two", most / 5)?])?] == ["${STEPS}16.two"].to_vec()
         assert [own.name.clone() for own in writer.add_found([large_named("${LEAVES}two", most / 5)?])?] == ["${LEAVES}two"].to_vec()
         // One that would not have room even without them takes none of them away.
-        assert [own.name.clone() for own in writer.add_found([large_named("finding.long", most * 11 / 10)?])?] == ["finding.long"].to_vec() && writer.named_extent(PACKED_NAME) is .Some(_)
-        // A finding takes the room of the longest one, and the other stays. The part that was packed has a hole then, so nothing of it counts as packed.
-        assert [own.name.clone() for own in writer.add_found([large_named("finding.two", most / 5)?])?] == ["${STEPS}16.one"].to_vec() && writer.named_extent(PACKED_NAME).is_none()
+        assert [own.name.clone() for own in writer.add_found([large_named("finding.long", most * 11 / 10)?])?] == ["finding.long"].to_vec() && writer.named_extent(PACKED_NAME) == before_mark
+        assert [own.name.clone() for own in writer.add_found([large_named("finding.two", most / 5)?])?] == ["${STEPS}16.one"].to_vec()
         writer.commit()?
+        {
+            let on = record.file.Container.open("a", .Today)?
+            defer on.close()
+            let unpacker = on.unpacker()
+            defer unpacker.close()
+            assert !is_packed(on, mut unpacker)
+            let .Some(mark) = packed_to(on, mut unpacker) else { assert false; return }
+            assert mark.revision == 0 && mark.until > record.file.HEADER_BYTES && mark.until < frontier && mark.runs == [0u32].to_vec()
+        }
         assert names_in("a")? == ["${STEPS}256.one", "finding.two"].to_vec()
         // Both at once: of what comes together the steps go first, whatever a finding saves.
         assert [own.name.clone() for own in writer.add_found([large_named("finding.three", most / 3)?, large_named("${STEPS}16.three", most / 3)?])?] == ["${STEPS}16.three"].to_vec()

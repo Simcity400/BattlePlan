@@ -1,0 +1,82 @@
+namespace recorder.after
+
+/// Packs a copy of `original` and stops at the read or write number `at`. How many there were.
+priv fn packed_until(original: str, path: str, at: u64) -> u64 needs { publish.Outside } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.sys.Fs.read(original)?)?
+    let (seen, stop) = (Shared.new_atomic<u64>(0), Shared.new(record.write.Stop.new()))
+    defer Shared.release_atomic(move seen)
+    defer stop.release()
+    let _ = Shared.with(stop, { own => provide { StopsAt(seen, at, stop) } { complete(path, no_game(), own) } })
+    Shared.with(seen, { own => own.load(.Acquire) })
+}
+
+/// Every fourth of these places, so that four tests side by side have them all.
+priv fn stops_everywhere(part: u64) needs { publish.Outside, std.sys.Env } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let folder = std.r#test.TempDir.with_prefix("stops-anywhere")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (original, path, longer) = (std.path.join(folder.path(), "original"), std.path.join(folder.path(), "a"), std.path.join(folder.path(), "longer"))
+    write_runs(original, 2, 20, .Saved, true)?
+    std.sys.Fs.write(longer, std.sys.Fs.read(original)?)?
+    append_short_session(longer)?
+    let never = record.write.Stop.new()
+    let all = packed_until(original, path, std.u64.MAX)?
+    assert all > 20
+    let at = part
+    while at < all {
+        let _ = packed_until(original, path, at)?
+        same_recording(original, path)?
+        let left = std.sys.Fs.read(path)?
+        let next = complete(path, no_game(), never)
+        assert next is .Completed(_) || next == .Already
+        same_recording(original, path)?
+        std.sys.Fs.write(path, left)?
+        append_short_session(path)?
+        same_recording(longer, path)?
+        at += 4
+    }
+}
+
+test "a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 1 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { stops_everywhere(0)? }
+}
+
+test "a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 2 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { stops_everywhere(1)? }
+}
+
+test "a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 3 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { stops_everywhere(2)? }
+}
+
+test "a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 4 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { stops_everywhere(3)? }
+}
+
+/// A disk that is full from this place of the file on. What still fits is written, as the system does it.
+priv layer FullFrom(limit: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if at + bytes.len() <= limit { return std.sys.Fs.write_at(fd, at, bytes)? }
+        if at < limit { let _ = std.sys.Fs.write_at(fd, at, bytes[..limit - at])? }
+        fail std.sys.IoError { kind: .Other { code: 28 }, path: "" }
+    }
+    ..
+}
+
+test "a disk that fills up while a recording is packed says so and keeps nothing of the packing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("no-room")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (original, path, never) = (std.path.join(folder.path(), "original"), std.path.join(folder.path(), "a"), record.write.Stop.new())
+        write_recording(original, 3_000, .Saved, true)?
+        // The findings and the steps come first. Only what the packing writes counts here.
+        assert complete(original, .None, never) is .Completed(_)
+        let length = std.sys.Fs.stat(original)?.len
+        std.sys.Fs.write(path, std.sys.Fs.read(original)?)?
+        assert provide { FullFrom(length + 200_000) } { complete(path, no_game(), never) } is .Unpacked(_)
+        // The note that a packing begins is all that is left.
+        assert std.sys.Fs.stat(path)?.len < length + 20_000
+        same_recording(original, path)?
+        assert complete(path, no_game(), never) is .Completed(_) && std.sys.Fs.stat(path)?.len < length
+        same_recording(original, path)?
+    }
+}

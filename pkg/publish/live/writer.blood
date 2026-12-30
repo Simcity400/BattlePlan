@@ -8,6 +8,8 @@ pub enum Failed {
     Journal(record.journal.Failed)
     /// Another program writes the recording, or the system doesn't open it.
     Unopened(sys.opened.Refused)
+    /// The disk has less room than packing needs. Later there may be more.
+    NoRoom { needs: u64, free: u64 }
     /// What the journal says contradicts itself or the recording.
     Wrong { why: str }
     /// An earlier session has to be ended first.
@@ -20,6 +22,7 @@ pub fn Failed.text(failed: Failed) -> str {
         .Journal(why) => why.text()
         .Unopened(why) => why.text()
         .Wrong { why } | .Waits { why } => why.clone()
+        .NoRoom { needs, free } => "not enough space on the disk to pack it: that takes ${needs / 1_000_000 + 1} MB for a while, and ${free / 1_000_000} MB are free"
     }
 }
 
@@ -29,7 +32,7 @@ pub fn Failed.is_wrong(failed: Failed) -> bool {
         .Wrong { .. } | .Journal(.Wrong { .. }) => true
         .Recording(.Held(why)) => why.is_damage()
         .Recording(why) => !(why is .File(_) | .Stopped)
-        .Journal(_) | .Unopened(_) | .Waits { .. } => false
+        .Journal(_) | .Unopened(_) | .Waits { .. } | .NoRoom { .. } => false
     }
 }
 

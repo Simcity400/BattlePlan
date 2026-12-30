@@ -8,6 +8,8 @@ pub shareable extern service Native {
     fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
     /// The system's words for a number, in the user's language. Answers how many bytes they take.
     fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
+    /// How many bytes this user may still write below a folder, or all ones when the system doesn't say.
+    fn room_in(folder: [u8]) -> u64 = "sys_free_space"
     // For `listing.blood`, which knows the forms.
     fn open_folder(path: [u8], mut told: [u64]) -> u64 = "sys_open_folder"
     fn list_on(folder: u64, volume: u64, mut to: [u8], mut told: [u64]) -> u32 = "sys_list_on"
@@ -37,6 +39,12 @@ pub shareable extern service Native {
     @target(os = "windows") fn find(@ptr path: [u16], @ptr mut into: [u8]) -> u64 = "FindFirstFileW"
     @target(os = "windows") fn end_find(handle: u64) -> i32 = "FindClose"
     @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+}
+
+/// How many bytes this user may still write below a folder. Nothing when the system doesn't say.
+pub fn free_space(folder: str) -> Option<u64> needs { Native } {
+    let free = Native.room_in(std.bytes.of_str(folder))
+    if free == std.u64.MAX { .None } else { .Some(free) }
 }
 
 /// As Rust prints an `io::Error` of the system.

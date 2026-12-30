@@ -583,3 +583,79 @@ test "tight packing uses zstd on short sections instead of forcing lz4" {
         assert shrunk.codec == .Zstd && shrunk.bytes.len() < settled.bytes.len()
     }
 }
+
+test "capped shares bound concurrency and cover every job contiguously" {
+    assert shares_capped([], MAX_BACKGROUND_SHARES).is_empty()
+    let small = shares_capped([1_000, 2_000, 3_000], MAX_BACKGROUND_SHARES)
+    assert small.len() == 1 && small[0].from == 0 && small[0].to == 3
+    let many = shares_capped([2_000_000u64; 20], MAX_BACKGROUND_SHARES)
+    assert many.len() == MAX_BACKGROUND_SHARES && many[0].from == 0 && many[many.len() - 1].to == 20
+    for i in 1..many.len() { assert many[i].from == many[i - 1].to }
+    let three = shares_capped([2_000_000u64; 3], MAX_BACKGROUND_SHARES)
+    assert three.len() == 3 && three[0].from == 0 && three[2].to == 3
+}
+
+test "settle stops mid-copy before rewriting the root and finishes cleanly afterwards" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("mid-stop", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let from = writer.len()
+        let original = big_value(0, 0, 2_500_000)
+        writer.put_named("payload", original)?
+        let dead = writer.len()
+        let replacement = big_value(0, 1, 2_200_000)
+        writer.put_named("payload", replacement.clone())?
+        let moving = record.file.Moving { from, dead, image: dead, finals: writer.len(), pieces: writer.len() }
+        writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: from, pieces: from, hours: 0, revision: writer.newest.number + 1, moving: .Some(moving) }.encode())?
+        writer.commit()?
+        let before = writer.newest
+        let chunks = std.sync.Atomic.new(0u64)
+        let stop = Stop.new()
+        // 1 step in move_down for the single section, then 1 step after the first 1 MiB chunk in copy_down -> stops mid-copy before rewriting the root.
+        assert !(writer.settle_in_steps(0, { => if chunks.fetch_add(1, .AcqRel) >= 1 { stop.ask() }; false }, { => !stop.is_asked() })?)
+        assert chunks.load(.Acquire) == 2 && writer.newest == before
+        {
+            let on = record.file.Container.open("mid-stop", .Today)?
+            defer on.close()
+            let unpacker = on.unpacker()
+            defer unpacker.close()
+            let .Some(body) = on.named("payload", mut unpacker)? else { assert false; return }
+            assert body[1..].to_vec() == replacement
+        }
+        assert writer.settle(0)? && writer.len() < before.length
+        let settled = record.file.Container.open("mid-stop", .Today)?
+        defer settled.close()
+        let unpacker = settled.unpacker()
+        defer unpacker.close()
+        let .Some(body) = settled.named("payload", mut unpacker)? else { assert false; return }
+        assert body[1..].to_vec() == replacement
+    }
+}
+
+test "a packing that finds no room after its first step keeps what it wrote, for the state before it is no longer whole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("half-way", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let from = writer.len()
+        writer.put_named("first", big_value(0, 0, 72_000))?
+        writer.commit()?
+        let begins = writer.len()
+        let before = unchanged(writer)
+        let (first, second) = (big_value(0, 1, 8_000), big_value(0, 2, 96_000))
+        writer.put_named("first", first)?
+        writer.put_named("second", second)?
+        let moving = record.file.Moving { from, dead: begins, image: begins, finals: writer.len(), pieces: writer.len() }
+        writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: from, pieces: from, hours: 0, revision: writer.newest.number + 1, moving: .Some(moving) }.encode())?
+        writer.commit()?
+        let packed = writer.newest
+        assert !(writer.keep_packed(Behind { before, runs: [], packed_runs: [], from, dead: begins, begins, r1_end: writer.len(), is_last: true }, Stop.new())?)
+        assert writer.newest.number == packed.number + 1
+        let on = record.file.Container.open("half-way", .Today)?
+        defer on.close()
+        let unpacker = on.unpacker()
+        defer unpacker.close()
+        let .Some(one) = on.named("first", mut unpacker)? else { assert false; return }
+        let .Some(two) = on.named("second", mut unpacker)? else { assert false; return }
+        assert one[1..].to_vec() == first && two[1..].to_vec() == second
+    }
+}
