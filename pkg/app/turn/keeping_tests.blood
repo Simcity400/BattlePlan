@@ -420,6 +420,44 @@ test "n140: a missing layer watch comes back and wakes the keeper on a nested wr
     }
 }
 
+test "a hundred changes in a folder while it is looked at are one more look, never two at once, and another folder waits for none of it" {
+    provide { std.tasks.PoolTasks } {
+        let (looks, called) = (FolderLooks.of(2), sys.called.Called.new<u64>())
+        let (begun, may_go) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<()>())
+        let (now, most) = (Atomic.new(0u64), std.sync.Mutex.new(0u64))
+        let seen: Vec<u64> = []
+        sys.called.beside({ => sys.called.hand_out(called, 8, { number => called.take_all(number, { move place => looks.look(place) { =>
+            if place == 0 {
+                let at = now.fetch_add(1, .AcqRel) + 1
+                most.with { mut own => own = std.num.max(own, at) }
+            }
+            let _ = begun.send(place)
+            if place == 0 {
+                let _ = may_go.recv_timeout(20_000_000_000)
+                let _ = now.fetch_sub(1, .AcqRel)
+            }
+        } }) }) }) { =>
+            if looks.asks(0) { let _ = called.send(0) }
+            if begun.recv_timeout(20_000_000_000) is .Ok(place) { seen.push(place) }
+            for _ in 0..100 { if looks.asks(0) { let _ = called.send(0) } }
+            if looks.asks(1) { let _ = called.send(1) }
+            if begun.recv_timeout(20_000_000_000) is .Ok(place) { seen.push(place) }
+            let _ = may_go.send(())
+            if begun.recv_timeout(20_000_000_000) is .Ok(place) { seen.push(place) }
+            let _ = may_go.send(())
+            called.close()
+        }
+        let together = std.sync.Mutex.into_inner(move most)
+        // A look that somebody began behind those would have said so.
+        assert seen == [0, 1, 0] && begun.len() == 0 && together == 1
+        assert looks.asks(0) && looks.asks(1)
+        called.drop({ move _ => })
+        looks.close()
+        begun.release()
+        may_go.release()
+    }
+}
+
 /// A player may have any number of mods, and each of their folders is watched as long as the campaign is open. A thread of the program for each took all that it may have beside the pool, and whoever came next never began.
 test "sixty folders of mods are watched by as few tasks as one, and each of them is heard" {
     provide { std.sys.Host, std.tasks.PoolTasks, window.changes.Following } {

@@ -710,15 +710,44 @@ priv fn keep_beside(
     let _ = Mutex.into_inner(move over)
     (move done)?
 }
+/// Which folders are being looked at. One look at a time for each, and one more behind it whatever has changed meanwhile: two at once may end in the other order, and the one that saw a file half written would have the last word.
+struct FolderLooks { priv all: Mutex<Vec<FolderLook>> }
+@derive(Copy)
+priv struct FolderLook { goes: bool = false, again: bool = false }
+fn FolderLooks.of(count: u64) -> FolderLooks { FolderLooks { all: Mutex.new<Vec<FolderLook>>(Vec.filled(count, FolderLook {})) } }
+fn FolderLooks.close(move looks: FolderLooks) {
+    let FolderLooks { all } = move looks
+    let _ = Mutex.into_inner(move all)
+}
+/// Something changed there. True: whoever says it sends for a look.
+fn FolderLooks.asks(looks: FolderLooks, place: u64) -> bool {
+    looks.all.with { mut all =>
+        let goes = all[place].goes
+        if goes { all[place].again = true } else { all[place].goes = true }
+        !goes
+    }
+}
+/// Looks until nothing has changed since the last look began.
+fn FolderLooks.look(looks: FolderLooks, place: u64, look: () -> ()) {
+    loop {
+        look()
+        let is_over = looks.all.with { mut all =>
+            let own = all[place]
+            all[place] = FolderLook { goes: own.again }
+            !own.again
+        }
+        if is_over { return }
+    }
+}
 /// Watches all the folders from one task until `over` is said. `changed`: what is looked at in a folder in which something changed, by tasks of the pool, so that a slow drive holds up only those.
 ///
 /// One check closes the gap between mounting and the last watch starting. Real changes wake the keeper even while another drive is still opening.
 fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, changed: ((str, bool)) -> ()) needs { window.changes.Following, std.tasks.Tasks } {
-    let due = sys.called.Called.new<u64>()
-    sys.called.beside({ => sys.called.hand_out(due, std.tasks.Tasks.width(), { number => due.take_all(number, { move place =>
+    let (due, looks) = (sys.called.Called.new<u64>(), FolderLooks.of(folders.len()))
+    sys.called.beside({ => sys.called.hand_out(due, std.tasks.Tasks.width(), { number => due.take_all(number, { move place => looks.look(place) { =>
         changed(folders[place])
         if !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
-    }) }) }) { =>
+    } }) }) }) { =>
         let (watchers, has_begun, again) = (window.changes.Watchers.new(), Vec.filled(folders.len(), false), Vec.filled(folders.len(), Option<u64>.None))
         for place in 0..folders.len() { watchers.watch(place, folders[place].0, folders[place].1) }
         loop {
@@ -735,7 +764,7 @@ fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting:
             if !has_begun[place] {
                 has_begun[place] = true
                 if starting.fetch_sub(1, .AcqRel) == 1 && !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
-            } else if heard is .Changed(_) { let _ = due.send(place) }
+            } else if heard is .Changed(_) && looks.asks(place) { let _ = due.send(place) }
             if heard is .Changed(.Listing) { continue }
             // A drive or its watch was lost. Its parent cannot hear a write inside it. Recheck on rearming, even if the folder looks unchanged.
             watchers.end(place)
@@ -745,6 +774,7 @@ fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting:
         due.close()
     }
     due.drop({ move _ => })
+    looks.close()
 }
 priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>, pending: std.sync.Atomic<bool>, compares: bool, compare_go: Option<view std.sync.Channel<bool>> = .None) -> Round needs { Outside } fails { content.Failure } {
     let LaneGiven { ask, files, orders, stops, inbox, .. } = given
