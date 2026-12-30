@@ -832,7 +832,7 @@ test "interrupted at every stretch by stop, killed write, and full disk opens cl
                 let noted = record.file.Container.open(path, .Today)?
                 defer noted.close()
                 let limit = std.sys.Fs.stat(path)?.len + 200
-                let res = provide { FullDuringFindings(limit, path.clone(), torn.clone()) } {
+                let res = provide { FullDuringFindings(limit, path, torn) } {
                     try writer.pack_stretch_behind(noted, record.write.PackStretch { runs: [step], is_last: step == 2 }, false, never)
                 }
                 full_failed = res is .Err(_)
@@ -1072,12 +1072,12 @@ test "what is not ours, not finished, damaged, cut off, empty or not to be writt
 }
 
 /// A copy of the file as it stood when the process went away, and the same short write with the process still running.
-priv layer FullDuringFindings(limit: u64, path: str, torn: str): std.sys.Fs needs { std.sys.Fs } {
+priv layer FullDuringFindings(limit: u64, path: view str, torn: view str): std.sys.Fs needs { std.sys.Fs } {
     fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
         if at + bytes.len() <= limit { return std.sys.Fs.write_at(fd, at, bytes)? }
         if at < limit { let _ = std.sys.Fs.write_at(fd, at, bytes[..limit - at])? }
         std.sys.Fs.write(torn, std.sys.Fs.read(path)?)?
-        fail std.sys.IoError { kind: .Other { code: 28 }, path: path.clone() }
+        fail std.sys.IoError { kind: .Other { code: 28 }, path: "$path" }
     }
     ..
 }
@@ -1106,7 +1106,7 @@ test "a full drive or interruption while adding findings permits the next pass o
             for left in [399_186u64, 102_400] {
                 let cut = std.path.join(folder.path(), "interrupted-$packs-$left")
                 std.sys.Fs.write(path, before.clone())?
-                let failed = provide { FullDuringFindings(before.len() + left, path.clone(), cut.clone()) } {
+                let failed = provide { FullDuringFindings(before.len() + left, path, cut) } {
                     if packs {
                         let (claim, container) = publish.live.Claim.take(path)?
                         defer container.close()
@@ -1130,7 +1130,7 @@ test "a full drive or interruption while adding findings permits the next pass o
         let alias = std.path.join(folder.path(), "other name")
         std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
         let pair = Pair { path: alias.clone(), aside: std.path.join(folder.path(), "aside"), other: [1, 2, 3] }
-        let why = provide { FullDuringFindings(before.len() + 399_186, path.clone(), torn.clone()) } { written_beside(pair, .Swaps(pair.other.clone()), added)? }
+        let why = provide { FullDuringFindings(before.len() + 399_186, path, torn) } { written_beside(pair, .Swaps(pair.other.clone()), added)? }
         assert why != "" && std.sys.Fs.read(alias)? == pair.other
         assert std.sys.Fs.read(path)? == before && std.sys.Fs.read(pair.aside)? == before
         assert complete(torn, .None, stop) is .Completed(_) && complete(torn, .None, stop) == .Already
