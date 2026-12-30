@@ -556,6 +556,28 @@ class Notes(unittest.TestCase):
         self.assertEqual(json.loads(failed.call_args.args[0].data)["reasoning_effort"], "medium")
 
 
+    def test_highlights_we_wrote_replace_the_models_and_one_that_would_be_cut_is_refused(self):
+        pulls = [{"number": 7, "title": "Map: a fix", "body": ""}]
+
+        def noted(text):
+            with mock.patch.object(release, "merged_pulls", return_value=(pulls, 0)), \
+                    mock.patch.object(release, "summarize", return_value=([], 1)) as asked, \
+                    mock.patch.dict(os.environ, BATTLEPLAN_RELEASE_HIGHLIGHTS=text):
+                return release.release_notes("repo", "1.0.1", "1.0.0", "since", "head", "2026-12-30"), asked.called
+
+        notes, asked = noted("- Smooth playback: Campaigns play: at every speed.\n\nUpdates.: They wait for your recording.\n")
+        self.assertFalse(asked)
+        self.assertEqual(notes["highlights"], [{"label": "Smooth playback", "detail": "Campaigns play: at every speed.", "pulls": []},
+                                               {"label": "Updates", "detail": "They wait for your recording.", "pulls": []}])
+        self.assertIn("- **Smooth playback.** Campaigns play: at every speed.", release.render_notes(notes))
+        self.assertIn("- Map: a fix (#7)", release.render_notes(notes))
+        self.assertEqual(noted(" \n"), ({**notes, "highlights": [], "more": 1}, True))
+        for text, reason in (("No sentence", "not written as"), ("Label:", "not written as"), (": Works.", "not written as"),
+                             ("L" * 65 + ": Works.", "too long"), ("Label: " + "w" * 271, "too long"),
+                             ("\n".join(f"Label {n}: Works." for n in range(7)), "7 highlights")):
+            with self.assertRaisesRegex(release.Refused, reason):
+                noted(text)
+
     def test_the_feed_carries_this_release_then_the_newest_earlier_ones_it_replaces(self):
         entry = lambda version: {"version": version}
         earlier = [entry(f"1.4.3-nightly.202611{day:02}.{day}") for day in range(1, 13)]
