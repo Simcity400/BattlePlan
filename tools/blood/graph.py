@@ -86,9 +86,11 @@ def has_tests(folder):
         re.search(rb'(?m)^[ \t]*(?:@target\([^)]*\)\s*)?test\s+"', file.read_bytes()) for file in folder.rglob("*.blood"))
 
 
-def packages(root):
-    """Every package in the workspace by name. Folders are relative to the checkout `root`."""
+def packages(root, files=None):
+    """Every package in the workspace by name. Folders are relative to the checkout `root`. With `files`, the names in the checkout,
+    a package has tests when one of them ends in `_tests.blood`, so that a plan needs no source."""
     root = Path(root)
+    tested = {parent.as_posix() for name in files or () if name.endswith("_tests.blood") for parent in Path(name).parents}
     found = {}
     for path in manifests(workspace(root)):
         folder = path.parent.relative_to(root).as_posix()
@@ -98,7 +100,7 @@ def packages(root):
             raise Refused(f"{folder}/package.blood cannot be read: {error}") from None
         if name in found:
             raise Refused(f"{folder}/package.blood and {found[name].folder}/package.blood have one name, {name}")
-        found[name] = Package(name, folder, deps, has_tests(path.parent), test_deps)
+        found[name] = Package(name, folder, deps, folder in tested if files else has_tests(path.parent), test_deps)
     for package in found.values():
         if missing := sorted((package.deps | package.test_deps) - set(found)):
             raise Refused(f"{package.folder}/package.blood stands on {', '.join(missing)}, which no package of the workspace is called")

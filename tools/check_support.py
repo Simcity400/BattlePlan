@@ -35,6 +35,15 @@ def workspace(root):
     return root if (root / "workspace.blood").is_file() else root / "blood"
 
 
+def compared_with(root, ref):
+    """The commit that a check compares HEAD with: the merge base with `ref`, or nothing when there is none. CI's plan has found it
+    already, and its runners have no history to look for it."""
+    snapshot = load_ci_snapshot(root)
+    if snapshot and snapshot.get("ratchet_base") == ref:
+        return ref
+    return subprocess.run(["git", "merge-base", "HEAD", ref], cwd=root, capture_output=True, text=True).stdout.strip()
+
+
 def git_cat_batch(root, specs):
     """Read many Git object specs (such as `<rev>:<path>`) in one `git cat-file --batch` call.
 

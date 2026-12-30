@@ -10,29 +10,75 @@ inputs:
   packages:
     description: Check sources, build programs, run tests or make packages.
     default: build
+  kept:
+    description: Restore what an earlier run made from the same sources, for a machine that builds tests or programs. A release makes its own.
+    default: 'false'
 runs:
   using: composite
   steps:
-    - shell: bash
-      env:
-        TARGET: ${{ inputs.target }}
-        PACKAGES: ${{ inputs.packages }}
+    - id: place
+      if: inputs.kept != 'false' && inputs.packages != 'check'
+      shell: bash
       run: |
-        [[ "$RUNNER_OS" == Linux && "$TARGET" =~ ^(linux|windows|cross)$ ]]
-        if [[ "$PACKAGES" != check ]]; then tools/linux-setup.sh "--$PACKAGES"; fi
-    - shell: bash
+        { echo "image=$ImageOS-$ImageVersion"; echo 'folders<<END'; sed -n 's/^into = "\(.*\)"$/\1/p' libs/*.toml; echo END; } >> "$GITHUB_OUTPUT"
+    - id: compiled
+      if: steps.place.outputs.image != '' && inputs.kept == 'tests'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/compilers/keep*
+        key: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-${{ hashFiles('pkg/**/native/**', 'apps/**/native/**', 'libs/**', 'toolchain/pin.toml') }}
+        restore-keys: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-
+    - name: Let the build make the C of all of pkg, so that the kept set is whole
+      if: steps.place.outputs.image != '' && inputs.kept == 'tests' && steps.compiled.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "BATTLEPLAN_ALL_C=1" >> "$GITHUB_ENV"
+    - if: steps.place.outputs.image != '' && inputs.kept != 'tests'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/compilers/keep*
+        key: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-
+    - id: kept
+      if: steps.place.outputs.image != ''
+      uses: actions/cache@v6
+      with:
+        path: |
+          .git/blood/libs
+          ${{ runner.temp }}/packages
+          ${{ runner.temp }}/compilers/*.tar.xz
+          ${{ inputs.windows-sdk == 'true' && format('{0}/xwin', runner.temp) || '' }}
+          ${{ steps.place.outputs.folders }}
+        key: blood-${{ inputs.target }}-${{ inputs.packages }}-${{ steps.place.outputs.image }}-${{ hashFiles('libs/**', 'vendor/bgpu/**', 'toolchain/pin.toml', 'tools/linux-setup.sh', 'tools/blood.py', 'tools/blood/bgpu.py', 'tools/blood/cargo_lib.py', 'tools/blood/glibc.py', 'tools/blood/libs.py', 'tools/blood/release_build.py', '.github/actions/blood/action.yml') }}
+    - name: Fetch the compiler and install the packages
+      shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        TARGET: ${{ inputs.target }}
+        PACKAGES: ${{ inputs.packages }}
+        WINDOWS: ${{ inputs.windows-sdk }}
+        KEPT: ${{ steps.kept.outputs.cache-hit }}
       run: |
-        python tools/blood/github_kit.py
+        [[ "$RUNNER_OS" == Linux && "$TARGET" =~ ^(linux|windows|cross)$ ]]
+        python tools/blood/github_kit.py &
+        compiler=$!
+        folder=$RUNNER_TEMP/packages
+        if [[ "$KEPT" == true ]]; then
+          tools/linux-setup.sh --lay "$folder"
+        elif [[ "$PACKAGES" != check ]]; then
+          mkdir -p "$folder"
+          sudo apt-get clean
+          if [[ "$PACKAGES" == test ]]; then tools/linux-setup.sh --run; fi
+          if [[ "$WINDOWS" == true ]]; then tools/linux-setup.sh --windows; fi
+          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp -t "$folder" {} +
+          tools/linux-setup.sh --build
+        fi
+        if [[ "$WINDOWS" == true ]]; then
+          for tool in gcc g++; do sudo ln -sf "x86_64-w64-mingw32-$tool-win32" "/usr/bin/x86_64-w64-mingw32-$tool"; done
+        fi
+        command -v llvm-objdump || sudo ln -s "$(ls /usr/bin/llvm-objdump-* | sort -V | tail -1)" /usr/bin/llvm-objdump
+        wait "$compiler"
         echo "BATTLEPLAN_BLOOD_KIT=$RUNNER_TEMP/compilers/kit" >> "$GITHUB_ENV"
-    - name: Install MinGW for the Windows C sources
-      shell: bash
-      if: inputs.windows-sdk == 'true'
-      run: sudo apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32
-
     - name: Restore the Windows SDK
-      if: inputs.windows-sdk == 'true'
+      if: inputs.windows-sdk == 'true' && steps.kept.outputs.cache-hit != 'true'
       id: sdk
       uses: actions/cache@v6
       with:
@@ -41,7 +87,7 @@ runs:
 
     - name: Prepare the Windows SDK
       shell: bash
-      if: inputs.windows-sdk == 'true' && steps.sdk.outputs.cache-hit != 'true'
+      if: inputs.windows-sdk == 'true' && steps.kept.outputs.cache-hit != 'true' && steps.sdk.outputs.cache-hit != 'true'
       run: |
         archive=xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz
         curl --fail --location --retry 3 -o "$archive" "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/$archive"

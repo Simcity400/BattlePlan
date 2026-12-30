@@ -1,0 +1,168 @@
+name: One machine of the check
+
+on:
+  workflow_call:
+    inputs:
+      leg:
+        description: What tools/ci.py planned for this machine, as JSON.
+        type: string
+        required: true
+      tier:
+        type: string
+        required: true
+      base:
+        type: string
+        required: true
+      ratchet:
+        type: string
+        required: true
+      exact:
+        type: string
+        default: ''
+      everything:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONUTF8: '1'
+  NEW_MOST_GB: '13'
+
+jobs:
+  here:
+    name: ${{ fromJSON(inputs.leg).stage && 'build' || 'run' }}
+    runs-on: ${{ fromJSON(inputs.leg).runs_on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha == github.event.pull_request.head.sha && '0' || '2' }}
+          persist-credentials: false
+      - if: inputs.exact != ''
+        shell: bash
+        env:
+          BASE: ${{ inputs.base }}
+          RATCHET: ${{ inputs.ratchet }}
+        run: for commit in "$BASE" "$RATCHET"; do git cat-file -e "$commit" 2>/dev/null || git fetch --no-tags --depth=1 origin "$commit"; done
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - if: fromJSON(inputs.leg).requirements != ''
+        shell: bash
+        env:
+          REQUIREMENTS: ${{ fromJSON(inputs.leg).requirements }}
+        run: |
+          wanted=()
+          for file in $REQUIREMENTS; do wanted+=(-r "$file"); done
+          python -m pip install --only-binary=:all: --no-compile "${wanted[@]}"
+      - if: fromJSON(inputs.leg).target != ''
+        uses: ./.github/actions/blood
+        with:
+          target: ${{ fromJSON(inputs.leg).target }}
+          packages: ${{ fromJSON(inputs.leg).packages }}
+          windows-sdk: ${{ fromJSON(inputs.leg).stage }}
+          kept: ${{ fromJSON(inputs.leg).tests && 'tests' || 'programs' }}
+      - if: fromJSON(inputs.leg).target == ''
+        run: python tools/blood/join.py
+      - shell: bash
+        env:
+          TIER: ${{ inputs.tier }}
+          BASE: ${{ inputs.base }}
+          RATCHET: ${{ inputs.ratchet }}
+          EXACT: ${{ inputs.exact }}
+          EVERYTHING: ${{ inputs.everything }}
+          BATTLEPLAN_TARGET: ${{ fromJSON(inputs.leg).target }}
+          PHASE: ${{ fromJSON(inputs.leg).stage && 'stage' || 'local' }}
+          GROUP: ${{ fromJSON(inputs.leg).group }}
+          JOBS: ${{ fromJSON(inputs.leg).jobs }}
+          SHARD: ${{ fromJSON(inputs.leg).shard }}
+        run: python tools/ci.py job --phase "$PHASE" --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" --ratchet "$RATCHET" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
+      - if: fromJSON(inputs.leg).stage
+        uses: actions/upload-artifact@v7
+        with:
+          name: programs-${{ fromJSON(inputs.leg).artifact }}
+          path: |
+            build/release
+            tools/blood/run_tests.py
+            .github/actions/windows-vulkan
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+          overwrite: true
+
+  windows:
+    needs: here
+    if: fromJSON(inputs.leg).stage && !fromJSON(inputs.leg).early
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps: &windows
+      - if: ${{ !fromJSON(inputs.leg).tests }}
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha == github.event.pull_request.head.sha && '0' || '2' }}
+          persist-credentials: false
+      - if: ${{ !fromJSON(inputs.leg).tests && inputs.exact != '' }}
+        shell: bash
+        env:
+          BASE: ${{ inputs.base }}
+          RATCHET: ${{ inputs.ratchet }}
+        run: for commit in "$BASE" "$RATCHET"; do git cat-file -e "$commit" 2>/dev/null || git fetch --no-tags --depth=1 origin "$commit"; done
+      - if: ${{ !fromJSON(inputs.leg).tests }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - if: ${{ !fromJSON(inputs.leg).early }}
+        uses: actions/download-artifact@v8
+        with:
+          name: programs-${{ fromJSON(inputs.leg).artifact }}
+      - name: Take what the build hands over as soon as it is there
+        if: fromJSON(inputs.leg).early
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ fromJSON(inputs.leg).name }} / build
+          NAME: programs-${{ fromJSON(inputs.leg).artifact }}
+        run: |
+          sleep 25
+          for last in false true; do
+            until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" 2>/dev/null; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name == env.BUILD) | .conclusion // "going"')
+              if [[ "$state" != going ]]; then
+                [[ "$last" == false && "$state" == success ]] && continue 2
+                echo "::error::The build ended with ${state:-no word} and handed nothing over"
+                exit 1
+              fi
+              sleep 2
+            done
+            exit 0
+          done
+      - uses: ./.github/actions/windows-vulkan
+        with:
+          program-folder: build/release
+      - name: Run the tests, with their files on the runner's fast disk
+        if: fromJSON(inputs.leg).tests
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: python tools/blood/run_tests.py build/release
+      - if: ${{ !fromJSON(inputs.leg).tests }}
+        shell: bash
+        env:
+          TIER: ${{ inputs.tier }}
+          BASE: ${{ inputs.base }}
+          RATCHET: ${{ inputs.ratchet }}
+          EXACT: ${{ inputs.exact }}
+          EVERYTHING: ${{ inputs.everything }}
+          GROUP: ${{ fromJSON(inputs.leg).group }}
+          JOBS: ${{ fromJSON(inputs.leg).jobs }}
+        run: python tools/ci.py job --phase execute --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" --ratchet "$RATCHET" $EXACT $EVERYTHING
+
+  early:
+    if: fromJSON(inputs.leg).early
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps: *windows

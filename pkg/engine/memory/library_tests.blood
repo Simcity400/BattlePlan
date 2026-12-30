@@ -5,6 +5,8 @@ namespace engine.memory
 /// Where a short text lies in its header.
 priv const SHORT_AT: u64 = 0
 
+priv fn put_word(mut header: [u8], at: u64, word: u64) { for i in 0u64..8 { header[at + i] = (word >> (i * 8)).to_u8() } }
+
 /// The header of a text at the address `at`. A short one lies in it when `heap` is 0. The bytes of any other lie at `heap`,
 /// where the caller puts them with a zero behind them.
 pub fn made_text(_at: u64, heap: u64, text: [u8]) -> [u8; 32] {

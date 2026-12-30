@@ -50,15 +50,36 @@ priv fn assert_same(path: str, other: str) needs { publish.Outside } fails { rec
     record.write.tells_the_same(one, two, record.write.Stop.new())?
 }
 
+/// What three sessions play, and the one behind them.
+priv fn played() -> (Vec<publish.made.Stretch>, Vec<publish.made.Stretch>, Vec<publish.made.Stretch>, Vec<publish.made.Stretch>) {
+    let first: Vec<publish.made.Stretch> = [stretch(1, 0, 5, 0), saved_on(stretch(2, 2, 4, 71), 1)]
+    // Loads of the session's own save, of one that only the first session has, and of an hour that both have.
+    let second: Vec<publish.made.Stretch> = [stretch(1, 4, 8, 0), saved_on(stretch(2, 6, 3, 72), 1), stretch(3, 1, 2, 73), saved_on(stretch(4, 5, 2, 74), 1)]
+    let third: Vec<publish.made.Stretch> = [stretch(1, 20, 3, 0), saved_on(stretch(2, 21, 2, 75), 1)]
+    let last = stretch(9, 40, 1, 0)
+    (first, second, third, [last])
+}
+
+/// The recording of three sessions that were ended in time, and of the one behind them.
+priv fn ended_in_time(timely: str) -> str needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
+    let (first, second, third, last) = played()
+    lay(session_at(timely, "1"), 0, 1, first, true)?
+    let _ = end_whole(session_at(timely, "1"))?
+    lay(session_at(timely, "2"), 0, 2, [
+        numbered(second[0], 3, .Unknown), numbered(second[1], 4, .Probable { branch: 3, hour: after(6) }), numbered(second[2], 5, .Probable { branch: 1, hour: after(1) }), numbered(second[3], 6, .Unknown)
+    ], true)?
+    let _ = end_whole(session_at(timely, "2"))?
+    lay(session_at(timely, "3"), 0, 3, [numbered(third[0], 7, .Unknown), numbered(third[1], 8, .Probable { branch: 7, hour: after(21) })], true)?
+    let _ = end_whole(session_at(timely, "3"))?
+    lay(session_at(timely, "4"), 0, 4, last, true)?
+    end_whole(session_at(timely, "4"))?
+}
+
 test "three sessions with the same numbers make the recording of three that were ended in time" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("same-numbers")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let first = [stretch(1, 0, 5, 0), saved_on(stretch(2, 2, 4, 71), 1)]
-        // Loads of the session's own save, of one that only the first session has, and of an hour that both have.
-        let second = [stretch(1, 4, 8, 0), saved_on(stretch(2, 6, 3, 72), 1), stretch(3, 1, 2, 73), saved_on(stretch(4, 5, 2, 74), 1)]
-        let third = [stretch(1, 20, 3, 0), saved_on(stretch(2, 21, 2, 75), 1)]
-        let last = stretch(9, 40, 1, 0)
+        let (first, second, third, last) = played()
         let late = sys.files.join(folder.path(), "late")
         lay(session_at(late, "1"), 0, 1, first, true)?
         lay(session_at(late, "2"), 0, 2, second, true)?
@@ -67,23 +88,24 @@ test "three sessions with the same numbers make the recording of three that were
         let path = end_whole(session_at(late, "3"))?
         assert publish.made.count_right_hours(path)? == 29
         assert runs_in(path)? == [(1, 1, 0, 5), (2, 1, 2, 4), (3, 2, 4, 8), (4, 2, 6, 3), (5, 2, 1, 2), (6, 2, 5, 2), (7, 3, 20, 3), (8, 3, 21, 2)]
-        lay(session_at(late, "4"), 0, 4, [last], true)?
+        lay(session_at(late, "4"), 0, 4, last, true)?
         let whole = end_whole(session_at(late, "4"))?
-
         let timely = sys.files.join(folder.path(), "timely")
-        lay(session_at(timely, "1"), 0, 1, first, true)?
-        let _ = end_whole(session_at(timely, "1"))?
-        lay(session_at(timely, "2"), 0, 2, [
-            numbered(second[0], 3, .Unknown), numbered(second[1], 4, .Probable { branch: 3, hour: after(6) }), numbered(second[2], 5, .Probable { branch: 1, hour: after(1) }), numbered(second[3], 6, .Unknown)
-        ], true)?
-        let _ = end_whole(session_at(timely, "2"))?
-        lay(session_at(timely, "3"), 0, 3, [numbered(third[0], 7, .Unknown), numbered(third[1], 8, .Probable { branch: 7, hour: after(21) })], true)?
-        let _ = end_whole(session_at(timely, "3"))?
-        lay(session_at(timely, "4"), 0, 4, [last], true)?
-        let expected = end_whole(session_at(timely, "4"))?
+        let expected = ended_in_time(timely)?
         assert records_of(whole)?.branches == records_of(expected)?.branches
         assert_same(whole, expected)?
+        remove_names(session_at(late, "1"))?
+        remove_names(session_at(timely, "1"))?
+    }
+}
 
+test "the same when the second session was saved in part and its helper interrupted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-numbers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, second, third, last) = played()
+        let timely = sys.files.join(folder.path(), "timely")
+        let expected = ended_in_time(timely)?
         // Stop after saving part of session 2, then interrupt the helper as it adds the waiting hours.
         let interrupted = sys.files.join(folder.path(), "interrupted")
         lay(session_at(interrupted, "1"), 0, 1, first, true)?
@@ -95,13 +117,12 @@ test "three sessions with the same numbers make the recording of three that were
         assert publish.made.count_right_hours(through)? == 24
         let resumed = end_whole(session_at(interrupted, "3"))?
         assert publish.made.count_right_hours(resumed)? == 29
-        lay(session_at(interrupted, "4"), 0, 4, [last], true)?
+        lay(session_at(interrupted, "4"), 0, 4, last, true)?
         let recovered = end_whole(session_at(interrupted, "4"))?
         assert runs_in(recovered)? == runs_in(expected)?
         assert records_of(recovered)?.branches == records_of(expected)?.branches
         assert are_the_same(recovered, expected)?.is_none()
         remove_names(session_at(interrupted, "1"))?
-        remove_names(session_at(late, "1"))?
         remove_names(session_at(timely, "1"))?
     }
 }

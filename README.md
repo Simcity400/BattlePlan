@@ -180,7 +180,7 @@ python tools/blood.py build battleplan --dev
 Then run the staged tests or built app from Windows PowerShell in the same checkout:
 
 ```powershell
-python tools/blood/kit.py run-tests --stage build/tests
+python tools/blood/run_tests.py build/tests
 .\build\dev\battleplan.exe --data "$env:USERPROFILE\battleplan-dev"
 ```
 
