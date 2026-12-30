@@ -128,16 +128,20 @@ jobs:
           NAME: programs-${{ fromJSON(inputs.leg).artifact }}
         run: |
           sleep 25
+          # gh writes over no file, and the checkout has some of these already.
+          handed="$RUNNER_TEMP/handed"
+          take() { rm -rf "$handed" && gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$handed" 2>"$RUNNER_TEMP/why"; }
           for last in false true; do
-            until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" 2>/dev/null; do
+            until take; do
               state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name == env.BUILD) | .conclusion // "going"')
               if [[ "$state" != going ]]; then
                 [[ "$last" == false && "$state" == success ]] && continue 2
-                echo "::error::The build ended with ${state:-no word} and handed nothing over"
+                echo "::error::The build ended with ${state:-no word} and nothing of it could be taken: $(tail -n 1 "$RUNNER_TEMP/why")"
                 exit 1
               fi
               sleep 2
             done
+            cp -r "$handed/." .
             exit 0
           done
       - uses: ./.github/actions/windows-vulkan
