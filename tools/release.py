@@ -508,6 +508,13 @@ def tag_commit(repo, tag):
 
 
 
+def released_commit(repo, version, feed):
+    """The commit `version` was built from as main holds it, or None: its tag's, which a rewrite of
+    main's history moves along while a published feed keeps the old name, else the feed's own."""
+    return (tag_commit(repo, f"v{version}") if version else None) or (feed["commit"] if feed else None)
+
+
+
 def newest_release(repo, channel):
     """The newest version published on the channel, by semver, or None before the first."""
     tags = run(["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100",
@@ -859,7 +866,7 @@ def resolve(args):
         if not args.draft and (not args.scheduled or not args.sha) and (why := whole_run_state(repo)):
             return not_yet(why)
         feed = None if args.draft else read_feed(repo, "nightly")
-        since = feed["commit"] if feed else None
+        since = released_commit(repo, feed["version"], feed) if feed else None
         requested = on_main(args.sha, "nightly") if args.sha else None
         green = None if requested else newest_green(repo, since)
         chosen = requested or green
@@ -897,7 +904,7 @@ def resolve(args):
             feed = read_feed(repo, "nightly")
             if not feed:
                 raise Refused("No nightly feed is published, so name the stable release's commit.")
-        commit = on_main(args.sha or feed["commit"], "stable")
+        commit = on_main(args.sha or released_commit(repo, feed["version"], feed), "stable")
         if why := ci_state(repo, commit):
             raise Refused(f"{commit[:12]}'s CI is not green: {why}.")
         resolved = commit_version("stable", commit, args.version or None)
@@ -969,6 +976,7 @@ def release_order(repo, channel, version, commit, tag, draft, names=(WINDOWS_FEE
         offered[name] = False
         if previous == commit:
             continue
+        previous = released_commit(repo, feed["version"], feed) if feed else ""
         if previous and run(["git", "merge-base", "--is-ancestor", previous, commit], check=False).returncode != 0:
             raise Refused(f"The {channel} feed's {name} was built from {previous}, which {commit[:12]} does not contain.")
         refuse_older(version, feed and feed["version"], f"which the {channel} feed's {name} offers")
@@ -1151,8 +1159,7 @@ def publish(args):
             notes = json.loads(taken_notes(repo, tag, existing, dist).read_text(encoding="utf-8"))
         else:
             previous = newest_release(repo, channel)
-            since = (tag_commit(repo, f"v{previous}") if previous else None) or (
-                feeds[WINDOWS_FEED]["commit"] if feeds.get(WINDOWS_FEED) else "")
+            since = released_commit(repo, previous, feeds.get(WINDOWS_FEED)) or ""
             notes = release_notes(repo, version, previous, since, commit, date)
             (dist / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8", newline="\n")
             source = f" Candidate run {chosen['run']}." if chosen.get("run") else ""

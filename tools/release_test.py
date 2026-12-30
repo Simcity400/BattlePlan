@@ -195,6 +195,23 @@ class ReleaseOrder(unittest.TestCase):
             with self.assertRaisesRegex(release.Refused, "not newer than 1.4.4, which the stable feed's latest-linux.json offers"):
                 self.order(None, None, linux={"commit": "a" * 40, "version": "1.4.4"})
 
+    def test_a_feed_from_before_mains_history_was_rewritten_is_followed_by_its_releases_tag(self):
+        old, moved, commit = "a" * 40, "d" * 40, "b" * 40
+        feed = {"commit": old, "version": "1.4.2"}
+        contained = lambda command, **_: mock.Mock(returncode=0 if command[3:] == [moved, commit] else 1)
+        for draft in (True, False):
+            for tagged, refusal in ((moved, None), (None, old), ("c" * 40, "c" * 40)):
+                tags = {"v1.4.2": tagged}
+                with self.subTest(draft=draft, tagged=tagged), mock.patch.multiple(
+                        release, on_main=mock.DEFAULT, read_feed=mock.Mock(return_value=feed), run=mock.Mock(side_effect=contained),
+                        tag_commit=mock.Mock(side_effect=lambda repo, tag: tags.get(tag)), newest_release=mock.Mock(return_value="1.4.2")):
+                    order = lambda: release.release_order("owner/repo", "stable", "1.4.3", commit, "v1.4.3", draft, FEEDS)
+                    if refusal:
+                        with self.assertRaisesRegex(release.Refused, f"was built from {refusal}, which bbbbbbbbbbbb does not contain"):
+                            order()
+                    else:
+                        self.assertEqual(order(), ({name: feed for name in FEEDS}, None, {name: False for name in FEEDS}))
+
     def test_a_feed_emptied_by_a_failed_upload_reads_as_none(self):
         emptied = mock.Mock(returncode=1, stdout="", stderr="no assets to download")
         with mock.patch.object(release, "run", return_value=emptied):
@@ -286,7 +303,7 @@ class Resolve(unittest.TestCase):
         settings = dict(repository=mock.Mock(return_value="owner/repo"), git=mock.Mock(return_value=""),
                         on_main=mock.Mock(return_value="b" * 40),
                         read_feed=mock.Mock(return_value={"commit": "a" * 40, "version": "1.4.3-nightly.20261121.900"}),
-                        run=mock.Mock(return_value=mock.Mock(returncode=1)),
+                        run=mock.Mock(return_value=mock.Mock(returncode=1)), tag_commit=mock.Mock(return_value=None),
                         ci_state=mock.Mock(return_value=None), nightly_going=mock.Mock(return_value=None),
                          newest_release=mock.Mock(return_value=None),
                         newest_green=mock.Mock(return_value="b" * 40), whole_run_state=mock.Mock(return_value=None),
@@ -326,6 +343,16 @@ class Resolve(unittest.TestCase):
         going = mock.Mock(return_value="main's whole-workspace CI run of bbbbbbbbbbbb is still going")
         self.assertEqual(self.resolve(sha="b" * 40, whole_run_state=going)["due"], "true",
                          "the daily run starts its nightly as its last job, so it is still going")
+
+    def test_a_release_starts_from_the_tag_of_a_feed_whose_commit_left_main(self):
+        tag = mock.Mock(return_value="d" * 40)
+        green = mock.Mock(return_value="b" * 40)
+        self.assertEqual(self.resolve(newest_green=green, tag_commit=tag)["due"], "true")
+        green.assert_called_once_with("owner/repo", "d" * 40)
+        tag.assert_called_with("owner/repo", "v1.4.3-nightly.20261121.900")
+        line = mock.Mock(side_effect=lambda commit, channel: commit)
+        self.assertEqual(self.resolve(channel="stable", scheduled=False, on_main=line, tag_commit=tag,
+                                      commit_version=mock.Mock(return_value="1.4.3"))["commit"], "d" * 40)
 
     def test_a_scheduled_nightly_waits_for_a_change_besides_a_stable_releases_version_bump(self):
         bump = f"{release.BUMP_AUTHOR}\x00Release: v1.4.3 is the workspace version"
