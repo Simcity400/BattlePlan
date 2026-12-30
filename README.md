@@ -52,7 +52,7 @@ Each campaign is saved as one self-contained `.battleplan` file:
 - **Windows:** `%LOCALAPPDATA%\BattlePlan\captures`
 - **Linux:** `$XDG_DATA_HOME/battleplan/captures` (usually `~/.local/share/battleplan/captures`)
 
-Choose **Show in folder** in the recorder to open your recordings folder directly.
+Choose **Show In Folder** in the recorder to open your recordings folder directly.
 
 ### Nightly, stable and automatic updates
 
@@ -70,7 +70,7 @@ You need your own copy of Hearts of Iron IV to record and to see the map and gam
 
 ### Supported game builds
 
-This release is built and verified for **Hearts of Iron IV 1.20.2.1** on Windows and native Linux (`1.19.5.0` is also recognised on Windows). Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) after each HOI4 patch.
+This release is built and verified for **Hearts of Iron IV 1.20.2.1** on Windows and native Linux (`1.19.5.0` is also recognised on Windows, and `1.20.2.0` on native Linux). Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) after each HOI4 patch.
 
 If your game version has not been verified yet, the recorder warns you instead of refusing to attach. Each part checks itself on the running build; anything that cannot be verified is withheld rather than guessed.
 
@@ -84,7 +84,7 @@ Closing or minimising the panel leaves BattlePlan Recorder in the tray. In recor
 
 ### On Linux
 
-Choose your game, Paradox user and recordings folders in **Settings → Folders**. Open the recorder from the sidebar or run `battleplan --recorder` (for the AppImage, `./BattlePlan.AppImage --recorder`).
+Choose your game, Paradox user and recordings folders in **Settings → Folders**. Open the recorder from the sidebar or run `battleplan --recorder` (for the AppImage, `./battleplan-*.AppImage --recorder`).
 
 #### Native Linux game
 
@@ -137,13 +137,13 @@ claude mcp add --scope user battleplan -- battleplan-cli mcp
 For other MCP clients, use `battleplan-cli` as the command and `mcp` as its argument.
 
 - On Windows and with the Linux `.deb`, run `battleplan-cli --help` or `battleplan-cli data --help`.
-- With the AppImage, pass commands after the AppImage path, such as `./BattlePlan.AppImage help` or `./BattlePlan.AppImage record status`. For MCP, give the client the full path to the AppImage and the argument `mcp`.
+- With the AppImage, pass commands after the AppImage path, such as `./battleplan-*.AppImage help` or `./battleplan-*.AppImage record status`. For MCP, give the client the full path to the AppImage and the argument `mcp`.
 
 ## Help
 
 - **Missing map or artwork** — Open **Settings → Folders** and choose **Detect Folders** or browse to the HOI4 installation and Paradox user folder.
-- **Missing replay** — Choose **Locate file…** and select the moved `.battleplan` file. In BattlePlan Recorder, choose **Recover** for an interrupted session or **Save** for a session waiting to be saved.
-- **Newer replay format** — Choose **Check for updates** on the replay, then **Update and reopen** once the download finishes.
+- **Missing replay** — Choose **Locate File** and select the moved `.battleplan` file. In BattlePlan Recorder, choose **Recover** for an interrupted session or **Save** for a session waiting to be saved.
+- **Newer replay format** — Choose **Check For Updates** on the replay, then **Update and reopen** once the download finishes.
 - **Reporting a problem** — Include your BattlePlan version, operating system, game version, mods, steps to reproduce, and what you expected and saw. Review the **Support Report** under **Settings → About & Data** for private information before posting to [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues/new).
 - [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) · [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues)
 
@@ -165,7 +165,7 @@ Build and launch the Linux desktop app with a separate development data folder:
 
 ```bash
 python tools/blood.py build linux-app --dev
-./build/dev/battleplan --data ../battleplan-dev
+./build/dev/battleplan --data "$HOME/battleplan-dev"
 ```
 
 For Windows targets, install `gcc-mingw-w64-x86-64-win32` and `g++-mingw-w64-x86-64-win32` in Ubuntu 24.04, prepare the Windows SDK with `xwin` as in [the setup action](.github/actions/blood/action.yml), and set `BLOOD_XWIN` and `BATTLEPLAN_TARGET=windows`:
@@ -181,12 +181,12 @@ Then run the staged tests or built app from Windows PowerShell in the same check
 
 ```powershell
 python tools/blood/kit.py run-tests --stage build/tests
-.\build\dev\battleplan.exe --data ..\battleplan-dev
+.\build\dev\battleplan.exe --data "$env:USERPROFILE\battleplan-dev"
 ```
 
 Other targets for `tools/blood.py build` are `cli`, `recorder` and `collector` on Windows, and `linux-cli`, `linux-recorder` and `linux-collector` on Linux. For HTTP kit downloads and offline checkouts, see [ADR 1462](docs/adr/1462-pinned-compiler.md#getting-the-files).
 
-Install Python check tools with `python -m pip install --only-binary=:all: -r tools/python-requirements.txt`. Run `python tools/ci.py check` before pushing. The [release workflow](.github/workflows/release-candidate.yml) packages releases with `python tools/package_release.py pack`.
+Install Python check tools with `python -m pip install --only-binary=:all: -r tools/python-requirements.txt`. Run `python tools/ci.py check` before pushing. The [release candidate workflow](.github/workflows/release-candidate.yml) packages releases with `python tools/package_release.py pack`.
 
 ## Contributing
 
