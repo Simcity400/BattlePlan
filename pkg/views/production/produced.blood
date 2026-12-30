@@ -10,7 +10,12 @@ namespace views.production
 struct ProducedCountry { slot: u32, lines_ic: u16, lines_units: u16, sites_ic: u16, sites_units: u16, is_recorded: bool, lacks_categories: bool }
 /// An equipment type within a category. `key`: its word, or "" where the recording has none. `can_rework`: some design of it can be converted or
 /// refitted. `row`: the first of its rows, which names it.
-struct ProducedKind { category: facts.shared.Category, key: str, name: value.Value<value.Text>, can_rework: bool, row: u32 }
+struct ProducedKind { group: facts.production.ModelGroup, key: str, name: value.Value<value.Text>, can_rework: bool, row: u32 }
+fn ProducedKind.is_naval(kind: ProducedKind) -> bool { kind.group.domain == .Naval }
+fn ProducedKind.row_key(kind: ProducedKind) -> str {
+    let first = if kind.group.category is .Some(category) { category.token() } else { match kind.group.domain { .Land => "land", .Air => "air", .Naval => "naval" } }
+    "$first/${kind.key}"
+}
 /// A design of a country. `country`, `kind`: places in the lists.
 @derive(Copy)
 struct ProducedDesign { variant: u64, country: u32, kind: u32, row: u32 }
@@ -53,7 +58,7 @@ fn Produced.unnamed(answer: facts.kit.Answer, hour: i32) -> (Produced, record.ho
             .Rocket(design) => (design, true)
         }
         let .Some(country) = countries.get_cloned(slot) else { continue }
-        let .Some(category) = facts.production.model_category(answer, at) else {
+        let .Some(group) = facts.production.model_group(answer, at) else {
             own.countries[country.to_u64()].lacks_categories = true
             continue
         }
@@ -61,7 +66,7 @@ fn Produced.unnamed(answer: facts.kit.Answer, hour: i32) -> (Produced, record.ho
         let kind = kinds.get_cloned(word) ?? own.kinds.len().to_u32()
         if kind.to_u64() == own.kinds.len() {
             kinds.insert(word, kind)
-            own.kinds.push(ProducedKind { category, key: "", name: missing_words(NO_KIND_NAME), can_rework: false, row: at.to_u32() })
+            own.kinds.push(ProducedKind { group, key: "", name: missing_words(NO_KIND_NAME), can_rework: false, row: at.to_u32() })
         }
         // One of which nobody knows whether it can is offered all the same.
         if !(answer.figure(facts.production.MODEL_REWORKS, at).is_zero()) { own.kinds[kind.to_u64()].can_rework = true }
@@ -140,10 +145,10 @@ fn Produced.name_kinds(mut own: Produced, names: facts.kit.Names) {
         let kind = own.kinds[at].clone()
         kind.key = if names.texts[facts.production.MODEL_TYPE_KEY][at] is .Some(word) { text_of_name(word) ?? "" } else { "" }
         kind.name = views.shared.text_at(names, facts.production.MODEL_TYPE, at, NO_KIND_NAME)
-        if !own.categories.any({ held => held.order == place_in_order(kind.category) }) {
-            own.categories.push(InCategory { order: place_in_order(kind.category), key: kind.category.token(), name: views.shared.text_at(names, facts.production.MODEL_CATEGORY, at, NO_MODEL_NAME), art: names.arts[facts.production.MODEL_CATEGORY_ART][at].clone() })
+        if kind.group.category is .Some(category) && !own.categories.any({ held => held.order == place_in_order(category) }) {
+            own.categories.push(InCategory { order: place_in_order(category), key: category.token(), name: views.shared.text_at(names, facts.production.MODEL_CATEGORY, at, NO_MODEL_NAME), art: names.arts[facts.production.MODEL_CATEGORY_ART][at].clone() })
         }
-        let place = kinds.find_index({ held => held.category == kind.category && held.key == kind.key }) ?? kinds.len()
+        let place = kinds.find_index({ held => held.group == kind.group && held.key == kind.key }) ?? kinds.len()
         if place == kinds.len() { kinds.push(kind) } else if kind.can_rework { kinds[place].can_rework = true }
         places.push(place.to_u32())
     }

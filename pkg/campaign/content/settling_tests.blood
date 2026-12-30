@@ -174,6 +174,31 @@ test "the digests of files that were read beside others are written as soon as n
         assert is_read && when_told == (true, false) && behind
     }
 }
+test "files that are let go leave the digests that their comparison has read, told or not, the campaign's or others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, content.layers.Readers, lua.Native, sys.maths.C } {
+        for (has_changed, is_told) in [(false, false), (false, true), (true, false), (true, true)] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-digests-left")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            put("$root/game/common/defines/rules.lua", "NDefines = { Group = { rate = 2 } }")?
+            let (identity, bytes) = recorded_game(root)?
+            if has_changed { put("$root/game/common/defines/rules.lua", "NDefines = { Group = { rate = 26 } }")? }
+            let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+            let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+            let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stop, mut memory)
+            defer files.close()
+            files.use_sample_words()
+            let is_read = files.read_beside(stop, { => false }, { => true })
+            files.weigh(stop)?
+            if is_told { let _ = files.settle(stop)? }
+            files.leave_digests(mut memory)
+            let next = content.layers.mount_recorded_with(mounted_as(identity), .Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), "", content.layers.ResolveOptions { compares_later: false, ..places.clone() }, .None, mut memory)?
+            let (known, read_anew) = (next.is_compared(), next.hashed.files_read)
+            let _ = next.close()
+            assert is_read && known && read_anew == 0
+        }
+    }
+}
 test "the game's speeds are neither told nor called missing before the installed files are compared" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         for has_changed in [false, true] {

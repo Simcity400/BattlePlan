@@ -533,7 +533,13 @@ priv fn HeldFiles.vouch(mut held: HeldFiles) {
     held.files.vouch()
     held.own.vouch(held.files)
 }
-priv fn let_go(mut held: Vec<HeldFiles>) { for own in move std.mem.replace(mut held, Vec.new_linear<HeldFiles>()) { own.close() } }
+/// The keeper, the map and the pages all mount the files anew behind this, and find in the book what these have read.
+priv fn let_go(mut held: Vec<HeldFiles>, mut memory: content.layers.Memory) needs { campaign.content.Reading } {
+    for own in move std.mem.replace(mut held, Vec.new_linear<HeldFiles>()) {
+        own.files.leave_digests(mut memory)
+        own.close()
+    }
+}
 /// Mounts the game's files of the recording, reads what the page and the names need, and answers the app's requests.
 priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Begun>, work: std.sync.Channel<campaign.making.Work>, orders: std.sync.Channel<KeeperWork>, lists: LaneLists, shades: Shades, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside, window.changes.Callbacks } {
     let .Some(first) = (try states.recv()).ok() else { return }
@@ -603,7 +609,7 @@ priv fn keep_with(
     loop {
         // What is open and read is of other files than those that are wanted now.
         if keeping.owes is .Some(than_recorded) {
-            let_go(mut held)
+            let_go(mut held, mut keeping.memory)
             ask.say_of_files(.OtherFiles { than_recorded }, inbox)
         }
         keeping.owes = .None
@@ -627,7 +633,7 @@ priv fn keep_with(
         // The files are the same for the next state, and for the next try when only the recording did not answer.
         let is_left_open = done is .Err(failure) && is_unread(failure)
         let is_vouched = done is .Ok(.Compared) && !is_begun_anew && !than_recorded
-        if than_recorded || !(is_left_open || is_vouched || done is .Ok(.Changed)) { let_go(mut held) }
+        if than_recorded || !(is_left_open || is_vouched || done is .Ok(.Changed)) { let_go(mut held, mut keeping.memory) }
         match move done {
             .Ok(.Over) => break
             .Ok(.Compared) => {

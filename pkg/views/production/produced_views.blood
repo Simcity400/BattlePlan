@@ -124,7 +124,8 @@ priv fn ProducedShown.over_period(mut shown: ProducedShown, options: views.share
     if produced_measure(options) == .Total || shown.by_units || !shown.reworks { return }
     let .Kind(kind) = shown.level.node else { return }
     let own: view ProducedKind = produced.kinds[kind.to_u64()]
-    let .Some(token) = types.exact_token(own.key, own.category) else { return }
+    let of_type = if own.group.category is .Some(category) { types.exact_token(own.key, category) } else { types.token(own.key, if own.is_naval() { .OtherShips } else { .Land }) }
+    let .Some(token) = of_type else { return }
     let rows: Vec<ProducedFigures> = []
     let all: Vec<value.Value<value.number.Fixed>> = []
     for row in 0..series.keys.len() {

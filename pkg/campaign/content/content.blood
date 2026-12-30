@@ -535,6 +535,8 @@ pub fn Files.have_turned_out_other(files: Files) -> bool { !files.mounts.is_empt
 pub fn Files.are_not_as_drawn(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].is_compared() && files.mounts[0].definition_gap() is .Some(_) }
 /// What the next opening of the same files has to know of these: call it before they are closed. Files whose names are withheld teach it as well, for they are compared like all others: forgotten, the comparison would end every opening anew.
 pub fn Files.teach(files: Files, mut memory: content.layers.Memory) { if !files.mounts.is_empty() { memory.learn(files.mounts[0]) } }
+/// Writes what their comparison has read, wherever `settle` has stopped (`content.layers.Mount.leave_digests`): call it before they are closed, and before anybody is told to read others in their place.
+pub fn Files.leave_digests(files: Files, mut memory: content.layers.Memory) needs { Reading } { if !files.mounts.is_empty() { files.mounts[0].leave_digests(mut memory) } }
 /// Keeps what was made of them since `settle` was done, that of pictures too. A folder that cannot be written costs the next opening some time, and this one nothing.
 pub fn Files.keep_made(files: Files) needs { Reading } { if !files.mounts.is_empty() { let _ = files.mounts[0].keep_made() } }
 priv fn changed_meanwhile() -> content.Failure { content.Failure { cause: .System, why: CHANGED.clone() } }

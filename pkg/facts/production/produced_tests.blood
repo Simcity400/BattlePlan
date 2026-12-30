@@ -68,6 +68,38 @@ test "what was produced is told line by line as each hour alone tells it, whiche
     }
 }
 
+test "production lines can still be assigned to factories or dockyards from recorded design flags alone" {
+    let spelling = facts.kit.made_table([facts.shared.LITERAL], .Complete, [
+        (facts.kit.key(0, GUN.to_u64()), [facts.kit.text("gun")])
+        (facts.kit.key(0, SHIP.to_u64()), [facts.kit.text("ship")])
+    ])
+    let variants = facts.kit.made_table([ARCHETYPE, DESIGN_FLAGS], .Complete, [
+        (facts.kit.key(0, 1), [.Number(GUN.to_i64()), .Unrecorded])
+        (facts.kit.key(0, 2), [.Number(GUN.to_i64()), .Number(0)])
+        (facts.kit.key(0, 3), [.Number(SHIP.to_i64()), .Number(record.tables.domains.economy.EquipmentDomain.Naval.flags().to_i64())])
+    ])
+    let tables = facts.kit.standing(10, TYPE_NAME_READS, [spelling, variants])
+    let sweep = TypeNameSweep.new()
+    let past = facts.sweep.Past.starting(tables.held_copy())
+    past.becomes(10, 10, tables.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    let names = sweep.found()
+    assert names.names.len() == 2
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let before = ProducedTotals.first(.Some(names))
+        let parts: Vec<PartMade> = [
+            PartMade { part: GUN, amount: Amount.known(game.number.Wide.from_i64(70)) }
+            PartMade { part: SHIP, amount: Amount.known(game.number.Wide.from_i64(30)) }
+        ]
+        let whys = Whys.none()
+        let built: Map<u32, u8> = Map.new()
+        push_builders(tables, before, mut parts, mut built, mut whys)
+        assert parts.len() == 4
+        assert parts[2].part == MILITARY_TYPES && parts[2].amount == parts[0].amount
+        assert parts[3].part == DOCKYARD_TYPES && parts[3].amount == parts[1].amount
+    }
+}
+
 priv fn of_design_token(country: u32, design: u64, purpose: u64, units: i64, spent: i64, token: u32) -> (record.file.Key, Vec<facts.kit.Made>) {
     let variant = (design << 32) | 7
     (facts.kit.key((country.to_u64() << 8) | (variant >> 56), (variant << 8) | purpose), [.Number(units), .Number(0), .Number(spent), .Number(0), .Number(token.to_i64())])
@@ -75,8 +107,17 @@ priv fn of_design_token(country: u32, design: u64, purpose: u64, units: i64, spe
 
 priv fn handed_on_hour(hour: i32, designs: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.Tables {
     let words: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, GUN.to_u64()), [facts.kit.text("gun")]), (facts.kit.key(0, SHIP.to_u64()), [facts.kit.text("ship")]), (facts.kit.key(0, LATER.to_u64()), [facts.kit.text("cannon")])]
+    let fields: Vec<facts.kit.Field> = [DESIGN_FLAGS]
+    for field in produced_models_handed_on_reads() { if field.table == DESIGN_FLAGS.table && field != DESIGN_FLAGS { fields.push(field) } }
+    let variants: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for domain in [record.tables.domains.economy.EquipmentDomain.Land, .Naval, .Air] {
+        let row: Vec<facts.kit.Made> = [.Number(domain.flags().to_i64())]
+        for _ in 1..fields.len() { row.push(.Unrecorded) }
+        variants.push((facts.kit.key(0, ((variants.len() + 1) << 32) | 7), row))
+    }
     facts.kit.standing(hour, produced_models_handed_on_reads(), [
         facts.kit.made_table([facts.shared.LITERAL], .Complete, words)
+        facts.kit.made_table(fields, .Complete, variants)
         facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, designs)
         facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [(facts.kit.key(0, 0), [.Number(0), .Number(1), .Number(0)]), (facts.kit.key(11, (3u64 << 32) | 7), [.Number(0), .Number(1), .Number(0)])])
         facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(1, 6, 12), [facts.kit.text("ITA")])])
@@ -114,4 +155,8 @@ test "ModelTotals.handed_on compacts design and word pools with no duplicates or
     // Carried look for country 12 (only seen in load 0) still resolves its word cleanly after 100 loads.
     let .Some(carried) = totals.kept_look([12u32], 1u8, (2u64 << 32) | 7) else { assert false; return }
     assert totals.kept_word(carried) == .Some("cannon")
+    assert carried.domain == .Some(.Naval)
+    let .Some(line) = totals.kept_look([11u32], 1u8, (1u64 << 32) | 7) else { assert false; return }
+    let .Some(site) = totals.kept_look([11u32], 2u8, (3u64 << 32) | 7) else { assert false; return }
+    assert line.domain == .Some(.Land) && site.domain == .Some(.Air)
 }

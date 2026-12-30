@@ -362,6 +362,64 @@ test "a keeper who gives way to a map tells what the comparison beside him has f
     } }
 }
 
+/// Waits for the word that the files are others, looks then whether the digests of these stand in the cache folder, and sends the keeper away.
+priv fn book_when_told(inbox: Inbox, orders: std.sync.Channel<KeeperWork>, book: str) -> Option<bool> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, wgpu.Gpu } {
+    let found: Option<bool> = .None
+    for _ in 0..6_000 {
+        if said(inbox).contains("o") {
+            found = .Some(std.sys.Fs.exists(book) ?? false)
+            break
+        }
+        let _ = try std.tasks.sleep(std.time.millis(10))
+    }
+    let _ = orders.send(.Stop)
+    found
+}
+test "a keeper whose comparison finds a changed mod leaves the digests before he says so, and nobody reads the game a second time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, window.changes.Callbacks } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-keeper-digests")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes, places) = a_changed_game(root)?
+        std.sys.Fs.write("$root/r.battleplan", std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let (ask, stops) = (an_opening("$root/r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let begun = Begun { known: campaign_.known(), records: if campaign_.records() is .Some(own) { .Some(own.to_owned()) } else { .None }, line: .None }
+        campaign_.close()
+        let hand = campaign.open.Hand.open(begun.known, stops.recording)?
+        errdefer hand.close()
+        let host = app.simulator.host.Host.new()
+        errdefer host.close()
+        let (when_told, waits) = (Option<bool>.None, false)
+        let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [] }
+        provide { app.simulator.host.Through(host) } {
+            let files = campaign.content.Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stops.files, mut keeping.memory)
+            waits = !files.is_compared()
+            let (inbox, orders, works, lists) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), LaneLists.new())
+            let (store, artwork, held) = (shade.Store.open(.None), shade.Artwork.open(Option<wgpu.Card>.None), Vec.new_linear<HeldFiles>())
+            held.push_linear(HeldFiles { own: campaign.content.Content.nothing(files), telling: campaign.content.Telling.new(), files: move files })
+            scope {
+                let looking = fork { book_when_told(inbox, orders, "$root/cache/content-hashes-v4.bin") }
+                keep_with(ask, begun, hand.recording, mut held, mut keeping, stops, works, orders, lists, Shades { store, artwork }, host, inbox)
+                when_told = looking.join_ok()
+            }
+            for own in move held { own.close() }
+            lists.close()
+            artwork.close()
+            store.close()
+            works.close_drain { move left => left.discard() }
+            orders.release()
+            inbox.close()
+        }
+        let anew = mounted_for_map(identity, bytes, content.layers.ResolveOptions { compares_later: false, ..places.clone() })?
+        let (is_compared, read_anew) = (anew.is_compared(), anew.hashed.files_read)
+        let _ = anew.close()
+        host.close()
+        hand.close()
+        assert waits && when_told == .Some(true) && is_compared && read_anew == 0
+    } }
+}
+
 test "after cancelling a close the original keeper can read the campaign again" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {

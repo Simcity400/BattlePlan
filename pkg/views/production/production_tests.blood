@@ -157,6 +157,21 @@ priv fn some_production() -> Produced {
 }
 priv fn scope_of(produced: Produced) -> ProducedScope { ProducedScope { produced, is_naval: false, reworks: true, by_units: false, countries: .None } }
 
+test "recorded domains keep the country and IC when the installed production categories are unavailable" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 50 }, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    put_country(mut answer, 1)
+    put_design(mut answer, 1, 7, 10, -1, [(5, .Some(70)), NOT_MADE])
+    put_design(mut answer, 1, 8, 11, -2, [(4, .Some(30)), NOT_MADE])
+    put_design(mut answer, 1, 9, 12, -3, [(1, .Some(50)), NOT_MADE])
+    let (own, _) = Produced.unnamed(answer, 50)
+    assert !own.countries[0].lacks_categories && own.kinds.len() == 3
+    assert own.kinds[1].group.domain == .Air && own.kinds[1].group.category is .None
+    let scope = scope_of(own)
+    assert scope.whole(.Top) == amount(100) && scope.children(.Top).len() == 2
+    scope.is_naval = true
+    assert scope.whole(.Top) == amount(50) && scope.children(.Top).len() == 1
+}
+
 test "a part that has nearly all of the whole is shown by its own parts" {
     let produced = some_production()
     assert produced.countries.len() == 2 && produced.kinds.len() == 3 && produced.designs.len() == 4 && produced.leaves.len() == 5
@@ -171,7 +186,7 @@ test "a part that has nearly all of the whole is shown by its own parts" {
 test "how much a part has goes by its worth, not by the places that it is written with" {
     let produced = some_production()
     // 400.00001 IC of tanks beside 1,100 on land. The Rust app adds up 40,000,001 and 1,100, and keeps such a group shut.
-    for leaf in mut produced.leaves { if produced.kinds[leaf.kind.to_u64()].category == .Armor { leaf.ic = 40_000_001 } }
+    for leaf in mut produced.leaves { if produced.kinds[leaf.kind.to_u64()].group.category == .Some(.Armor) { leaf.ic = 40_000_001 } }
     assert scope_of(produced).level([.Top], widget.core.Kept { opened: [], colours: [] }).opened == .Some("c:interface_category_land")
 }
 test "a type is split by what was made new, and that by the designs of each country" {

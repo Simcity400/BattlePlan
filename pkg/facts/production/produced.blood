@@ -102,13 +102,13 @@ priv fn Counting.place(counting: Counting) -> u64 { (if counting.is_units { 0u64
 /// runs it was not known. It is the same for every choice.
 ///
 /// `builders`: the words of the types that the line knows by this run, and whether dockyards build them, or nothing for a type that none
-/// builds. The game's files say it, and a drawing cannot ask them.
+/// builds. Use a recorded builder where the game files can no longer supply a category.
 pub struct ProducedTotals { made: facts.kit.Banked<(u32, u32)>, builders: Map<str, u8> }
 priv const PRODUCED_COUNTS: u64 = 8
 priv const BY_NOBODY: u8 = 0
-priv const BY_FACTORIES: u8 = 1
-priv const BY_DOCKYARDS: u8 = 2
-priv const BY_UNKNOWN: u8 = 3
+const BY_FACTORIES: u8 = 1
+const BY_DOCKYARDS: u8 = 2
+const BY_UNKNOWN: u8 = BY_FACTORIES | BY_DOCKYARDS
 /// `names`: the types that were named in the run that begins.
 pub fn ProducedTotals.first(names: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } {
     let builders: Map<str, u8> = Map.new()
@@ -149,8 +149,14 @@ priv fn add_builders(mut builders: Map<str, u8>, names: Option<view TypeNamesFou
     let .Some(found) = names else { return }
     for name in found.names {
         let word = std.text.from_utf8_lossy(name.word)
-        if builders.contains(word) { continue }
-        if facts.shared.category_of(word, false) is .Ok(category) { builders.insert(word, if category is .Some(own) { if own.is_naval() { BY_DOCKYARDS } else { BY_FACTORIES } } else { BY_NOBODY }) }
+        let category = facts.shared.category_of(word, false)
+        if category is .Ok(.Some(own)) {
+            builders.insert(word, if own.is_naval() { BY_DOCKYARDS } else { BY_FACTORIES })
+        } else if name.builders != 0 {
+            // The same word can turn up in several runs. Conflicting flags leave its builder unknown.
+            let recorded = (builders.get_cloned(word) ?? 0) | name.builders
+            builders.insert(word, recorded)
+        } else if category is .Ok(.None) && !builders.contains(word) { builders.insert(word, BY_NOBODY) }
     }
 }
 

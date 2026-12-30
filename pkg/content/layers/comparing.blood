@@ -144,11 +144,17 @@ pub fn Mount.accept_weighed(mount: Mount) -> bool {
 }
 /// Writes any deferred hash book and digested layer caches queued by `weigh` or an incremental update.
 pub fn Mount.flush_unsaved(mount: Mount) needs { content.Reading } {
+    let memory = Memory.new()
+    mount.save_digests(mut memory)
+}
+/// The same before the mount is let go, also of a comparison that nobody was told of: whoever mounts these files next doesn't read all of them once more. What another program keeps from being written now goes into `memory`.
+pub fn Mount.leave_digests(mount: Mount, mut memory: Memory) needs { content.Reading } {
+    let _ = mount.accept_weighed()
+    mount.save_digests(mut memory)
+}
+priv fn Mount.save_digests(mount: Mount, mut memory: Memory) needs { content.Reading } {
     let unsaved = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved, .None) }
-    if move unsaved is .Some((book, game_dir, user_dir)) {
-        let memory = Memory.new()
-        let _ = close_book(book, game_dir, user_dir, mut memory)
-    }
+    if move unsaved is .Some((book, game_dir, user_dir)) { let _ = close_book(book, game_dir, user_dir, mut memory) }
     let unsaved_layers = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved_layers, .None) }
     if move unsaved_layers is .Some((cache_dir, layers)) {
         if cache_dir != "" { keep_layers(joined(cache_dir, "layers"), true, layers, .None) }

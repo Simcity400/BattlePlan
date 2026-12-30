@@ -33,9 +33,9 @@ priv fn outputs_by_type(options: views.shared.Options, on: views.shared.Ground, 
     let branch = options.choice(BRANCH)
     let types: std.BTreeMap<u32, TypeOutput> = std.BTreeMap.new()
     for leaf in produced.leaves {
-        let category = produced.kinds[leaf.kind.to_u64()].category
-        if leaf.country != own[0] || category.is_naval() != is_naval { continue }
-        if !is_naval && ((branch == LAND_BRANCH && category == .Air) || (branch == AIR_BRANCH && category != .Air)) { continue }
+        let kind: view ProducedKind = produced.kinds[leaf.kind.to_u64()]
+        if leaf.country != own[0] || kind.is_naval() != is_naval { continue }
+        if !is_naval && ((branch == LAND_BRANCH && kind.group.domain == .Air) || (branch == AIR_BRANCH && kind.group.domain != .Air)) { continue }
         let held = types.remove(leaf.kind) ?? TypeOutput { kind: leaf.kind, all: Output.NOTHING, designs: std.BTreeMap.new() }
         held.all.add(leaf)
         let design = held.designs.remove(leaf.design) ?? Output.NOTHING
@@ -93,7 +93,7 @@ fn produced_of_country(options: views.shared.Options, on: views.shared.Ground, i
     let next: u64 = 0
     for own in types {
         let kind: view ProducedKind = produced.kinds[own.kind.to_u64()]
-        let key: str = "${kind.category.token()}/${kind.key}"
+        let key: str = kind.row_key()
         let line = widget.table.Line.new(key)
         line.put(first, widget.table.Who { name: kind.name.clone(), art: type_picture(pictures, kind.key), sub: .Some(words(value.format.counted(own.designs.len().to_i64(), "Design", "Designs"))) })
         line.amount(made, own.all.units.value(produced, 0))
@@ -135,7 +135,7 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
     let next: u64 = 0
     for own in types {
         let kind: view ProducedKind = produced.kinds[own.kind.to_u64()]
-        let part = output_part("${kind.category.token()}/${kind.key}", kind.name, type_picture(pictures, kind.key), own.all, produced)
+        let part = output_part(kind.row_key(), kind.name, type_picture(pictures, kind.key), own.all, produced)
         // The first thing that is missing is what is told of the whole.
         if part.figure.reason() is .Some(reason) { if why is .None { why = .Some(reason.to_owned()) } }
         if part.figure.figure() is .Some(_) { all.units = all.units.wrapping_add(own.all.spent.units); all.measured += 1 }
