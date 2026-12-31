@@ -87,7 +87,7 @@ priv fn remaining_ms(deadline: u64) -> u32 needs { std.sys.Clock } fails { ReadE
 priv fn Stream.read_before(mut stream: Stream, most: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>, deadline: u64) -> Vec<u8> needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
     loop {
         let ms = remaining_ms(deadline)?
-        match (try stream.read_part(most, check_stopped, stop_event, evict_event, .Some(ms))) {
+        match move (try stream.read_part(most, check_stopped, stop_event, evict_event, .Some(ms))) {
             .Ok(bytes) => return bytes
             .Err(.TimedOut) => continue
             .Err(how) => fail how
