@@ -24,8 +24,9 @@ struct OtherKey { role: settings.campaigns.Role, recording: settings.campaigns.R
 enum OtherState { Asked, There, Refused(str), NoRoom, Anew }
 /// `again_from`: when it is asked once more, in seconds of the clock, for one whose file didn't answer. Its words stand until then.
 /// `has_own_still`: `OtherHours.still`, for whoever only sees the turns.
+/// `edition`: of what its keeper had read of its files when it was asked for. One that was refused is asked again when that is another one: whoever breaks a mod by a save mends it by the next, also while the broken one is still being read.
 /// `is_out`: the answer to its asking is still to come, whatever became of it meanwhile. Until then it isn't asked again, and isn't forgotten either: two answers for one campaign would be two of it in memory.
-struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false, has_own_still: bool = false }
+struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false, has_own_still: bool = false, edition: u64 = 0 }
 /// The still map of a campaign that was played with other files than the shown one. Its parts come one after the other: many at once would leave a tenth more memory lying, and nobody waits for them as for the shown map. Whoever opens the campaign
 /// brings those of its first picture (`read_with_own`), and what a camera needs behind that is a step of its own (`HoursStep.Part`). `number`: no other one has it. `portraits`: as `Maps.portraits`. `is_kept`: what was made of its files is written. `is_doubted`: its keeper has read files anew, and somebody has to look whether this map used one of them. `is_outdated`: it did.
 linear struct OwnStill { base: StillBase, parts: map.world.Parts, events: content.events.LazyEvents, number: u64, portraits: Option<u64> = .None, is_kept: std.sync.Atomic<bool>, is_doubted: std.sync.Atomic<bool>, is_outdated: std.sync.Atomic<bool> }
@@ -314,7 +315,7 @@ fn App.has_news_of_others(a: App, still: MapStill, signs: MapSigns) -> bool {
     if signs.other_read.len() != 0 || signs.other_news.len() != 0 || signs.other_newer.len() != 0 || signs.other_parts.len() != 0 { return true }
     let all = still.others
     let wanted = a.wanted_others()
-    for key in wanted { if a.own.maps.other_state(key) is .None || a.own.maps.is_other_due(key, a.clock.now) { return true } }
+    for key in wanted { if a.own.maps.other_state(key) is .None || a.is_other_due(key) { return true } }
     if still.source is .Some(shown) && shown.held.is_put_off() && all is .Some(those) { for own in those[..] { if !own.own.has_let_go { return true } } }
     let .Some(there) = all else { return false }
     if a.own.maps.lacks_room { return true }
@@ -578,16 +579,16 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
         others[at].hours.held.ask_own(reads)
     }
     for key in wanted {
-        let is_again = a.own.maps.is_other_due(key, a.clock.now)
+        let is_again = a.is_other_due(key)
         if a.own.maps.other_state(key) is .Some(_) && !is_again { continue }
         // Its maps leave in the next turn, and what they stand on behind them.
-        if a.own.maps.other_state(key) is .Some(.Anew) && a.own.maps.has_map_of(key) { continue }
+        if a.own.maps.is_without_map(key) && a.own.maps.has_map_of(key) { continue }
         let .Some(ask) = a.other_ask(key) else { continue }
         if !a.has_room_for_one_more() {
             a.goes_without(key)
             continue
         }
-        begin_asking(mut a.own.maps.others, key)
+        begin_asking(mut a.own.maps.others, key, a.edition_of(key))
         let _ = signs.other_asks.send(OtherAsk { key: key.clone(), ask, base: with_.base.key.clone(), room: a.room_for_own_still() })
     }
 }
@@ -644,14 +645,15 @@ priv fn App.teach_own_still(mut a: App, mut own: OtherHours, mut left: Vec<map.i
     }
 }
 /// It is out from here on. One whose file didn't answer keeps its words meanwhile.
-fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey) {
+fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey, edition: u64) {
     let state: OtherState = .Asked
     for own in others { if own.key == key && own.state is .Refused(_) { state = own.state.clone() } }
     others.retain({ own => own.key != key })
-    others.push(OtherSeen { key: key.clone(), state, is_out: true })
+    others.push(OtherSeen { key: key.clone(), state, is_out: true, edition })
 }
-fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.is_due(now) }) }
-fn OtherSeen.is_due(own: OtherSeen, now: f64) -> bool { !own.is_out && own.again_from is .Some(from) && now >= from }
+fn App.edition_of(a: App, key: OtherKey) -> u64 { if a.place_of(key.role) is .Some(at) { a.own.held[at].edition } else { 0 } }
+fn App.is_other_due(a: App, key: OtherKey) -> bool { a.own.maps.others.any({ own => own.key == key && own.is_due(a.clock.now, a.edition_of(key)) }) }
+fn OtherSeen.is_due(own: OtherSeen, now: f64, edition: u64) -> bool { !own.is_out && (own.again_from is .Some(from) && now >= from || own.state is .Refused(_) && own.edition != edition) }
 /// How long until one of them is asked again.
 fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
     let out: Option<f64> = .None
@@ -660,8 +662,10 @@ fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
 }
 fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
 fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
+    let edition: u64 = 0
+    for own in maps.others { if own.key == key { edition = own.edition } }
     maps.others.retain({ own => own.key != key })
-    maps.others.push(OtherSeen { key: key.clone(), state: state.clone() })
+    maps.others.push(OtherSeen { key: key.clone(), state: state.clone(), edition })
 }
 priv fn App.take_newer_other(mut a: App, shown: map.view.Held, mut others: Vec<OtherHours>, move one: (OtherKey, NewerHours)) needs { Drawing } {
     let (key, newer) = move one
