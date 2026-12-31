@@ -12,7 +12,7 @@ test "every card asks for columns that its tables have" {
         .Scripted("a mode"), .Unbuilt("a reason")
     ]
     let asks: Vec<Ask> = [
-        land_ask(), force_ask()
+        land_ask(), force_ask(), .AlliedPlans
         .Port(PortAsk { control: .Normal, members: [3], country: 1, visibility: 255, enemy: .None, orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, authored: .None })
         .NavalBase { province: 1, fleet: true }, .FactionTheatre { faction: 1, ordinal: 0 }, .Location(1), .Mines(1), .Accidents(1), .Occupation { state: 1, token: "a modifier" }
     ]
@@ -137,6 +137,8 @@ test "a list that can't be read is refused, for an empty one would say that nobo
 /// Whether a card asks for all of these columns.
 priv fn covers(ask: Ask, wanted: [record.derive.Reads]) -> bool { missing_of(record.derive.gathered(ask.reads()), record.derive.gathered(wanted)).is_empty() }
 test "a card asks for the columns that the rules it uses check" {
+    assert covers(.AlliedPlans, [record.derive.Reads { table: .ReservedCountryNaming, columns: "country_array" }])
+    assert !Ask.AlliedPlans.outlives_hour()
     for ask in [Ask.Mines(1), Ask.Accidents(1)] { assert covers(ask, record.derive.naval.CONTROL_READS) }
     assert covers(.Mines(1), map.base.sight.NATIVE_READS) && covers(.Mines(1), record.derive.wars.READS) && covers(.Mines(1), map.base.sight.MINE_READS)
     let air = Ask.Province { province: 1, card: .StrategicAir, routes: [], units: [], wings: [] }

@@ -272,13 +272,15 @@ pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.acc
             true
         }
         .Click | .ShowContextMenu => {
-            let (target, is_grey) = (stop.target.clone(), stop.is_unavailable())
+            let secondary = action is .ShowContextMenu
+            if secondary && !stop.opens_menu() { return false }
+            let (target, is_grey) = (stop.target.clone(), stop.is_unavailable() && !secondary)
             own.focus.set(.Some(target.clone()))
             if is_grey {
                 own.has_ring = true
                 return true
             }
-            own.pressed_keys.push((target, action is .ShowContextMenu))
+            own.pressed_keys.push((target, secondary))
             own.is_restless = true
             true
         }

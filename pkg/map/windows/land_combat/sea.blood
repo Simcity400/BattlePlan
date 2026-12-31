@@ -26,6 +26,8 @@ fn first_of<T>(held: Vec<T>) -> Option<view T> from { held } { if held.len() > 0
 
 /// Fills the window of the result of such a battle.
 fn bind_result_at_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, id: u64) {
+    // The result window handles these actions itself. Only their file's shortcuts appear on hover.
+    out.values.refuse_hovers(["open_details", "close_button", "dismiss_button"])
     if (try bind_result_head(mut out, desk, id)) is .Err(refusal) { out.refuse("Naval result $id: ${refusal.why}.") }
     map.windows.naval_combat.bind_details(mut out, desk, mut speech, .NavalResult(id))
     let held: Vec<record.tables.domains.land.NavalCombatResultDetailsRow> = []
@@ -35,16 +37,19 @@ fn bind_result_at_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.
     }
     let detail: Option<view record.tables.domains.land.NavalCombatResultDetailsRow> = first_of(held)
     bind_result_admirals(mut out, desk, id, detail)
-    if detail is .Some(result) {
-        for side in 0u64..2 { if lent(result.sides[side].commander_context) is .Some(commander) { bind_admiral_hovers(mut out, desk, "${side_name(side)}_leader/traits_grid", commander) } }
-    }
     // The game keeps no name: it makes the title anew from the place, and from whether planes struck a port (`NavalBattleTitle_Build`).
     if out.values.get("name") is .Some(own) && own.hidden { return }
     let place: Option<record.tables.domains.weather.NavalResultRow> = (try desk.frame.find_available<record.tables.domains.weather.NavalResultRow>(id)).ok() ?? .None
     if place is .Some(own) { out.bind("name", .Text(if own.flag_a != 0 { try desk.port_strike_title(own.province) } else { try desk.naval_title(own.province) })) }
 }
 priv fn bind_result_head(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
-    for path in ["attacker_details", "defender_details", "attacker_hq_leader", "defender_hq_leader"] { out.values.hide(path) }
+    for prefix in ["attacker", "defender"] {
+        out.values.hide("${prefix}_details")
+        out.values.hide("${prefix}_hq_leader")
+        // The flag is in the same container and remains visible without an admiral.
+        out.values.hide("${prefix}_leader/leader_frame")
+        out.values.hide("${prefix}_leader/leader_portrait")
+    }
     out.bind("dismiss_button", .Text((try desk.words.say("BUTTON_DISMISS", [])).map_err({ move refusal => content.Refused { why: "Naval result $id dismiss button text is hidden: ${refusal.why}." } })))
     if desk.frame.spot(.NavalResults, number_key(id)) is .None {
         out.withhold(["name", "attacker_leader/flag", "defender_leader/flag"], "Naval result $id is absent from NavalResults at hour ${desk.frame.hour}; its name and flags are hidden.")
@@ -228,7 +233,7 @@ priv fn bind_admiral_name(mut out: map.windows.land_combat.host.Bindings, desk: 
     out.bind(path, .Text((try admiral_name(desk, commander.name)).map_err({ move refusal => content.Refused { why: "Naval combat $id $label commander name is hidden: ${refusal.why}." } })))
     for at in 0u64..4 { out.values.set_text("header_container/${label}_stats/leader_stat_${ADMIRAL_SKILLS[at]}_text", "${commander.skills[at + 1]}") }
 }
-priv fn admiral_name(desk: map.windows.land_combat.host.Desk, bytes: [u8]) -> str fails { content.Refused } {
+fn admiral_name(desk: map.windows.land_combat.host.Desk, bytes: [u8]) -> str fails { content.Refused } {
     let name = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail content.Refused { why: "it is not UTF-8" } }
     desk.words.checked(name)?
 }

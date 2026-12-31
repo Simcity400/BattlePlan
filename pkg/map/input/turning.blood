@@ -695,11 +695,19 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
         })
         if under.is_ground && !own.figures.met.figures.is_empty() { found = own.card_of_figures(move found, under.province, extent) }
     }
+    let buttons: Vec<map.windows.land_combat.host.HoverArea> = if has_tips && found is .None { own.hover_of_controls(point) } else { [] }
+    // Like the map below it, this switch needs the viewing country's relations at the displayed hour.
+    if !buttons.is_empty() && std.slice.any(own.over[0].controls.placed(), { part => part.control is .Toggle(.AlliedPlans) && part.rect == buttons[0].rect }) {
+        found = .Some(CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: buttons[0].rect })
+    }
     if found is .Some(card) { own.card.follow(card, moment.at, own.still) } else { own.card.show_nothing() }
-    let buttons: Vec<map.windows.land_combat.host.HoverArea> = if own.card.rect is .None { own.hover_of_controls(point) } else { [] }
     let hover: Option<map.windows.land_combat.host.MapHover> = .None
-    if !buttons.is_empty() { hover = .Some(map.windows.land_combat.host.MapHover { text: buttons[0].text ?? "", later: words_of(buttons[0].later), shortcut: words_of(buttons[0].shortcut), anchor: buttons[0].anchor, rect: buttons[0].rect, province: .None }) }
-    if own.card.rect is .Some(rect) { hover = .Some(map.windows.land_combat.host.MapHover { text: own.card.title, later: .Some(own.card.body), rect, province: own.card.province }) }
+    if !buttons.is_empty() {
+        let later: Option<view str> = if own.card.rect is .Some(_) { .Some(own.card.body) } else { words_of(buttons[0].later) }
+        hover = .Some(map.windows.land_combat.host.MapHover { text: buttons[0].text ?? "", later, shortcut: words_of(buttons[0].shortcut), anchor: buttons[0].anchor, rect: buttons[0].rect, province: .None })
+    } else if own.card.rect is .Some(rect) {
+        hover = .Some(map.windows.land_combat.host.MapHover { text: own.card.title, later: .Some(own.card.body), rect, province: own.card.province })
+    }
     let nanoseconds = (now.seconds.max(0.0) * 1000000000.0).to_u64()
     let was = own.limits.tip.clone()
     let slot = if point is .Some(at) { own.over[0].window_at(at) ?? MAIN_WINDOW } else { MAIN_WINDOW }

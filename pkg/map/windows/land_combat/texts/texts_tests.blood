@@ -165,6 +165,7 @@ test "a portrait tells title, name, what he learns and the initiative" {
     let own = texts()?
     let words = Wording.bare(own)
     let ask = PortraitAsk { name: std.bytes.of_str("Ann"), category: ADMIRAL }
+    assert titled_name(words, ADMIRAL, 0, "Ann")? == "Admiral Ann"
     assert ask.learning.is_empty() && !ask.has_initiative && ask.skill == 0 && portrait_text(words, ask)? == "<Admiral Ann>"
     // 50 of 200 points. What is not above the threshold is not told.
     let first = learned("made_bold", 5_000_000, 200, 24_999)?

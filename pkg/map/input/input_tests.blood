@@ -253,6 +253,19 @@ priv fn read_map(live: LiveMap, mut page: ui.spoken.Page, bottom: f32) -> window
     let _ = page.finish(.None)
     page.whole()
 }
+test "a reader can replace an unavailable map mode and hear the reason" {
+    let live = without_card()
+    let slot = map.windows.land_combat.host.PlacedStop { key: "slot:4", name: "Supply", group: .Modes, rect: [10.0, 20.0, 30.0, 40.0], has_secondary: true, opens_secondary: .Some(.Modes) }
+    live.stops = map.windows.land_combat.host.focus_order([slot], [], map.windows.land_combat.host.Stack.new())
+    live.stops[0].held = .Some(.Unavailable("Reason"))
+    let page = ui.spoken.Page.new()
+    let tree = read_map(live, mut page, 600.0)
+    let key = stop_key(live.stops[0])
+    assert tree.nodes[3].description == "Reason" && tree.nodes[3].actions.contains(.ShowContextMenu)
+    assert live.asked(key, .Click) && live.pressed_keys.is_empty()
+    assert live.asked(key, .ShowContextMenu) && live.pressed_keys == [(.Control("slot:4"), true)]
+    provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+}
 test "a reader follows the map's lower edge and a resized or replaced control at the same origin" {
     let live = without_card()
     let slot = map.windows.land_combat.host.PlacedStop { key: "slot:1", name: "States", group: .Modes, rect: [10.0, 20.0, 30.0, 40.0] }
@@ -1354,6 +1367,12 @@ test "picture and script answers wake the map" {
     }
 }
 
+test "the end of the short map card leaves no empty line before the delayed separator" {
+    let card = CardHeld {}
+    card.show(map.base.Tooltip { title: "One\n\nTwo\n", body: "Later\n\n", ..map.base.Tooltip.default() })
+    assert card.title == "One\n\nTwo" && card.body == "Later"
+}
+
 test "a card that was written before the campaign's scripts were read is written again behind them" {
     let card = CardHeld {}
     let at = record.file.RunHour { run: 1, hour: 100 }
@@ -1371,6 +1390,28 @@ test "what is written over the map is found where the pointer is told, whatever 
     let part = zoomed_part(.Some(draw.marks.Rect.of(10.0f32, 20.0f32, 30.0f32, 40.0f32)), 1.5f32)
     let limits = ListOfLimits { is_wanted: true, parts: map.report.OverParts { limits: part } }
     assert limits.press(draw.marks.Point { x: 44.0f32, y: 59.0f32 }) && limits.held == .Some(.Open) && !limits.press(draw.marks.Point { x: 12.0f32, y: 22.0f32 }) && zoomed_part(.None, 2.0f32) is .None
+}
+
+test "Allied Plans hides the previous list until the displayed hour has an answer" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp { parts: 2 }
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let next = record.file.RunHour { run: 1, hour: 101 }
+    card.asked = [CardAsked { ask: .Of(.AlliedPlans), at, ticket: 1, still }]
+    card.take(1, CardMade { tip: map.base.Tooltip { body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 100, until: 101 } })
+    card.follow(under, at, still)
+    assert card.is_whole && card.body == "France"
+    card.follow(under, next, still)
+    assert card.body.is_empty() && card.wanted.len() == 1 && card.awaits()
+    card.asked = [CardAsked { ask: .Of(.AlliedPlans), at: next, ticket: 2, still }]
+    card.follow(under, next, still)
+    assert card.body.is_empty() && card.wanted.is_empty() && card.awaits()
+    card.take(2, CardMade { tip: map.base.Tooltip { body: "No allies", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 101, until: 102 } })
+    card.follow(under, next, still)
+    assert card.is_whole && card.body == "No allies"
+    card.follow(under, record.file.RunHour { run: 2, hour: 101 }, still)
+    assert card.body.is_empty() && card.wanted.len() == 1
 }
 
 test "a card stands in the hours that it was read for, and another thing under the pointer has none yet" {

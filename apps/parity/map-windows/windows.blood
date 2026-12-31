@@ -376,7 +376,7 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
             let fills = world.fills() catch { map.hour.Withheld { why } => fail Broken { why } }
             let towns: map.windows.controls.SearchTowns = if hour.slot.layers.slot(.Labels) is .Some(slot) && !slot.out.labels.is_empty() { .Laid(slot.out.labels[0]) } else { .NotDrawn }
             let given = map.windows.controls.ControlsGiven {
-                world, modes: fills.modes, capture: .Full, features, is_hidden: false, mode, slots: [], toggles, slot_keys: [], camera, size: bench.screen, quiet: .None, raids: .None, towns, stack, window: .None
+                world, modes: fills.modes, capture: .Full, features, is_hidden: false, mode, slots: [], toggles, slot_keys: [], camera, size: bench.screen, quiet: .None, raids: .None, towns, stack
                 text: map.windows.land_combat.host.TextScale {}
             }
             let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))

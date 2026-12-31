@@ -22,6 +22,14 @@ test "how the files write keys" {
 
 // Map modes
 
+test "the second map switch frame shows a hidden cycle, all counters, allegiance, hidden plans, fog and hidden radar" {
+    for toggle in [Toggle.DayNight, .PlayerCounters, .CounterColors, .AlliedPlans, .Radar] {
+        assert toggle.frame(.Some(false)) == 1 && toggle.frame(.Some(true)) == 0
+    }
+    assert Toggle.Fog.frame(.Some(true)) == 1 && Toggle.Fog.frame(.Some(false)) == 0
+    assert Toggle.Fog.frame(.None) == 0
+}
+
 test "which slots may be changed" {
     assert slots_within([6, 10]) == [6, 11] && slots_within([-3, 99]) == [0, 11] && slots_within([20, 2]) == [11, 3]
     assert may_change([6, 11], 6) && may_change([6, 11], 10) && !may_change([6, 11], 11) && !may_change([6, 11], 5) && !may_change([11, 3], 2)
@@ -62,16 +70,90 @@ test "what a click on the bar and its lists does" {
     assert open.press(slots, changeable, .Entry("terrain"), true) == .Mode(stock(.Terrain)) && open == .Closed
     assert open.press(slots, changeable, .Toggle(.Fog), false) == .Toggle(.Fog) && open.press(slots, changeable, .Window, false) == .Nothing
 }
+test "assigning an existing mode exchanges both buttons and secondary keeps the list open" {
+    let changeable: [u64; 2] = [4, 11]
+    let slots = modes_in(changeable, [], { _ => true })
+    let open = OpenList.Assign(4)
+    let exchanged = ControlAct.Slots(["factions", "terrain", "resistance", "compliance", "resources", "raids", "supply"])
+    assert open.press(slots, changeable, .Entry("factions"), true) == exchanged && open == .Assign(4)
+    assert open.press(slots, changeable, .Entry("factions"), false) == exchanged && open == .Closed
+}
+test "the second button reaches mode rows as well as the slots they can replace" {
+    let bench = map.windows.host.Bench.of("containerWindowType = { name = bar size = { width = 150 height = 60 } }")?
+    let given = map.gui.files.Given.of(bench.interface, bench.texts, map.gui.sprites.WindowArt { art: bench.art })
+    let own = ControlsView.new()
+    own.placed = [Placed.plain(.Entry("terrain"), [0.0, 0.0, 100.0, 20.0])]
+    own.second_button(given, .Some([5.0, 5.0]), true, 0)
+    own.second_button(given, .Some([5.0, 5.0]), false, 1)
+    assert own.clicks == [ControlClick { control: .Entry("terrain"), is_secondary: true, order: 1 }]
+    own.second_button(given, .Some([5.0, 5.0]), true, 2)
+    own.second_button(given, .None, false, 3)
+    assert own.clicks.len() == 1
+    own.bar.labels = [Labels { slots: [], modes: [], changeable: [4, 11], click: ["", ""] }]
+    own.placed = [Placed.plain(.Slot(4), [0.0, 0.0, 100.0, 20.0])]
+    own.placed[0].is_disabled = true
+    own.second_button(given, .Some([5.0, 5.0]), true, 4)
+    own.second_button(given, .Some([5.0, 5.0]), false, 5)
+    assert own.clicks.len() == 2 && own.clicks[1] == ControlClick { control: .Slot(4), is_secondary: true, order: 5 }
+}
+test "a mode row shows a keycap and the action beneath the explanation" {
+    let mode = ModeButton { mode: stock(.Raids), token: "raids", frame: .Some(16), sprite: .None, unavailable: .None, name: "Name", tooltip: "Title", description: "Details" }
+    let row = mode_row(mode, false, "F5", "Action", false)
+    assert row.get("shortcut") is .Some(key) && key.text == .Some("\u{13}F5 ")
+    assert row.get("bg") is .Some(bg) && bg.tooltip_description == .Some("Details\n\nAction")
+    mode.unavailable = .Some("Reason")
+    let refused = mode_row(mode, false, "F5", "Action", false)
+    assert refused.get("bg") is .Some(bg) && bg.enabled == .Some(false) && bg.tooltip_description == .Some("Details\n\nAction\n\nReason")
+    let assign = mode_row(mode, false, "F5", "Action", true)
+    assert assign.get("bg") is .Some(bg) && bg.enabled is .None && bg.tooltip_description == .Some("Details\n\nAction\n\nReason")
+}
 test "why a mode has nothing to show" {
     let facts = HintFacts { resources_far: true, quiet: .Some(.Occupies(3)), raids: .Some(.TooNear) }
     assert facts.words(stock(.Resources), stock(.Resources), "Chile") == .Some(RESOURCES_HIDDEN) && facts.words(stock(.Resistance), stock(.Resistance), "Chile") == .Some("Chile occupies no states")
     assert facts.words(stock(.Compliance), stock(.Resistance), "Chile") is .None && facts.words(stock(.Raids), stock(.Default), "Chile") == .Some("Zoom out to see raids")
 }
 test "the hover of a mode" {
-    let mode = ModeButton { mode: stock(.Raids), token: "raids", frame: .Some(16), sprite: .None, unavailable: .None, name: "Raids", tooltip: "Shows raids", description: "" }
-    assert mode_hover_text(mode, "Click") == "Shows raids\nClick" && mode_hover_text(mode, "") == "Shows raids"
+    let mode = ModeButton { mode: stock(.Raids), token: "raids", frame: .Some(16), sprite: .None, unavailable: .None, name: "Raids", tooltip: "Title", description: "Details" }
+    assert mode_hover_text(mode, "Action") == "Details\n\nAction"
+    assert mode_hover_text(mode, "") == "Details"
     mode.unavailable = .Some("Not in this recording")
-    assert mode_hover_text(mode, "Click") == "Shows raids\nNot in this recording"
+    assert mode_hover_text(mode, "Action") == "Details\n\nAction\n\nNot in this recording"
+    mode.description = ""
+    assert mode_hover_text(mode, "Action") == "Action\n\nNot in this recording"
+    assert mode_hover_text(mode, "") == "Not in this recording"
+}
+test "a board keeps the authored title and labelled shortcut beside a filled button" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = bar size = { width = 150 height = 60 }
+            buttonType = { name = FiNd quadTextureSprite = GFX_button pdx_tooltip = LOOK shortcut = ctrl+f }
+        }")?
+        let words = content.texts.localisation.Localisation.from_pairs("english", [("LOOK", "Look here"), ("SHORTCUT", r"use $KEY$")])?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, words, art)
+        let walk = map.gui.files.Walk.new()
+        let board = Board.open(given, "bar", [150, 60], 0, mut walk, { _ => .Some(.FindView) })?
+        let now = map.windows.land_combat.host.WindowPicture { given, extent: [150.0, 60.0], time: 1.0, art_stamp: 1, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let values = map.windows.land_combat.host.Values.new()
+        values.set_frame("find", 0)
+        let _ = board.show(now, .None, mut values, [], mut walk, mut refused)
+        assert values.get("find") is .Some(bound) && bound.tooltip == .Some("Look here")
+        assert board.window.hovers().len() == 1
+        assert board.window.hovers()[0].text == .Some("Look here")
+        assert board.window.hovers()[0].shortcut == .Some("use \u{13}ctrl +\u{13}f")
+    }
+}
+test "a missing tooltip translation leaves the button's shortcut alone" {
+    let bench = map.windows.host.Bench.of("containerWindowType = { name = report size = { width = 150 height = 60 }
+        buttonType = { name = done quadTextureSprite = GFX_button pdx_tooltip = ABSENT shortcut = RETURN }
+    }")?
+    let words = content.texts.localisation.Localisation.from_pairs("english", [("SHORTCUT", r"use $KEY$")])?
+    let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None }
+    let given = map.gui.files.Given.of(bench.interface, words, art)
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let values = map.windows.land_combat.host.control_hovers(given, "report", mut refused)
+    let .Some(button) = values.get("done") else { assert false; return }
+    assert button.tooltip is .None && button.tooltip_shortcut is .Some(_)
 }
 test "how far the list grows for modes of mods" {
     let slot = content.gui.native.Coordinate.pixels(28)
@@ -95,7 +177,7 @@ test "the bar grows from the corner that it stands in" {
 test "the small map slides and turns round halfway" {
     provide { sys.maths.C } {
         let rules = SlideRules { duration: 0.5, shift: 300 }
-        let slide = SlideState.new()
+        let slide = SlideState { is_open: true, start: .None }
         assert slide.offset(1.0, rules) == 0
         slide.toggle(1.0, rules.duration)
         assert !slide.is_open && slide.offset(1.0, rules) == 0 && slide.offset(1.25, rules) == 277 && slide.start is .Some(_)
@@ -126,18 +208,27 @@ test "which point of the map lies under the pointer" {
     assert world_point([1676.0, 964.0], image, [5632, 2048]) == .Some([2816.0, 1024.0]) && world_point([1412.0, 964.0], image, [5632, 2048]) == .Some([4224.0, 1024.0])
     assert world_point([1676.0, 2000.0], image, [5632, 2048]) == .Some([2816.0, 0.0]) && world_point([1676.0, 964.0], [1500, 900, 0, 128], [5632, 2048]) is .None && world_point([std.f32.NAN, 964.0], image, [5632, 2048]) is .None
 }
-test "when the small map slides away by itself" {
+test "the minimap starts folded and keeps the player's choice after a resize" {
     let small = SmallMap.new()
-    let frame = map.gui.files.Frame { at: [400, 400], size: [880, 320], content_at: [0, 0], content_size: [880, 320] }
-    small.rest(frame, [1279, 720], true, 0.0f32, .None)
-    assert !small.slide.is_open
-    small.rest(frame, [1279, 720], false, 0.0f32, .None)
-    assert small.slide.is_open
-    small.turn()
-    provide { sys.maths.C } { small.slide.toggle(1.0f32, 0.3f32) }
-    small.rest(frame, [1920, 1080], false, 0.0f32, .None)
-    assert !small.slide.is_open
-    assert meets_corner([1400.0, 850.0, 200.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1400.0, 850.0, 100.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1600.0, 900.0, 0.0, 100.0], [400, 200], [1920, 1080])
+    provide { sys.maths.C } {
+        let rules = SlideRules { duration: 0.5, shift: 270 }
+        assert !small.slide.is_open && small.slide.offset(0.0, rules) == rules.shift
+        small.slide.toggle(1.0, rules.duration)
+        small.forget()
+        assert small.slide.is_open && small.slide.offset(1.5, rules) == 0
+        small.slide.toggle(2.0, rules.duration)
+        small.forget()
+        assert !small.slide.is_open && small.slide.offset(2.5, rules) == rules.shift
+    }
+}
+test "the minimap shows the modifiers of each ping and takes the handle shortcut from the file" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("SHORTCUT", r"use $KEY$")])?
+    let own = SmallMap.new()
+    own.write_hovers(texts)
+    own.write()
+    assert own.values.get("handle") is .Some(handle) && handle.tooltip_shortcut is .None
+    assert own.values.get("offensive_ping") is .Some(attack) && attack.tooltip_shortcut == .Some("use \u{13}ctrl +\u{13}alt +\u{13}shift")
+    assert own.values.get("defensive_ping") is .Some(defend) && defend.tooltip_shortcut == .Some("use \u{13}ctrl +\u{13}alt")
 }
 test "which ping is chosen" {
     assert ping_of(.None, keys(true, false, true)) is .None && ping_of(.None, keys(true, true, false)) == .Some(.Defensive) && ping_of(.None, keys(true, true, true)) == .Some(.Offensive)

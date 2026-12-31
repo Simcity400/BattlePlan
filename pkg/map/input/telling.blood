@@ -262,7 +262,7 @@ fn LiveMap.speak(own: LiveMap, mut page: ui.spoken.Page, key: draw.marks.Key, ar
     digest.text(line)
     for stop in own.stops {
         digest.u64(stop_key(stop).bits)
-        draw.marks.Keyed.feed((stop.group == .Field, stop.group == .Modes), mut digest)
+        draw.marks.Keyed.feed((stop.group == .Field, stop.opens_menu()), mut digest)
         digest.text(stop.name)
         digest.text(state_word(stop))
         for part in stop.rect { digest.f32(part) }
@@ -275,6 +275,7 @@ fn LiveMap.speak(own: LiveMap, mut page: ui.spoken.Page, key: draw.marks.Key, ar
             let id = group.say(place, node_of(stop), .None)
             // Pressing a grey one goes there, and its reason is read.
             if stop.is_unavailable() { group.allow(id, [.Click, .Focus]) }
+            if stop.opens_menu() { group.allow(id, [.ShowContextMenu]) }
         }
         if !line.is_empty() && !own.stops.is_empty() {
             let place = ui.route.Place { key: draw.marks.Key.of("map mode announcement"), rect: spoken_box(own.stops[0].rect, area, width, own.ui_scale), sense: ui.route.Sense.HOVER }
@@ -302,8 +303,6 @@ fn node_of(stop: map.windows.land_combat.host.Stop) -> window.access.Node {
             node.description = why.clone()
         }
     }
-    // The second button on a slot of the bar opens the list of modes for it.
-    if stop.group == .Modes && !node.disabled && stop.target is .Control(name) && name.starts_with("slot:") { node.actions.push(.ShowContextMenu) }
     node
 }
 
@@ -639,7 +638,7 @@ fn LiveMap.mode_told(own: LiveMap, given: map.view.MapGiven) -> str {
     let camera = own.eye.camera()
     own.over[0].controls.mode_line(map.windows.controls.ControlsGiven {
         world: given.world, modes: fills.modes, capture: own.capture, features: own.features, is_hidden: own.choices.is_hidden, mode: own.choices.options.mode, slots: own.choices.slots, toggles: own.choices.toggles(own.capture), slot_keys: []
-        camera, size: view_.shape.size, quiet: quiet_of(view_.slot.layers), raids: raids_of(view_.slot.layers, own.shown_options(), camera), towns: .Loading, stack: own.over[0].stack, window: .None, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
+        camera, size: view_.shape.size, quiet: quiet_of(view_.slot.layers), raids: raids_of(view_.slot.layers, own.shown_options(), camera), towns: .Loading, stack: own.over[0].stack, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
     })
 }
 priv const OWNER: map.hour.NumberColumn = map.hour.number(.Provinces, "owner")

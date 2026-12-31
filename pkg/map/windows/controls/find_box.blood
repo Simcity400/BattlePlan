@@ -296,7 +296,7 @@ fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land
     let is_moved = own.drag(place, view_)
     own.write(given.world.basis().texts, now.time)
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let is_fresh = own.board[0].show(now, input, own.values, own.rows, mut walk, mut refused) || is_moved || own.placed.is_empty() || own.is_due
+    let is_fresh = own.board[0].show(now, input, mut own.values, own.rows, mut walk, mut refused) || is_moved || own.placed.is_empty() || own.is_due
     own.is_due = false
     own.step_scrolls()
     if input is .Some(pointer) { own.slide(pointer, place, mut refused) }

@@ -188,8 +188,7 @@ pub struct PortraitAsk {
 /// ```
 pub fn portrait_text(words: Wording, ask: PortraitAsk) -> str fails { content.Refused } {
     let name = words.token(ask.name, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's name: $why" } }
-    let title = role_title(words, ask.category, ask.skill)?
-    let text = words.header("$title $name")?
+    let text = words.header(titled_name(words, ask.category, ask.skill, name)?)?
     if !ask.learning.is_empty() { text.push(learning_lines(words, ask)?) }
     if ask.has_initiative {
         text.push("\n")
@@ -199,6 +198,10 @@ pub fn portrait_text(words: Wording, ask: PortraitAsk) -> str fails { content.Re
 }
 /// A text as the first line of a hover.
 fn Wording.header(words: Wording, text: str) -> str fails { content.Refused } { words.say("HEADER", [("KEY", .Text(text.clone()))])? }
+/// A retained result gives just this line. A live battle puts it in a heading above the other details.
+pub fn titled_name(words: Wording, category: i32, skill: i32, name: str) -> str fails { content.Refused } {
+    "${role_title(words, category, skill)?} $name"
+}
 priv fn role_title(words: Wording, category: i32, skill: i32) -> str fails { content.Refused } {
     match category {
         0 => words.say("fm_leader", [])?
