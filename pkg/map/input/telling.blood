@@ -531,6 +531,7 @@ fn job_name(asked: AskedFor) -> str {
         .Sprites => "Flags and pictures"
         .Cursors => "Cursor"
         .Ahead | .AtPointer => "A window written ahead"
+        .Behind => "The window behind a click"
     }
 }
 fn counted(notes: std.BTreeMap<str, u64>, before: str, mut out: Vec<str>) { notes.for_each { reason, count => out.push("$before$reason ($count)") } }
@@ -564,7 +565,7 @@ pub fn LiveMap.awaited(own: LiveMap) -> str {
     match own.under_way[at].asked {
         .Click | .Raid => "what was clicked"
         .Card | .Pointer => "what the pointer is over"
-        .Window(_) => "its open window"
+        .Window(_) | .Behind => "its open window"
         .Names => "names"
         .NextHour => "its hour"
         .Scripts => "what the campaign's scripts say"
