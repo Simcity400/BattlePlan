@@ -424,7 +424,7 @@ pkg/app/turn/mods.blood App.add_mod App.follow_window_mods App.mod_read App.orde
 pkg/app/turn/played.blood App.end_lacking App.hears_answer App.plays_once_more App.return_retired_play App.sends_once_more: they send a page's job on or take it back, and the job has its own refusal
 pkg/app/turn/reload.blood follow_map_files: files of a mod and no recording
 pkg/app/turn/rounds.blood App.keep_beside: the map's cache and no recording
-pkg/app/turn/still.blood read_start start_choices start_revision: files of the game for the starting map and no recording
+pkg/app/turn/still.blood Stage.finish Stage.read read_start start_choices start_of start_once start_revision: files of the game for the starting map and no recording
 pkg/app/turn/work.blood Beside.may_tell: it asks whether the game runs
 
 # What they do says it by itself.
