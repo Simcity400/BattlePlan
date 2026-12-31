@@ -44,10 +44,12 @@ pub struct Covered {
     pub before: Option<Before>
     /// The hours of the history that it opens with which nobody recorded.
     pub gaps: Vec<(i32, i32)>
+    /// Something came before it, and nobody can say what (`before` is none then).
+    pub is_unclear: bool
 }
 /// An hour of another file, by its place in `paths`: the last one that lies before what goes on from it. `branch`: the history there that leads to it, the one that the file opens with where that is one of them, `first`: where it begins, and `gaps`: what nobody recorded of it up to there.
 @derive(Eq)
-pub struct Before { pub at: u64, pub hour: i32, pub branch: u64, pub first: i32, pub gaps: Vec<(i32, i32)> }
+pub struct Before { pub at: u64, pub hour: i32, pub branch: u64, pub run: u32, pub first: i32, pub gaps: Vec<(i32, i32)> }
 /// `begins`: the run was itself loaded at this hour, so whatever it was loaded from has the hour as well.
 @derive(Copy)
 priv struct Meant { at: u64, from: record.file.RunHour, begins: bool }
@@ -74,6 +76,7 @@ pub fn parts_among(paths: [str], stop: record.write.Stop) -> Vec<Option<Covered>
     let changed: Vec<Vec<str>> = Vec.from_fn(parts.len()) { _ => [] }
     let from: Vec<Option<Before>> = Vec.from_fn(parts.len()) { _ => .None }
     let (unsure, followed): (Vec<bool>, Vec<bool>) = (Vec.filled(parts.len(), false), Vec.filled(parts.len(), false))
+    let unclear: Vec<bool> = Vec.filled(parts.len(), false)
     let copies: Vec<bool> = Vec.from_fn(parts.len()) { at => is_copied(parts, at) }
     for at in 0..parts.len() {
         let .Some(own) = parts[at] else { continue }
@@ -92,8 +95,9 @@ pub fn parts_among(paths: [str], stop: record.write.Stop) -> Vec<Option<Covered>
         if !unsure[at] && one_meant(meant) is .Some(one) && parts[one.at] is .Some(earlier) {
             let found = try begun_at(earlier.path, one.from)
             if found is .Err(_) { unsure[at] = true }
-            if found is .Ok(.Some(own_line)) { from[at] = .Some(Before { at: one.at, hour: one.from.hour, branch: own_line.branch.id, first: own_line.stretches[0].first, gaps: gaps_until(own_line, one.from.hour) }) }
+            if found is .Ok(.Some(own_line)) { from[at] = .Some(Before { at: one.at, hour: one.from.hour, branch: own_line.branch.id, run: one.from.run, first: own_line.stretches[0].first, gaps: gaps_until(own_line, one.from.hour) }) }
         }
+        unclear[at] = from[at] is .None && (unsure[at] || !before.is_empty())
         let nearest: Option<u64> = .None
         for other in before {
             if !(nearest is .Some(held) && begins(parts, held) > begins(parts, other)) { nearest = .Some(other) }
@@ -114,7 +118,7 @@ pub fn parts_among(paths: [str], stop: record.write.Stop) -> Vec<Option<Covered>
             if (!followed[other], played(parts, other)) > (!followed[newest], played(parts, newest)) { newest = other }
         }
         if count == 1 && unsure[at] { out.push(.None); continue }
-        out.push(.Some(Covered { first: own.first, last: own.last, hours: own.hours.clone(), opens: own.opens, of: if count > 1 { .Some(newest) } else { .None }, changed: changed[at].clone(), before: from[at].clone(), gaps: own.gaps.clone() }))
+        out.push(.Some(Covered { first: own.first, last: own.last, hours: own.hours.clone(), opens: own.opens, of: if count > 1 { .Some(newest) } else { .None }, changed: changed[at].clone(), before: from[at].clone(), is_unclear: unclear[at], gaps: own.gaps.clone() }))
     }
     out
 }

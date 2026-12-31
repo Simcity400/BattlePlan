@@ -332,7 +332,7 @@ pub fn Campaign.awaits_content(campaign: Campaign) -> bool { !campaign.wants.lac
 pub enum Progress { Working { made: u32, of: u32 }, Settled }
 /// In a frame: nothing.
 pub fn Campaign.progress(campaign: Campaign) -> Progress {
-    if campaign.wants.left == 0 && campaign.wants.lacking.is_empty() { return .Settled }
+    if campaign.wants.left == 0 && campaign.wants.lacking.is_empty() && !(campaign.years == .Awaited && campaign.wants.shown.any({ dataset => dataset.goes_over_save() })) { return .Settled }
     .Working { made: campaign.wants.made, of: campaign.wants.made + std.num.max(campaign.wants.left, 1) }
 }
 /// How many pieces are left, as far as it can be told without looking into the file.
@@ -370,7 +370,7 @@ pub fn Campaign.readiness(campaign: Campaign, dataset: facts.all.Dataset) -> Rea
 pub fn Campaign.readiness_for(campaign: Campaign, line: u64, dataset: facts.all.Dataset, over_time: bool) -> Readiness {
     if campaign.lines.is_empty() { return .Ready }
     if campaign.is_live() && waits_for_end(dataset, over_time) { return .StillRecording }
-    if campaign.wants.lacking.contains(dataset) { return .Making }
+    if campaign.is_held_up(dataset) { return .Making }
     let has_line_facts = (!dataset.goes_by_orders() || campaign.has_orders(line, needs_full_orders(dataset))) && (!(dataset is .Holders { .. }) || campaign.has_tenures)
     if campaign.is_made(dataset) && campaign.has_findings(dataset) && has_line_facts { return .Ready }
     // Its newest page can be asked. Any other is awaited (`facts.all.GivenPage.is_awaited`).
@@ -384,7 +384,7 @@ fn Campaign.readiness_of_page(campaign: Campaign, line: u64, question: facts.all
 fn Campaign.readiness_of_spans(campaign: Campaign, line: u64, question: facts.all.SpansQuestion) -> Readiness { campaign.with_part(line, question.dataset, question.focus(), campaign.readiness_for(line, question.dataset, true)) }
 priv fn Campaign.with_part(campaign: Campaign, line: u64, dataset: facts.all.Dataset, focus: Option<facts.all.Focus>, ready: Readiness) -> Readiness {
     let .Some(own) = focus else { return ready.clone() }
-    if ready is .Making && !campaign.wants.lacking.contains(dataset) && facts.all.has_part_for(campaign.found, dataset, campaign.lines[line].id, own) { .Ready } else { ready.clone() }
+    if ready is .Making && !campaign.is_held_up(dataset) && facts.all.has_part_for(campaign.found, dataset, campaign.lines[line].id, own) { .Ready } else { ready.clone() }
 }
 /// The same for lines. Which hours are known rests on nothing that has to be made.
 fn Campaign.readiness_of_lines(campaign: Campaign, line: u64, question: facts.all.LinesQuestion) -> Readiness {
@@ -425,6 +425,29 @@ pub fn Campaign.choose_joins(mut campaign: Campaign, joins: std.BTreeMap<str, st
     campaign.joins = joins.clone()
     campaign.enter_state()
 }
+/// Says which files its first years lie in, and `.None` where nobody knows it yet. What had been counted without them is made again, and a total that goes over a save waits until it is known, for its own file's part alone would
+/// be taken for the whole. What was known once stays while somebody looks anew: the list is read again at every write into the folder. True when that is news. In a frame: some microseconds.
+pub fn Campaign.goes_on_from(mut campaign: Campaign, before: Option<view YearsBefore>) -> bool {
+    if before is .Some(own) {
+        if campaign.years == .Told && campaign.before == own { return false }
+        campaign.years = .Told
+        campaign.before = own.to_owned()
+    } else {
+        if campaign.years != .Untold { return false }
+        campaign.years = .Awaited
+    }
+    let made: Vec<facts.all.Dataset> = []
+    campaign.places.for_each { key, _ => if key.dataset.goes_over_save() && !made.contains(key.dataset) { made.push(key.dataset) } }
+    // Also what a widget was told of one country before the whole was there.
+    for found in campaign.found { found.add_early_datasets(mut made) }
+    made.retain { dataset => dataset.goes_over_save() }
+    campaign.forget(made)
+    for found in mut campaign.found { found.forget_early(made) }
+    campaign.enter_state()
+    true
+}
+/// Whether it waits for what lies outside the recording: the game's files, or which files hold the years before.
+fn Campaign.is_held_up(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.wants.lacking.contains(dataset) || campaign.years == .Awaited && dataset.goes_over_save() }
 /// The game's files, or whether hidden things are shown, are not what they were: everything that rests on them is `missing` again,
 /// and every board asks anew. Whoever holds the content says again what it lacks (`lacks_content`).
 ///
@@ -460,8 +483,8 @@ pub fn Campaign.name_anew(mut campaign: Campaign) {
 pub fn Campaign.names_came(mut campaign: Campaign) { campaign.named += 1 }
 /// Everything may be told otherwise than before, and nothing is known to stand in the way of making it.
 fn Campaign.enter_state(mut campaign: Campaign) {
-    campaign.state = state_of(campaign.recording.container.revision(), campaign.lines, campaign.renewed)
-    campaign.recorded = state_of(campaign.recording.container.revision(), campaign.lines, 0)
+    campaign.state = state_of(campaign.recording.container.revision(), campaign.lines, campaign.renewed, campaign.before)
+    campaign.recorded = state_of(campaign.recording.container.revision(), campaign.lines, 0, campaign.before)
     campaign.came_from = 0
     campaign.anew_from = std.i32.MIN
     campaign.orders_anew_from.clear()

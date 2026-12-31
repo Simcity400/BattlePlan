@@ -72,7 +72,8 @@ priv fn App.begin_opening(mut a: App, role: settings.campaigns.Role, token: sett
     }
     let has_map = a.has_map_to_show()
     let needs_compare = !shown.is_empty() || !has_map
-    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
+    let before = a.years_before(opening.path)
+    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, before, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
 }
 /// What the widgets of the page on the screen, the open windows and the export that is being set up rest on, and nothing else.
 priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
@@ -866,6 +867,7 @@ fn App.follow_campaigns(mut a: App) needs { Drawing } {
         if a.own.held[at].is_away() { continue }
         a.follow_line(at)
         a.follow_hidden(at)
+        a.follow_years(at)
         a.follow_wants(at)
         a.follow_scripts(at, [])
         a.follow_compare(at, [])
@@ -902,6 +904,25 @@ priv fn App.ask_names(mut a: App, at: u64, line: u64) {
     a.counted.asked_countries += 1
     a.own.held[at].named_line = .Some(a.own.held[at].campaign.lines[line].id)
     a.own.held[at].ask(.Line(a.own.held[at].campaign.lines[line].clone()))
+}
+/// Which files hold the years before this one is known once the folder has been read, and may be news whenever the list is.
+priv fn App.follow_years(mut a: App, at: u64) {
+    let (edition, path): (u64, str) = (a.state.library().edition(), a.own.held[at].campaign.recording.container.path.clone())
+    if a.own.held[at].years_at == .Some((edition, path.clone())) { return }
+    a.own.held[at].years_at = .Some((edition, path.clone()))
+    let before = a.years_before(path)
+    if !a.own.held[at].campaign.goes_on_from(if before is .Some(own) { .Some(own) } else { .None }) { return }
+    a.own.held[at].is_settled = false
+    a.own.held[at].make_missing()
+}
+/// The files with the years before those of this one, the latest first, or `.None` while the list doesn't know them.
+fn App.years_before(a: App, path: str) -> Option<campaign.open.YearsBefore> {
+    let place = settings.paths.Path.of(path)
+    let years = a.state.library().years_before(place)?
+    // All parts of a campaign have its name.
+    let campaign: str = if a.state.library().shelf().entry_of(place) is .Some(entry) { entry.id.text.clone() } else { "" }
+    let files: Vec<campaign.open.Earlier> = [campaign.open.Earlier { path: own.path.text.clone(), branch: own.branch, run: own.run, hour: own.hour, campaign: campaign.clone() } for own in years.files]
+    .Some(campaign.open.YearsBefore { files, is_unclear: years.is_unclear })
 }
 /// Visibility affects the answers and the regions included in weather charts, even those still being drawn.
 priv fn App.follow_hidden(mut a: App, at: u64) {

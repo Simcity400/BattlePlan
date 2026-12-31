@@ -1,0 +1,278 @@
+/// Whether what a file has counted goes on in the one that was begun from its save, on made-up files: hours count from the first one recorded.
+namespace campaign.open
+
+priv const PRODUCER: u32 = 5
+priv const OTHER_PRODUCER: u32 = 6
+/// One file: from which hour to which, what Germany has produced by each of them beginning with `made`, 10 more an hour, and Italy half of it. `shift`: so many countries a mod has put before the two. `counter`: the game's own one in the
+/// first hour, which goes up by one an hour. `twins`: another country has Germany's tag.
+@derive(Copy)
+priv struct Counted { first: i32, last: i32, made: i64, shift: u32 = 0, counter: i64 = 100, twins: bool = false }
+
+priv fn country_key(own: Counted, country: u32) -> record.file.Key { record.file.Key { high: 0, low: (country + own.shift).to_u64() } }
+priv fn produced_key(own: Counted, country: u32) -> record.file.Key { record.file.Key { high: 0, low: ((country + own.shift).to_u64() << 32) | std.u32.MAX.to_u64() } }
+priv fn tables_of(own: Counted, hour: i32) -> Vec<(facts.kit.Table, Vec<(record.file.Key, Vec<(str, i64)>, str)>)> {
+    let made = own.made + 10 * (hour - own.first).to_i64()
+    let countries: Vec<(record.file.Key, Vec<(str, i64)>, str)> = [(country_key(own, PRODUCER), [], "GER"), (country_key(own, OTHER_PRODUCER), [], "ITA")]
+    if own.twins { countries.push((country_key(own, OTHER_PRODUCER + 1), [], "GER")) }
+    [
+        (facts.kit.CLOCK, [(record.file.Key { high: 0, low: 0 }, [("hour", hour.to_i64()), ("debug_current_ref_id", own.counter + (hour - own.first).to_i64())], "")])
+        (facts.kit.COUNTRIES, countries), (facts.kit.PRODUCED_VALUES, [(produced_key(own, PRODUCER), [("units_without_refits", made)], ""), (produced_key(own, OTHER_PRODUCER), [("units_without_refits", made / 2)], "")])
+    ]
+}
+/// `runs`: the first, and what was played when its last save was loaded once more.
+priv fn write_counted(path: str, runs: [Counted]) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let records = record.records.CampaignRecords.none()
+    let started: Vec<record.session.RunStarted> = []
+    for run in 0..runs.len() {
+        let own = runs[run]
+        let start = record.file.RunStart { first: own.first, branch: .Some(run + 1), ..record.file.RunStart.nowhere() }
+        if run > 0 {
+            start.join = .Some(record.file.Parent { run: 0, hour: own.first, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(own.first)
+        }
+        records.branches.push(record.records.BranchStart {
+            id: run + 1, session: 1, loaded_hour: if run > 0 { .Some(own.first) } else { .None }, first_hour: own.first, parent: .Unknown, reason: if run > 0 { .LoadSignal } else { .SessionStart }
+        })
+        started.push(record.session.RunStarted { run: run.to_u32(), branch: run + 1, why: 0, first_hour: own.first })
+        let at = writer.begin_run(run.to_u32(), start)?
+        for (table, _) in tables_of(own, own.first) { let _ = declared(mut writer, at, table, table.every_field())? }
+        for hour in own.first..own.last + 1 {
+            let tables = tables_of(own, hour)
+            for place in 0..tables.len() {
+                let table: view facts.kit.Table = tables[place].0
+                writer.runs[at].states[place].stand(.Complete)
+                for (key, cells, tag) in tables[place].1 {
+                    let row = writer.runs[at].states[place].born(key)?
+                    for field in table.every_field() {
+                        let name = cells.find_index({ cell => table.field(cell.0) == field })
+                        if field.is_number() {
+                            let number: i64 = if name is .Some(cell) { cells[cell].1 } else { 0 }
+                            writer.runs[at].states[place].set(row, field.column, if name is .None && field.letter == 'o' { .Missing(record.file.NO_REASON.to_u32()) } else { .Number(number) })?
+                        } else { writer.runs[at].states[place].set(row, field.column, .Bytes(std.bytes.of_str(tag).to_vec()))? }
+                    }
+                }
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.end_run(run.to_u32(), [])?
+    }
+    let identity = record.identity.Identity {
+        game_version: "1.19.5.0", exe_hash: [1; 32], exe_size: 1, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+    }
+    records.sessions = [record.records.Session { id: 1, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }]
+    records.cursors = [record.records.JournalCursor { source: "j", capture: 1, session: 1, segments: 1, finished: false }]
+    let encoded = record.session.encode_records(records, started) catch { why => fail .Misused { why: why.why.clone() } }
+    writer.chain(record.write.RECORDS_NAME, encoded)?
+    // The app shows a recording as it was at its last save, so this one says that it is saved.
+    let state = record.session.RecorderState.outside(b"made up")
+    state.saved = .Now
+    let bytes = state.encode()
+    let entry = std.bytes.Bytes.new()
+    entry.push_u32_le(1)
+    entry.push_byte(0)
+    for length in [0u64, 0, bytes.len()] { entry.push_u64_le(length) }
+    entry.push_bytes(bytes)
+    writer.put_named(record.write.RESUME_NAME, entry.view_of())?
+    writer.commit()?
+}
+/// What has become of the file before since the list named it.
+@derive(Copy, Eq)
+priv enum Harm { Nothing, Broken, AnothersNow, WithoutTheRun, Gone, NobodyKnows }
+/// `again`: what was played in the first file when its last save was loaded once more; the history that is named then goes on with that.
+/// What the last file begins with, by its own numbers: `6:120 7:60`. Each goes on from the hour before it begins in the one that stands before it.
+/// Writes them, and what the list says of those before the last.
+priv fn written(files: [Counted], again: Option<Counted>) -> YearsBefore needs { record.write.Writing } fails { NotOpened } {
+    let paths: Vec<str> = ["/$at.battleplan" for at in 0..files.len()]
+    for path in paths { let _ = try std.sys.Fs.remove(path) }
+    for at in 0..files.len() { let runs: Vec<Counted> = [files[at]]; if at == 0 && again is .Some(own) { runs.push(own) }; let written = try write_counted(paths[at], runs); if written is .Err(_) { assert false } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let last = files.len() - 1
+    let before: Vec<Earlier> = []
+    for back in 1..files.len() {
+        let on = record.file.Recording.open(paths[last - back], mut unpacker) catch { why => fail NotOpened.File(why) }
+        let own = Campaign.of(move on, mut unpacker)?
+        defer own.close()
+        before.push(Earlier { path: paths[last - back].clone(), branch: own.lines[own.lines.len() - 1].branch.id, run: 0, hour: std.num.min(files[last - back].last, files[last - back + 1].first - 1), campaign: hex(std.bytes.of_str("made up")) })
+    }
+    YearsBefore { files: before }
+}
+priv fn told_by(opened: Campaign) -> str {
+    let .Some(place) = opened.entry(opened.lines[0].id, 0, .Scoreboard) else { return "not made again" }
+    let .Scoreboard(held) = opened.entries[place].brought else { return "another kind" }
+    let told: view facts.kit.Banked<u32> = held.view()
+    let words: Vec<str> = ["$country:${told.before(country, 0)}" for country in told.keys()]
+    match opened.entries[place].years { .Nothing => {}, .SomeOfThem => words.push("some left behind"), .Unclear => words.push("nobody knows what came before"), .All => words.push("its own alone") }
+    if opened.unsure.contains(.Scoreboard) { words.push("asks again") }
+    std.text.join(words, " ")
+}
+priv fn begun_with(files: [Counted], again: Option<Counted>, harm: Harm) -> str needs { record.write.Writing } fails { NotOpened } {
+    let before = written(files, again)?
+    match harm {
+        .Nothing => {}
+        .Broken => { let _ = try std.sys.Fs.write(before.files[0].path, std.bytes.of_str("no recording at all, and longer than the end of one has to be: ${"x".repeat(500)}").to_vec()) }
+        .AnothersNow => before.files[0].campaign = "0123"
+        .WithoutTheRun => before.files[0].run = 7
+        .Gone => { let _ = try std.sys.Fs.remove(before.files[0].path) }
+        .NobodyKnows => before = YearsBefore { files: before.files.view_of()[..before.files.len() - 1].to_vec(), is_unclear: true }
+    }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open("/${files.len() - 1}.battleplan", mut unpacker) catch { why => fail NotOpened.File(why) }
+    let opened = Campaign.of(move on, mut unpacker)?
+    defer opened.close()
+    provide { NoNames } { opened.prepare([.Scoreboard])? }
+    // Before anybody knows of the earlier file it has its own alone, and then that is made again.
+    let .Some(alone) = opened.entry(opened.lines[0].id, 0, .Scoreboard) else { return "not made" }
+    if !(opened.entries[alone].brought is .Scoreboard(own) && own.view().keys().is_empty()) { return "begins with something by itself" }
+    if !opened.goes_on_from(.None) || opened.is_made(.Scoreboard) || !opened.due([.Scoreboard]).is_empty() { return "doesn't wait until the years before are known" }
+    if !opened.goes_on_from(.Some(before)) || opened.goes_on_from(.Some(before)) || opened.is_made(.Scoreboard) { return "is not made again, or twice" }
+    provide { NoNames } { opened.prepare([.Scoreboard])? }
+    // The folder is read again at every write into it, and for a while nobody knows. What is there stays.
+    if opened.goes_on_from(.None) || !opened.is_made(.Scoreboard) { return "forgets what it knew" }
+    told_by(opened)
+}
+
+priv fn check_begun(files: [Counted], expected: str, again: Option<Counted> = .None, harm: Harm = .Nothing) needs { record.write.Writing } {
+    let told = begun_with(files, again, harm) catch { why => "refused: ${why.text()}" }
+    assert told == expected
+}
+
+test "what was produced before a save goes on in the file that was begun from it" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let first = Counted { first: 1_000, last: 1_010, made: 20 }
+        // The save of the last hour holds that hour's own, and the later file counts from nothing in it.
+        check_begun([first, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], "5:120 6:60")
+        // From an older save: what was played behind it is not among it.
+        check_begun([first, Counted { first: 1_004, last: 1_015, made: 0, counter: 104 }], "5:60 6:30")
+        // The game's own counter says that this isn't the hour that was saved, so the one before it is the last that is sure.
+        check_begun([first, Counted { first: 1_004, last: 1_015, made: 0, counter: 103 }], "5:50 6:25")
+        // Nobody recorded the hours between.
+        check_begun([first, Counted { first: 1_100, last: 1_105, made: 0, counter: 200 }], "5:120 6:60")
+    }
+}
+test "over a save a country is known by its tag, and one whose tag two have stays within its file" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let first = Counted { first: 1_000, last: 1_010, made: 20 }
+        check_begun([first, Counted { first: 1_010, last: 1_015, made: 0, counter: 110, shift: 1 }], "6:120 7:60")
+        check_begun([first, Counted { first: 1_010, last: 1_015, made: 0, counter: 110, twins: true }], "6:60 some left behind")
+    }
+}
+test "a third file begins with what both before it have counted" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let (first, second) = (Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_020, made: 0, counter: 110, shift: 1 })
+        check_begun([first, second, Counted { first: 1_020, last: 1_025, made: 0, counter: 120 }], "5:220 6:110")
+    }
+}
+test "where the save was loaded twice both go on from the game that was saved, and neither from the other" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let (first, later) = (Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 })
+        let again = Counted { first: 1_010, last: 1_020, made: 700, counter: 110 }
+        check_begun([first, later], "5:120 6:60", .Some(again))
+        // The hour of the save belongs to the other game in the history that is named.
+        check_begun([first, Counted { first: 1_011, last: 1_015, made: 0, counter: 111 }], "5:120 6:60", .Some(again))
+    }
+}
+test "where the file before can't tell it, the later one has its own part and says so" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let files: Vec<Counted> = [Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }]
+        check_begun(files, "its own alone", .None, .Broken)
+        // The list is about to find out what became of these.
+        for harm in [Harm.AnothersNow, .WithoutTheRun, .Gone] { check_begun(files, "its own alone asks again", .None, harm) }
+        check_begun(files, "nobody knows what came before", .None, .NobodyKnows)
+        // What the second file has counted is known all the same, and what lies before that one isn't.
+        check_begun([files[0], Counted { first: 1_010, last: 1_020, made: 0, counter: 110 }, Counted { first: 1_020, last: 1_025, made: 0, counter: 120 }], "5:100 6:50 nobody knows what came before", .None, .NobodyKnows)
+        // A third file knows as well that something is missing.
+        check_begun([files[0], Counted { first: 1_010, last: 1_020, made: 0, counter: 110, twins: true }, Counted { first: 1_020, last: 1_025, made: 0, counter: 120 }], "6:110 some left behind")
+    }
+}
+/// The same where the drive leaves one question open, by its number, once the file is open; what is asked again when it answers stands behind it. None where it wasn't asked so much.
+priv fn begun_without(before: YearsBefore, last: str, nth: i64) -> Option<(str, str)> needs { record.write.Writing } fails { NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(last, mut unpacker) catch { why => fail NotOpened.File(why) }
+    let opened = Campaign.of(move on, mut unpacker)?
+    defer opened.close()
+    let _ = opened.goes_on_from(.Some(before))
+    let left = Shared.new_atomic<i64>(nth)
+    // The factories have nothing to do with the years before.
+    let asked: Vec<facts.all.Dataset> = [.Scoreboard, .Factories]
+    let made = provide { FailsOnce(left), NoNames } { try opened.prepare(asked) }
+    let was_asked = Shared.with(left, { own => own.load(.Acquire) }) < 0
+    left.release()
+    if !was_asked { return .None }
+    let first: str = if made is .Err(_) { "refused" } else if !opened.is_made(.Factories) { "takes another one with it" } else { told_by(opened) }
+    provide { NoNames } { opened.prepare(asked)? }
+    .Some((first, told_by(opened)))
+}
+test "whichever question a drive leaves open, the total is right, or says what it lacks, or isn't told, and the next time it is right" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let before = written([Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], .None)?
+        let (lacking, refused) = (0u64, 0u64)
+        for nth in 0i64..10_000 {
+            let .Some((first, then)) = begun_without(before, "/1.battleplan", nth)? else { break }
+            if first == "refused" { refused += 1 } else if first == "its own alone asks again" { lacking += 1 } else { assert first == "5:120 6:60" }
+            assert then == "5:120 6:60"
+        }
+        // The earlier file's own questions are among them, and those of the later one.
+        assert lacking > 3 && refused > 0
+    }
+}
+test "what a widget was told of one country before the years were known is forgotten with the whole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let before = written([Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open("/1.battleplan", mut unpacker) catch { why => fail NotOpened.File(why) }
+        let opened = Campaign.of(move on, mut unpacker)?
+        defer opened.close()
+        for dataset in [facts.all.Dataset.ProducedModels, .LeaderCareer] {
+            opened.found[0].parts.push(facts.all.PartHeld.new([], opened.lines[0].id, .Slots([5]), [], [], [(dataset, 0, 0)], []))
+        }
+        assert opened.goes_on_from(.Some(before)) && opened.found[0].parts.len() == 1
+    }
+}
+test "the earlier recording is asked once for each total, whoever wants to know it" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, NoNames } {
+        let before = written([Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open("/1.battleplan", mut unpacker) catch { why => fail NotOpened.File(why) }
+        let opened = Campaign.of(move on, mut unpacker)?
+        defer opened.close()
+        let _ = opened.goes_on_from(.Some(before))
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        let told = told_before(before, [], opened.recording, [.Scoreboard], never) catch { _ => {
+            assert false
+            return
+        } }
+        missing.note_years(told)
+        let more = told_before(before, missing.years, opened.recording, [.Scoreboard, .ProducedTypes { refits: true }], never) catch { _ => {
+            assert false
+            return
+        } }
+        missing.note_years(more)
+        assert missing.years.len() == 1 && missing.years[0].asked.len() == 2 && missing.years[0].told.len() == 2 && missing.years_for([.Factories]).is_empty()
+        // Now that it is gone both are still known, in a newer list too, and what nobody has asked yet is not.
+        std.sys.Fs.remove(before.files[0].path) catch { _ => assert false }
+        let newer = opened.missing()
+        newer.go_on_from(move missing)
+        let again = told_before(before, newer.years, opened.recording, [.ProducedTypes { refits: false }, .Scoreboard], never) catch { _ => {
+            assert false
+            return
+        } }
+        assert again is .Some(own) && !own.is_unsure && own.told.len() == 2
+        let other = told_before(before, newer.years, opened.recording, [.ProducedModels], never) catch { _ => {
+            assert false
+            return
+        } }
+        assert other is .Some(own) && own.is_unsure
+        newer.note_years(other)
+        assert newer.years[0].asked.len() == 2
+    }
+}

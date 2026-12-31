@@ -386,8 +386,16 @@ priv struct HourDue { place: u64, at: record.file.RunHour, wanted: Vec<facts.kit
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
 /// Out of the whole findings, or as long as they are not there out of the part that tells of those whom the question is about.
 priv fn answer_of(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { std.tasks.Tasks, facts.kit.Content } {
-    if part_of_ask(found, ask) is .Some(part) && part.entry(ask.dataset, ask.at.run) is .Some(entry) { return answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept) }
-    answer(tables, desk, fields, found, entries, of_line, ask, earlier, mut kept)
+    if part_of_ask(found, ask) is .Some(part) && part.entry(ask.dataset, ask.at.run) is .Some(entry) {
+        return says_lacking(answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept), part.entries[entry].years)
+    }
+    let own = answer(tables, desk, fields, found, entries, of_line, ask, earlier, mut kept)
+    if ask.entry is .Some(place) { says_lacking(move own, entries[place].years) } else { own }
+}
+/// A total that lacks years says so beside the table, unless that has something of its own to say.
+priv fn says_lacking(move answer: facts.kit.Answer, years: YearsLacking) -> facts.kit.Answer {
+    if years.said() is .Some(why) && answer.missing is .None && answer.population.refused is .None { answer.population.refused = .Some(value.Reason.of(why)) }
+    answer
 }
 priv fn answering_part(found: [Found], ask: Ask) -> Option<(u64, u64)> {
     let part = part_of_ask(found, ask)?
