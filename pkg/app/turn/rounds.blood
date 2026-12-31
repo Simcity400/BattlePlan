@@ -489,12 +489,13 @@ priv fn App.rounds_on(
     mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
 ) needs { Drawing } {
     let (hand, format) = a.card_for_parts()
-    // What the map opens for, then what its camera shows besides, then what a pointer or a click may bring up. All others wait until asked for.
+    // What the map opens for, then what its camera shows besides, then what most clicks are for, then whatever else a pointer or a click may bring up. All others wait until asked for.
     let shown = map.world.needed(basis, own.ask.opening.options, hours.heights, true)
     let first = map.world.before_picture(shown)
     let beside = [step for step in shown if !first.contains(step)]
-    let by_hand = [step for step in map.input.steps_of_a_hand() if !shown.contains(step)]
-    let order: Vec<Vec<map.world.Step>> = [parts.awaits(first), parts.awaits(beside), parts.awaits(by_hand)]
+    let of_a_state = [step for step in map.input.steps_of_a_state() if !shown.contains(step)]
+    let by_hand = [step for step in map.input.steps_of_a_hand() if !shown.contains(step) && !of_a_state.contains(step)]
+    let order: Vec<Vec<map.world.Step>> = [parts.awaits(first), parts.awaits(beside), parts.awaits(of_a_state), parts.awaits(by_hand)]
     a.own.maps.requested_parts = Vec.filled(map.world.STEPS, false)
     a.own.maps.has_saved_pipelines = false
     if !a.wants_held_steps() { hours.held.defer_holding() }
