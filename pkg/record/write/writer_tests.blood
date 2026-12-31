@@ -93,6 +93,26 @@ priv layer GrowsWhenSearched(torn: u64, whole: Vec<u8>): std.sys.Fs needs { std.
     ..
 }
 
+/// Somebody fills the room that was made in a file, once the search for roots has come to `begins`.
+priv layer FillsBehindSearch(begins: u64, whole: Vec<u8>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == begins { let _ = std.sys.Fs.write_at(fd, 0, whole)? }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+/// Goes on with a file that isn't the one any more that was read. Nothing may be written.
+priv fn check_refused(move fd: std.os.Fd, container: record.file.Container) needs { Writing, std.test.Asserts } {
+    match move (try Writer.resume(move fd, container, LIVE_RULES)) {
+        .Ok(writer) => {
+            writer.close()
+            assert false
+        }
+        .Err(why) => assert why is .Held(.Superseded { .. })
+    }
+}
+
 test "hours that came into the file after it was read are not cut off" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_first("a", 1_099, false)?
@@ -105,19 +125,13 @@ test "hours that came into the file after it was read are not cut off" {
         for at in earlier.len()..later.len() { unwritten[at] = 0 }
         let torn = later[..half].to_vec()
         // What lay there when it was read, and what somebody put there then: a whole later state, half of one, one in the room that was made for it, and one that ends what had been begun.
-        for (read, now) in [(earlier, later), (earlier, torn), (unwritten, later), (torn, later)] {
+        for (read, now) in [(earlier.clone(), later.clone()), (earlier.clone(), torn.clone()), (unwritten.clone(), later.clone()), (torn.clone(), later.clone())] {
             std.sys.Fs.write("b", read)?
             let container = record.file.Container.open("b", .Today)?
             defer container.close()
             assert container.length == earlier.len() && container.damaged_roots == 0
             write_into("b", now)?
-            match move (try Writer.resume(std.sys.Fs.open("b", .ReadWrite)?, container, LIVE_RULES)) {
-                .Ok(writer) => {
-                    writer.close()
-                    assert false
-                }
-                .Err(why) => assert why is .Held(.Superseded { .. })
-            }
+            check_refused(std.sys.Fs.open("b", .ReadWrite)?, container)
             assert std.sys.Fs.read("b")? == now
         }
         // The rest of what was torn comes during the last look at the file.
@@ -126,18 +140,24 @@ test "hours that came into the file after it was read are not cut off" {
             let container = record.file.Container.open("b", .Today)?
             defer container.close()
             let fd = std.sys.Fs.open("b", .ReadWrite)?
-            let resumed = provide { GrowsWhenSearched(torn.len(), later.clone()) } { try Writer.resume(move fd, container, LIVE_RULES) }
-            match move resumed {
-                .Ok(writer) => {
-                    writer.close()
-                    assert false
-                }
-                .Err(why) => assert why is .Held(.Superseded { .. })
-            }
+            provide { GrowsWhenSearched(torn.len(), later.clone()) } { check_refused(move fd, container) }
             assert std.sys.Fs.read("b")? == later
         }
+        // The same behind the search, in a file that has room for much more: its length stays.
+        {
+            let (room, filled) = (unwritten.clone(), later.clone())
+            room.resize_u8(later.len() + 1_048_576, 0)
+            filled.resize_u8(later.len() + 1_048_576, 0)
+            std.sys.Fs.write("b", room)?
+            let container = record.file.Container.open("b", .Today)?
+            defer container.close()
+            let fd = std.sys.Fs.open("b", .ReadWrite)?
+            let stretches = (later.len() - earlier.len()) / record.file.SCAN_WINDOW + 3
+            provide { FillsBehindSearch(earlier.len() + stretches * record.file.SCAN_WINDOW, filled.clone()) } { check_refused(move fd, container) }
+            assert std.sys.Fs.read("b")? == filled
+        }
         // What was torn when it was read is cut, and the hours are written again.
-        for left in [unwritten, torn] {
+        for left in [unwritten.clone(), torn.clone()] {
             std.sys.Fs.write("c", left)?
             write_rest("c", 1_081, 1_500)?
             assert std.sys.Fs.read("c")? == later
