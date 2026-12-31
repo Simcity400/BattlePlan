@@ -95,6 +95,7 @@ pub struct ResourceRules {
     priorities: map.counters.land.Priorities
     /// What the game's files say of buildings, some of which give resources.
     buildings: content.names.buildings.Buildings
+    building_rules: content.layers.reach.Catalogue
 }
 
 /// Whether the icon of a state is shown at a distance, and then whether with its words. None when it is not.
@@ -258,7 +259,7 @@ priv fn resource_rules(basis: map.world.Basis, layers: content.layers.Layers, mu
     let own = map.base.sight.ResourceContent.of(resources, basis.rules)?
     let rules = ResourceRules {
         content: own, icons_cutoff: (basis.rules.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?.to_f64() / 100_000.0).to_f32(), text_cutoff: basis.rules.int32("NGraphics", "RESOURCE_MAP_ICON_TEXT_CUTOFF")?.to_f32()
-        priorities: map.counters.land.Priorities.read(basis.rules)?, buildings: if basis.names.buildings is .Some(buildings) { buildings.clone() } else { content.names.buildings.Buildings.default() }
+        priorities: map.counters.land.Priorities.read(basis.rules)?, building_rules: basis.building_rules.clone(), buildings: if basis.names.buildings is .Some(buildings) { buildings.clone() } else { content.names.buildings.Buildings.default() }
     }
     for line in told { notes.push(line.text.clone()) }
     rules

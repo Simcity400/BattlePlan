@@ -31,6 +31,8 @@ pub struct Raids {
     /// The kinds of raid and the buildings by the names that a recording has for them.
     kind_names: content.tables.table_access.TokenKeys
     building_names: content.tables.table_access.TokenKeys
+    /// Which of them may say something else in the campaign.
+    building_rules: content.layers.reach.Catalogue
     /// Where a building of a kind may stand: the state, the kind and the province, rising.
     sites: Vec<(u32, u8, u32)>
     /// Why nobody can tell where they stand.
@@ -103,7 +105,7 @@ pub fn Raids.read(basis: map.world.Basis, mut notes: Vec<str>) -> Raids needs { 
     let priority = map.counters.land.top_map_icon(basis.drawing_rules())?
     let out = Raids {
         catalog: content.raids.Catalog.default(), glyphs: [], operations: .Err(""), phases: .Err(""), rules: RaidRules.read(basis.rules), drawing: RaidRules.read(basis.drawing_rules()), intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority
-        kind_names: content.tables.table_access.TokenKeys.new([]), building_names: content.tables.table_access.TokenKeys.new(buildings.types.keys_cloned())
+        kind_names: content.tables.table_access.TokenKeys.new([]), building_rules: basis.building_rules.clone(), building_names: content.tables.table_access.TokenKeys.new(buildings.types.keys_cloned())
         sites: [], refused_sites: refused_sites_of(buildings)
     }
     let nationality: Result<i64, str> = .Err("")

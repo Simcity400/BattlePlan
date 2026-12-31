@@ -54,7 +54,7 @@ priv fn bare_raids() -> Raids {
     catalog.uncertain.push(kind)
     Raids {
         catalog, glyphs: ["GFX_a", "GFX_b"], operations: .Err(""), phases: .Err(""), rules: bare_rules(), drawing: bare_rules(), intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority: 0
-        kind_names: content.tables.table_access.TokenKeys.new([]), building_names: content.tables.table_access.TokenKeys.new([]), sites: [(7, 1, 30), (7, 1, 41), (9, 0, 30)], refused_sites: .None
+        kind_names: content.tables.table_access.TokenKeys.new([]), building_rules: content.layers.reach.Catalogue.default(), building_names: content.tables.table_access.TokenKeys.new([]), sites: [(7, 1, 30), (7, 1, 41), (9, 0, 30)], refused_sites: .None
     }
 }
 priv fn look_of(owner: u32, group: u32, ordinal: u32, phase: i32) -> RaidLook {
