@@ -152,6 +152,47 @@ test "what is kept gives way to a newer save, and is written when the files stay
     }
 }
 
+priv fn measured(stack: Layers) -> Result<u64, content.Failure> needs { content.Reading } { match (try stack.read_uncovered("gfx/models/town.dds")) { .Ok(bytes) => .Ok(bytes.len()), .Err(failure) => .Err(failure) } }
+test "a piece that lies on the disk says which pictures it was made of, and none is written once a picture was taken over" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("rested-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\n")?
+        put("$root/mods/A/gfx/models/town.dds", "one")?
+        put("$root/mods/A/gfx/models/other.dds", "else")?
+        let folder = choose_mod_folder("$root/mods/A")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [folder.clone()] }
+        let choices = [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() }]
+        let (stop, memory) = (Stop.new(), Memory.new())
+        let pieces = "$root/pieces"
+        let (first, _) = gather_start(options, choices, stop, mut memory)?
+        defer { let _ = first.close() }
+        first.words = content.script.Vocabulary.none()
+        first.keep_in(pieces, "1")
+        let _ = first.layers().kept("measured", "1", { stack => measured(stack) })?
+        let _ = first.layers().kept("named", "1", { stack => .Ok(stack.art_paths().len()) })?
+        let faults = first.keep_made()
+        let written = (std.sys.Fs.list(pieces) ?? []).len()
+        let (second, _) = gather_start(options, choices, stop, mut memory)?
+        defer { let _ = second.close() }
+        second.words = content.script.Vocabulary.none()
+        second.keep_in(pieces, "1")
+        let _ = second.layers().kept("measured", "1", { stack => measured(stack) })?
+        let _ = second.layers().kept("named", "1", { stack => .Ok(stack.art_paths().len()) })?
+        // Nothing read it, and still it is known who rests on it. Whoever knows all the names alone rests on no picture.
+        let is_known = second.times_read("gfx/models/town.dds") == 0 && second.rests_on("gfx/models/Town.dds") && !second.rests_on("gfx/models/other.dds")
+        put("$root/mods/A/gfx/models/other.dds", "else, too")?
+        let (now, _) = gather_start(options, choices, stop, mut memory, .Some(second))?
+        defer { let _ = now.close() }
+        second.take_over(now, ["gfx/models/other.dds"])
+        let _ = second.layers().kept("later", "1", { stack => .Ok(stack.art_paths().len()) })?
+        assert faults.is_empty() && written == 2 && is_known
+        assert second.keep_made().is_empty() && (std.sys.Fs.list(pieces) ?? []).len() == written
+    }
+}
+
 /// A picture of 4 by 4 whose header names this DXGI format.
 priv fn newer_picture(kind: u8) -> Vec<u8> {
     let bytes: Vec<u8> = Vec.filled(164, 0u8)
@@ -166,4 +207,47 @@ test "a picture of a kind that only this reader doesn't know is told from one th
     let (known, unread, short, empty) = (why_none(newer_picture(71)), why_none(whole), why_none(whole[..90].to_vec()), why_none([]))
     assert known is .None && unread is .Some(why) && why.is_only_unread()
     assert short is .Some(cut) && !cut.is_only_unread() && empty is .Some(none) && !none.is_only_unread()
+}
+
+test "a mount takes a saved picture over, and looks for changes from there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("taken-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\n")?
+        put("$root/mods/A/gfx/models/Town.dds", "one")?
+        put("$root/mods/A/gfx/models/other.dds", "else")?
+        let folder = choose_mod_folder("$root/mods/A")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [folder.clone()] }
+        let choices = [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() }]
+        let (stop, memory) = (Stop.new(), Memory.new())
+        let (mount, _) = gather_start(options, choices, stop, mut memory)?
+        defer { let _ = mount.close() }
+        let folders = mount.mod_folders()
+        let first = mount.layers().read_uncovered("gfx/models/town.dds")?
+        let _ = mount.layers().read_uncovered("gfx/models/Town.dds")?
+        let counted = mount.times_read("gfx/models/TOWN.dds") == 2 && mount.times_read("gfx/models/other.dds") == 0
+        put("$root/mods/A/gfx/models/Town.dds", "another")?
+        let is_seen = mount.mod_edited(folders)
+        let (second, _) = gather_start(options, choices, stop, mut memory, .Some(mount))?
+        defer { let _ = second.close() }
+        let edits = second.edits_since(mount)?
+        let is_held = mount.holds_as(second, "gfx/models/town.dds") && !mount.holds_as(second, "gfx/models/new.dds")
+        mount.take_over(second, ["gfx/models/town.dds"])
+        let is_quiet = !mount.mod_edited(folders) && (second.edits_since(mount)?) is .None
+        let now = mount.layers().read_uncovered("gfx/models/town.dds")?
+        let is_sound = !mount.has_changed() && !mount.is_unsound() && mount.times_read("gfx/models/town.dds") == 3
+        put("$root/mods/A/gfx/models/Town.dds", "a third one")?
+        put("$root/mods/A/gfx/models/other.dds", "else, too")?
+        put("$root/mods/A/gfx/models/new.dds", "new")?
+        let (third, _) = gather_start(options, choices, stop, mut memory, .Some(mount))?
+        defer { let _ = third.close() }
+        let later = third.edits_since(mount)?
+        assert first == b"one" && counted && is_seen && edits == .Some(["gfx/models/town.dds"])
+        assert is_quiet && now == b"another" && is_sound
+        assert mount.mod_edited(folders) && later == .Some(["gfx/models/new.dds", "gfx/models/other.dds", "gfx/models/town.dds"])
+        // One that is new is answered by another file than before, so nothing that was there may stand for it.
+        assert is_held && !mount.holds_as(third, "gfx/models/new.dds") && mount.holds_as(third, "gfx/models/other.dds")
+    }
 }

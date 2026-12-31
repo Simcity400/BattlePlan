@@ -15,6 +15,19 @@ test "a square and a picker preview never enter a click or the saved edit" {
     assert (try Edit.read(.Some("{\"preview\":[1,1,256]}"))) is .Err(_)
 }
 
+test "Reset stays offered once a unit was tried out, and neither a save nor a copy keeps that" {
+    let edit = (Edit {}).opened(at_line(1, 2), .None)
+    let shown = preview_of((Edit { tried: true, ..edit.clone() }).text(), .Choice(3))
+    let left = Edit.read(after_trial(shown))?
+    assert left.tried && left.pointed is .None && left.open == edit.open && !left.is_edited() && left.closed().tried
+    assert after_trial(preview_of("{}", .Save)) is .None && after_trial(edit.text()) is .None
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let template = equipment_template()
+    let view_ = map.windows.host.WindowView {}
+    assert revision_of(view_, "First", texts, template, left, .None, made_layout([[INFANTRY]], [])) == Revision { can_reset: true }
+    assert design_text(.Some(left.text())) == .Some("{}")
+}
+
 test "the commander hover subtracts only lost abilities and sums the difference by modifier" {
     let before = Bonuses { abilities: ["a", "b"], modifiers: [("first", 200), ("removed", -10)] }
     let after = Bonuses { abilities: ["b", "c"], modifiers: [("first", 100), ("last", -5)] }
@@ -336,6 +349,9 @@ test "Save reports shortages at a strict boundary, savings without stock, and po
     saving.impact.policy(texts, "FOREIGN", .None, .Some(false))
     saving.impact.policy(texts, "NEW", .Some(false), .Some(true))
     saving.impact.gaps.push("unread")
+    let headed = Impact { lines: ["less 8"] }
+    headed.changed_header(content.texts.localisation.Localisation.from_pairs("english", [("ALLOWED_EQUIPMENT_CHANGED_FOR_TYPE", "\nChanged:\n")])?)
+    assert body_of(headed.lines) == .Some("less 8\n\nChanged:")
     let hover = saving.hover(texts, "Now", .None)
     assert saving.allowed() && hover.line() == .Some("Now") && hover.later == .Some("new") && hover.missing == ["unread"]
     let preview = Edit.read(.Some(preview_of("{}", .Save)))?

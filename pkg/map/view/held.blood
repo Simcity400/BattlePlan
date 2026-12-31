@@ -249,7 +249,7 @@ pub struct HeldBefore {
     eras: Vec<record.held.Era> = []
     seeds: Vec<map.hour.SeedAhead> = []
     /// What a step was at that nobody goes on with.
-    pub begun: Vec<map.hour.FollowBegun> = []
+    pub begun: Vec<map.hour.StepBegun> = []
     /// The hours as a whole that others have taken the place of. One, or none.
     whole: Vec<Held> = []
 }
@@ -550,8 +550,8 @@ pub fn Held.anew(held: Held, on: record.file.Recording, moment: map.hour.Moment,
     if held.is_holding_deferred() {
         own.defer_holding()
     } else {
-        let begun = map.hour.FollowBegun.nothing()
-    let around = own.step_read(on, .Ahead, mut begun, fits)
+        let begun = map.hour.StepBegun.nothing()
+        let around = own.step_read(on, .Ahead, mut begun, fits)
         if around.is_put_off { return .None }
         let _ = own.take(around)
     }
@@ -596,11 +596,11 @@ pub fn Held.orders(held: Held) {
 }
 /// `leaves`: what stays free beside them.
 pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64 = ROOM_BESIDE) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
-    let begun = map.hour.FollowBegun.nothing()
+    let begun = map.hour.StepBegun.nothing()
     held.read_on(on, step, leaves, mut begun)
 }
 /// The same for steps that somebody may end: `begun` has what the last one was at, and gets what this one was at.
-pub fn Held.read_on(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64, mut begun: map.hour.FollowBegun) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+pub fn Held.read_on(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64, mut begun: map.hour.StepBegun) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     defer held.is_of_rest.store(false, .Release)
     // What nobody has asked for yet takes only what is free: at least as much stays free as the hours hold then.
     let holds = if held.is_of_rest.load(.Acquire) { held.bytes() } else { 0 }
@@ -661,17 +661,16 @@ priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, fi
 
 /// The same at once, and `fits` says whether there are so many bytes. Without them it is `HeldNews.is_nothing`.
 pub fn Held.read_if(held: Held, on: record.file.Recording, step: HoldStep, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
-    let begun = map.hour.FollowBegun.nothing()
+    let begun = map.hour.StepBegun.nothing()
     held.read_on_if(on, step, mut begun, fits)
 }
-fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.FollowBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
-    // Nobody goes on with what belongs to other hours or to another state of the file.
-    if !begun.is_for(held.history, on) { begun = map.hour.FollowBegun.nothing() }
+fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    begun.keep_for(held.history, on)
     let since = on.container.asked()
-    // A plan and a piece ask for memory before each of their parts, and there whoever waits ends them too, while time stands.
+    // All but the runs ask for memory before each of their parts, and there whoever waits ends them too, while time stands.
     let has_left = std.sync.Atomic.new(false)
     let news = held.step_read(on, step, mut begun, { bytes =>
-        if step == .Columns && held.is_of_rest.load(.Acquire) && held.is_missed.is_asked() { has_left.store(true, .Release) }
+        if (step == .Columns || step == .Ahead) && held.is_of_rest.load(.Acquire) && held.is_missed.is_asked() { has_left.store(true, .Release) }
         !has_left.load(.Acquire) && fits(bytes)
     })
     if std.sync.Atomic.into_inner(move has_left) && news.is_put_off {
@@ -680,17 +679,17 @@ fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut be
         news.is_put_off = false
     }
     // Only what somebody ended is kept: without memory it would itself be what is in the way.
-    if news.is_put_off { begun = map.hour.FollowBegun.nothing() }
+    if news.is_put_off { begun = map.hour.StepBegun.nothing() }
     if (try on.container.answered(since)) is .Err(why) {
         news.is_unread(why)
         // Nor does what is kept of it.
-        begun = map.hour.FollowBegun.nothing()
+        begun = map.hour.StepBegun.nothing()
     }
     news
 }
 priv fn all_plans_done(plans: [map.hour.FillPlan]) -> bool { plans.all({ plan => plan.is_done() }) }
 
-priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.FollowBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = HeldNews { step, followed: [], near: [], marks: [] }
     let first: map.hour.Wanted = if step == .Columns { held.seen_now() } else { map.hour.Wanted.nothing() }
     let hand = held.hand_at(std.perf.now_ns())
@@ -709,12 +708,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
             // Whoever has gone elsewhere meanwhile finds nothing on the way there: the plan begins where he is.
             let is_on_the_way = asked.run == held.first_run && (asked.hour.to_i64() - held.first_hour.to_i64()).abs() <= map.hour.HOURS_BESIDE[map.hour.HOURS_BESIDE.len() - 1].to_i64()
             if is_on_the_way && held.ahead < map.hour.HOURS_BESIDE.len() {
-                // Once begun, reading ahead must finish or the next step reads the same epochs again.
-                if held.is_of_rest.load(.Acquire) && held.is_missed.is_asked() {
-                    news.was_left = true
-                    return news
-                }
-                let ahead = held.history.look_ahead_if(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead], fits)
+                let ahead = held.history.look_ahead_if(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead], mut begun.ahead, fits)
                 if ahead.is_put_off {
                     news.is_put_off = true
                     return news
@@ -725,7 +719,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
         .Runs => {
             // Whoever waits while time stands ends it (`hurry`), and then it has ended, whatever comes: a play that begins at that moment goes on with it.
             let has_left = std.sync.Atomic.new(false)
-            let followed = held.history.follow_if(on, mut begun, fits, { =>
+            let followed = held.history.follow_if(on, mut begun.runs, fits, { =>
                 if held.is_of_rest.load(.Acquire) && held.is_missed.is_asked() { has_left.store(true, .Release) }
                 has_left.load(.Acquire)
             })

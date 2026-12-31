@@ -168,8 +168,8 @@ pkg/map/reads/battle_marks.blood BattleMarks.follow BattleMarks.follow_unless Ba
 pkg/map/reads/moves/straits.blood Source.take StraitVerdicts.ask_hour StraitVerdicts.follow StraitVerdicts.follow_some find_changes refresh: Held.read_past asks the file behind it
 pkg/record/derive/engaged/following.blood MarksFold.back_from MarksFold.follow MarksFold.follow_unless MarksFold.pass Walk.go_to Walk.read_at Way.read keys_of settled_in settled_unless wishes_between: Held.read_past asks the file behind it
 pkg/map/hour/fill.blood FillPlan.name_items FillPlan.name_rows FillPlan.next_piece FillPlan.next_piece_for FillPlan.next_piece_if FillPlan.next_piece_near FillPlan.next_piece_near_if FillPlan.read_looks FillPlan.read_sections History.plan_fill History.plan_fill_if: Held.read_if asks the file behind each plan and each piece
-pkg/map/hour/seed.blood History.at_first History.at_first_seeded first_looks_if gather_seeded_places seed_of_if: read_still asks the file behind the first picture and gives the load up with the words
-pkg/map/hour/seed.blood History.look_ahead History.look_ahead_if looks_between_if places_at seeded_places: read_still and Held.read_if ask the file behind them
+pkg/map/hour/seed.blood History.at_first History.at_first_seeded History.first_epochs first_looks_if gather_seeded_places seed_of: read_still asks the file behind the first picture and gives the load up with the words
+pkg/map/hour/seed.blood EpochsRead.go_on History.epochs_behind History.look_ahead History.look_ahead_if History.looks_behind_if looks_between_if places_at seeded_places: read_still and Held.read_if ask the file behind them
 pkg/record/held/lay.blood eras_until lay_one lay_stretches: a result for each epoch, with its refusal
 pkg/record/looks/looks.blood input_section_bytes reach: hours whose looks are not known to end where they are asked for, and of_hours hands the refusal on
 pkg/record/looks/looks.blood moves_since: only which hours of the looks are worked out first; each of them reads its inputs again
@@ -180,6 +180,7 @@ pkg/map/hour/fill.blood FillPlan.name_looks: only the order in which the pieces 
 pkg/map/hour/follow.blood ChapterNews.agrees Followed.check_joints: no file is read
 pkg/map/hour/open.blood History.open_all History.open_near History.open_near_if History.open_wave History.pack_all History.pack_lanes History.pack_wave Opener.close Opener.opened_at pack_one: no file is read
 pkg/map/hour/hour_columns.blood ColumnHour.read_era History.at History.at_beside History.read_column: no file is read; what isn't in memory is left to HourColumns.finish
+pkg/map/hour/seed.blood Seed.joined_with Seed.take_epochs: no file is read
 pkg/map/hour/seed.blood History.read_seed: no file is read; what isn't in memory is left to HourColumns.finish
 pkg/map/hour/turn.blood History.at_once: no file is read
 pkg/map/hour/turn.blood Pair.go_held: only a log is read, whose Standing.Unreadable holds for this hour alone

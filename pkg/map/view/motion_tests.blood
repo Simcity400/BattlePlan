@@ -173,6 +173,21 @@ priv fn fade_now(turn: ViewTurn, times: Times) -> PictureNow {
     }
 }
 
+test "land that was kept of a standing map is drawn anew once a picture of it is another one" {
+    let (camera, size) = (camera_at(2816.0f32, 90.0f32), [800u32, 600])
+    let view_ = bare_view(camera)
+    for stands in [false, true, true] { let _ = view_.land_rest.step(camera, size, stands) }
+    let before = view_.land_rest.step(camera, size, true)
+    view_.forget_land()
+    let steps = [view_.land_rest.step(camera, size, true) for _ in 0..3u64]
+    provide { wgpu.Calls, wgpu.Memory } {
+        let ring = wgpu.Ring.new()
+        view_.close(mut ring)
+        ring.close()
+    }
+    assert before == .Kept && steps == [LandStep.Drawn, .Renewed, .Kept]
+}
+
 test "a playing map goes on hour by hour with the mode before, as long as the columns of another one are still to come" {
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let (options, chosen) = (options_of("default"), options_of("strategic_air"))

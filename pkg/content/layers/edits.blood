@@ -21,11 +21,25 @@ pub fn Mount.edits_since(now: Mount, before: Mount) -> Option<Vec<str>> fails { 
         }
         if layer.source is .Archive(_) || layer.withheld != old.withheld || layer.art_unmounted != old.art_unmounted { return .None }
         layer.inventory.differences(old.inventory, mut changed)
+        before.since_taken_over(layer, mut changed)
     }
     if changed.is_empty() { return .None }
     .Some(changed.to_vec_cloned())
 }
 
+/// Of files that the mount has taken over it stands for that state and not for the listed one: what is still so hasn't changed, and what is as it was listed has.
+priv fn Mount.since_taken_over(before: Mount, layer: Layer, mut changes: std.BTreeSet<str>) {
+    let .Folder(root) = layer.source else { return }
+    let taken: Map<str, FileStamp> = before.standing.held.with { mut held => held.taken_over.clone() }
+    taken.for_each { place, stamp =>
+        if lies_below(place, root) && place.len() > root.len() + 1 {
+            let name = cut(place, root.len() + 1, place.len()).replace("\\", "/")
+            let lower = display(content.parser.lower(name))
+            let now: Option<FileStamp> = if member_of(layer.inventory, std.bytes.of_str(name)) is .Some(at) { layer.inventory.member(at).stamp } else { .None }
+            if now == .Some(stamp) { let _ = changes.remove(lower) } else { let _ = changes.insert(lower) }
+        }
+    }
+}
 priv fn Inventory.differences(now: Inventory, old: Inventory, mut changes: std.BTreeSet<str>) {
     let (a, b) = (0u64, 0u64)
     while a < old.count() || b < now.count() {
@@ -156,5 +170,67 @@ priv fn without_last_brackets(bytes: [u8]) -> [u8] from { bytes } {
         while first < end && bytes[first] is ' ' | '\t' | '}' { first += 1 }
         if first == end || bytes[first] != '#' { return bytes[..end] }
         end = line
+    }
+}
+
+/// Whether the name, in small letters, is one of a picture that a card takes.
+pub fn is_picture(lower: [u8]) -> bool { std.bytes.ends_with(lower, ".dds") || std.bytes.ends_with(lower, ".tga") || std.bytes.ends_with(lower, ".png") }
+/// How often a picture of the mods was read since they were mounted, in whichever layer it lies.
+pub fn Mount.times_read(mount: Mount, path: str) -> u32 { mount.standing.held.with { mut held => held.pictures_read.get_cloned(display(content.parser.lower(path))) ?? 0 } }
+/// Whether a kept piece rests on what the file says, also one that came from the disk and has read nothing in this session. A list of names is no such question, and which layer has a file is none:
+/// both stay as they were. `Everything` is none either: it tells names and dates, and whoever reads a picture asks for it by its name (`Layers.read_copy`).
+pub fn Mount.rests_on(mount: Mount, path: str) -> bool {
+    mount.pieces.held.with { mut held =>
+        let found = false
+        held.rests.for_each { _, rows =>
+            found = found || rows.any { row => match row.asked.question {
+                .File(name) | .Copy { path: name, .. } => content.parser.same_word(name, path)
+                _ => false
+            } }
+        }
+        found
+    }
+}
+/// Where the mods have a file of this name, whichever way it is written, with its date.
+priv fn Mount.held_places(mount: Mount, path: str) -> Vec<(str, FileStamp)> {
+    let places: Vec<(str, FileStamp)> = []
+    let lower = content.parser.lower(path)
+    for at in 0..mount.layers.len() {
+        let layer: view Layer = mount.layers[at]
+        let .Folder(root) = layer.source else { continue }
+        if !(layer.role is .Mod | .Visual) { continue }
+        for place in layer.inventory.first_from(lower)..layer.inventory.count() {
+            let index = layer.inventory.place(place)
+            if layer.inventory.lower(index) != lower { break }
+            if layer.inventory.member(index).stamp is .Some(stamp) && (try text_of(layer.inventory.path(index))) is .Ok(own) { places.push((joined(root, own), stamp)) }
+        }
+    }
+    places
+}
+/// Whether the same mods have a file of this name in both. One that is new, gone or covered by another mod now is answered by another file.
+pub fn Mount.holds_as(mount: Mount, other: Mount, path: str) -> bool {
+    let (own, theirs) = (mount.held_places(path), other.held_places(path))
+    !own.is_empty() && own.len() == theirs.len() && [at for at in 0..own.len()].all({ at => own[at].0 == theirs[at].0 })
+}
+/// Whether files changed under the mount that it stands for since. What is made then goes by the dates that it was mounted with, so nothing of it may lie on the disk.
+fn Mount.has_taken_over(mount: Mount) -> bool { mount.standing.held.with { mut held => held.taken_over.len() != 0 } }
+/// These pictures of the mods are others now, and whoever shows them has taken them in. The mount stands for their new state from here on, as `now` found it: it looks for changes from there, and whoever
+/// reads them later gets them. Everything else has to be as it was (`edits_since`).
+pub fn Mount.take_over(mount: Mount, now: Mount, paths: [str]) {
+    let folders = mount.mod_folders()
+    let seen = now.mod_rows(folders)
+    let places: Vec<(str, FileStamp)> = []
+    for path in paths { for own in now.held_places(path) { places.push(own.clone()) } }
+    mount.standing.held.with { mut held =>
+        for (place, stamp) in places {
+            held.taken_over.insert(place.clone(), stamp)
+            let own = "${held.seen.truly(place)}\0"
+            let _ = held.read.remove(own)
+        }
+        for (path, witness) in seen {
+            held.seen.see_again(path, witness)
+            held.kept.see_again(path, witness)
+        }
+        held.stirred += 1
     }
 }

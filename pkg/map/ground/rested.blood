@@ -172,6 +172,8 @@ fn RestedLand.bind(mut own: RestedLand, land: Land, relief: map.world.Relief, pi
 
 /// Whether the land of this picture lies there by its pixels, and whether it is shaded first.
 pub fn GroundView.has_rested(view_: GroundView) -> (bool, bool) { if view_.rested.is_empty() { (false, false) } else { (view_.rested[0].is_there, view_.rested[0].shades) } }
+/// This picture has all of its land from elsewhere, as where nothing moves, not even the fog: so nobody shades what was to be shaded for it. Ask it before `has_rested`.
+pub fn GroundView.needs_no_rest(mut view_: GroundView) { for own in mut view_.rested { own.lose() } }
 /// Shades it, before anything of the picture is drawn. `depth`: that of the scene, which is free until then.
 pub fn GroundView.shade_rested(view_: GroundView, ground: Ground, constants: map.base.Constants, depth: wgpu.TextureView, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     for own in view_.rested {
