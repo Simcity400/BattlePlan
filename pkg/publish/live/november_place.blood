@@ -166,6 +166,46 @@ pub fn give_back_names(folder: str) -> Option<str> needs { std.sys.Fs, sys.opene
     }
     nameless
 }
+/// The originals of this campaign that lie in the folder, by what is in them and not only by their names: whose recording they stood beside may be gone by now, and another campaign's may have been put there.
+pub fn originals_in(folder: str, campaign: str) -> Vec<str> needs { record.file.Reading, sys.files.Native } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if !is_original(entry.name) { continue }
+        let path = sys.files.join(folder, entry.name)
+        if is_of(path, campaign) { found.push(path) }
+    }
+    found.sort()
+    found
+}
+/// Whether the old file of a recording is called so, whichever number it has.
+priv fn is_original(name: str) -> bool {
+    for number in 1..100u32 {
+        let end = numbered(KEPT, number)
+        if name.ends_with(end) { return record.settings.is_recording(name[..name.len() - end.len()]) }
+    }
+    false
+}
+priv fn is_of(path: str, campaign: str) -> bool needs { record.file.Reading, sys.files.Native } {
+    if record.file.standing(path) != .Some(.November) { return false }
+    let told = try record.settings.campaign_of(path)
+    if told is .Ok(.Some(own)) { std.text.eq_ignore_ascii_case(own, campaign) } else { false }
+}
+/// Has them lie beside the recording `to`, each under the first name that is free. Where the last one is then: one that can't be moved stays where it was.
+pub fn bring_originals(folder: str, campaign: str, to: str) -> Option<str> needs { record.file.Reading, sys.files.Native, sys.places.Native } {
+    let last: Option<str> = .None
+    for kept in originals_in(folder, campaign) { last = .Some(brought(kept, to)) }
+    last
+}
+priv fn brought(kept: str, to: str) -> str needs { sys.places.Native } {
+    for number in 1..100u32 {
+        let name = numbered("$to$KEPT", number)
+        match (try sys.places.rename_new(kept, name)) {
+            .Ok(_) => return name
+            .Err(refused) => if !refused.is_taken() { return kept.clone() }
+        }
+    }
+    kept.clone()
+}
 /// Whether this is the name of a folder in which a recording of November is written anew.
 pub fn is_under_way(name: str) -> bool { try_of(name).is_some() }
 /// The recording's name and the number of the try.
