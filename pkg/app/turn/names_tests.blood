@@ -1445,20 +1445,11 @@ test "live recording: a newer state that cannot be opened keeps the campaign, is
             own.clock.now += 1.0
             let asked = own.looked(token) ?? token
             let is_still_told = own.state.notices().about(about_following(ROLE)) is .Some(_)
-            let damaged = record.file.DamagedPart { what: "ResearchTechnologies", hours: .Some((81, 87)) }
-            let _ = own.own.held[0].campaign.note_damage(first, [damaged])
             let has_come = own.brings(asked)
             let (is_over, is_new) = (own.state.notices().about(about_following(ROLE)) is .None, own.own.held[0].campaign.recording.container.revision() != first)
-            let waiting = own.state.campaigns().shown() is .Some(shown) && shown.recording.notices.any({ notice => notice is .Damaged(info) && info.parts == 1 })
-            let revision = own.own.held[0].campaign.recording.container.revision()
-            own.hand(token, .CheckedParts { revision: first, result: .Whole })
-            let still = own.own.held[0].campaign.damage() is .Some(_)
-            own.hand(token, .CheckedParts { revision, result: .Whole })
-            let cleared = own.state.campaigns().shown() is .Some(shown) && !shown.recording.notices.any({ notice => notice is .Damaged(_) })
             own.close()
             assert told == [(true, true, false), (true, true, false), (true, true, false), (true, true, false), (true, true, true)]
             assert is_still_told && has_come && is_over && is_new
-            assert waiting && still && cleared
         } }
         host.close()
         works.release()

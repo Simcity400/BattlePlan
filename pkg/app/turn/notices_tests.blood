@@ -243,6 +243,13 @@ test "matched, changed and restored game builds show one mismatch notice in Deta
             let changed_notices = mismatch_notices(own)
             let changed_details = details_mismatch_lines(mut own)
 
+            // The scan belongs to the current save. Keep its warning through the next save until that one's own scan arrives.
+            let previous = own.own.held[0].campaign.recording.container.revision()
+            let damage = record.file.DamagedPart { what: "ResearchTechnologies", hours: .Some((81, 87)) }
+            let scan: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token, what: .CheckedParts { revision: previous, result: .Damaged([damage]) } }, mut scan)
+            own.drain(move scan)
+
             // Live follow with a stable journal cursor advances the revision while keeping the build mismatch notice in Details.
             write_build_fixture_next(rec_path, 60_001)?
             let follow_token = start_follow(mut own, role, token)
@@ -252,6 +259,15 @@ test "matched, changed and restored game builds show one mismatch notice in Deta
             own.take_piece(Piece { of: role, token: follow_token, what: .Started(CampaignStarted { campaign: move newer, about: Box.new(newer_about), line: .None, is_rewritten: false, begun: [] }) }, mut q1)
             own.drain(move q1)
             let (rev_after, origin_after) = shown_revision_and_origin(own)
+            let revision = own.own.held[0].campaign.recording.container.revision()
+            assert own.state.campaigns().shown() is .Some(shown) && shown.recording.notices.any({ notice => notice is .Damaged(info) && info.parts == 1 })
+            let stale: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token, what: .CheckedParts { revision: previous, result: .Whole } }, mut stale)
+            assert stale.is_empty() && own.own.held[0].campaign.damage() is .Some(_)
+            let current: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token, what: .CheckedParts { revision, result: .Whole } }, mut current)
+            own.drain(move current)
+            assert own.state.campaigns().shown() is .Some(shown) && !shown.recording.notices.any({ notice => notice is .Damaged(_) })
             let immediate_notices = mismatch_notices(own)
             let immediate_details = details_mismatch_lines(mut own)
             deliver_build_content(mut own, role, token, places, mut memory)
