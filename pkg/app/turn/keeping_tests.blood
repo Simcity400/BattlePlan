@@ -509,14 +509,20 @@ test "n140: an edit between mounting and the first watch still names the changed
         identity.verification = .Verified { launcher: identity.roster(), memory: identity.roster() }
         let mount = mounted_for_map(identity, bytes, places)?
         defer { let _ = mount.close() }
-        let told: Set<str> = Set.new()
+        let told = content.layers.ModsTold.nothing()
         let stop = content.layers.Stop.new()
         assert mount.check_missed_mods(told, stop).is_empty()
         std.sys.Fs.write_atomic("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", b"ideas = { b = 222 }")?
         assert (try mount.validate()) is .Err(_)
         let checks = mount.check_missed_mods(told, stop)
         assert checks.len() == 1 && mount.hear_mod(checks[0]) && told_on_map(mount).0
-        let _ = told.insert(checks[0].id.clone())
+        told.note(checks[0])
+        assert mount.check_missed_mods(told, stop).is_empty()
+        // Whoever was told of a state that isn't the last one any more hears of the last one too.
+        std.sys.Fs.write_atomic("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", b"ideas = { b = 1 }")?
+        let again = mount.check_missed_mods(told, stop)
+        assert again.len() == 1 && mount.hear_mod(again[0]) && !told_on_map(mount).0
+        told.note(again[0])
         assert mount.check_missed_mods(told, stop).is_empty()
     }
 }

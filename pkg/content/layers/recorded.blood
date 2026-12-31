@@ -646,25 +646,40 @@ pub struct ModCheck {
     priv path: str
     priv recorded: [u8; 32]
     priv installed: Result<[u8; 32], str>
+    /// The names, sizes and dates of the files as they were just before they were read.
+    priv dated: Option<[u8; 32]>
 }
-pub fn ModCheck.is_checked(check: ModCheck) -> bool { check.installed is .Ok(_) }
+/// Mods that somebody was told of, by their ids, and the state of their files that he was told of.
+pub struct ModsTold { priv dated: Map<str, [u8; 32]> = Map.new() }
+pub fn ModsTold.nothing() -> ModsTold { ModsTold {} }
+/// One that couldn't be read tells of no state.
+pub fn ModsTold.note(mut told: ModsTold, check: ModCheck) { if check.installed is .Ok(_) && check.dated is .Some(dated) { told.dated.insert(check.id.clone(), dated) } }
 
-fn Layer.check_mod(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+/// What its files hold now, and their dates just before they were read.
+fn Layer.check_mod(layer: Layer, stop: Stop) -> ([u8; 32], [u8; 32]) needs { content.Reading } fails { content.Failure } {
     match (try layer.check_mod_once(stop)) {
-        .Ok(digest) => digest
+        .Ok(own) => own
         .Err(failure) => if failure.cause == .NotFound { layer.check_mod_once(stop)? } else { fail failure }
     }
 }
-priv fn Layer.check_mod_once(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
-    let fresh = new_layer(.Mod, layer.id.clone(), layer.source.clone())
-    fresh.descriptor = layer.descriptor.clone()
+priv fn Layer.check_mod_once(layer: Layer, stop: Stop) -> ([u8; 32], [u8; 32]) needs { content.Reading } fails { content.Failure } {
     let seen = Seen.new()
-    let shelf = Shelf {}
-    inventory_layer(mut fresh, false, mut seen, mut shelf, .Some(stop))?
+    let (fresh, dated) = layer.listed_anew(mut seen, stop)?
     if fresh.read_descriptor(mut seen) is .None && fresh.descriptor is .Some(_) { fail content.Failure.invalid("the descriptor cannot be read") }
     let memory = Memory.new()
     let book = open_book("", "", mut memory)
-    digest_layer(mut fresh, mut book, mut seen, .Some(stop))?
+    (digest_layer(mut fresh, mut book, mut seen, .Some(stop))?, dated)
+}
+/// The layer as its files lie there now, and a digest of their names, sizes and dates. It reads none of them.
+priv fn Layer.listed_anew(layer: Layer, mut seen: Seen, stop: Stop) -> (Layer, [u8; 32]) needs { content.Reading } fails { content.Failure } {
+    let fresh = new_layer(.Mod, layer.id.clone(), layer.source.clone())
+    fresh.descriptor = layer.descriptor.clone()
+    let shelf = Shelf {}
+    inventory_layer(mut fresh, false, mut seen, mut shelf, .Some(stop))?
+    let all = std.hash.Blake3.new()
+    all.update(fresh.inventory.dated)
+    if fresh.descriptor is .Some(path) { push_stamp(mut all, stamp_of(path)?) }
+    (fresh, all.finish())
 }
 
 pub fn Mount.check_mods(mount: Mount, folder: (str, bool), stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
@@ -675,8 +690,9 @@ pub fn Mount.check_mods(mount: Mount, folder: (str, bool), stop: Stop) -> Vec<Mo
         source || layer.descriptor is .Some(place) && same_folder(folder_above(place), watched)
     }
 }
-/// A write before the folder watch was armed can be seen only by the installation check.
-pub fn Mount.check_missed_mods(mount: Mount, told: Set<str>, stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
+/// A write before the folder watch was armed can be seen only by the installation check, and so can one behind the last look: an editor writes a file beside the old one and puts it in its place, and whoever was
+/// woken by the first has told of the state before. So only a mod that was told of as it is now is left out.
+pub fn Mount.check_missed_mods(mount: Mount, told: ModsTold, stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
     let changed = mount.standing.held.with { mut held =>
         let paths = held.stale.clone()
         for path in held.doubted { paths.push(path.clone()) }
@@ -685,8 +701,14 @@ pub fn Mount.check_missed_mods(mount: Mount, told: Set<str>, stop: Stop) -> Vec<
     if changed.is_empty() { return [] }
     let resolved: Vec<str> = [(try canonical(path)).ok() ?? path.clone() for path in changed]
     mount.check_matching(stop) { layer =>
-        !told.contains(layer.id) && layer.changed_under(resolved)
+        layer.changed_under(resolved) && !layer.is_told(told, stop)
     }
+}
+priv fn Layer.is_told(layer: Layer, told: ModsTold, stop: Stop) -> bool needs { content.Reading } {
+    let .Some(before) = told.dated.get_cloned(layer.id) else { return false }
+    let seen = Seen.new()
+    let listed = try layer.listed_anew(mut seen, stop)
+    listed is .Ok((_, now)) && now == before
 }
 priv fn Layer.changed_under(layer: Layer, paths: [str]) -> bool {
     let source = layer.path()
@@ -700,11 +722,15 @@ priv fn Mount.check_matching(mount: Mount, stop: Stop, changed: (Layer) -> bool)
         let path = layer.path()
         for one in own.identity.mods {
             if !same_mod_id(one.id, layer.id) { continue }
+            let dated: Option<[u8; 32]> = .None
             let installed: Result<[u8; 32], str> = match (try layer.check_mod(stop)) {
-                .Ok(digest) => .Ok(digest)
+                .Ok((digest, before)) => {
+                    dated = .Some(before)
+                    .Ok(digest)
+                }
                 .Err(failure) => if failure.cause == .Stopped { return [] } else { .Err(failure.why.clone()) }
             }
-            checks.push(ModCheck { id: layer.id.clone(), path: path.clone(), recorded: one.hash, installed })
+            checks.push(ModCheck { id: layer.id.clone(), path: path.clone(), recorded: one.hash, installed, dated })
         }
     }
     checks

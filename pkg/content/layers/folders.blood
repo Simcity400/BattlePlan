@@ -112,5 +112,5 @@ pub fn matches_mod(folder: ModFolder, recorded: Mod, stop: Stop) -> bool needs {
     if candidate.item.name == recorded.display_name && candidate.document is .Some(document) && quietly(document, "version") == recorded.declared_version { return true }
     let layer = new_layer(.Mod, recorded.id.clone(), .Folder(folder.path.clone()))
     if candidate.descriptor != "" { layer.descriptor = .Some(candidate.descriptor.clone()) }
-    layer.check_mod(stop)? == recorded.hash
+    layer.check_mod(stop)?.0 == recorded.hash
 }

@@ -715,10 +715,10 @@ fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0
 /// Whether that is only because the drive of the recording did not answer. Then the same question is right later, and nobody else has to begin anew for it.
 fn is_unread(failure: content.Failure) -> bool { failure.cause is .Unread }
 priv const NO_RECORDS: str = "The recording was opened for questions alone, so names and definitions are not read from it"
-priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
+priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<content.layers.ModsTold>) needs { Outside, window.changes.Callbacks } {
     let .Ok(mount) = try given.files.mount() else { return }
     for check in move mount.check_mods(folder, given.stops.files) {
-        if check.is_checked() { reported.with { mut ids => let _ = ids.insert(check.id.clone()) } }
+        reported.with { mut told => told.note(check) }
         given.ask.say_of_files(.ModChecked(check), given.inbox)
     }
 }
@@ -726,7 +726,7 @@ priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<s
 /// The keeper of these files and beside him his lanes, which end with him. A task is lent nothing that has to be closed, so each lane is a callback.
 priv fn keep_beside(
     given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>,
-    checks: ((str, bool), Mutex<Set<str>>) -> (), compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
+    checks: ((str, bool), Mutex<content.layers.ModsTold>) -> (), compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
 ) -> Round needs { Outside, window.changes.Callbacks } fails { content.Failure } {
     let done: Result<Round, content.Failure> = .Ok(.Over)
     let compares = !given.files.is_compared()
@@ -736,7 +736,7 @@ priv fn keep_beside(
     let orders = given.orders
     let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
     let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
-    let reported = Mutex.new<Set<str>>(Set.new())
+    let reported = Mutex.new<content.layers.ModsTold>(content.layers.ModsTold.nothing())
     sys.called.beside(texts) { => sys.called.beside(pictures) { => sys.called.beside(feeds) { => sys.called.beside(windows) { => sys.called.beside({ => if compares { compare(compare_go) } }) { => sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { folder => checks(folder, reported) } }) { =>
         done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares, .Some(compare_go))
         sys.threads.say(over)
