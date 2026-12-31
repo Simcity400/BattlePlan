@@ -309,7 +309,7 @@ fn App.can_tell_finding(a: App, mount: content.layers.Mount) -> bool {
     let .Some(finding) = a.own.held[at].finding else { return true }
     mount.is_compared() || mount.can_hear(finding)
 }
-/// The map's mount leaves the comparison with the recording to the keeper (`Held.map_files`), and hears here what he has found: which mods, DLC or game are others belongs into the list of
+/// The map's mount leaves the comparison with the recording to the keeper (`map_files`), and hears here what he has found: which mods, DLC or game are others belongs into the list of
 /// what the map lacks. Asked when a finding has come and when a load is there, whichever is later.
 fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
     if !a.own.maps.has_finding { return }
@@ -469,11 +469,18 @@ fn App.current_map(mut a: App, move places: content.layers.ResolveOptions) -> Op
     .Some(StillAsk {
         installation: a.own.maps.installation
         partial: why_partial(records)
-        source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: own_line, hour, places: a.own.held[at].map_files(places), kept
+        source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: own_line, hour, places: map_files(places), kept
         options: a.wanted_options(), shown: a.own.maps.shown.clone(), viewport, projection: map.input.window_projection(scale, viewport)
     })
 }
-fn Held.map_files(held: Held, move places: content.layers.ResolveOptions) -> content.layers.ResolveOptions {
+/// The files of a map of a recording. It never compares them itself, also once the keeper has found them to be others: it hears what he finds, before its first picture if he has found it already (`App.show_loaded`).
+/// A map that compared a changed mod at once would refuse what it draws from it, and the change that somebody has just saved never stood on the map.
+fn map_files(move places: content.layers.ResolveOptions) -> content.layers.ResolveOptions {
+    places.compares_later = true
+    places
+}
+/// The files for whoever mounts them for himself alone and hears of no finding: once the keeper has found them to be others he has to compare them at once.
+fn Held.files_alone(held: Held, move places: content.layers.ResolveOptions) -> content.layers.ResolveOptions {
     places.compares_later = !held.compares_now
     places
 }

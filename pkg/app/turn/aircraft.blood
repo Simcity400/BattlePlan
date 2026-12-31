@@ -155,7 +155,7 @@ priv fn App.ask_hangar(mut a: App) needs { Drawing } {
     let number = a.aircraft.sent
     a.aircraft.awaited = .Some(HangarSent { number, revision: of.revision.clone() })
     // Models and names are looked at, and nothing of them counts for the campaign: nobody waits here until every installed file was compared with the recording's.
-    let places = a.own.held[at].map_files(a.resolving())
+    let places = a.own.held[at].files_alone(a.resolving())
     Errands.send(.Aircraft(Box.new(HangarAsk { number, from, revision: of.revision, with_installed: a.aircraft.has_installed, places })))
 }
 fn App.do_aircraft(mut a: App, what: app.pages.AircraftAct) needs { Drawing } {

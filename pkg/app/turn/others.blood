@@ -480,7 +480,7 @@ priv fn App.other_ask(mut a: App, key: OtherKey) -> Option<StillAsk> needs { Dra
     let viewport: [u32; 2] = [std.num.max(own.box.width(), 1), std.num.max(own.box.height(), 1)]
     .Some(StillAsk {
         installation: a.own.maps.installation, partial: why_partial(records), source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: a.own.held[at].campaign.lines[line].clone()
-        hour: own.sample.hour(), places: a.own.held[at].map_files(a.resolving()), kept: a.state.map_beside(id).kept().to_owned(), options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone(), viewport
+        hour: own.sample.hour(), places: map_files(a.resolving()), kept: a.state.map_beside(id).kept().to_owned(), options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone(), viewport
         projection: map.input.window_projection(own.scale, viewport)
     })
 }

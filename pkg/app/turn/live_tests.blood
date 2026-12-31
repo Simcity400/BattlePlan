@@ -315,7 +315,7 @@ test "live recording: a map keeps the hour of its picture while its campaign is 
     assert hour_until_then(line, true, .Some(124), 110) is .None && hour_until_then(line, false, .Some(124), 110) == .Some(124)
 }
 
-test "a branch switch before the first load reads still names the changed mod with an unwritable cache" {
+test "a map leaves a changed mod to the keeper, before and behind a branch switch, and names it once it has heard, also with an unwritable cache" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-map-switch")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -333,15 +333,20 @@ test "a branch switch before the first load reads still names the changed mod wi
         held.compares_now = true
         // A switch cancels the first request before it has read the files.
         held.campaign.show_line(0)
-        let first = held.map_files(places.clone())
+        let first = map_files(places.clone())
+        // Whoever hears of no finding compares for himself.
+        let alone = held.files_alone(places.clone())
         held.campaign.show_line(1)
-        let next = held.map_files(places)
+        let next = map_files(places.clone())
         held.close()
+        let finding = found_by_keeper(identity, bytes, places)?
         let mount = mounted_for_map(identity, bytes, next)?
+        let before = told_on_map(mount)
+        let has_heard = finding is .Some(found) && mount.hear(found)
         let notice = told_on_map(mount)
         let _ = mount.close()
-        assert !first.compares_later
-        assert notice == (true, false)
+        assert first.compares_later && next.compares_later && !alone.compares_later
+        assert before == (false, true) && has_heard && notice == (true, false)
     }
 }
 

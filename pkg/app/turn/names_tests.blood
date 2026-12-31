@@ -1803,7 +1803,7 @@ priv fn App.with_content(mut a: App, token: settings.machine.Token) -> bool need
 }
 
 /// What a mount of these files finds that compares them.
-priv fn found_by_keeper(identity: record.identity.Identity, bytes: Vec<u8>, places: content.layers.ResolveOptions) -> Option<content.layers.Finding> needs { content.Reading } fails { content.Failure } {
+fn found_by_keeper(identity: record.identity.Identity, bytes: Vec<u8>, places: content.layers.ResolveOptions) -> Option<content.layers.Finding> needs { content.Reading } fails { content.Failure } {
     let mount = mounted_for_map(identity, bytes, places)?
     while (try mount.compare_some(content.layers.Stop.new())) is .Ok(true) {}
     let finding = mount.finding()
