@@ -129,12 +129,10 @@ priv fn read_other(due: OtherAsk, basis: map.world.Basis, shaders: shade.Store, 
     }
     .There { key: due.key.clone(), hours: move hours, base: Vec.new_linear() }
 }
-/// With what its own still map is made of; the parts come later (`HoursStep.Parts`). Nobody goes on with its files behind that, so all of them are compared here.
+/// With what its own still map is made of; the parts come later (`HoursStep.Parts`), and what its keeper finds when he compares the files too (`App.tell_own_still`).
 priv fn read_with_own(due: OtherAsk, shaders: shade.Store, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
     if !sys.process.memory_fits(due.room) { return .NoRoom { key: due.key.clone() } }
-    let ask = due.ask.clone()
-    ask.places.compares_later = false
-    match move read_still(ask, .None, shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks)) {
+    match move read_still(due.ask, .None, shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks)) {
         .Not { why, .. } => .Not { key: due.key.clone(), why, revision: .None }
         .Of(fresh) => {
             let StillFresh { base, hours, interface, whole, .. } = move fresh
@@ -332,7 +330,7 @@ fn App.other_step(mut a: App, still: MapStill, gives_way: bool, wants_steps: boo
         }
         if (!a.is_hour_moving() || a.awaits_others()) && still.signs is .Some(signs) && signs.other_parts.len() == 0 && a.part_of_own_still(own.own) is .Some(part) {
             a.own.maps.other_turn += n
-            return .Some(HoursDue { whose: .Some(own.key.role), step: .Parts([part]) })
+            return .Some(HoursDue { whose: .Some(own.key.role), step: .Parts(part) })
         }
         let looks = a.other_looks(own.key, own.source.line)
         if looks.is_empty() { continue }
@@ -360,10 +358,10 @@ fn App.parts_wanted(a: App, own: OtherHours) -> Vec<map.world.Step> {
     for step in later { first.push(step) }
     first
 }
-priv fn App.part_of_own_still(a: App, own: OtherHours) -> Option<map.world.Step> {
+priv fn App.part_of_own_still(a: App, own: OtherHours) -> Option<OwnPart> {
     if own.still.is_empty() { return .None }
     let missing = own.still[0].parts.awaits(a.parts_wanted(own))
-    if missing.is_empty() { .None } else { .Some(missing[0]) }
+    if missing.is_empty() { .None } else { .Some(OwnPart { step: missing[0], is_last: missing.len() == 1 }) }
 }
 /// Whether its first picture can be drawn: with the shown map's parts whoever has come so far has them.
 fn OtherHours.has_first_parts(own: OtherHours) -> bool {
@@ -401,7 +399,7 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
             .Hold(hold) => { let _ = signs.other_news.send((own.key.to_owned(), own.source.held.read_if(own.source.on, hold) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes.saturating_add(ROOM_WITH_OTHERS)) })) }
             // Nobody clicks into the map of a widget as into the one that fills the window: `App.unpacks_at` asks for the shown campaign alone.
             .Unpack(_) => {}
-            .Parts(wanted) => read_own_parts(wanted, own, signs)
+            .Parts(wanted) => read_own_part(wanted, own, signs)
             .Past(past) => {
                 let told = std.sync.Channel.unbounded<map.view.HeldPast>()
                 let news = own.source.held.read_past_telling(own.source.on, past.ask(own.lent.given, own.source.line), std.perf.now_ns() + PIECE_OF_PAST, past.moves == .Rests, told)
@@ -415,10 +413,10 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
     signs.is_reading_hours.store(false, .Release)
     inbox.wake()
 }
-priv fn read_own_parts(wanted: Vec<map.world.Step>, own: OtherStill, signs: MapSigns) needs { map.world.Loading, std.tasks.Tasks } {
+priv fn read_own_part(wanted: OwnPart, own: OtherStill, signs: MapSigns) needs { map.world.Loading, std.tasks.Tasks } {
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
     // A file that has changed meanwhile: the part says so itself.
-    provide { map.world.PartReader.Own } { let _ = try map.world.read_in_order(own.files.load, [wanted.clone()], raw, .None, false) }
+    provide { map.world.PartReader.Own } { let _ = try map.world.read_in_order(own.files.load, [[wanted.step]], raw, .None, false) }
     let hand = own.files.load.card.again()
     while move raw.try_recv() is .Ok(one) {
         let part = move one
@@ -427,6 +425,8 @@ priv fn read_own_parts(wanted: Vec<map.world.Step>, own: OtherStill, signs: MapS
     }
     hand.close()
     raw.close_drain { move left => left.discard() }
+    // What is made for the next opening lies in memory until it is written, and the picture of the provinces as somebody has taken it apart.
+    if wanted.is_last { let _ = own.files.load.basis.mount.keep_made() }
 }
 fn close_part(move one: (OtherKey, map.world.Arrival)) needs { wgpu.Gpu } {
     let (_, part) = move one
@@ -516,6 +516,7 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
     while move signs.other_parts.try_recv() is .Ok(one) { a.take_own_part(mut others, move one) }
     for at in 0..others.len() {
         a.take_other_content(mut others[at])
+        a.tell_own_still(others[at])
         a.teach_own_still(mut others[at], mut left)
         let options = a.own.maps.other_options(others[at].key)
         if options.is_empty() || a.own.maps.is_other_asked_alike(others[at].key, others[at].asked) { continue }
@@ -553,6 +554,21 @@ priv fn App.take_own_part(mut a: App, mut others: Vec<OtherHours>, move one: (Ot
         content.Failure { why, .. } => a.own.maps.note_other(key, .Refused(why))
         wgpu.CardFault { why, lost } => if lost { a.card_is_lost(why) } else { a.own.maps.note_other(key, .Refused(why)) }
     }
+}
+/// As `App.tell_finding`.
+priv fn App.tell_own_still(mut a: App, own: OtherHours) {
+    if own.still.is_empty() { return }
+    let .Some(place) = a.place_of(own.key.role) else { return }
+    let mount: view content.layers.Mount = own.still[0].base.basis.mount
+    let is_told = false
+    for check in move std.mem.replace(mut a.own.held[place].mod_checks, []) { if mount.hear_mod(check) { is_told = true } }
+    let is_compared = !mount.is_compared() && a.own.held[place].finding is .Some(finding) && mount.hear(finding)
+    if !is_told && !is_compared { return }
+    for at in 0..a.own.maps.beside.len() {
+        if a.own.maps.beside[at].key != .Some(own.key.clone()) { continue }
+        if is_compared { a.own.maps.beside[at].live.files_compared() } else { a.own.maps.beside[at].live.tell_limits_anew() }
+    }
+    a.clock.is_due = true
 }
 /// As `App.teach_still`, for the maps that stand on it.
 priv fn App.teach_own_still(mut a: App, mut own: OtherHours, mut left: Vec<map.input.MapJob>) {

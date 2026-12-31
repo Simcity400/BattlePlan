@@ -636,7 +636,10 @@ struct HoursDue { whose: Option<settings.campaigns.Role> = .None, step: HoursSte
 /// What of the hours is read in this round.
 /// `Parts`: of a still map of its own, for another campaign alone.
 /// `Unpack`: the state of the shown hour is made (`StateShelf.unpack`), so that whatever is clicked or pointed at next finds its rows there.
-enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue), Unpack(record.file.RunHour), Parts(Vec<map.world.Step>) }
+enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue), Unpack(record.file.RunHour), Parts(OwnPart) }
+/// `is_last`: nothing else is missing of that still map now.
+@derive(Copy)
+struct OwnPart { step: map.world.Step, is_last: bool }
 /// Somebody looks at this hour, and through these countries.
 struct PastDue { at: record.file.RunHour, countries: Vec<u32>, moves: map.view.PastMoves, speed: f64, asked_at: Option<record.file.RunHour> = .None }
 fn PastDue.ask(due: PastDue, given: map.view.MapGiven, line: record.hour.Line) -> map.view.PastAsk from { due, given, line } { map.view.PastAsk { world: .Some(given.world), facts: given.facts, countries: due.countries, line: .Some(line), at: .Some(due.at), moves: due.moves, speed: due.speed, state: given.state, asked_at: due.asked_at } }
