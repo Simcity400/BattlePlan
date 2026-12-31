@@ -215,7 +215,7 @@ priv fn Facts.population_lines(facts: Facts, inputs: record.tables.domains.econo
 /// The parts of the hover. `more`: an entry with the lines below it.
 @derive(Eq, Default)
 struct PeopleText { header: str, reduction: str, reduced_by: str, total: str, laws: str, more: Vec<(str, str)>, effective: str, growth: str, given: str, base: str }
-/// Puts them together with the line ends of 140d5fcf0: some of the texts end with one of their own, and then an empty line stands there.
+/// Keep the game's line breaks. A text with its own trailing line break leaves an empty line.
 fn people_text(own: PeopleText) -> str {
     let text = "${own.header}\n"
     if !own.reduction.is_empty() { text.push("${own.reduction}\n${own.reduced_by}") }

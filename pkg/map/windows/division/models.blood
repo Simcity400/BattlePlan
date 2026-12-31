@@ -108,7 +108,7 @@ priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: Mode
         let types = needed(given.hour, designer, around.template.locals_of, [group])?
         if types.is_empty() { continue }
         let nations: Vec<Nation> = []
-        // The game goes through all designs of the country once, sorted first by where the files define their kind (140c29b30).
+        // The game goes through all designs of the country once, sorted first by where the files define their kind.
         let kinds: Vec<(u64, u32)> = []
         for kind in types {
             if kind.amount_raw <= 0 { continue }

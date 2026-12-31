@@ -1,4 +1,4 @@
-/// The hovers of the buildings in the window of a state: 141205ec0 for those of the state and the province, 141e45e80 for those in the slots.
+/// Building tooltips for a state, its provinces and its construction slots.
 namespace map.windows.regions
 
 /// Where a building stands in the window. `index`: which level of it the slot holds.
@@ -22,7 +22,7 @@ fn BuildingText.told(own: BuildingText) -> Told {
 }
 
 /// Up to which level finished technologies let a country build, and the technology of the next level. None: no technology speaks of the building.
-/// Of several for one level the last counts (141558250).
+/// Of several for one level the last counts.
 fn level_limit<E>(steps: [(str, i32)], most: i32, is_known: str -> bool fails E) -> Option<(i32, Option<str>)> fails E {
     if steps.is_empty() { return .None }
     let reached = 0i32
@@ -105,7 +105,7 @@ priv fn Facts.changes_of(facts: Facts, kind: content.names.buildings.BuildingTyp
     let how = map.windows.land_combat.texts.Describing { scale: healthy.to_i64() * 100_000 }
     "${game.text.trim_end(block.describe(facts.desk.definitions, facts.desk.words, how)?)}"
 }
-/// The technology that the next level waits for, where technologies are what limits the building (141203620).
+/// The technology that the next level waits for, where technologies are what limits the building.
 fn Yard.limit_text(yard: Yard, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
     let facts = yard.facts
     let desk = facts.desk
@@ -131,7 +131,7 @@ priv fn knows_technology(given: script.triggers.Given, country: u32, name: str) 
     let e = script.triggers.Evaluator.new()
     e.evaluate(given, document.items, script.triggers.Scopes.of(.Country(country))).decided() catch { failure => fail map.cards.refused(failure.message) }
 }
-/// How many levels of it the observed country has under construction in the state: those of the first line in its queue that still has some (140edcd60).
+/// How many levels of it the observed country has under construction in the state: those of the first line in its queue that still has some.
 fn Yard.queued(yard: Yard, kind: content.names.buildings.BuildingType) -> i32 fails { content.Refused } {
     let (facts, frame) = (yard.facts, yard.facts.frame())
     let lines: Vec<(u32, i32)> = []

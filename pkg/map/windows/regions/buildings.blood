@@ -386,7 +386,7 @@ priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingTyp
     let is_friendly = ours || facts.desk.viewer.ties.shared(facts.ours(), facts.slot(limits.country)?)
     (shown_maximum(limit, provincial, ours), buildable_up_to(limit.maximum, is_friendly), ours)
 }
-/// Nobody builds in the land of a country that is neither in his faction nor his subject (140726540).
+/// Nobody builds in the land of a country that is neither in his faction nor his subject.
 fn buildable_up_to(maximum: i32, is_friendly: bool) -> i32 { if is_friendly { maximum } else { 0 } }
 
 /// A picture with its bar of damage.
@@ -400,7 +400,7 @@ priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bind
         .Ok(own) => values.set_text("level", own.clone())
         .Err(refusal) => out.withhold_in(mut values, ["level"], "state view building level: ${refusal.why}")
     }
-    // The picture is grey where nothing more can be built (141203a10). Of what forbids that only this is recorded for sure.
+    // The picture is grey where nothing more can be built. Of what forbids that only this is recorded for sure.
     if room is .Ok(own) && level.to_i32() >= own.1 { values.change("building_picture", { mut shown => shown.enabled = .Some(false) }) }
     values.set_frame("damage_bar", frame_of(damage_share(level, healthy)))
     yard.damage_hover(mut out, mut values, level, healthy)

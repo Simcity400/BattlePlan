@@ -161,7 +161,7 @@ priv fn show_scorched(mut out: map.windows.land_combat.host.Bindings, desk: map.
         .Err(refusal) => withhold_named(mut out, sheet, [SCORCH_BUTTON], "state view scorched earth button: ${refusal.why}")
     }
 }
-/// Whether something forbids the order, and its hover (1417e0870, 1411f6c80).
+/// Whether something forbids the order, and its hover.
 priv fn scorching(desk: map.windows.land_combat.host.Desk, features: Result<u32, content.Refused>, row: Result<record.tables.domains.world.StateRow, content.Refused>) -> (bool, str) fails { content.Refused } {
     let _ = read_of(features)?
     let state = read_of(row)?

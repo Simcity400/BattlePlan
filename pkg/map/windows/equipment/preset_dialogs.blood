@@ -10,7 +10,7 @@ priv fn popup(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gu
         fill(mut row)
     }
 }
-/// The folders that the player has (141820050). The game names no other choice here, and shows what is typed as the chosen one as well.
+/// The folders that the player has. The game names no other choice here, and shows what is typed as the chosen one as well.
 priv fn Site.choose_folder(site: Site, mut row: map.windows.host.Form, kind: game.presets.Kind, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let given = site.given.given
     let names: Vec<str> = []
