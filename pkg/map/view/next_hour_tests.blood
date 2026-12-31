@@ -615,7 +615,7 @@ test "an answer without an hour says nothing of how long one takes, and the same
     assert lane.lead() == lead && lane.lacks
     assert lane.holds_off(memory(5, 1), 0) && !lane.holds_off(memory(5, 2), 0) && !lane.holds_off(memory(6, 1), 0)
     // Behind a pause it is another question.
-    lane.rest()
+    lane.rest(at_hour(10), 1)
     assert !lane.holds_off(memory(5, 1), 0)
 }
 
@@ -635,7 +635,7 @@ test "hours that a play has to read from the file are aimed at where the hand wi
     lane.receive(NextHour { fills: true, ..made(13, 7, 0.004) })
     assert (lane.lead() - usual).abs() < 1.0e-6 && !lane.lacks && !lane.holds_off(memory(5, 1), 1)
     // Behind a pause the first hour is alone again, wherever it comes from.
-    lane.rest()
+    lane.rest(at_hour(10), 1)
     assert lane.holds_off(memory(5, 1), 1) && !lane.holds_off(memory(5, 1), 0)
 }
 
@@ -678,4 +678,69 @@ test "a picture goes to the latest whole hour that the clock has reached, and to
     // Under a finger the newest wish that is there, until its own hour is.
     let pulled = AskedHour { line: 1, seek: 5, hour: 1_700, pace: .Jumps }
     assert hour_ready(lane, pulled, true) == 1_600
+}
+
+/// Where a picture stands at rest at this hour.
+priv fn rest_at(hour: i32) -> NearFor { NearFor { at: at_hour(hour), line: 1, ground: map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choices: 3, waiting: 0, world: 1, recording: 5 } }
+/// The hour that is asked for there, 0 for none. `last`: the end of the recording.
+priv fn start_from(mut lane: NextLane, hour: i32, speed: f64, away: u64, last: i32) -> i32 {
+    let asked = lane.wants_start(rest_at(hour), speed, away, { own => .Some(at_hour(std.num.min(own, last))) })
+    if asked is .Some(moment) { moment.at.hour } else { 0 }
+}
+priv fn comes(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, is_start: true, start_speed: 1_440_000, ..made(hour, 7, 0.05) }) }
+/// The hour that a picture goes to whose hand is there, from the one that it shows.
+priv fn goes_to(mut lane: NextLane, shown: i32, hand: i32) -> i32 { if lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hand), Plays { speed: 1_440.0, position: hand.to_f64() }) is .Come(at) { at.at.hour } else { 0 } }
+
+test "while time stands the hours of the first two pictures of a play are made once, and the first picture behind Play has another hour" {
+    let lane = NextLane.new()
+    // On a screen that nobody has seen yet they lie near, so that none comes too late.
+    assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == 1_006
+    for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 24.0 }) }
+    lane.rest(at_hour(1_000), 1)
+    comes(mut lane, 1_006)
+    assert start_from(mut lane, 1_000, 1_440.0, 1, 9_000) == 0
+    let later = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+    // An hour takes some 50 ms, which is three pictures.
+    assert later == 1_072 || later == 1_071
+    comes(mut lane, 1_071)
+    // Picture behind picture stands there, and none of it is asked for again. They hold up nothing else.
+    for _ in 0..9u64 {
+        lane.rest(at_hour(1_000), 1)
+        assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == 0
+    }
+    assert lane.come.len() == 2 && lane.waiting() == 0
+    // Play.
+    assert goes_to(mut lane, 1_000, 1_024) == 1_006
+    // The third one is for as long behind the second as an hour takes, and is not one between.
+    let third = lane.wants(at_hour(1_006), Plays { speed: 1_440.0, position: 1_024.0 }, 0, { hour => .Some(at_hour(hour)) })
+    assert third is .Some(own) && own.at.hour > 1_140 && own.at.hour < 1_146
+    assert goes_to(mut lane, 1_006, 1_048) == 0
+    assert goes_to(mut lane, 1_006, 1_072) == 1_071
+    assert lane.starts_for is .None
+}
+
+test "hours made ahead go when time stands somewhere else or another speed is set, and none lies behind the end of the recording" {
+    let lane = NextLane.new()
+    assert start_from(mut lane, 1_047, 60.0, 0, 1_048) == 1_048
+    comes(mut lane, 1_048)
+    assert start_from(mut lane, 1_047, 60.0, 0, 1_048) == 0 && lane.come.len() == 1
+    assert start_from(mut lane, 1_047, 720.0, 0, 9_000) == 1_050 && lane.come.is_empty()
+    comes(mut lane, 1_050)
+    lane.rest(at_hour(2_000), 1)
+    assert lane.come.is_empty() && lane.starts_for is .None
+}
+
+test "whoever slows time down right behind Play gets the hour on which the hand is, and nothing that was made ready for the other speed holds it up" {
+    let lane = NextLane.new()
+    for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 24.0 }) }
+    assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) > 1_000
+    comes(mut lane, 1_023)
+    assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) > 1_023
+    comes(mut lane, 1_071)
+    assert goes_to(mut lane, 1_000, 1_024) == 1_023
+    // Now a day a second: the hand would come to the second one in two seconds.
+    let slow = Plays { speed: 24.0, position: 1_025.0 }
+    assert lane.goal(.Some(at_hour(1_023)), 1, 7, at_hour(1_025), slow) == .Before && lane.come.is_empty()
+    let own = lane.wants(at_hour(1_023), slow, 0, { hour => .Some(at_hour(hour)) })
+    assert own is .Some(asked) && asked.at.hour <= 1_027
 }

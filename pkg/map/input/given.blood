@@ -61,6 +61,8 @@ pub struct MapNow {
     pub hand: Option<f64> = .None
     pub is_scrubbing: bool = false
     pub is_play_held: bool = false
+    /// While time stands: the speed that is set.
+    pub sets: Option<f64> = .None
     pub seconds: f64
     pub size: [u32; 2]
     pub scale: f32

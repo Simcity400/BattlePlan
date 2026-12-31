@@ -522,7 +522,7 @@ fn fraction_of(now: MapNow) -> f32 { if now.is_scrubbing { 0.0f32 } else { (now.
 fn asked_at(now: MapNow, line: u64) -> map.view.AskedHour { map.view.AskedHour { line, seek: now.sample.generation, hour: now.sample.hour(), pace: pace_of(now) } }
 fn turn_at(now: MapNow, clocks: map.view.Clocks, camera: map.base.Camera, options: view map.layers.run.MapOptions, marked: map.view.Marked) -> map.view.ViewTurn from { options, marked } {
     let asked = asked_at(now, 0)
-    map.view.ViewTurn { hour: asked.hour, hand: now.hand, fraction: fraction_of(now), pace: asked.pace, seek: asked.seek, is_held: now.is_play_held, clocks, camera, target: .None, options, marked, interface: true }
+    map.view.ViewTurn { hour: asked.hour, hand: now.hand, fraction: fraction_of(now), pace: asked.pace, seek: asked.seek, is_held: now.is_play_held, sets: now.sets, clocks, camera, target: .None, options, marked, interface: true }
 }
 /// How the clock goes. Whether somebody has gone to the hour is told by the clock's number of its jumps (`map.view.ViewTurn.seek`), whichever way he took.
 fn pace_of(now: MapNow) -> map.view.Pace {

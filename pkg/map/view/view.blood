@@ -53,6 +53,8 @@ pub linear struct View {
     next: NextLane
     /// Whether its owner has the next hour of a play worked out beside the pictures: `asks_next` behind each, and `next.receive`. And whether time has played and the hour on which it stopped is still to come.
     pub is_served_ahead: bool = false
+    /// How fast time would go (`ViewTurn.sets`), with the picture before.
+    sets: Option<f64> = .None
     /// Whether somebody works beside these pictures or soon will: then none of them works out what passed hours write (`View.pass_texts`).
     pub has_lane: bool = false
     /// Whether another view of the campaign goes to the hour for this one (beside.blood), the lowest camera of all views that have the hour, and how many sets of layers the leading one has, of which this one may be lent any.
@@ -391,6 +393,7 @@ fn View.note_turned(mut view_: View, turn: ViewTurn, line: u64, hand: i32) {
     view_.catches_up = view_.is_served_ahead && view_.slot.is_behind && (turn.pace is .Runs(_) | .Jumps || turn.pace is .Stands && view_.catches_up)
     view_.sought.comes_to(view_.shown, line, hand, view_.slot.is_behind)
     view_.before = .Some((turn.clocks, turn.pace))
+    view_.sets = turn.sets
 }
 
 priv const WITHIN_AN_HOUR: f64 = 0.999
@@ -417,7 +420,7 @@ pub fn View.asks_next(mut view_: View, given: MapGiven, source: Source, away: u6
     let camera = view_.heights_of(was.camera, was.target)
     let ask = HourAsk {
         options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays: .Some(plays), jumps: view_.sought.hour is .Some(_)
-        is_aided: view_.is_served_ahead, coming: view_.way.coming(), is_led: view_.is_led
+        is_aided: view_.is_served_ahead, coming: view_.way.coming(), is_led: view_.is_led, sets: if rests && !view_.is_led { view_.sets } else { .None }
     }
     view_.next.asks(view_.slot, source, ask, rests, away)
 }
