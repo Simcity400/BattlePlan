@@ -75,7 +75,15 @@ fn divided(weights: record.tables.domains.world.ControllerWeights, controller: u
 
 priv fn Facts.show_controller(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) fails { content.Refused } {
     let weights = match facts.state.controller_weights {
-        .NotRecorded => fail map.cards.refused("the state's controller weights are not recorded")
+        // Who holds all of it alone shares it with nobody, whatever each province weighs.
+        .NotRecorded => {
+            if facts.state.single_controller is .Value(.Some(_)) {
+                hide_named(mut out, facts.sheet, "controller_flag")
+                hide_named(mut out, facts.sheet, "controller_flag_border")
+                return
+            }
+            fail map.cards.refused("the state's controller weights are not recorded")
+        }
         .Value(.None) => fail map.cards.refused("the state's controller weights were refused when read")
         .Value(.Some(own)) => own
     }
@@ -145,7 +153,11 @@ priv fn Facts.owner_rows(facts: Facts, mut out: map.windows.land_combat.host.Bin
     let contested: Vec<u32> = match facts.state.marked_owners {
         .Value(.Some(own)) => own.clone()
         .Value(.None) => fail map.cards.refused("the state's contested owner list was refused when read")
-        .NotRecorded => fail map.cards.refused("the state's contested owner list is not recorded")
+        // The owner stands there without them.
+        .NotRecorded => {
+            out.refuse("state view contested owners: the state's contested owner list is not recorded")
+            []
+        }
     }
     let rows: Vec<map.windows.land_combat.host.Values> = []
     for country in contested {
