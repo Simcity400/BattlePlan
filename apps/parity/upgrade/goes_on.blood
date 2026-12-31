@@ -22,7 +22,6 @@ fn goes_on(root: str, original: str) -> u8 needs { publish.Outside } {
 }
 
 priv fn gone_on(root: str, original: str) -> str needs { publish.Outside } fails { publish.Failed } {
-    let path = "$root/recordings/a.battleplan"
     let before = record.file.Container.open(original, .Today) catch { why => fail failed(why.text()) }
     defer before.close()
     let unpacker = before.unpacker()

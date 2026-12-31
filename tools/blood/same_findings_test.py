@@ -70,7 +70,7 @@ class SameFindings(unittest.TestCase):
         before, after = example(1, 0), example(2, 0)
         pair = tuple(same_findings.steps_digest(drawn_by(side)) for side in (before, after))
         self.assertTrue(changed_steps(before, after))
-        with patch.object(same_findings, "VERIFIED_RETRY", pair):
+        with patch.object(same_findings, "VERIFIED", pair):
             self.assertEqual(changed_steps(before, after), [])
             self.assertTrue(changed_steps(after, before))
             self.assertTrue(changed_steps(example(1, 3), after))
