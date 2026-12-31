@@ -48,8 +48,6 @@ test "Escape gives the page back only from a widget that shows its own subject" 
 test "the map's own window says what stands in the way of the map, else what it still loads" {
     let box = ui.controls.Status { tone: .Quiet, title: "Opening" }
     assert loading_over(.Status { box, retry: .None }, .Some("Borders")) is .None
-    let gap: Option<str> = .Some("Nothing was recorded at this hour.")
-    assert refused_over(.Nothing, false, gap) == gap && refused_over(.Nothing, true, gap) is .None && refused_over(.Nothing, false, .None) is .None && refused_over(.Empty, false, gap) is .None
     assert loading_over(.Nothing, .Some("Borders")) is .Some(own) && own.reason == .Some("Borders") && loading_over(.Nothing, .None) is .None
 }
 

@@ -109,6 +109,14 @@ test "a place among the pages is refused in Rust's words" {
 
 priv fn branch(first: i32) -> settings.campaigns.Branch { settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first, last: first + 100 }, gaps: [], fork: .None, joins: [], main: true } }
 priv fn role(number: u16) -> settings.campaigns.Role { settings.campaigns.Role { number } }
+test "an hour that a history doesn't have lies outside of it or in a gap, and the nearest one tells of it" {
+    let own = settings.campaigns.Branch { gaps: [game.time.Extent { first: 30, last: 39 }, game.time.Extent { first: 70, last: 70 }], ..branch(10) }
+    let (whole, gap) = (settings.campaigns.Unrecorded.Outside(own.extent), settings.campaigns.Unrecorded.Gap(own.gaps[0]))
+    let hours: Vec<(i32, Option<settings.campaigns.Unrecorded>, i32)> = [(9, .Some(whole), 10), (10, .None, 10), (29, .None, 29), (30, .Some(gap), 29), (39, .Some(gap), 29), (40, .None, 40), (70, .Some(settings.campaigns.Unrecorded.Gap(own.gaps[1])), 69), (110, .None, 110), (111, .Some(whole), 110)]
+    for (hour, why, nearest) in hours {
+        assert own.unrecorded(hour) == why && (if why is .Some(lack) { lack.nearest(hour) } else { hour }) == nearest
+    }
+}
 test "campaigns beside each other stand in the order of their numbers" {
     let compare = Compare.new(.Calendar, role(2), branch(0))
     for number in [3u16, 0u16, 1u16] { compare.add(.Calendar, role(number), branch(10)) }

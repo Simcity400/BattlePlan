@@ -437,7 +437,7 @@ priv fn App.restyle_popped(mut a: App) needs { Drawing } {
 }
 /// Where the map lies in this window, for `map_box`: below the bar, or all of it on the full screen.
 fn App.popped_box(a: App, sample: game.time.Sample) -> Option<MapBox> {
-    if !a.shows_popped() || a.ui.popped.dress.is_empty() || a.state.map_outside() is .Some(_) { return .None }
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() || a.state.map_unrecorded() is .Some(_) { return .None }
     let (shape, scale) = (a.own.popped[0].shape, a.ui.popped.dress[0].scale)
     let bar = bar_height(a.ui.popped.bars.page_area().y0 * scale, shape)
     let box = draw.Area.of(0, bar, shape.size.width, shape.size.height)
@@ -456,7 +456,6 @@ fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
     if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
     a.ui.popped.plate = app.bars.map_plate(a.state, .PopOut)
     let box = loading_over(a.ui.popped.plate, a.map_loads(still), a.own.maps.reload_error)
-    let refused = refused_over(a.ui.popped.plate, box is .Some(_), a.map_refusal())
     let scale = a.ui.popped.dress[0].scale
     let size = a.own.popped[0].shape.size
     let window_ = shrunk(draw.marks.Rect.from_size(0.0, 0.0, size.width.to_f32(), size.height.to_f32()), scale)
@@ -466,7 +465,6 @@ fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
         a.ui.popped.surfaces.begin(look, window_, now, dt)
         app.pages.show_plate(mut a.ui.popped.surfaces, plate_key(), a.ui.popped.bars.page_area(), a.ui.popped.plate, a.ui.popped.is_plate_open, a.state.settings().value().typography.word_wrap)
         if box is .Some(own) { a.ui.popped.surfaces.status(plate_key(), a.ui.popped.bars.page_area(), own) }
-        if refused is .Some(why) { app.pages.show_map_refused(mut a.ui.popped.surfaces, map_refused_key(), a.ui.popped.bars.page_area(), why, look.c().map_notice_inset) }
         if a.ui.popped.surfaces.is_open(app.bars.BarMenu.Speed.key()) { a.ui.popped.menus.show_on_map(mut a.ui.popped.surfaces, menus_given(a.state, a.ui.popped.bars, a.head, a.page)) }
         if a.ui.popped.surfaces.is_open(app.bars.BarMenu.MapSettings.key()) { a.ui.popped.bar_menus.show_on_map(mut a.ui.popped.surfaces, bar_menus_given(a.state, a.ui.popped.bars, a.asked, a.head), look) }
         a.ui.popped.bars.show_tips(mut a.ui.popped.surfaces, a.state, look, a.ui.popped.router)

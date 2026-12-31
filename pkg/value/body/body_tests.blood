@@ -17,7 +17,8 @@ test "words" {
     provide { value.missing.Met.Nowhere } {
         let subject = Subject { subject: "fuel", things: "stocks of the army", loading_label: .None, pinned: true }
         assert Body.text(.Empty(.Nothing { message: .None }), subject).title == .Some("No Stocks of the Army Yet")
-        assert Body.text(.NotRecorded { reason: .None, span: .None }, subject).actions == [.ChangeTime]
+        let (blank, gap) = (Body.text(.NotRecorded { reason: .None, span: .None }, subject), Body.text(.NotRecorded { reason: .None, span: .Some(Span { first: 1, last: 5 }) }, subject))
+        assert blank.actions == [.ChangeTime] && blank.title is .None && gap.actions == [.ChangeTime] && gap.title == .Some("Not Recorded") && gap.detail == .Some(Span { first: 1, last: 5 }.words())
         let working = Body.UpdatingAnalytics { progress: .Some("50%"), reason: "Reading", quiet: false }
         assert working.text(subject).announcement() == .Some("Updating Analytics 50%")
         assert Kind.name(.FailedRetry) == "failed-retry"

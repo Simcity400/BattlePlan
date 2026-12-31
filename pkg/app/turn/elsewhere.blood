@@ -17,11 +17,23 @@ fn App.map_body(a: App) -> value.body.Body {
 }
 /// The same of any widget with a map of the shown campaign, each at its own time.
 fn App.own_map_body(a: App, id: settings.pages.PlacementId) -> value.body.Body {
-    if a.outside_in(id) is .Some(covers) { return .OutsideRecording { covers: .Some(value.body.Span { first: covers.first, last: covers.last }) } }
+    if a.unrecorded_in(id) is .Some(own) { return unrecorded_body(own) }
     a.map_state_body()
 }
-/// `settings.app.App.map_outside` for a widget: one that is pinned has its hour wherever the clock stands. Its map has no place then either, or it would lie over the words.
-fn App.outside_in(a: App, id: settings.pages.PlacementId) -> Option<game.time.Extent> { if a.state.pages().placement(id) is .Some(own) && !(own.time is .Follow) { .None } else { a.state.map_outside() } }
+/// Why the campaign of that widget has nothing at the widget's own time: the clock's, or the one that it is pinned to. Its map has no place then either, or it would lie over the words.
+fn App.unrecorded_in(a: App, id: settings.pages.PlacementId) -> Option<settings.campaigns.Unrecorded> {
+    let other = a.state.other_campaign(id)
+    let branch = if other is .Some(role) { a.state.campaigns().shown_in(role)?.branch } else { a.state.campaigns().shown()?.branch }
+    let pinned: Option<i32> = if a.state.pages().placement(id) is .Some(own) { stands_at(own.time, branch.extent.last) } else { .None }
+    let hour = if pinned is .Some(own) { own } else if other is .Some(role) { a.state.compare()?.hour(role, (a.state.map_sample()?).position)? } else { (a.state.map_sample()?).hour() }
+    branch.unrecorded(hour)
+}
+fn unrecorded_body(own: settings.campaigns.Unrecorded) -> value.body.Body {
+    match own {
+        .Outside(hours) => .OutsideRecording { covers: .Some(value.body.Span { first: hours.first, last: hours.last }) }
+        .Gap(gap) => .NotRecorded { reason: .None, span: .Some(value.body.Span { first: gap.first, last: gap.last }) }
+    }
+}
 /// The map, or why there is none.
 fn App.map_state_body(a: App) -> value.body.Body {
     match a.state.map().state() {
