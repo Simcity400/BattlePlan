@@ -26,7 +26,7 @@
 /// **Nobody vouches.** Every piece that is asked for is compared, at every hour. Where the game itself works in turns, `asks_next` says which pieces the next pass is to compare; one that is wanted and wasn't asked for is walked, so a wrong
 /// guess costs time and never a value. A picture made by `Picture.in_turns` pays nothing for those that nobody asks for. A place that the game writes once and never again (`Log.read_lasting`) isn't compared at all.
 ///
-/// **Where hooks tell of every change: `Picture.vouched`.** What thousands of objects say that the game writes only in functions that we hear needs no look while nobody was heard. Behind the gate and before the pass the unit hands over the keys that were heard of (`asks_heard`), and only those are compared.
+/// **Where hooks tell of every change: `Picture.vouched`.** What thousands of objects say that the game writes only in functions that we hear needs no look while nobody was heard. Behind the gate and before the pass the unit hands over the keys that were heard of (`asks_heard`), and only those are compared. To `piece` all others are `.Same`.
 /// **That is proved and not only believed:** besides those a few others are compared in every hour, one after the other, so that all have had their turn within `SLOWLY` hours. One that differs though nobody was heard is named (`unheard`), and from then on all of them are compared in every hour.
 ///
 /// **For a table that is due once a day: `Picture.beside`.** It stands beside the list, and the pass knows nothing of it. Each piece is held against the game when `piece` asks for it, by the thread that asks, so a crew may share its pictures; an hour without `is_due`
@@ -557,7 +557,7 @@ pub fn Picture.goes_on(mut picture: Picture) {
 priv fn Picture.seen_anew(mut picture: Picture, at: u64, walk: (mut Log) -> ()) -> Seen needs { engine.memory.Memory } {
     // One that is new, or that nobody has asked for, was compared with nothing.
     let is_known = picture.known[at].met != 0 && !picture.known[at].is_short
-    let seen = if !is_known { LOOKED } else if picture.is_beside { picture.holds_now(at) } else if at >= picture.seen.len() { LOOKED } else { picture.seen[at] }
+    let seen = if !is_known { LOOKED } else if picture.is_beside { picture.holds_now(at) } else if at >= picture.seen.len() { LOOKED } else if picture.is_unheard(at) { SAME } else { picture.seen[at] }
     let said: Seen = if seen == SAME { .Same } else if seen == COPIED && (picture.known[at].has_new || picture.copy_again(at)) { .Fresh } else { .Walked }
     picture.met += 1
     picture.known[at].met = picture.hour
@@ -575,6 +575,9 @@ priv fn Picture.seen_anew(mut picture: Picture, at: u64, walk: (mut Log) -> ()) 
     } else { picture.check_walk(at) }
     said
 }
+/// Of a vouched picture: no hook has told of this piece, so nobody has looked at it, and it stands.
+@inline
+priv fn Picture.is_unheard(picture: Picture, at: u64) -> bool { picture.is_vouched && !picture.asks_all && picture.seen[at] == NOT_ASKED }
 /// Holds a piece beside the list against the game. Of one of which only copied bytes differ these are the new ones already.
 priv fn Picture.holds_now(mut picture: Picture, at: u64) -> u8 needs { engine.memory.Memory } {
     // `forget` in the middle of the hour leaves nothing to hold it against.

@@ -10,6 +10,9 @@ pub fn each_picture(mut production: collector.capture.sampling.Production, visit
     production.organisations.each_picture(visit)
 }
 
+/// Behind the closed gate and before the pass: whom the hooks have told of, for the pictures that rest on them.
+pub fn asks_heard(mut production: collector.capture.sampling.Production, look: u32) needs { collector.timing.Marking } { production.modifiers.asks_heard(look) }
+
 /// The hour was handed over.
 pub fn settle_group(mut production: collector.capture.sampling.Production) { production.designs.settled() }
 
