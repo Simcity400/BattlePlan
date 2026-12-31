@@ -12,7 +12,7 @@ impl map.windows.equipment.DesignSource for NoPictures {
     }
     fn picture(own: NoPictures, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if own.asked > design.id { .Err("no picture of $equipment") } else { .Ok(.None) } }
     fn pictures(own: NoPictures, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { .Err("no pictures of $equipment for $country at ${own.asked}") }
-    fn models(own: NoPictures, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> { .Err("no models of $equipment for $country at ${own.asked}") }
+    fn models(own: NoPictures, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<content.graphics.equipment_graphics.Candidate>, str> { .Err("no models of $equipment for $country at ${own.asked}") }
     fn idea_name(own: NoPictures, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> { .Err("no name of ${ask.token} at ${own.asked}") }
 }
 /// Answers as a recording whose game files are not open.

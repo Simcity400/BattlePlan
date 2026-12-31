@@ -13,7 +13,7 @@ impl DesignSource for Told {
     }
     fn picture(own: Told, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if design.icon_active == 0 { .Err("no picture of $equipment") } else { .Ok(.Some(.Sprite(own.icon.clone()))) } }
     fn pictures(own: Told, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { if country == 0 { .Err("no pictures of $equipment") } else { .Ok([.Sprite(own.icon.clone())]) } }
-    fn models(own: Told, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> { if country == 0 { .Err(own.icon.clone()) } else { .Ok(["${equipment}_entity"]) } }
+    fn models(own: Told, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<content.graphics.equipment_graphics.Candidate>, str> { if country == 0 { .Err(own.icon.clone()) } else { .Ok([content.graphics.equipment_graphics.Candidate { entity: "${equipment}_entity", weight: 100_000 }]) } }
     fn idea_name(own: Told, ask: IdeaAsk) -> Result<Option<IdeaText>, str> { if ask.slot == 0 { .Err(own.icon.clone()) } else { .Ok(.Some(.Key(ask.token.clone()))) } }
 }
 

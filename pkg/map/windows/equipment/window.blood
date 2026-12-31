@@ -1303,15 +1303,15 @@ priv const MODELS: str = "equipment_select_model"
 priv const PICTURES: str = "equipment_select_sprite"
 priv const NICHES: str = "niche_icon_selector"
 /// What can be chosen for a design's look. `explicit` is the recorded model, `matched` the picture that the game would take by itself.
-struct Gallery { explicit: str, models: Vec<str>, matched: Option<map.windows.host.Icon>, pictures: Vec<map.windows.host.Icon>, niches: Niches }
+struct Gallery { explicit: str, models: Vec<ModelChoice>, matched: Option<map.windows.host.Icon>, pictures: Vec<map.windows.host.Icon>, niches: Niches }
 fn Gallery.nothing() -> Gallery { Gallery { explicit: "", models: [], matched: .None, pictures: [], niches: Niches { sprite: "", frames: 0, selected: .None } } }
 priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, source: S, design: Design, mut late: Vec<str>) -> Gallery {
     let out = Gallery.nothing()
     let owner = site.hour.design.creator_link
     if site.given.content.roster is .Ok(roster) {
         out.explicit = std.text.from_utf8_lossy(site.hour.design.explicit_entity)
-        match source.models(owner, owner, design.key, .None) { .Ok(names) => { out.models = names.clone() }, .Err(why) => late.push("Equipment models: $why") }
-        if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.contains(out.explicit) { out.models.push(out.explicit.clone()) }
+        out.models = site.models_of(source, design, roster, mut late)
+        if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.any({ own => own.entity == out.explicit }) { out.models.push(ModelChoice { entity: out.explicit.clone(), origin: .Pool }) }
     }
     if design.edit.menu == .Some(.Pictures) {
         match source.picture(site.without_picture(), design.key) { .Ok(icon) => { out.matched = icon.clone() }, .Err(why) => late.push("Equipment match: $why") }
@@ -1324,7 +1324,7 @@ priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, s
 priv fn Gallery.current(gallery: Gallery, edit: Edit) -> str {
     let chosen: str = if edit.model is .Some(own) { own.clone() } else { gallery.explicit.clone() }
     if !chosen.is_empty() { return chosen }
-    if gallery.models.is_empty() { "" } else { gallery.models[0].clone() }
+    if gallery.models.is_empty() { "" } else { gallery.models[0].entity.clone() }
 }
 priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: Design, gallery: Gallery, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
@@ -1353,15 +1353,16 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             let choices: Vec<Choice> = []
             let counts: Map<str, u32> = Map.new()
             for model in gallery.models {
-                let name = numbered_model(mut counts, site.model_title(design, model))
-                let picked = Edit { model: .Some(model.clone()), ..edit.clone() }
+                let title: str = match model.origin { .Pool => site.model_title(design, model.entity), .Named(origin) => site.named_title(design, origin) }
+                let name = numbered_model(mut counts, title)
+                let picked = Edit { model: .Some(model.entity.clone()), ..edit.clone() }
                 choices.push(Choice {
-                    name, does: .Press(.Show(picked.text())), model: .Some(model.clone())
+                    name, does: .Press(.Show(picked.text())), model: .Some(model.entity.clone())
                     camera: site.hour.kind.model_views().list
                 })
             }
             show_choices(mut form, given, "$MODELS/grid_container/buttons_grid", "equipment_designer_3d_model_entry", choices, mut portraits) { at, mut entry =>
-                entry.frame("button", if gallery.models[at] == explicit { 2 } else { 1 })
+                entry.frame("button", if gallery.models[at].entity == explicit { 2 } else { 1 })
             }
         }
         .Some(.Pictures) => {
