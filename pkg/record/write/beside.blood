@@ -8,7 +8,7 @@ priv const WORTH_A_JOB: u64 = 1_048_576
 priv const WORTH_BESIDE_THE_GAME: u64 = 4_194_304
 
 /// At most this many background threads pack, cut, or verify sections at once, leaving cores for the app and capping work memory.
-pub const MAX_BACKGROUND_SHARES: u64 = 4
+const MAX_BACKGROUND_SHARES: u64 = 4
 
 /// Some items that one thread takes.
 @derive(Copy)

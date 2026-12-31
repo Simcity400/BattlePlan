@@ -117,9 +117,6 @@ pub fn Writer.put_named(mut writer: Writer, name: str, body: [u8]) needs { Writi
     writer.name(name, extent)
 }
 
-/// The next commit no longer names the section.
-pub fn Writer.drop_named(mut writer: Writer, name: str) { writer.named.retain { held => held.name != name } }
-
 fn Writer.name(mut writer: Writer, name: str, extent: record.file.Extent) {
     if writer.named.find_index({ held => held.name == name }) is .Some(at) { writer.named[at].extent = extent } else { writer.named.push(record.file.NamedExtent { name: name.clone(), extent }) }
 }
