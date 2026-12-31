@@ -29,9 +29,8 @@ priv fn Site.module_rows(site: Site, id: u64) -> Vec<record.tables.domains.econo
 /// Whether the game would let the design be built as it is.
 priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefinitionRow, mut kept_: Kept) -> bool fails { content.Refused } {
     let key = site.source_word(row.equipment_token)?
-    site.given.files.withheld.key(key)?
+    site.database.holds_by(site.given.files.withheld, std.bytes.of_str(key))?
     let .Some(at) = site.database.get(key) else { fail refused("Unknown source equipment $key") }
-    site.equipment_for(at)?
     let equipment: view content.names.equipment.Equipment = site.database.equipment[at]
     let assignments: Vec<content.names.equipment.validity.Assignment> = []
     for own in site.module_rows(row.id)? {

@@ -35,6 +35,7 @@ priv fn Aircraft.variant(aircraft: Aircraft, id: u64) -> record.tables.domains.e
 /// Its place among the kinds of equipment, and the word that the recording has for it.
 priv fn Aircraft.kind(aircraft: Aircraft, variant: record.tables.domains.economy.VariantDefinitionRow) -> (u64, str) fails { content.Refused } {
     let key = map.cards.token_word(aircraft.desk.frame, variant.equipment_token)?
+    aircraft.desk.world.basis().names.equipment.holds(std.bytes.of_str(key))?
     let .Some(at) = aircraft.desk.world.basis().names.equipment.get(std.bytes.of_str(key)) else { fail map.cards.refused("retained aircraft equipment $key is absent from the content stack") }
     (at, key)
 }

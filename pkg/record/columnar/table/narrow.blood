@@ -47,6 +47,25 @@ fn Narrow.get(numbers: Narrow, slot: u64) -> i64 {
     }
 }
 
+/// The numbers of some slots.
+fn Narrow.get_all(numbers: Narrow, slots: [u32], mut out: Vec<i64>) {
+    out.clear()
+    out.reserve(slots.len())
+    // Behind the last number there are only noughts.
+    let most: u32 = 0
+    for slot in slots { most = std.num.max(most, slot) }
+    let is_whole = (most.to_u64() + 1) * numbers.width.to_u64() <= numbers.bytes.len()
+    if !is_whole { for slot in slots { out.push(numbers.get(slot.to_u64())) } } else {
+        match numbers.width {
+            0 => for _ in slots { out.push(0) }
+            1 => if numbers.signed { for slot in slots { out.push(numbers.bytes[slot.to_u64()].to_i8().to_i64()) } } else { for slot in slots { out.push(numbers.bytes[slot.to_u64()].to_i64()) } }
+            2 => if numbers.signed { for slot in slots { out.push(std.bytes.load_u16_le(numbers.bytes, slot.to_u64() * 2).to_i16().to_i64()) } } else { for slot in slots { out.push(std.bytes.load_u16_le(numbers.bytes, slot.to_u64() * 2).to_i64()) } }
+            4 => if numbers.signed { for slot in slots { out.push(std.bytes.load_u32_le(numbers.bytes, slot.to_u64() * 4).to_i32().to_i64()) } } else { for slot in slots { out.push(std.bytes.load_u32_le(numbers.bytes, slot.to_u64() * 4).to_i64()) } }
+            _ => for slot in slots { out.push(std.bytes.load_u64_le(numbers.bytes, slot.to_u64() * 8).to_i64()) }
+        }
+    }
+}
+
 /// `slots` is how many the table has: room is made for all of them.
 @inline
 fn Narrow.set(mut numbers: Narrow, slot: u64, number: i64, slots: u64) {
@@ -58,6 +77,24 @@ fn Narrow.set(mut numbers: Narrow, slot: u64, number: i64, slots: u64) {
         numbers.reach(slots * numbers.width.to_u64())
     }
     numbers.store(slot, number)
+}
+
+/// Sets the numbers of the slots at `positions` among `changed`, which rise.
+fn Narrow.set_all(mut numbers: Narrow, changed: [u32], positions: [u32], given: [i64], slots: u64) {
+    if positions.is_empty() { return }
+    // Together they have the highest bit that one of them needs.
+    let (bits, differs) = (0i64, 0i64)
+    for number in given { bits |= number; differs |= number ^ (number >> 63) }
+    let needed = if bits == 0 { 0 } else if numbers.signed { std.num.max(width_of(differs, true), 1) } else { width_of(bits, false) }
+    if needed > numbers.width { numbers.widen(needed) }
+    if numbers.width == 0 { return }
+    if (changed[positions[positions.len() - 1].to_u64()].to_u64() + 1) * numbers.width.to_u64() > numbers.bytes.len() { numbers.reach(slots * numbers.width.to_u64()) }
+    match numbers.width {
+        1 => for i in 0..positions.len() { numbers.bytes[changed[positions[i].to_u64()].to_u64()] = given[i].to_u8() }
+        2 => for i in 0..positions.len() { numbers.bytes.put_u16_le(changed[positions[i].to_u64()].to_u64() * 2, given[i].to_u16()) }
+        4 => for i in 0..positions.len() { numbers.bytes.put_u32_le(changed[positions[i].to_u64()].to_u64() * 4, given[i].to_u32()) }
+        _ => for i in 0..positions.len() { numbers.bytes.put_u64_le(changed[positions[i].to_u64()].to_u64() * 8, given[i].to_u64()) }
+    }
 }
 
 @inline

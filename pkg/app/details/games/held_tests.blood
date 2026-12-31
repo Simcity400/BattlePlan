@@ -160,9 +160,16 @@ test "what a window needs of the recording follows from what it shows" {
     let plain = map.windows.host.WindowView {}
     assert hour_asked(.Event, 50, plain)? is .None && hour_asked(.Organisation, 50, plain)? == .Some(HourAsked { hour: 50, what: .Organisation(.Traits) })
     assert hour_asked(.Organisation, 7, map.windows.host.WindowView { sub_view: .Some("policy") })? == .Some(HourAsked { hour: 7, what: .Organisation(.Policy) })
-    assert hour_asked(.Designer, 50, plain)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false, is_comparing: false } }) && hour_asked(.Division, 50, plain)? == .Some(HourAsked { hour: 50, what: .Division { is_scripted: false } })
+    assert hour_asked(.Designer, 50, plain)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false, is_comparing: false, is_judged: false } }) && hour_asked(.Division, 50, plain)? == .Some(HourAsked { hour: 50, what: .Division { is_scripted: false } })
     let comparing = map.windows.host.WindowView { sub_view: .Some("{\"compare\":{}}") }
-    assert hour_asked(.Designer, 50, comparing)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: true, is_comparing: true } })
+    assert hour_asked(.Designer, 50, comparing)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: true, is_comparing: true, is_judged: false } })
+    // Only a changed design that is no draft can put its original out of use. A level that is only tried reads nothing more.
+    let raised = map.windows.host.WindowView { sub_view: .Some("{\"l\":{\"armor\":3}}") }
+    assert hour_asked(.Designer, 50, raised)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false, is_comparing: false, is_judged: true } })
+    assert hour_asked(.Designer, 50, map.windows.host.WindowView { is_draft: true, ..raised.clone() })? == hour_asked(.Designer, 50, plain)?
+    // Nobody has a saved copy, so no change to it can put anything out of use.
+    assert hour_asked(.Designer, 50, map.windows.host.WindowView { saved_edit: raised.sub_view.clone(), ..raised.clone() })? == hour_asked(.Designer, 50, plain)?
+    assert hour_asked(.Designer, 50, map.windows.host.WindowView { sub_view: .Some("{\"tried_level\":{\"armor\":3}}") })? == hour_asked(.Designer, 50, plain)?
     assert (try hour_asked(.Organisation, 50, map.windows.host.WindowView { sub_view: .Some("nothing like it") })) is .Err(.Refused(_))
 }
 
@@ -447,7 +454,7 @@ test "the next window begins with the hour that the one before it has read, and 
     let before = GameHeld.of(.Designer, "design:17", 50, false)
     before.find_needs()
     let _ = before.next_hour()
-    before.take_hour(hour_read(.Design { is_scripted: false, is_comparing: false }, 50))
+    before.take_hour(hour_read(.Design { is_scripted: false, is_comparing: false, is_judged: false }, 50))
     before.tables.push(.Countries)
     before.hours[0].tables = 1
     let kept = before.give_hours()
@@ -466,7 +473,7 @@ test "the next window begins with the hour that the one before it has read, and 
     assert !later.has_hour() && later.next_hour() is .Some(.Hour { before: went_along, .. }) && went_along is .Some(held) && held.view().of.hour == 50
 }
 test "a window takes no hour that was read for another kind, and none that has none" {
-    let kept = KeptHours { hours: [hour_read(.Design { is_scripted: false, is_comparing: false }, 50)] }
+    let kept = KeptHours { hours: [hour_read(.Design { is_scripted: false, is_comparing: false, is_judged: false }, 50)] }
     let g = an_organisation()
     g.find_needs()
     g.take_kept(mut kept)
@@ -498,7 +505,7 @@ test "a window that a newer one replaces reads nothing more" {
 }
 test "an event needs none of the files, and each other window only its own" {
     assert needs_of(.None) == (Vec<FilePart>.new(), Vec<script.effects.Source>.new())
-    let (of_design, for_design) = needs_of(.Some(HourAsked { hour: 1, what: .Design { is_scripted: false, is_comparing: false } }))
+    let (of_design, for_design) = needs_of(.Some(HourAsked { hour: 1, what: .Design { is_scripted: false, is_comparing: false, is_judged: false } }))
     let (of_organisation, _) = needs_of(.Some(HourAsked { hour: 1, what: .Organisation(.Traits) }))
     let (of_division, for_division) = needs_of(.Some(HourAsked { hour: 1, what: .Division { is_scripted: false } }))
     assert !of_design.contains(.Divisions) && of_organisation == [.Traits] && of_division.contains(.Divisions) && !of_division.contains(.Traits)

@@ -861,6 +861,73 @@ test "a second Stop is over at once while hours of the first still wait, and the
     }
 }
 
+/// Writing a large recording of November anew takes minutes, and the game can't end before the helper has answered `Rest`.
+test "Stop is over at once while a recording of November waits to be written anew, and the hours go into it behind Stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("older-stop")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = path_in(path_in(folder.path(), "recordings"), "The United Kingdom 1936.battleplan")
+        std.sys.Fs.make_dir_all(path_in(folder.path(), "recordings"))?
+        std.sys.Fs.write(path, std.sys.Fs.read("pkg/record/vectors/november-campaign.recording")?)?
+        let (places, orders) = orders_behind(folder.path(), true)?
+        let steps: Vec<FinishedNews> = []
+        for news in answers_to(orders)? {
+            assert !(news is .Failed(_))
+            if news is .Finished(step) { steps.push(step.clone()) }
+        }
+        assert steps.len() == 2 && steps[0].failed.is_none() && steps[0].later == [publish.made.CAMPAIGN.clone()] && steps[0].hours_later == .Some(20) && steps[0].recordings == [path.clone()]
+        assert steps[1].failed.is_none() && record.file.standing(path) == .Some(.UpToDate) && publish.made.count_right_hours(path)? == 68
+        let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(places.recordings)? if entry.name.contains(".battleplan")]
+        names.sort()
+        assert names == ["The United Kingdom 1936.battleplan", "The United Kingdom 1936.battleplan.november-2026"]
+        assert !is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null) && publish.session.written_campaigns(places.session)?.is_empty()
+    }
+}
+
+test "a computer that goes off before a recording of November is written anew loses nothing, and the next start brings both together" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("older-off")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = path_in(path_in(folder.path(), "recordings"), "The United Kingdom 1936.battleplan")
+        std.sys.Fs.make_dir_all(path_in(folder.path(), "recordings"))?
+        let whole = std.sys.Fs.read("pkg/record/vectors/november-campaign.recording")?
+        std.sys.Fs.write(path, whole)?
+        let (places, orders) = orders_behind(folder.path(), true)?
+        // The recorder goes away behind the first step of Stop: no AddLater comes.
+        orders.truncate(4)
+        orders.push(.Decided)
+        let steps: Vec<FinishedNews> = []
+        for news in answers_to(orders)? { if news is .Finished(step) { steps.push(step.clone()) } }
+        // Whoever is told that it is saved is told in the same word how many hours are still to come.
+        assert steps.len() == 1 && steps[0].recordings == [path.clone()] && steps[0].hours_later == .Some(20)
+        assert std.sys.Fs.read(path)? == whole && publish.session.journal_campaigns(places.session)? == [publish.made.CAMPAIGN.clone()]
+        assert is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null)
+        let exit = record.settings.Exit.new()
+        defer exit.close()
+        let _ = end_session(an_order(folder.path(), places), exit)?
+        assert record.file.standing(path) == .Some(.UpToDate) && publish.made.count_right_hours(path)? == 68
+        assert !is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null) && publish.session.written_campaigns(places.session)?.is_empty()
+    }
+}
+
+test "Rest ends the bringing up to date of a recording, and only a recorder that is gone ends what comes behind Stop too" {
+    provide { std.sys.Host, sys.process.Native } {
+        for is_gone in [false, true] {
+            let inbox = Inbox.new()
+            defer inbox.close()
+            let came = std.bytes.Bytes.new()
+            came.push_str(order_line(.Rest))
+            inbox.hear(mut came)
+            assert inbox.renewing.is_asked() && !inbox.stop.is_asked()
+            if is_gone { inbox.fall_silent() }
+            inbox.renews_again()
+            assert inbox.renewing.is_asked() == is_gone
+            if !is_gone { inbox.fall_silent() }
+            assert inbox.renewing.is_asked()
+        }
+    }
+}
+
 test "after damage only the next recording moves to a fresh folder and every earlier hour remains" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("damaged-edge")?

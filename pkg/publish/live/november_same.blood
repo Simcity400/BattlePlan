@@ -1,0 +1,224 @@
+/// Holds what was written of a recording of November 2026 against that recording, cell by cell, before it may take its place.
+namespace publish.live
+
+/// At every so many hours of a run, and at its last, each cell is looked at. In the hours between only what changed there is.
+pub const WHOLE_EVERY: u32 = 97
+
+/// A log as the new file has it to the end of a run, and how many of its rows were compared.
+priv struct OldLog { table: u64, log: record.hour.LogAt, next: u64 }
+
+/// The rows of a table in the new file by their keys. One that came again after it had gone is there twice.
+priv struct NewRows { table: u64, by_key: Vec<(record.file.Key, u32)> }
+
+priv fn NewRows.place(rows: NewRows, key: record.file.Key, planes: record.hour.Planes) -> Option<u64> {
+    let at = rows.by_key.view_of().partition_point({ held => held.0 < key })
+    while at < rows.by_key.len() && rows.by_key[at].0 == key {
+        if planes.shows(rows.by_key[at].1.to_u64()) { return .Some(rows.by_key[at].1.to_u64()) }
+        at += 1
+    }
+    .None
+}
+
+priv fn differs_at(table: u64, hour: i32, how: str) -> Failed {
+    let own: record.tables.Table = std.arena.Ordinal.of(table)
+    wrong("the new file doesn't have what the old one says: ${own.name()} at hour $hour, $how")
+}
+
+/// Fails unless the recording that is open as `new` has every hour of the old one, and in it every row and cell of the tables that a collector records. How many cells were compared. `every`: how often whole tables are.
+fn november_is_the_same(mut source: record.november.Source, root: record.november.Root, new: record.file.Container, every: u32, told: record.write.Progress, stop: record.write.Stop) -> u64 needs { publish.Outside } fails { Failed } {
+    let layout = record.november.layout_of(root) catch { why => fail .Recording(.Held(why)) }
+    let runs = source.runs(root) catch { why => fail .Recording(.Held(why)) }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    // By the very hand by which it gets its name.
+    let again = sys.opened.read_again(new.file())
+    let .Some(hand) = move again else { fail wrong("the new file went away while it was compared") }
+    let own_hand = record.file.Container.over(move hand, new.path, .Today) catch { why => fail .Recording(.Held(why)) }
+    let on = record.file.Recording.with_records(move own_hand, mut unpacker) catch { why => fail wrong("the new file doesn't open: ${why.text()}") }
+    defer on.close()
+    same_save(on, source.saved_hours(root) catch { why => fail .Recording(.Held(why)) }, mut unpacker)?
+    same_records(told_beside(mut source, root)?, runs, on, mut unpacker)?
+    if on.runs.len() != runs.len() { fail wrong("the new file has ${on.runs.len()} stretches of history and not ${runs.len()}") }
+    let own: record.columnar.table.Flags = record.columnar.table.Flags.none()
+    for table in derived.writers().tables() { own.set(table_at(table)) }
+    let all: u64 = 0
+    for run in runs { all += run.hours.to_u64() }
+    let cells: u64 = 0
+    let at: u64 = 0
+    for run in move runs {
+        cells += same_run(mut source, layout, move run, on, at, own, every, all, told, stop)?
+        at += 1
+    }
+    cells
+}
+
+/// Fails unless the new file counts just the hours as saved that the old one does: what comes behind them must still be able to go when the player goes back to his save.
+priv fn same_save(on: record.file.Recording, hours: Option<u64>, mut unpacker: record.file.Unpacker) needs { publish.Outside } fails { Failed } {
+    let place = on.container.saved_revision(mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    let .Some(saved) = place else { return if hours is .Some(_) { fail wrong("the new file doesn't say with which hours the game was saved") } }
+    let then = record.file.Container.open_until(on.container.path, saved.length) catch { why => fail .Recording(.Held(why)) }
+    let all: u64 = 0
+    for run in then.runs { all += (run.through.to_i64() - run.first.to_i64() + 1).to_u64() }
+    let is_there = then.revision() == saved
+    then.close()
+    if !is_there || hours != .Some(all) { fail wrong("the new file counts other hours as saved") }
+}
+
+fn told_beside(mut source: record.november.Source, root: record.november.Root) -> record.records.CampaignRecords needs { publish.Outside } fails { Failed } {
+    let old = record.records.CampaignRecords.none()
+    for bytes in source.records(root) catch { why => fail .Recording(.Held(why)) } { old.add_from(bytes) catch { record.Invalid { why } => fail .Wrong { why } } }
+    old
+}
+/// Fails unless what was told beside the hours is in the new file, in the same order: every session that has hours, its histories, gaps, controls and stops, and the notes. A session that has no hour has nothing to be told with.
+priv fn same_records(old: record.records.CampaignRecords, runs: [record.november.Run], on: record.file.Recording, mut unpacker: record.file.Unpacker) needs { publish.Outside } fails { Failed } {
+    let read = try record.session.read_records(on.container, mut unpacker)
+    let own: record.records.CampaignRecords = match move read { .Ok((told, _)) => told, .Err(why) => fail .Recording(.Held(why)) }
+    let sessions: Vec<u64> = [held.session for held in old.branches if runs.any({ run => run.branch == held.id })]
+    let branches: Vec<u64> = [held.id for held in old.branches if sessions.contains(held.session)]
+    let of_sessions: Vec<record.records.Session> = [held.clone() for held in old.sessions if sessions.contains(held.id)]
+    let histories: Vec<record.records.BranchStart> = [held for held in old.branches if sessions.contains(held.session)]
+    let gaps: Vec<record.records.Gap> = [held.clone() for held in old.gaps if branches.contains(held.branch)]
+    let controls: Vec<record.records.Control> = [held.clone() for held in old.controls if sessions.contains(held.session())]
+    // By which journal a session stopped has another name in the new file.
+    let stops: Vec<record.records.CaptureStop> = [record.records.CaptureStop { spool: "", capture: 0, ..held.clone() } for held in old.stops if branches.contains(held.branch)]
+    let own_stops: Vec<record.records.CaptureStop> = [record.records.CaptureStop { spool: "", capture: 0, ..held.clone() } for held in own.stops]
+    all_in("sessions", of_sessions, own.sessions)?
+    all_in("histories", histories, own.branches)?
+    all_in("gaps", gaps, own.gaps)?
+    same_controls(controls, own.controls)?
+    all_in("stops", stops, own_stops)?
+    all_in("notes", old.notes, own.notes)?
+}
+/// The same in the way they are written today: without the names of the players' platform, which the packets of November still have.
+priv fn same_controls(old: [record.records.Control], new: [record.records.Control]) needs { codec.zstd.Library } fails { Failed } {
+    if old.len() != new.len() { fail wrong("the new file has ${new.len()} controls and the old one ${old.len()}") }
+    for at in 0..old.len() {
+        if old[at] == new[at] { continue }
+        let (before, after) = (encoded(.Control(old[at].clone()))?, encoded(.Control(new[at].clone()))?)
+        if before != after { fail wrong("control $at is another one in the new file") }
+    }
+}
+priv fn all_in<T: std.Eq>(what: str, old: [T], new: [T]) fails { Failed } {
+    let at: u64 = 0
+    for held in old {
+        while at < new.len() && new[at] != held { at += 1 }
+        if at == new.len() { fail wrong("the new file lacks some of the $what: it has ${new.len()} and the old one ${old.len()}") }
+        at += 1
+    }
+}
+
+priv fn same_run(mut source: record.november.Source, layout: record.november.Layout, move run: record.november.Run, on: record.file.Recording, at: u64, own: record.columnar.table.Flags, every: u32, all: u64, told: record.write.Progress, stop: record.write.Stop) -> u64 needs { publish.Outside } fails { Failed } {
+    let new: view record.file.Run = on.runs[at]
+    let (first, last) = (run.first_hour, run.first_hour + run.hours.to_i32() - 1)
+    if new.directory.start.branch != .Some(run.branch) || new.directory.first != first || new.directory.through != last { fail wrong("a stretch of history has other hours in the new file") }
+    let world = record.november.World.begin(move run, layout.kinds, layout.logs)
+    let teller = record.november.Teller.new(layout, [])
+    let following = record.hour.Following.nothing()
+    let kept = record.hour.Kept.nothing()
+    let logs: Vec<OldLog> = []
+    let states: Vec<NewRows> = []
+    for table in 0..teller.tables() {
+        if own.get(table) { continue }
+        if layout.logs[table] { logs.push(OldLog { table, log: record.hour.log_at(on, .Recorded(table.to_u16()), record.file.RunHour { run: new.directory.run, hour: last }, 0, std.u64.MAX), next: 0 }) } else { states.push(NewRows { table, by_key: [] }) }
+    }
+    let (count, hours) = (0u64, 0u32)
+    let (old_cells, new_cells) = (record.rows.Cells.new(), record.rows.Cells.new())
+    while world.go_on(mut source) catch { why => fail .Recording(.Held(why)) } {
+        if stop.is_asked() { fail .Recording(.Stopped) }
+        teller.hear(world)
+        let hour = world.hour()
+        for held in mut logs { count += same_log(mut held, world, teller, hour, mut old_cells, mut new_cells)? }
+        let is_whole = hours % every == 0 || hour == last
+        hours += 1
+        let wanted: Vec<u64> = [at for at in 0..states.len() if is_whole || !world.replays[states[at].table].changes.is_nothing()]
+        if !wanted.is_empty() {
+            // The cells as they lie there, and no typed rows: those refuse a table of which nobody recorded a column.
+            let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(states[at].table.to_u16()), fields: [.Value(field.to_u16()) for field in 0..layout.kinds[states[at].table].len()], rows: .All } for at in wanted]
+            let found = following.tables_at(on, kept, wishes, record.file.RunHour { run: new.directory.run, hour })
+            for place in 0..wanted.len() { count += same_table(mut states[wanted[place]], found[place], world, teller, hour, is_whole, mut old_cells, mut new_cells)? }
+        }
+        if hours % 24 == 0 { told.add(told.of() * 24 / std.num.max(all, 1) / 2) }
+    }
+    for held in logs { if held.next != held.log.rows.len() { fail differs_at(held.table, last, "${held.log.rows.len()} rows and not ${held.next}") } }
+    count
+}
+
+/// The first column in which two rows differ. What one of them has no place for must be empty in the other.
+priv fn are_same(a: record.rows.Cells, b: record.rows.Cells) -> Option<u64> {
+    let both = std.num.min(a.len(), b.len())
+    for column in both..a.len() { if a.states[column] == .Value { return .Some(column) } }
+    for column in both..b.len() { if b.states[column] == .Value { return .Some(column) } }
+    for column in 0..both {
+        // The number of a missing cell is its reason, which only later recordings have.
+        if a.states[column] != b.states[column] || a.states[column] == .Value && (a.numbers[column] != b.numbers[column] || a.bytes(column) != b.bytes(column)) { return .Some(column) }
+    }
+    .None
+}
+
+priv fn same_log(mut held: OldLog, world: record.november.World, teller: record.november.Teller, hour: i32, mut old_cells: record.rows.Cells, mut new_cells: record.rows.Cells) -> u64 needs { publish.Outside } fails { Failed } {
+    let rows: view record.columnar.table.Table = world.replays[held.table].rows
+    let count: u64 = 0
+    let slot = rows.next(0)
+    while slot != std.u64.MAX {
+        if held.next >= held.log.rows.len() { fail differs_at(held.table, hour, "a row is missing") }
+        let key = rows.key(slot)
+        if held.log.keys[held.next].high != key.high_u64() || held.log.keys[held.next].low != key.low_u64() || held.log.born[held.next] != hour { fail differs_at(held.table, hour, "another row") }
+        teller.cells(world, held.table, slot, mut old_cells) catch { why => fail .Recording(.Held(why)) }
+        new_cells.clear()
+        for plane in held.log.columns { new_cells.push_from(plane, held.next) }
+        if are_same(old_cells, new_cells) is .Some(column) { fail differs_at(held.table, hour, "column $column of a row") }
+        count += held.log.columns.len()
+        held.next += 1
+        slot = rows.next(slot + 1)
+    }
+    count
+}
+
+priv fn same_table(mut held: NewRows, found: record.hour.Keyed, world: record.november.World, teller: record.november.Teller, hour: i32, is_whole: bool, mut old_cells: record.rows.Cells, mut new_cells: record.rows.Cells) -> u64 needs { publish.Outside } fails { Failed } {
+    let table = held.table
+    let status = world.standing(table).status
+    let is_partial = status.is_truncated()
+    let stands_so = match found.planes.standing {
+        .Complete => status == .Complete
+        .Truncated { missing } => status == .Truncated { missing }
+        .Unavailable { .. } => status is .Unavailable { .. }
+        .NotRecorded { .. } | .NotInSession => status == .NotRecorded
+        .Unreadable(damage) => if damage.why is .Some(why) { fail .Recording(.Held(why.clone())) } else { false }
+        .Withheld { .. } => false
+    }
+    if !stands_so { fail differs_at(table, hour, "it was read in another way") }
+    if !found.planes.standing.has_values() { return 0 }
+    let keys = match found.keys { .Ok(own) => own.view_of(), .Err(why) => fail .Recording(.Held(why.clone())) }
+    if held.by_key.len() != keys.len() {
+        held.by_key = [(keys[at], at.to_u32()) for at in 0..keys.len()]
+        held.by_key.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    }
+    let rows: view record.columnar.table.Table = world.replays[table].rows
+    let slots: Vec<u64> = []
+    if is_partial { for slot in world.replays[table].changes.read { slots.push(slot.to_u64()) } } else if is_whole {
+        let slot = rows.next(0)
+        while slot != std.u64.MAX {
+            slots.push(slot)
+            slot = rows.next(slot + 1)
+        }
+    } else {
+        for (slot, _) in world.replays[table].changes.written { slots.push(slot.to_u64()) }
+        for slot in world.replays[table].changes.inserted { slots.push(slot.to_u64()) }
+        slots.sort_unstable()
+        slots.dedup()
+        slots.retain { slot => rows.holds(slot) }
+    }
+    let shown: u64 = 0
+    for place in 0..found.planes.len() { if found.planes.shows(place) { shown += 1 } }
+    let there = if is_partial { slots.len() } else { rows.rows() }
+    if shown != there { fail differs_at(table, hour, "$shown rows and not $there") }
+    for slot in slots {
+        let key = rows.key(slot)
+        let .Some(place) = held.place(record.file.Key { high: key.high_u64(), low: key.low_u64() }, found.planes) else { fail differs_at(table, hour, "a row is missing") }
+        teller.cells(world, table, slot, mut old_cells) catch { why => fail .Recording(.Held(why)) }
+        new_cells.clear()
+        for plane in found.planes.columns { new_cells.push_from(plane, place) }
+        if are_same(old_cells, new_cells) is .Some(column) { fail differs_at(table, hour, "column $column of a row") }
+    }
+    slots.len() * found.planes.columns.len()
+}

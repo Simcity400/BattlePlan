@@ -96,7 +96,10 @@ priv fn fifth_of(folder: str, definitions: str) -> (content.map.ProvinceDefiniti
     defer content.script.close_sample(move mount)
     let known = load_definitions(mount.layers())?
     let .Some(own) = known.get_cloned(5) else { fail content.Failure.content("no province 5") }
-    (own, content.map.movement.MovementMap.read(mount.layers(), defines()?)?.terrain(5))
+    let (ways, coasts) = (content.map.movement.MovementMap.read(mount.layers(), defines()?)?, content.map.movement.coasts(mount.layers())?)
+    assert coasts.contains(true)
+    for id in 0..coasts.len() { assert coasts[id] == (ways.terrain(id.to_u32()) is .Some(ground) && ground.flags & 8 != 0) }
+    (own, ways.terrain(5))
 }
 test "of a mod that is gone the picture of the terrain is drawn from beneath, but no way is measured on it, and its provinces are nobody else's" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {

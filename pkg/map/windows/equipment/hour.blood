@@ -34,6 +34,15 @@ priv const OWN_READS: [record.derive.Reads; 30] = [
     record.derive.Reads { table: .Politics, columns: "*" }
     record.derive.Reads { table: .ActiveIdeas, columns: "*" }
 ]
+/// Where a design can be found in use, once an edit of it could be saved.
+const USE_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .Stockpiles, columns: "*" }
+    record.derive.Reads { table: .ProductionLines, columns: "*" }
+    record.derive.Reads { table: .DivisionEquipment, columns: "country variant_handle amount_raw" }
+    record.derive.Reads { table: .NewDivisionEquipment, columns: "country variant_handle amount_raw" }
+    record.derive.Reads { table: .WingEquipment, columns: "*" }
+    record.derive.Reads { table: .AirWings, columns: "*" }
+]
 /// Tables read directly when naming an idea after a country in a civil war. Triggers can also request them on demand.
 priv const WAR_TABLES: [record.tables.Table; 4] = [.CountryCivilWars, .CountryCounterInputs, .CountryWars, .WarRelations]
 /// The tables that a view reads. `scripted`: scripts decide on something of it. What those ask besides is read when they ask it (`script.triggers.HourWorld`).
@@ -227,6 +236,42 @@ pub fn researched_by(frame: record.derive.Frame, link: u32) -> std.BTreeSet<str>
     for row in definitions { if known.contains(row.database_index) { let _ = out.insert(std.text.ascii_lower_str(std.text.from_utf8_lossy(content.parser.c_string(row.id)))) } }
     out
 }
+
+/// Whether the country that made the design holds, makes or has fielded some of it. That settles only a yes: the game also
+/// looks at its market, raids and ships, so false stands for no more than nothing found.
+fn Site.is_in_use(site: Site) -> bool {
+    let (frame, id) = (site.given.frame, site.hour.design.id)
+    let .Ok(numbers) = try links_of(frame, site.hour.design.creator_link) else { return false }
+    for number in numbers {
+        let held: Result<Vec<record.tables.domains.economy.StockpileRow>, content.Refused> = try rows_of_country(frame, number)
+        if held is .Ok(rows) && rows.any({ row => row.variant_handle == id && row.amount_raw > 0 }) { return true }
+    }
+    let lines: Result<Vec<record.tables.domains.economy.ProductionLineRow>, content.Refused> = try all_rows(frame)
+    if lines is .Ok(rows) && rows.any({ row => row.variant == id && numbers.contains(row.country) }) { return true }
+    if site.hour.kind == .Plane {
+        let fitted: Result<Vec<record.tables.domains.air.WingEquipmentRow>, content.Refused> = try all_rows(frame)
+        let .Ok(rows) = fitted else { return false }
+        for row in rows {
+            if row.variant != id || row.amount_raw <= 0 { continue }
+            let wing: Result<Option<record.tables.domains.air.AirWingRow>, content.Refused> = try witnessed(frame, row.wing)
+            if wing is .Ok(.Some(own)) && numbers.contains(own.owner) { return true }
+        }
+        return false
+    }
+    for (table, columns) in FIELDED {
+        let .Some(held) = frame.table(table) else { continue }
+        for at in 0..held.len() {
+            if (held.number(columns[1], at) ?? 0).to_u64() != id || (held.number(columns[2], at) ?? 0) <= 0 { continue }
+            if held.number(columns[0], at) is .Some(country) && numbers.contains(country.to_u32()) { return true }
+        }
+    }
+    false
+}
+/// The equipment of divisions, of the day's count and of those raised since: country, design and amount.
+priv const FIELDED: [(record.tables.Table, [u64; 3]); 2] = [
+    (.DivisionEquipment, [record.derive.column_at(.DivisionEquipment, "country"), record.derive.column_at(.DivisionEquipment, "variant_handle"), record.derive.column_at(.DivisionEquipment, "amount_raw")])
+    (.NewDivisionEquipment, [record.derive.column_at(.NewDivisionEquipment, "country"), record.derive.column_at(.NewDivisionEquipment, "variant_handle"), record.derive.column_at(.NewDivisionEquipment, "amount_raw")])
+]
 
 // What the country has
 

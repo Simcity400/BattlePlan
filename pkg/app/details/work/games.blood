@@ -645,7 +645,7 @@ priv fn tables_here(of: app.details.games.HourAsked, seen: map.windows.host.Wind
             read.now.bring(given.recording, given.kept, record.derive.gathered(tab.reads()), .AllTables, at)
             own.with_roles({ roles => read.now.learn_roles(roles, layers) })
         }
-        .Design { is_scripted, is_comparing } => {
+        .Design { is_scripted, is_comparing, .. } => {
             let reads = map.windows.equipment.reads_of(seen) catch { why => return app.details.games.GameHour.nothing(of, why.why()) }
             // An assigned manufacturer's upgrade can depend on a trigger even before a menu opens.
             read.now.bring(given.recording, given.kept, record.derive.gathered(reads), .AllTables, at)

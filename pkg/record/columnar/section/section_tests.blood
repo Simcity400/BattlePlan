@@ -41,6 +41,33 @@ test "a capture's identity" {
     assert (try CaptureIdentity.read(later)) is .Err(record.Invalid { why }) && why == "a capture identity of version 2; this build reads version 1 only"
 }
 
+test "optional cells that are all there begin behind the padding that stands before their bits" {
+    for front in 0u64..9 {
+        for count in [0u64, 1, 63, 64, 65, 130] {
+            let bits: Vec<u64> = [if i + 1 == words_for(count) && count % 64 != 0 { (1u64 << (count % 64)) - 1 } else { std.u64.MAX } for i in 0..words_for(count)]
+            for lacks in [false, true] {
+                if lacks { if bits.is_empty() { continue } else { bits[bits.len() - 1] ^= 1 } }
+                let bytes = std.bytes.Bytes.new()
+                for _ in 0..front { bytes.push_byte(7) }
+                record.columnar.leaf.put_words(mut bytes, bits)
+                let behind = bytes.len()
+                for i in 0..count { record.codec.push_varint_u64(mut bytes, i * 3) }
+                let at = front
+                assert are_all_there(bytes, mut at, .OptionalU32, count) == !lacks
+                assert at == (if lacks { front } else { behind })
+                // One by one they are the same cells, from the same place on.
+                let (one, seen, scratch): (u64, Vec<i64>, Scratch) = (front, [], Scratch.new())
+                if lacks { continue }
+                each_value(bytes, mut one, .OptionalU32, count, mut scratch) { _, value => seen.push(if value is .Number(number) { number } else { -1 }) }?
+                read_plain(bytes, mut at, .OptionalU32, count, mut scratch.numbers)?
+                assert one == at && seen.len() == count && seen == scratch.numbers
+            }
+        }
+    }
+    let at: u64 = 0
+    assert !are_all_there([1, 2, 3], mut at, .OptionalU32, 2) && at == 0 && !are_all_there([255; 8], mut at, .U32, 64)
+}
+
 test "a list with its changes" {
     let cell: Vec<u8> = []
     let hunks: Vec<Hunk> = [Hunk { skip: 1, removed: 1, inserted: 2 }, Hunk { skip: 1, removed: 0, inserted: 1 }]

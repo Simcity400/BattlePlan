@@ -1,0 +1,373 @@
+/// Reads the recordings that the four releases of November 2026 wrote (20261123.4113 to 20261128.5145), once and from the beginning to the end, so that they can be written anew. They have another container than every later
+/// format: the hours of a run lie in blocks of 720, and in a block each table's changes column by column and row by row. What the cells hold is packed as in format 1.
+namespace record.november
+
+const END_MAGIC: str = "H4COLEND"
+/// The only layout that a release wrote.
+const LAYOUT: u32 = 12
+const HEADER_BYTES: u64 = 12
+const FOOTER_BYTES: u64 = 40
+const DIGEST_BYTES: u64 = 16
+const BLOCK_HOURS: u32 = 720
+const SPAN_BLOCKS: u32 = 16
+/// So many entries has a page of an index, and so many levels of them a section at most.
+const PAGE_ENTRIES: u64 = 32
+const LEVELS: u64 = 12
+
+@cold
+fn bad(detail: str) -> record.file.Refused { record.file.damaged("a recording of November 2026", detail) }
+
+/// What an extent is of.
+@derive(Copy, Eq)
+enum Kind { BlockPage, RunDirectory, Controls, Facts, Index, SpanDirectory, SpanIndex, Other }
+
+fn Kind.of(tag: u8) -> Kind {
+    match tag { 5 => .BlockPage, 7 => .RunDirectory, 8 => .Controls, 9 => .Facts, 10 => .Index, 13 => .SpanDirectory, 14 => .SpanIndex, _ => .Other }
+}
+
+@derive(Copy)
+struct Extent {
+    kind: Kind
+    run: u32
+    stream: u32
+    first: u32
+    hours: u32
+    offset: u64
+    stored: u64
+    raw: u64
+    digest: (u64, u64)
+}
+
+fn read_digest(mut c: record.file.Cursor) -> (u64, u64) fails { record.file.Refused } { (c.u64()?, c.u64()?) }
+
+fn Extent.read(mut c: record.file.Cursor) -> Extent fails { record.file.Refused } {
+    let kind = Kind.of(c.u8()?)
+    let (run, stream, first, hours) = (c.count32()?, c.count32()?, c.count32()?, c.count32()?)
+    let (offset, stored, raw) = (c.varint()?, c.varint()?, c.varint()?)
+    Extent { kind, run, stream, first, hours, offset, stored, raw, digest: read_digest(mut c)? }
+}
+
+fn read_extents(mut c: record.file.Cursor) -> Vec<Extent> fails { record.file.Refused } {
+    let count = c.count()?
+    let extents: Vec<Extent> = Vec.with_capacity(c.room_for(count))
+    for _ in 0..count { extents.push(Extent.read(mut c)?) }
+    extents
+}
+
+/// The file, and what unpacks its frames.
+pub struct Source {
+    priv files: Vec<std.os.Fd>
+    path: str
+    /// The end of the revision that is read.
+    length: u64
+    /// How long the file was when that was looked for, with what a stop cut off behind it.
+    pub searched: u64
+    /// When it had been written last before that.
+    written: std.time.Timestamp
+    priv zstd: codec.zstd.Unpacker
+}
+
+pub fn Source.close(move source: Source) needs { std.sys.Fs } {
+    let Source { files, .. } = move source
+    for fd in move files { std.sys.Fs.close_quiet(move fd) }
+}
+
+fn Source.stored(source: Source, offset: u64, count: u64, digest: (u64, u64)) -> Vec<u8> needs { std.sys.Fs } fails { record.file.Refused } {
+    if offset < HEADER_BYTES || offset > source.length || count > source.length - offset { fail bad("an extent at $offset lies outside of it") }
+    let bytes = record.file.read_at(source.files[0], offset, count)?
+    if halves_of(bytes) != digest { fail bad("an extent at $offset differs from its digest") }
+    bytes
+}
+pub fn Source.file(source: Source) -> view std.os.Fd { source.files[0] }
+/// Whether the state that was read is still the newest one of the file, which `again` is a second hand on: a sync program can finish a later one behind it, or lay another one over it. To be asked right before the file gets another name.
+pub fn Source.is_newest_of(source: Source, root: Root, move again: std.os.Fd) -> bool needs { record.file.Reading } {
+    let .Ok(before) = try std.sys.Fs.stat_fd(source.files[0]) else { std.sys.Fs.close_quiet(move again); return false }
+    let .Ok((now, newest)) = try over(move again, source.path) else { return false }
+    let is_same = before.len == source.searched && before.modified == source.written && now.searched == source.searched && now.length == source.length && newest.footer == root.footer
+    now.close()
+    is_same && (try std.sys.Fs.stat_fd(source.files[0])) is .Ok(after) && after.len == before.len && after.modified == before.modified && after.changed == before.changed
+}
+/// The campaign of such a recording, its newest state, and the last one that the game was saved with.
+pub fn campaign_in(path: str) -> (Vec<u8>, record.file.RevisionPlace, Option<record.file.RevisionPlace>) needs { record.file.Reading } fails { record.file.Refused } {
+    let (source, root) = open(path)?
+    defer source.close()
+    let newest = record.file.RevisionPlace { number: root.revision, length: source.length, digest: (std.bytes.load_u64_le(root.footer, 16), std.bytes.load_u64_le(root.footer, 24)) }
+    let saved: Option<record.file.RevisionPlace> = match root.saved { .This => .Some(newest), .Never => .None, .Earlier { number, length, digest } => .Some(record.file.RevisionPlace { number, length, digest }) }
+    (root.campaign.clone(), newest, saved)
+}
+fn halves_of(bytes: [u8]) -> (u64, u64) {
+    let digest = std.hash.blake3(bytes)
+    (std.bytes.load_u64_le(digest, 0), std.bytes.load_u64_le(digest, 8))
+}
+
+/// One frame, unpacked. `before`: what it continues, or nothing.
+fn Source.unpacked(mut source: Source, offset: u64, stored: u64, raw: u64, digest: (u64, u64), before: [u8]) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
+    let bytes = source.stored(offset, stored, digest)?
+    // No frame turns a byte into more than a block of zstd holds.
+    if raw > (stored / 4 + 1) * 131_072 { fail bad("a frame at $offset says that it is $raw bytes long") }
+    let .Some(out) = Vec.try_zeroed_u8(raw) else { fail .NoMemory }
+    let length = source.zstd.unpack_on(before, bytes, mut out[..]) catch { codec.zstd.Refused { why } => fail bad("a frame at $offset does not unpack: $why") }
+    if length != raw { fail bad("a frame at $offset unpacks to $length bytes and not $raw") }
+    out
+}
+
+/// How a frame of zstd begins.
+const ZSTD: u32 = 0xfd2f_b528
+/// How many bytes the frame takes with which these begin: its head, one block after the other, and the check behind the last.
+priv fn frame_length(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 6 { return .None }
+    let head = bytes[4]
+    let is_single = head & 0x20 != 0
+    let at: u64 = 5 + (if is_single { 0u64 } else { 1 }) + (match head & 3 { 0 => 0u64, 1 => 1, 2 => 2, _ => 4 }) + (match head >> 6 { 0 => if is_single { 1u64 } else { 0 }, 1 => 2, 2 => 4, _ => 8 })
+    loop {
+        if at + 3 > bytes.len() { return .None }
+        let block = bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16
+        at += 3 + (if block >> 1 & 3 == 1 { 1u64 } else { (block >> 3).to_u64() })
+        if block & 1 == 1 { break }
+    }
+    if head & 4 != 0 { at += 4 }
+    if at > bytes.len() { .None } else { .Some(at) }
+}
+/// How long a frame of zstd says that it is.
+priv fn content_length(frame: [u8]) -> Option<u64> {
+    if frame.len() < 14 || std.bytes.load_u32_le(frame, 0) != ZSTD { return .None }
+    let head = frame[4]
+    let at = 5 + (if head & 0x20 == 0 { 1u64 } else { 0 }) + (match head & 3 { 0 => 0u64, 1 => 1, 2 => 2, _ => 4 })
+    match head >> 6 {
+        0 => if head & 0x20 != 0 { .Some(frame[at].to_u64()) } else { .None }
+        1 => .Some(std.bytes.load_u16_le(frame, at).to_u64() + 256)
+        2 => .Some(std.bytes.load_u32_le(frame, at).to_u64())
+        _ => .Some(std.bytes.load_u64_le(frame, at))
+    }
+}
+
+fn Source.extent(mut source: Source, extent: Extent) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } { source.unpacked(extent.offset, extent.stored, extent.raw, extent.digest, [])? }
+
+/// The state of a recording with which the game was saved: the hours behind it wait, for the player may still go back to that save.
+@derive(Copy, Eq)
+pub enum SavedWith {
+    This
+    Never
+    /// An earlier one, which made the file so long.
+    Earlier { number: u64, length: u64, digest: (u64, u64) }
+}
+
+/// What the root says.
+pub struct Root {
+    /// The identity of its first capture, as journals have it but for the layout number in front.
+    pub campaign: Vec<u8>
+    pub content: Vec<u8>
+    pub capture_mode: u8
+    schema: [u8; 32]
+    pub revision: u64
+    /// Which of its states the game was last saved with.
+    pub saved: SavedWith
+    runs: Vec<Extent>
+    controls: Vec<Extent>
+    facts: Vec<Extent>
+    /// The footer that names it.
+    footer: Vec<u8> = []
+}
+
+/// The section numbers in the root of what is taken over. The others hold what is worked out from the hours.
+const RUNS: u64 = 1
+const CONTROLS: u64 = 2
+const FACTS: u64 = 3
+
+/// Opens the newest revision. One that is damaged is a refusal: whoever took the state before it for the newest would leave hours behind.
+pub fn open(path: str) -> (Source, Root) needs { record.file.Reading } fails { record.file.Refused } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail .Unopened { detail: std.text.show(e) } }
+    over(move fd, path)?
+}
+/// The same of a file that is open already; `path` is only what it is called.
+pub fn over(move fd: std.os.Fd, path: str) -> (Source, Root) needs { record.file.Reading } fails { record.file.Refused } {
+    let source = Source { files: [], path: path.clone(), length: 0, searched: 0, written: std.time.Timestamp { ns: 0 }, zstd: codec.zstd.Unpacker.new() }
+    source.files.push(move fd)
+    errdefer source.close()
+    let state = std.sys.Fs.stat_fd(source.files[0]) catch { error => fail .Unreadable { detail: std.text.show(error) } }
+    let size = state.len
+    source.written = state.modified
+    let header = record.file.read_at(source.files[0], 0, std.num.min(size, HEADER_BYTES))?
+    if !record.file.is_from_november(header) { fail .DevelopmentBuild }
+    source.searched = size
+    let root = source.newest_root(size)?
+    (move source, move root)
+}
+
+/// How much is looked through at once for a footer.
+const LOOKED: u64 = 65_536
+
+/// The root of the last footer that is whole. Behind it may lie what a stop cut off, but no other footer: that comes last of all and names what is on the disk already, so a state with one was whole once.
+priv fn Source.newest_root(mut source: Source, size: u64) -> Root needs { record.file.Reading } fails { record.file.Refused } {
+    let until = size
+    // Many bytes that look like a footer may not make the search endless.
+    let work: u64 = 0
+    while until > HEADER_BYTES + FOOTER_BYTES {
+        let from = std.num.max(until.saturating_sub(LOOKED), HEADER_BYTES)
+        let bytes = record.file.read_at(source.files[0], from, until - from)?
+        let at = bytes.len().saturating_sub(END_MAGIC.len()) + 1
+        while at > 0 {
+            at -= 1
+            if at + END_MAGIC.len() > bytes.len() || !bytes[at..].starts_with(END_MAGIC) { continue }
+            let end = from + at + END_MAGIC.len()
+            if end < HEADER_BYTES + FOOTER_BYTES { continue }
+            let footer = record.file.read_at(source.files[0], end - FOOTER_BYTES, FOOTER_BYTES)?
+            let c = record.file.Cursor.over(footer)
+            let (offset, stored) = (c.u64()?, c.u64()?)
+            let digest = read_digest(mut c)?
+            if !fits(offset, stored, end - FOOTER_BYTES) { continue }
+            work += stored
+            if work > 2 * size { fail bad("no footer in it is whole") }
+            let packed = record.file.read_at(source.files[0], offset, stored)?
+            if halves_of(packed) != digest { fail damaged_state() }
+            source.length = size
+            if source.has_footer_behind(end, size)? || source.ends_with_a_root(end, size)? { fail damaged_state() }
+            source.length = end
+            let raw = content_length(packed) ?? 0
+            let root = source.read_root(source.unpacked(offset, stored, raw, digest, [])?)?
+            root.footer = footer.clone()
+            return root
+        }
+        if from == HEADER_BYTES { break }
+        until = from + END_MAGIC.len() - 1
+    }
+    fail .NoRevision
+}
+
+priv fn damaged_state() -> record.file.Refused { .Damaged { what: "the latest revision", detail: "failed its integrity check" } }
+/// Whether a root of `stored` bytes at `offset` ends where its footer begins.
+priv fn fits(offset: u64, stored: u64, footer_at: u64) -> bool { offset >= HEADER_BYTES && stored > 0 && stored <= footer_at && offset == footer_at - stored }
+/// Whether a footer lies between two places whose last bytes are damaged, by which `newest_root` looks for one. Where the root lies and how long it is fit together by chance nowhere.
+priv fn Source.has_footer_behind(source: Source, from: u64, until: u64) -> bool needs { std.sys.Fs } fails { record.file.Refused } {
+    let at = from
+    while at + FOOTER_BYTES <= until {
+        let bytes = record.file.read_at(source.files[0], at, std.num.min(until - at, LOOKED + FOOTER_BYTES))?
+        for i in 0..bytes.len() - FOOTER_BYTES + 1 {
+            if fits(std.bytes.load_u64_le(bytes, i), std.bytes.load_u64_le(bytes, i + 8), at + i) { return true }
+        }
+        at += bytes.len() - FOOTER_BYTES + 1
+    }
+    false
+}
+
+/// Whether the file ends with a root and what is left of its footer. The footer is written once the root is on the disk, in one piece: where any of its bytes is there the state was finished, and only zeros are none.
+priv fn Source.ends_with_a_root(mut source: Source, from: u64, size: u64) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    if size - from <= FOOTER_BYTES { return false }
+    let footer_at = size - FOOTER_BYTES
+    if record.file.read_at(source.files[0], footer_at, FOOTER_BYTES)?.all({ byte => byte == 0 }) { return false }
+    // A stop leaves no more than one commit behind.
+    let tail = record.file.read_at(source.files[0], from, footer_at - from)?
+    for at in 0..tail.len().saturating_sub(13) {
+        if std.bytes.load_u32_le(tail, at) != ZSTD || frame_length(tail[at..]) != .Some(tail.len() - at) { continue }
+        // The last frame, right before the footer. Only a root says whose campaign it is.
+        let packed = tail[at..]
+        let .Ok(whole) = try source.unpacked(from + at, packed.len(), content_length(packed) ?? 0, halves_of(packed), []) else { continue }
+        if (try source.read_root(whole)).is_ok() { return true }
+    }
+    false
+}
+
+/// How many of its hours, in their order, the game was saved with. Nothing when it never was.
+pub fn Source.saved_hours(mut source: Source, root: Root) -> Option<u64> needs { record.file.Reading } fails { record.file.Refused } {
+    let runs = source.runs(root)?
+    let all: u64 = 0
+    for run in runs { all += run.hours.to_u64() }
+    let .Earlier { number, length, digest } = root.saved else { return if root.saved == .This { .Some(all) } else { .None } }
+    let lost = "nobody can say with which of its hours the game was saved"
+    if length > source.length || length < HEADER_BYTES + FOOTER_BYTES { fail bad(lost) }
+    let footer = record.file.read_at(source.files[0], length - FOOTER_BYTES, FOOTER_BYTES)?
+    let c = record.file.Cursor.over(footer)
+    let (offset, stored) = (c.u64()?, c.u64()?)
+    if read_digest(mut c)? != digest || !fits(offset, stored, length - FOOTER_BYTES) { fail bad(lost) }
+    let packed = source.stored(offset, stored, digest)?
+    let before = source.read_root(source.unpacked(offset, stored, content_length(packed) ?? 0, digest, [])?)?
+    if before.revision != number { fail bad(lost) }
+    // It has the first of them, and of the run that went on as many as there were.
+    let saved: u64 = 0
+    let earlier = source.runs(before)?
+    if earlier.len() > runs.len() { fail bad(lost) }
+    for at in 0..earlier.len() {
+        let is_last = at + 1 == earlier.len()
+        if earlier[at].branch != runs[at].branch || earlier[at].first_hour != runs[at].first_hour || earlier[at].hours > runs[at].hours || (!is_last && earlier[at].hours != runs[at].hours) { fail bad(lost) }
+        saved += earlier[at].hours.to_u64()
+    }
+    if saved == 0 { .None } else { .Some(saved) }
+}
+
+priv fn Source.read_root(mut source: Source, raw: [u8]) -> Root needs { record.file.Reading } fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let identity = c.within(c.count()?)?
+    if identity.varint()? != LAYOUT.to_u64() { fail bad("its identity is of another layout") }
+    let schema: [u8; 32] = [0u8; 32]
+    let told = identity.raw(32)?
+    for at in 0..32u64 { schema[at] = told[at] }
+    let campaign = identity.blob()?.to_vec()
+    let content = identity.blob()?.to_vec()
+    let root = Root { campaign, content, capture_mode: identity.u8()?, schema, revision: c.varint()?, saved: .This, runs: [], controls: [], facts: [] }
+    if c.u8()? != 0 {
+        let _sequence = c.varint()?
+        c.skip(DIGEST_BYTES)?
+    }
+    match c.u8()? {
+        0 => {}
+        1 => root.saved = .Never
+        2 => root.saved = .Earlier { number: c.varint()?, length: c.varint()?, digest: read_digest(mut c)? }
+        _ => fail bad("nobody can say whether it was saved")
+    }
+    for _ in 0..c.count()? {
+        let (kind, _id, _version, levels) = (c.varint()?, c.count32()?, c.count32()?, c.count()?)
+        if levels > LEVELS { fail bad("a section has $levels levels") }
+        let pages: Vec<Vec<Extent>> = []
+        for _ in 0..levels { pages.push(read_extents(mut c)?) }
+        let open = read_extents(mut c)?
+        if kind != RUNS && kind != CONTROLS && kind != FACTS { continue }
+        let all: Vec<Extent> = []
+        // The higher a level, the earlier what it names.
+        for above in 0..levels {
+            let level = levels - 1 - above
+            for extent in pages[level] { source.gather(extent, level, mut all)? }
+        }
+        all.append_copy(open)
+        if kind == RUNS { root.runs = move all } else if kind == CONTROLS { root.controls = move all } else { root.facts = move all }
+    }
+    root
+}
+
+/// What lies below an entry of an index.
+priv fn Source.gather(mut source: Source, extent: Extent, level: u64, mut all: Vec<Extent>) needs { record.file.Reading } fails { record.file.Refused } {
+    if level == 0 {
+        all.push(extent)
+        return
+    }
+    if extent.kind != .Index { fail bad("an index names something else as its page") }
+    let raw = source.extent(extent)?
+    let c = record.file.Cursor.over(raw)
+    if c.varint()? != level || c.count()? != PAGE_ENTRIES { fail bad("a page of an index is of another level") }
+    for _ in 0..PAGE_ENTRIES { source.gather(Extent.read(mut c)?, level - 1, mut all)? }
+    c.finish("a page of an index")?
+}
+
+/// The numbers that the four releases gave the layout of a row, which stand in front of the recorder's records too. In the records nothing else changed since.
+const ROW_LAYOUTS: [u16; 3] = [146, 151, 154]
+
+/// The recorder's records, each addition as today's recordings have it.
+pub fn Source.records(mut source: Source, root: Root) -> Vec<Vec<u8>> needs { record.file.Reading } fails { record.file.Refused } {
+    let all: Vec<Vec<u8>> = []
+    for extent in root.controls {
+        let bytes = source.extent(extent)?
+        if bytes.len() < 6 || !ROW_LAYOUTS.any({ layout => layout == std.bytes.load_u16_le(bytes, 4) }) { fail bad("its records are of an unknown layout") }
+        bytes[4] = (record.records.ROW_FORMAT & 0xff).to_u8()
+        bytes[5] = (record.records.ROW_FORMAT >> 8).to_u8()
+        all.push(move bytes)
+    }
+    all
+}
+
+/// The pack of the game's facts, if the recording has one.
+pub fn Source.facts(source: Source, root: Root) -> Option<Vec<u8>> needs { record.file.Reading } fails { record.file.Refused } {
+    if root.facts.is_empty() { return .None }
+    let pack: Vec<u8> = []
+    // It lies there as it is: the pack is made of packed pieces.
+    for extent in root.facts { pack.push_bytes(source.stored(extent.offset, extent.stored, extent.digest)?) }
+    .Some(pack)
+}

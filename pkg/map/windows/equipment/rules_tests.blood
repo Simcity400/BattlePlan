@@ -262,7 +262,7 @@ test "classic upgrade buttons carry a tooltip and title on the form" {
         let given = map.gui.files.Given.of(bench.interface, texts, art)
         let form = map.windows.host.Form.new()
         form.begin(given, "w", map.windows.host.WindowView {})
-        write_steps(mut form, texts, "USA", "u", "tank_gun_upgrade", "Main Gun", .Some(Step { up: .Ok(map.windows.host.Press { act: .Show("{\"levels\":{\"tank_gun_upgrade\":1}}") }), down: .None }))
+        write_steps(mut form, texts, "USA", "u", "tank_gun_upgrade", "Main Gun", .Some(Step { up: .Ok(map.windows.host.Press { act: .Show("{\"levels\":{\"tank_gun_upgrade\":1}}") }), down: .None, tries: [.None, .Some("tried")] }))
         if form.finish(given)? != .New { fail content.Failure.content("finish") }
         let .Some(shown) = form.composition() else { fail content.Failure.content("comp") }
         let .Some(up) = std.slice.find_index(shown.regions, { own => own.path.ends_with("increase_level") }) else { fail content.Failure.content("up") }
@@ -270,7 +270,22 @@ test "classic upgrade buttons carry a tooltip and title on the form" {
         assert shown.regions[up].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", true, .None))
         assert shown.regions[down].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", false, .None))
         assert !shown.regions[up].is_disabled && shown.regions[down].is_disabled
+        assert shown.regions[up].preview == .Some("tried") && shown.regions[down].preview is .None
     }
+}
+
+test "behind a save a raised level is no change any more, and going back to the recording is one" {
+    let fresh = Edit.default()
+    let raised = fresh.leveled("armor", 4, .Some(2))
+    assert fresh.moves_level("armor", .Some(2), 4) && !fresh.moves_level("armor", .Some(2), 2) && raised.changes_design(fresh)
+    assert !raised.moves_level("armor", .Some(2), 4) && raised.moves_level("armor", .Some(2), 2) && !raised.changes_design(raised) && fresh.changes_design(raised)
+}
+
+test "a level under the pointer is tried out, and never saved" {
+    let edit = (Edit.default()).leveled("armor", 4, .Some(2))
+    let tried = Edit { tried_level: .Some(("armor", 5)), ..edit.clone() }
+    assert Edit.read(.Some(tried.text()))? == tried && tried.text() != edit.text()
+    assert tried.design_text() == edit.text() && tried.without_menus() == edit && !tried.changes_design(edit)
 }
 
 test "refits charge for the changed modules or the hull minimum then keep the largest whole amounts in target order" {

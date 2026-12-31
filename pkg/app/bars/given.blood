@@ -19,8 +19,9 @@ pub struct HeadCountry { pub tag: str, pub title: str, pub label: str, pub art: 
 @derive(Eq)
 pub struct Flag { pub tag: str, pub art: str }
 /// A recording whose file is being brought up to date, and how far that is from 0 to 1 if anybody knows.
+/// `is_preparing`: it can't be opened before that, as one of November 2026.
 @derive(Copy, Eq)
-pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None }
+pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None, pub is_preparing: bool = false }
 /// What an open recording was made with, what it does not hold and which game rules used their built-in value.
 @derive(Eq)
 pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [], pub defaults: Vec<str> = [], pub missing_mods: Vec<content.layers.Mod> = [] }

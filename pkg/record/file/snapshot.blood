@@ -228,7 +228,10 @@ fn read_packed_part(mut c: Cursor, base: i64, held: u64, from: u64, to: u64, mut
     let width = c.u8()?.to_u64()
     if width > 64 { fail damaged("a section", "packs values wider than 64 bits") }
     let bytes = c.raw((held * width + 7) / 8)?
-    let own = Vec.filled(to - from, base)
+    let start = numbers.len()
+    numbers.reserve(to - from)
+    for _ in from..to { numbers.push(base) }
+    let own = numbers.slice_mut(start, start + to - from)
     match width {
         0 => ()
         8 => {
@@ -240,7 +243,6 @@ fn read_packed_part(mut c: Cursor, base: i64, held: u64, from: u64, to: u64, mut
         64 => for at in 0..own.len() { own[at] = base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * (from + at)).to_i64()) }
         _ => for at in 0..own.len() { own[at] = base.wrapping_add(packed_at(bytes, width, from + at).to_i64()) }
     }
-    numbers.append_copy(own)
 }
 
 /// Entry `at` of numbers packed at a width that is not a whole number of bytes.

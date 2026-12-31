@@ -24,14 +24,14 @@ pub const CONTROLS: window.Id = window.Id { number: 3 }
 /// `cards`: one or none, a hand on the card for whoever makes something on it beside the turns and wasn't given one.
 /// `files`: one or none, a share of what the map has read of the game's files, for whoever makes a window of the game.
 /// `now`: pieces for the very next turn, also for one that moves the hour; `made`: all others.
-pub struct Inbox { priv told: std.sync.Channel<window.Told>, priv now: std.sync.Channel<Made>, priv made: std.sync.Channel<Made>, priv held: std.sync.Channel<window.Told>, priv is_awake: std.sync.Atomic<bool>, priv is_rung: std.sync.Atomic<bool>, priv keeper: u64, pub marks: sys.marks.Marks, pub order: sys.order.Order, pub holds: std.sync.Shared<MapHolds>, pub walks: content.layers.Walks, pub shelf: campaign.content.Shelf, pub cards: sys.turns.One<Vec<wgpu.Card>>, pub files: sys.turns.One<Vec<app.details.MapFiles>>, read_delay_ms: std.sync.Atomic<u64> }
+pub struct Inbox { priv told: std.sync.Channel<window.Told>, priv now: std.sync.Channel<Made>, priv made: std.sync.Channel<Made>, priv held: std.sync.Channel<window.Told>, priv is_awake: std.sync.Atomic<bool>, priv is_rung: std.sync.Atomic<bool>, priv keeper: u64, pub marks: sys.marks.Marks, pub order: sys.order.Order, pub holds: std.sync.Shared<MapHolds>, pub walks: content.layers.Walks, pub shelf: campaign.content.Shelf, pub cards: sys.turns.One<Vec<wgpu.Card>>, pub files: sys.turns.One<Vec<app.details.MapFiles>>, read_delay_ms: std.sync.Atomic<u64>, priv reads_parts: std.sync.Atomic<bool> }
 /// Tests and whoever measures nothing.
 pub fn Inbox.new() -> Inbox { Inbox.marked(false) }
 /// `is_on`: whether what took how long is written down (`sys.marks`).
 pub fn Inbox.marked(is_on: bool) -> Inbox {
     let told = std.sync.Channel.unbounded<window.Told>()
     let keeper: u64 = match move std.hot.try_box_new_shared<std.sync.Sink<window.Told>>(told.sink()) { .Ok(key) => key, .Err(sink) => { sink.release(); 0 } }
-    Inbox { told, now: std.sync.Channel.unbounded<Made>(), made: std.sync.Channel.unbounded<Made>(), held: std.sync.Channel.unbounded<window.Told>(), is_awake: std.sync.Atomic.new(false), is_rung: std.sync.Atomic.new(false), keeper, marks: sys.marks.Marks.new(is_on), order: sys.order.Order.new(), holds: std.sync.Shared.new(MapHolds.new()), walks: content.layers.Walks.new(), shelf: campaign.content.Shelf.new(), cards: sys.turns.One.new(Vec.new_linear<wgpu.Card>()), files: sys.turns.One.new(Vec.new_linear<app.details.MapFiles>()), read_delay_ms: std.sync.Atomic.new(0u64) }
+    Inbox { told, now: std.sync.Channel.unbounded<Made>(), made: std.sync.Channel.unbounded<Made>(), held: std.sync.Channel.unbounded<window.Told>(), is_awake: std.sync.Atomic.new(false), is_rung: std.sync.Atomic.new(false), keeper, marks: sys.marks.Marks.new(is_on), order: sys.order.Order.new(), holds: std.sync.Shared.new(MapHolds.new()), walks: content.layers.Walks.new(), shelf: campaign.content.Shelf.new(), cards: sys.turns.One.new(Vec.new_linear<wgpu.Card>()), files: sys.turns.One.new(Vec.new_linear<app.details.MapFiles>()), read_delay_ms: std.sync.Atomic.new(0u64), reads_parts: std.sync.Atomic.new(false) }
 }
 /// After all tasks have ended. What still lies in it is thrown away, with what it holds of the card.
 pub fn Inbox.close(move inbox: Inbox) needs { std.sys.Fs, wgpu.Gpu } {
@@ -51,6 +51,9 @@ pub fn Inbox.close(move inbox: Inbox) needs { std.sys.Fs, wgpu.Gpu } {
     }
     told.release()
 }
+/// Whether the parts of a map are being read: nothing in the app takes more memory at one time.
+fn Inbox.tell_parts(inbox: Inbox, are_read: bool) { inbox.reads_parts.store(are_read, .Release) }
+fn Inbox.is_reading_parts(inbox: Inbox) -> bool { inbox.reads_parts.load(.Acquire) }
 /// Another card is there: whoever asks for a hand on it gets one on this.
 fn Inbox.lend_card(inbox: Inbox, card: wgpu.Card) needs { wgpu.Gpu } {
     let left = inbox.cards.with { mut held =>

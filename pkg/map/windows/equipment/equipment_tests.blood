@@ -137,15 +137,22 @@ test "a removed default leaves its required slot empty and takes no place in the
         assert !accepts_preset(database, words, .Tank, game.presets.Design.new("foreign", "absent"))
         let fitting = Fitting { equipment: at, slots: [("front", .Some("gun")), ("top", .Some("radar"))], now: .None }
         let known = content.names.equipment.KnownAllowances.nothing()
-        fitting.now = .Some(fitting.judged(database, .None, mut known)?)
+        let sure = content.layers.reach.Catalogue.default()
+        fitting.now = .Some(fitting.judged(database, sure, .None, mut known)?)
         assert fitting.now is .Some(errors) && errors.len() == 1 && errors[0] is .Count { actual: 2, .. }
-        let removed = fitting.problems(database, "front", .None)
+        let removed = fitting.problems(database, sure, "front", .None)
         assert removed is .Some(errors) && errors.len() == 1 && errors[0] is .RequiredEmpty { slot } && slot == b"front"
+        // A module that an update changed: nobody can say what goes with it, nor whether the design as it is breaks a rule.
+        let changed: Map<str, str> = Map.new()
+        changed.insert("radar", "another file")
+        let doubted = content.layers.reach.Catalogue.of(.None, changed)
+        assert fitting.problems(database, doubted, "front", .None) is .None && fitting.validity(database, doubted, "front", "gun") is .None
+        assert fitting.problems(database, doubted, "top", .None) is .Some(_)
         fitting.now = removed
         assert !fitting.missing_dependency("front")
         fitting.now = .Some([.MissingDependency { slot: std.bytes.of_str("front"), category: std.bytes.of_str("guns"), providers: [] }])
         assert fitting.missing_dependency("front") && !fitting.missing_dependency("top")
-        assert fitting.problems(database, "top", .None) is .Some(errors) && errors.is_empty()
+        assert fitting.problems(database, sure, "top", .None) is .Some(errors) && errors.is_empty()
     }
 }
 

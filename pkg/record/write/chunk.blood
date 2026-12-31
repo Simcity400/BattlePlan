@@ -82,11 +82,20 @@ priv fn Narrow.wide(numbers: Narrow, count: u64, room: u64) -> Vec<i64> {
 
 /// The numbers at the least width that holds them all.
 priv fn Narrow.of(numbers: [i64]) -> Narrow {
-    let width: u64 = 0
-    for number in numbers { width = std.num.max(width, width_of(number)) }
-    let narrow = Narrow { count: numbers.len(), width, bytes: Vec.zeroed_u8(width * numbers.len()) }
-    if width > 0 { for at in 0..numbers.len() { narrow.set(at, numbers[at]) } }
-    narrow
+    // Where a number and its sign differ, all of them together: the widest one has the highest bit.
+    let differs: i64 = 0
+    for number in numbers { differs |= number ^ (number >> 63) }
+    let is_nought = differs == 0 && !numbers.any({ number => number != 0 })
+    let width = if is_nought { 0 } else { std.num.max(width_of(differs), 1) }
+    let bytes: Vec<u8> = Vec.zeroed_u8(width * numbers.len())
+    match width {
+        0 => ()
+        1 => for at in 0..numbers.len() { bytes[at] = numbers[at].to_u8() }
+        2 => for at in 0..numbers.len() { bytes.put_u16_le(2 * at, numbers[at].to_u16()) }
+        4 => for at in 0..numbers.len() { bytes.put_u32_le(4 * at, numbers[at].to_u32()) }
+        _ => for at in 0..numbers.len() { bytes.put_u64_le(8 * at, numbers[at].to_u64()) }
+    }
+    Narrow { count: numbers.len(), width, bytes }
 }
 
 /// Cells that lie open.
@@ -130,6 +139,49 @@ fn OpenChunk.put_number(mut open: OpenChunk, row: u64, state: record.file.State,
     }
     open.states[row] = state
     open.numbers.set(row, number)
+}
+
+/// The same for some rows of the column, which rise and all lie in this chunk: added to `states` and `numbers`.
+fn OpenChunk.numbers_at(open: OpenChunk, rows: [u32], mut states: Vec<record.file.State>, mut numbers: Vec<i64>) {
+    let last = rows[rows.len() - 1].to_u64() % record.file.CHUNK
+    if last >= open.states.len() {
+        for row in rows {
+            let (state, number) = open.number_at(row.to_u64() % record.file.CHUNK)
+            states.push(state)
+            numbers.push(number)
+        }
+        return
+    }
+    let (own, bytes) = (open.states.view_of(), open.numbers.bytes.view_of())
+    for row in rows { states.push(own[row.to_u64() % record.file.CHUNK]) }
+    match open.numbers.width {
+        0 => for _ in rows { numbers.push(0) }
+        1 => for row in rows { numbers.push(bytes[row.to_u64() % record.file.CHUNK].to_i8().to_i64()) }
+        2 => for row in rows { numbers.push(std.bytes.load_u16_le(bytes, 2 * (row.to_u64() % record.file.CHUNK)).to_i16().to_i64()) }
+        4 => for row in rows { numbers.push(std.bytes.load_u32_le(bytes, 4 * (row.to_u64() % record.file.CHUNK)).to_i32().to_i64()) }
+        _ => for row in rows { numbers.push(std.bytes.load_u64_le(bytes, 8 * (row.to_u64() % record.file.CHUNK)).to_i64()) }
+    }
+}
+
+/// Puts the cells of such rows. No states mean that all of them are values.
+fn OpenChunk.put_numbers(mut open: OpenChunk, rows: [u32], states: [record.file.State], given: [i64]) {
+    let last = rows[rows.len() - 1].to_u64() % record.file.CHUNK
+    if last >= open.states.len() {
+        while open.states.len() <= last { open.states.push(.Absent) }
+        open.numbers.reach(open.states.len())
+    }
+    for i in 0..rows.len() { open.states[rows[i].to_u64() % record.file.CHUNK] = if states.is_empty() { .Value } else { states[i] } }
+    let (bits, differs) = (0i64, 0i64)
+    for number in given { bits |= number; differs |= number ^ (number >> 63) }
+    let width = if bits == 0 { 0 } else { std.num.max(width_of(differs), 1) }
+    if width > open.numbers.width { open.numbers.widen(width) }
+    match open.numbers.width {
+        0 => ()
+        1 => for i in 0..rows.len() { open.numbers.bytes[rows[i].to_u64() % record.file.CHUNK] = given[i].to_u8() }
+        2 => for i in 0..rows.len() { open.numbers.bytes.put_u16_le(2 * (rows[i].to_u64() % record.file.CHUNK), given[i].to_u16()) }
+        4 => for i in 0..rows.len() { open.numbers.bytes.put_u32_le(4 * (rows[i].to_u64() % record.file.CHUNK), given[i].to_u32()) }
+        _ => for i in 0..rows.len() { open.numbers.bytes.put_u64_le(8 * (rows[i].to_u64() % record.file.CHUNK), given[i].to_u64()) }
+    }
 }
 
 fn OpenChunk.put(mut open: OpenChunk, kind: record.file.ColumnKind, row: u64, cell: Cell) fails { record.file.Refused } {
@@ -190,8 +242,7 @@ fn unpack_chunk(packed: [u8], kind: record.file.ColumnKind, chunk: u32, rows: u6
         open.bytes = move plane
         return open
     }
-    // Only a value and a missing cell have a number.
-    for row in 0..plane.len() { if !plane.states[row].carries() { plane.numbers[row] = 0 } }
+    // The numbers of cells that have none are 0 already.
     open.numbers = Narrow.of(plane.numbers)
     open.states = std.mem.take(mut plane.states)
     open

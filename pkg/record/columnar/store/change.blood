@@ -87,6 +87,25 @@ pub fn Store.write(mut store: Store, table: u64, slot: u32, column: u64, value: 
     store.tables[table].rows.set(slot.to_u64(), column, value)?
 }
 
+/// Writes many cells of a column of numbers or texts, as `write` does one behind the other. Their slots stand at `positions` among `changed`, and rise. False when `write` has to say
+/// what is wrong with them, or notes more of them than their slots: nothing was done then.
+priv fn Store.change_numbers(mut store: Store, changed: [u32], positions: [u32], column: u64, adds: bool, mut numbers: Vec<i64>) -> bool fails { record.Invalid } {
+    let table = store.taking
+    let held: view Held = store.tables[table]
+    if store.whole || held.keeps_previous || held.shape.is_log || held.rows.is_frozen() { return false }
+    let has_new = !held.changes.inserted.is_empty()
+    if adds && record.columnar.table.is_optional(held.shape.kinds[column]) { for position in positions { if !held.rows.columns[column].is_there(changed[position.to_u64()].to_u64()) { return false } } }
+    for position in positions {
+        let slot = changed[position.to_u64()].to_u64()
+        if !held.rows.holds(slot) || (has_new && held.born.get(slot)) { return false }
+    }
+    if held.shape.kinds[column] == .Bytes { for id in numbers { if store.strings.get(id.to_u32()).is_none() { return false } } }
+    store.mark(table)
+    store.tables[table].changes.write_all(changed, positions, column)
+    store.tables[table].rows.put_numbers(column, changed, positions, adds, mut numbers)
+    true
+}
+
 /// Writes this number into a column of every row that holds another.
 fn Store.write_all(mut store: Store, table: u64, column: u64, number: i64) fails { record.Invalid } {
     // New rows and whoever asks for the cells before are noted cell by cell.
@@ -245,6 +264,7 @@ impl record.columnar.section.Taker for Store {
         to.tables[to.taking].rows.columns[column].held(slot.to_u64())
     }
     fn change(mut to: Store, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } { to.write(to.taking, slot, column, value)? }
+    fn change_numbers(mut to: Store, changed: [u32], positions: [u32], column: u64, adds: bool, mut numbers: Vec<i64>) -> bool fails { record.Invalid } { to.change_numbers(changed, positions, column, adds, mut numbers)? }
     fn change_again(mut to: Store, slot: u32, column: u64) fails { record.Invalid } { to.write_again(to.taking, slot, column)? }
     fn fill(mut to: Store, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid } {
         let table = to.taking

@@ -14,6 +14,16 @@ pub struct Lent {
     pub finder: Option<view Finder> = .None
     /// Nothing: whoever needs the game's definitions reads them when they are needed.
     pub foreseen: Option<view Foreseen> = .None
+    pub renews: Renewing = .Now { stop: .None }
+}
+
+/// When a recording of November is written anew before hours go into it (`upgrade`). A large one takes minutes.
+@derive(Copy)
+pub enum Renewing {
+    /// As soon as hours are to go into it. Once the stop is asked the recording is as it was, and the hours stay in their journal.
+    Now { stop: Option<view record.write.Stop> }
+    /// Somebody waits for the end: the campaign waits whole, as it does behind hours of the session before.
+    Later
 }
 
 /// One for a recorder, for all its campaigns. `work` runs on a task of its own until `end`:

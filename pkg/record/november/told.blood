@@ -1,0 +1,166 @@
+/// Tells the hours of a run as the collector's journal has them, so that whoever takes a journal over takes these over too.
+namespace record.november
+
+/// One table: what of it was told so far.
+priv struct Lane {
+    writer: record.columnar.writer.TableWriter
+    rewrites: Vec<record.file.Rewrite>
+    /// How many columns the recording has. Those behind came later, and nobody knows what stood there.
+    columns: u64
+    /// Of a log, the keys of its rows by their numbers.
+    keys: Map<u64, uint.U128>
+}
+
+pub struct Teller {
+    lanes: Vec<Lane>
+    /// How many columns every table of today has.
+    widths: Vec<u64>
+    /// The tables that whoever takes the journal over works out himself, one bit for each.
+    own: record.columnar.table.Flags
+    texts: record.columnar.texts.Texts
+    /// How many of the texts the hours before have told.
+    told: u64
+    /// The run's texts by the numbers that the file gave them.
+    names: Map<u32, Vec<u8>>
+    batch: record.columnar.writer.Batch
+    cells: record.rows.Cells
+}
+
+/// An hour's manifest, and its sections one behind the other.
+pub struct ToldHour { pub manifest: std.bytes.Bytes, pub sections: std.bytes.Bytes }
+
+/// For one run. `own`: the tables that are left out.
+pub fn Teller.new(layout: Layout, own: [u64]) -> Teller {
+    let teller = Teller { lanes: [], widths: [], own: record.columnar.table.Flags.none(), texts: record.columnar.texts.Texts.new(), told: 0, names: Map.new(), batch: record.columnar.writer.Batch.new([], false), cells: record.rows.Cells.new() }
+    for table in own { teller.own.set(table) }
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+        teller.widths.push(kinds.len())
+        if id >= layout.kinds.len() { continue }
+        let columns = layout.kinds[id].len()
+        let rewrites: Vec<record.file.Rewrite> = [record.file.Rewrite.of(.Recorded(id.to_u16()), .Value(column.to_u16())) for column in 0..columns]
+        let writer = record.columnar.writer.TableWriter.new(kinds)
+        writer.index_keys()
+        teller.lanes.push(Lane { writer, rewrites, columns, keys: Map.new() })
+    }
+    teller
+}
+
+priv fn Lane.put_cells(lane: Lane, rows: record.columnar.table.Table, slot: u64, names: Map<u32, Vec<u8>>, mut cells: record.rows.Cells) fails { record.file.Refused } {
+    cells.clear()
+    for column in 0..lane.columns {
+        match rows.value(slot, column) {
+            .Unrecorded => cells.push(.Unrecorded, 0)
+            .Missing => cells.push(.Missing, 0)
+            .Number(number) => if lane.rewrites[column].is_none(number) { cells.push(.Missing, 0) } else { cells.push_number(number) }
+            .Text(id) => {
+                let .Some(text) = names.get_view(id) else { fail bad("a cell names text $id, which no hour told") }
+                cells.push_bytes(text.view_of())
+            }
+            .List(bytes) => {
+                if lane.rewrites[column] is .Structured { rule } {
+                    let today: Vec<u8> = []
+                    record.file.rewrite_value(rule, bytes, mut today)?
+                    cells.push_bytes(today.view_of())
+                } else { cells.push_bytes(bytes) }
+            }
+        }
+    }
+    for _ in lane.columns..lane.writer.kinds().len() { cells.push(.Unrecorded, 0) }
+}
+
+/// Learns the texts that came with the hour. `hour` does it itself.
+pub fn Teller.hear(mut teller: Teller, world: World) { for (id, text) in world.texts { teller.names.insert(id, text.clone()) } }
+
+/// The cells of a row as today's recordings have them.
+pub fn Teller.cells(teller: Teller, world: World, table: u64, slot: u64, mut cells: record.rows.Cells) fails { record.file.Refused } { teller.lanes[table].put_cells(world.replays[table].rows, slot, teller.names, mut cells)? }
+
+/// How many of today's tables the recording knows.
+pub fn Teller.tables(teller: Teller) -> u64 { teller.lanes.len() }
+
+/// The hour at which `world` stands.
+pub fn Teller.hour(mut teller: Teller, world: World) -> ToldHour needs { codec.zstd.Library } fails { record.file.Refused } {
+    teller.hear(world)
+    let hour = world.hour()
+    let tables = teller.widths.len()
+    let manifest = record.columnar.section.Manifest {
+        branch: world.run.branch, hour, flags: 0, total_ns: 0, pool_bytes: 0, dropped_frames: 0, appends: [], statuses: [], read: Vec.filled((tables + 63) / 64, 0), samples: [], sections: []
+    }
+    let sections = std.bytes.Bytes.new()
+    for table in 0..tables {
+        if table >= teller.lanes.len() || teller.own.get(table) {
+            manifest.statuses.push(.NotRecorded)
+            continue
+        }
+        let stands = world.standing(table)
+        if stands.is_read { manifest.read[table / 64] |= 1u64 << (table % 64) }
+        let status = stands.status
+        // The reason is a text like any other, with another number here.
+        if status is .Unavailable { reason } {
+            // A log that broke its rule in the middle of a block has a reason that nobody wrote down.
+            let words: Vec<u8> = if teller.names.get_view(reason) is .Some(text) { text.view_of().to_vec() } else { std.bytes.of_str("The recording does not say why this could not be read.").to_vec() }
+            status = .Unavailable { reason: teller.texts.intern(words.view_of()) catch { why => fail invalid(why) } }
+        }
+        let prepared: Option<record.columnar.writer.Prepared> = if status is .Complete | .Truncated { .. } { teller.table(world, table, status.is_truncated())? } else { .None }
+        let has_section = prepared is .Some(own) && own.section.is_some()
+        let implied: Option<i32> = if stands.is_read { .Some(hour) } else { teller.lanes[table].writer.last_read() }
+        let sample: record.columnar.writer.Sample = if stands.sampled == implied { .AsRead } else if stands.sampled is .Some(at) { .At { hour: at } } else { .Reset }
+        if sample != .AsRead { manifest.samples.push(record.columnar.section.Sample { table, hour: stands.sampled }) }
+        if has_section && prepared is .Some(own) && own.section is .Some(section) {
+            manifest.sections.push(record.columnar.section.Section { table, bytes: section.len(), columns: own.columns.clone(), ops: own.ops })
+            sections.push_bytes(section.view_of())
+        }
+        manifest.statuses.push(status)
+        teller.lanes[table].writer.commit(prepared, status, stands.is_read, sample, hour) catch { why => fail invalid(why) }
+    }
+    if !manifest.samples.is_empty() { manifest.flags = record.columnar.section.SAMPLES }
+    for id in teller.told..teller.texts.len() { manifest.appends.push(teller.texts.at(id)) }
+    let out = std.bytes.Bytes.new()
+    manifest.put(teller.widths, mut out) catch { why => fail invalid(why) }
+    teller.told = teller.texts.len()
+    ToldHour { manifest: move out, sections: move sections }
+}
+
+/// What the hour changed in one table, or nothing.
+priv fn Teller.table(mut teller: Teller, world: World, table: u64, is_partial: bool) -> Option<record.columnar.writer.Prepared> needs { codec.zstd.Library } fails { record.file.Refused } {
+    let replay: view Replay = world.replays[table]
+    let changes: view HourChanges = replay.changes
+    let is_whole = world.is_first() && !replay.is_log
+    if !is_whole && !is_partial && changes.is_nothing() && !(replay.is_log && replay.rows.rows() > 0) { return .None }
+    let slots: Vec<u32> = []
+    let removed: Vec<uint.U128> = []
+    if is_whole || replay.is_log {
+        let slot = replay.rows.next(0)
+        while slot != std.u64.MAX {
+            slots.push(slot.to_u32())
+            slot = replay.rows.next(slot + 1)
+        }
+    } else if is_partial { slots.append_copy(changes.read) } else {
+        for (slot, _) in changes.written { slots.push(slot) }
+        slots.append_copy(changes.inserted)
+        slots.sort_unstable()
+        slots.dedup()
+        slots.retain { slot => replay.rows.holds(slot.to_u64()) }
+        // A row that went and came again in one hour is there.
+        let came: Vec<uint.U128> = [replay.rows.key(slot.to_u64()) for slot in changes.inserted]
+        came.sort_unstable()
+        for key in changes.deleted_keys { if (try came.binary_search(key)).is_err() { removed.push(key) } }
+    }
+    if replay.is_log {
+        for number in changes.forgotten {
+            let .Some(key) = teller.lanes[table].keys.remove(number) else { fail bad("a log forgets row $number, which it doesn't have") }
+            removed.push(key)
+        }
+        for at in 0..slots.len() { teller.lanes[table].keys.insert(changes.appended_from + at, replay.rows.key(slots[at].to_u64())) }
+    }
+    let cells = std.mem.replace(mut teller.cells, record.rows.Cells.new())
+    teller.batch.begin(teller.lanes[table].writer.kinds(), false)
+    for slot in slots {
+        teller.lanes[table].put_cells(replay.rows, slot.to_u64(), teller.names, mut cells)?
+        teller.batch.push(replay.rows.key(slot.to_u64()), cells) catch { why => fail invalid(why) }
+    }
+    teller.cells = move cells
+    let coverage: record.columnar.writer.Coverage = if is_partial { .Partial } else if is_whole { .Complete } else { .Changes { removed } }
+    .Some(teller.lanes[table].writer.prepare(mut teller.texts, coverage, teller.batch) catch { why => fail invalid(why) })
+}

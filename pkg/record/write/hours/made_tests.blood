@@ -144,7 +144,14 @@ priv fn change_rows(mut store: record.columnar.store.Store, mut dice: Dice, tabl
         let key = uint.U128.from_halves(number % 3, number * 7)
         let slot = store.rows(table).find(key)
         if slot != record.columnar.table.NONE {
-            if dice.one_in(14) { store.delete(table, slot.to_u32())? } else if dice.one_in(3) {
+            if dice.one_in(14) {
+                store.delete(table, slot.to_u32())?
+                // A few come again in the hour in which they went, mostly in another's slot.
+                if number % 4 == 1 {
+                    let again = store.insert(table, key)?
+                    for column in 0..kinds.len() { if column % 3 != 1 { store.write(table, again, column, made_value(mut dice, kinds[column], texts, bytes))? } }
+                }
+            } else if dice.one_in(3) {
                 let column = dice.below(kinds.len())
                 store.write(table, slot.to_u32(), column, made_value(mut dice, kinds[column], texts, bytes))?
             }

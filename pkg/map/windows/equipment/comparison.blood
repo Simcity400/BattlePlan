@@ -75,7 +75,10 @@ fn Site.comparisons(site: Site) -> ComparisonList {
                 }
                 if variant.design is .Value(state) && state.is_frame != 0 { continue }
                 let .Some(key) = site.word(variant.equipment_token) else { continue }
-                let .Some(at) = site.database.get(key) else { continue }
+                let .Some(at) = site.database.get(key) else {
+                    if (try site.given.files.withheld.key(key)) is .Err(refused) { list.warnings.push("Comparison design ${entry.variant}: ${refused.why}") }
+                    continue
+                }
                 let equipment: view content.names.equipment.Equipment = site.database.equipment[at]
                 if equipment.module_slots.is_empty() { continue }
                 let kind = try designer_of(site.words(), key, true, variant.classifier_flags, site.hour.dlc_mask)

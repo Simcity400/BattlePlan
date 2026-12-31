@@ -522,6 +522,7 @@ fn RaidHour.carriage_of(hour: RaidHour, kind: content.raids.RaidType) -> Carriag
 }
 fn RaidHour.equipment_category(hour: RaidHour, name: str) -> u64 fails { content.Refused } {
     if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    hour.equipment.holds(std.bytes.of_str(name))?
     let .Some(own) = hour.equipment.named(name) else { fail refused("essential equipment $name is not in the content") }
     hour.equipment.category(own)
 }

@@ -54,6 +54,9 @@ priv fn upgrade_file(path: str, stop_after: Option<u64>) -> u8 needs { publish.O
                 .Changed => "changed"
                 .Unfinished => "its last session never ended"
                 .ReadOnly => "read only"
+                .InTheWay { path: other } => "$other is in the way"
+                .OnlyKept { path: kept } => "another file took its name, and it is called $kept now"
+                .TriesLeft { path: first } => "three tries have left folders, the first is $first"
                 .Refused(refused) => refused.text()
                 .Failed { why: words } => words.clone()
             }}")

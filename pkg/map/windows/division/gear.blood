@@ -99,7 +99,7 @@ fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<vie
     // unit to need each type determines its position, as for the resource icons.
     let order = [at for at in 0..all.len()]
     if gear.state == .Open && given.content.sheets is .Ok(sheets) {
-        match needed_kinds(frame, around, sheets, layout) {
+        match needed_kinds(frame, around, sheets, layout, given.designs) {
             .Err(why) => gear.gaps.push(why.clone())
             .Ok(kinds) => order.sort_by { a, b => gear_position(kinds, all[a].key).cmp(gear_position(kinds, all[b].key)) }
         }

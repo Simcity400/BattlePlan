@@ -17,6 +17,7 @@ import scratch
 
 GAME_LOCK = Path(tempfile.gettempdir()) / "claude" / "hoi4_game.lock"
 STALE_LOCK_SECONDS = 90 * 60
+NO_MORE_FILES = 18
 CREATE_SUSPENDED = 0x4
 WATCHED = ("battleplan.exe", "battleplan-recorder.exe", "hoi4.exe", "battleplan-cli.exe", "viewer.exe")
 
@@ -115,6 +116,7 @@ def process_api():
 
 
 def processes(k=None):
+    """The watched programs that run, by number and name, or None when Windows didn't tell all of them."""
     k = k or kernel32()
     snapshot = k.CreateToolhelp32Snapshot(2, 0)
     if snapshot in (None, w.HANDLE(-1).value):
@@ -127,6 +129,8 @@ def processes(k=None):
             if entry.exe.lower() in WATCHED:
                 found.append((entry.pid, entry.exe.lower()))
             more = k.Process32NextW(snapshot, c.byref(entry))
+        if c.get_last_error() != NO_MORE_FILES:
+            return None
     finally:
         k.CloseHandle(snapshot)
     return found
@@ -255,6 +259,51 @@ def game_lock(now=None, path=GAME_LOCK):
         return None
     age = (now or time.time()) - path.stat().st_mtime
     return {"path": str(path), "ageSeconds": round(age), "stale": age > STALE_LOCK_SECONDS}
+
+
+def is_alive(pid, k=None):
+    """Whether a process has this number. One that may not be asked lives too."""
+    k = k or kernel32()
+    handle = k.OpenProcess(0x00100000, False, pid)
+    if not handle:
+        return c.get_last_error() != 87
+    try:
+        return k.WaitForSingleObject(handle, 0) != 0
+    finally:
+        k.CloseHandle(handle)
+
+
+def remove_left_lock(path=GAME_LOCK, alive=is_alive, running=processes):
+    """Removes the game lock of a run that was ended from outside: its owner's process is gone and no game runs. True when
+    it did. Whatever can't be told leaves the lock where it is. One at a time from the first look to the removal, so what is
+    removed is what was looked at. The owner first and the games behind it: one that is gone starts no game any more."""
+    if os.name != "nt":
+        return False
+    import msvcrt
+    try:
+        turn = open(path.with_name(path.name + ".removing"), "a")
+    except OSError:
+        return False
+    with turn:
+        try:
+            msvcrt.locking(turn.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        try:
+            pid = int((path / "owner").read_text(encoding="utf-8").partition("-")[0])
+            if alive(pid):
+                return False
+            games = running()
+            if games is None or any(exe == "hoi4.exe" for _, exe in games):
+                return False
+            (path / "owner").unlink()
+            path.rmdir()
+            return True
+        except (OSError, ValueError):
+            return False
+        finally:
+            turn.seek(0)
+            msvcrt.locking(turn.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def wait_for(marker, timeout_seconds):

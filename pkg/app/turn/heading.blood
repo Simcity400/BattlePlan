@@ -324,10 +324,10 @@ priv fn App.tell_recorded(mut a: App, place: Option<u64>) {
 /// are being brought up to date.
 fn App.follow_state(mut a: App) needs { Drawing } {
     let place: Option<u64> = if a.state.campaigns().shown_role() is .Some(role) { a.place_of(role) } else { .None }
-    // An opening says nothing about how far it is: H1 has no such number.
+    // An opening says nothing about how far it is, but where the file has to be written anew first.
     if a.said.upgrades.len() != a.own.opening.len() || !a.own.opening.is_empty() {
         let upgrades: Vec<app.bars.Upgrading> = []
-        for under in a.own.opening { if under.is_follow { upgrades.push(app.bars.Upgrading { role: under.role }) } }
+        for under in a.own.opening { if under.is_follow || under.preparing is .Some(_) { upgrades.push(app.bars.Upgrading { role: under.role, progress: under.preparing, is_preparing: under.preparing is .Some(_) }) } }
         a.said.upgrades = upgrades
     }
     a.follow_choosable()

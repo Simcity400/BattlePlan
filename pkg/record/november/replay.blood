@@ -1,0 +1,655 @@
+/// Replays a table's changes hour by hour, out of the streams of a block.
+namespace record.november
+
+/// How the numbers of a column follow one another.
+const DIFFERENCES: u8 = 0
+/// Differences that repeat, each so many times in the same distance.
+const REPEATS: u8 = 1
+const VALUES: u8 = 2
+/// Differences of differences.
+const SECOND: u8 = 3
+
+/// The streams of a part by number; a column's comes behind them.
+const LIFETIMES: u32 = 0
+const NAMES: u32 = 1
+const READ: u32 = 2
+const TOUCHED: u32 = 3
+const FIRST_COLUMN: u32 = 4
+
+/// The forms of a change to a list.
+const LITERAL: u8 = 0
+const PATCH: u8 = 1
+const EDIT: u8 = 2
+const GONE: u8 = 3
+const SAME: u8 = 4
+const POOLED: u8 = 5
+const PIECES: u8 = 6
+
+/// No hour of a block.
+const NEVER: u32 = 65_535
+
+/// What an hour did to a table. Rows by their slots in the file.
+pub struct HourChanges {
+    pub deleted: Vec<u32>
+    pub deleted_keys: Vec<uint.U128>
+    pub inserted: Vec<u32>
+    /// Cells of rows that were there before, in no order and perhaps twice.
+    pub written: Vec<(u32, u32)>
+    pub touched: Vec<u32>
+    pub read: Vec<u32>
+    /// Of a log: the numbers of the rows that it forgets, and that of the first one it appends, which are all of `rows`.
+    pub forgotten: Vec<u64>
+    pub appended_from: u64
+}
+fn HourChanges.nothing() -> HourChanges { HourChanges { deleted: [], deleted_keys: [], inserted: [], written: [], touched: [], read: [], forgotten: [], appended_from: 0 } }
+pub fn HourChanges.is_nothing(changes: HourChanges) -> bool { changes.deleted.is_empty() && changes.inserted.is_empty() && changes.written.is_empty() && changes.touched.is_empty() && changes.read.is_empty() && changes.forgotten.is_empty() }
+
+/// One row's changes in one column, or the hours in which it was read or touched.
+@derive(Copy)
+priv struct Track {
+    slot: u32
+    at: u64
+    end: u64
+    /// The hour of the block in which the row came, or NEVER when it was there before the part.
+    born: u32
+    last: i64
+    gap: u32
+    left: u64
+    payload: u64
+}
+
+priv struct Stream {
+    raw: Vec<u8>
+    model: u8
+    /// Where each text that several events name lies.
+    pool: Vec<(u64, u64)>
+    /// The values of the rows that come, one after the other.
+    inserted: u64
+    inserted_end: u64
+    tracks: Vec<Track>
+    /// By hour of the part, the tracks that have something to say then.
+    due: Vec<Vec<u32>>
+}
+
+/// The part that is replayed.
+priv struct OpenPart {
+    first: u32
+    last: u32
+    /// Its raw streams, which the next part may continue.
+    raws: Vec<(u32, Vec<u8>)>
+    columns: Vec<Option<Stream>>
+    read: Option<Stream>
+    touched: Option<Stream>
+    lives: Vec<u8>
+    lives_at: u64
+    lives_hour: u32
+    key: uint.U128
+}
+
+pub struct Replay {
+    /// The cells as the file holds them. Later changes of a list build on these bytes. Of a log the rows of this hour.
+    pub rows: record.columnar.table.Table
+    pub is_log: bool
+    kinds: Vec<record.rows.Kind>
+    part: Option<OpenPart>
+    next_part: u64
+    /// By slot the hour of the block in which its row came.
+    born: Vec<u32>
+    pub changes: HourChanges
+    cell: Vec<u8>
+    /// The texts that a part or a whole table brought with it, until somebody takes them. The recorder numbered those of its own from 2^31 on, and they stand nowhere else.
+    names: Vec<(u32, Vec<u8>)>
+}
+
+fn Replay.new(kinds: [record.rows.Kind], is_log: bool) -> Replay {
+    Replay { rows: record.columnar.table.Table.new(kinds), is_log, kinds: kinds.to_vec(), part: .None, next_part: 0, born: [], changes: HourChanges.nothing(), cell: [], names: [] }
+}
+
+@cold
+fn invalid(why: record.Invalid) -> record.file.Refused { bad(why.why) }
+
+/// A varint of up to 128 bits, zigzag, as the difference from the key before.
+fn next_key(mut c: record.file.Cursor, key: uint.U128) -> uint.U128 fails { record.file.Refused } {
+    let (high, low, shift): (u64, u64, u32) = (0, 0, 0)
+    loop {
+        let byte = c.u8()?
+        let bits = (byte & 0x7f).to_u64()
+        if shift >= 128 || (shift == 126 && bits > 3) { fail bad("a key has more than 128 bits") }
+        if shift < 64 {
+            low |= bits << shift
+            if shift > 57 { high |= bits >> (64 - shift) }
+        } else { high |= bits << (shift - 64) }
+        if byte < 0x80 { break }
+        shift += 7
+    }
+    key.wrapping_add(record.columnar.leaf.wide_unzigzag(uint.U128.from_halves(high, low)))
+}
+
+/// A number as events write it: whether it is one, and the number, or 0 for missing and 1 for unrecorded. It may have 65 bits.
+@inline
+priv fn next_code(mut c: record.file.Cursor) -> (bool, i64) fails { record.file.Refused } {
+    let (value, above, shift): (u64, u64, u32) = (0, 0, 0)
+    loop {
+        let byte = c.u8()?
+        let bits = (byte & 0x7f).to_u64()
+        if shift > 63 || (shift == 63 && bits > 3) { fail bad("a number has more than 65 bits") }
+        value |= bits << shift
+        if shift == 63 { above = bits >> 1 }
+        if byte < 0x80 { break }
+        shift += 7
+    }
+    let half = value >> 1 | above << 63
+    if value & 1 == 0 { return (true, record.file.unzig(half)) }
+    if half > 1 { fail bad("a number is of an unknown kind") }
+    (false, half.to_i64())
+}
+
+priv fn hours_of(mut c: record.file.Cursor) -> u32 fails { record.file.Refused } {
+    let gap = c.varint()?
+    if gap > BLOCK_HOURS.to_u64() { fail bad("an event lies behind its block") }
+    gap.to_u32()
+}
+
+priv fn Stream.open(move raw: Vec<u8>, first: u32, last: u32) -> Stream fails { record.file.Refused } {
+    let stream = Stream { raw: [], model: 0, pool: [], inserted: 0, inserted_end: 0, tracks: [], due: [[] for _ in first..=last] }
+    let c = record.file.Cursor.over(raw)
+    stream.model = c.u8()?
+    if stream.model > SECOND { fail bad("a column is of an unknown model") }
+    let (count, directory, pool, inserted) = (c.varint()?, c.varint()?, c.varint()?, c.varint()?)
+    let pool_from = c.position() + directory
+    let events = pool_from + pool + inserted
+    if directory > raw.len() || pool > raw.len() || inserted > raw.len() || events > raw.len() || count > directory { fail bad("a column's parts are longer than it is") }
+    stream.inserted = pool_from + pool
+    stream.inserted_end = events
+    let (slot, place): (u32, u64) = (0, events)
+    stream.tracks.reserve(count)
+    for _ in 0..count {
+        let gap = c.count32()?
+        if gap > std.u32.MAX - slot { fail bad("a row's slot has more than 32 bits") }
+        slot += gap
+        let head = c.varint()?
+        let born: u32 = NEVER
+        if head & 1 == 1 { born = first + hours_of(mut c)? }
+        let length = c.varint()?
+        if length == 0 || length > raw.len() - place { fail bad("a row's events are longer than their column") }
+        let end = place + length
+        let e = record.file.Cursor.over(raw[..end])
+        e.skip(place)?
+        let until = hours_of(mut e)?
+        let hour = (if born == NEVER { first } else { born }) + until
+        if hour > last { fail bad("a row's first event lies behind its part") }
+        stream.due[(hour - first).to_u64()].push(stream.tracks.len().to_u32())
+        stream.tracks.push(Track { slot, at: e.position(), end, born, last: 0, gap: until, left: 0, payload: 0 })
+        place = end
+    }
+    if c.position() != pool_from || place != raw.len() { fail bad("a column's directory is of another length") }
+    let p = record.file.Cursor.over(raw[..pool_from + pool])
+    p.skip(pool_from)?
+    while p.remaining() > 0 {
+        let length = p.count()?
+        stream.pool.push((p.position(), length))
+        p.skip(length)?
+    }
+    stream.raw = move raw
+    stream
+}
+
+/// Puts a track where its next event is, `gap` hours on.
+priv fn Stream.wait(mut stream: Stream, track: u32, hour: u32, first: u32) fails { record.file.Refused } {
+    let at = (hour - first).to_u64()
+    if at >= stream.due.len() { fail bad("a row's event lies behind its part") }
+    stream.due[at].push(track)
+}
+
+fn Source.open_part(mut source: Source, entry: Entry, at: u64, block_hours: u32, columns: u64, before: Option<OpenPart>) -> OpenPart needs { record.file.Reading } fails { record.file.Refused } {
+    let part: view Part = entry.parts[at]
+    let last = if at + 1 < entry.parts.len() { entry.parts[at + 1].first.saturating_sub(1) } else { block_hours - 1 }
+    if part.first > last || last >= block_hours { fail bad("the parts of a table don't follow one another") }
+    let raws: Vec<(u32, Vec<u8>)> = []
+    for frame in part.frames {
+        let base: [u8] = []
+        if frame.is_chained {
+            let found = false
+            if before is .Some(held) { for (stream, raw) in held.raws { if stream == frame.streams[0] { base = raw; found = true } } }
+            if !found { fail bad("a part continues a stream that the one before it doesn't have") }
+        }
+        let raw = source.unpacked(frame.offset, frame.stored, frame.raw, frame.digest, base)?
+        if !frame.is_small {
+            raws.push((frame.streams[0], move raw))
+            continue
+        }
+        let c = record.file.Cursor.over(raw)
+        let heads: Vec<(u32, u64)> = []
+        for _ in 0..c.count()? { heads.push((c.count32()?, c.count()?)) }
+        for (stream, length) in heads { raws.push((stream, c.raw(length)?.to_vec())) }
+    }
+    let open = OpenPart { first: part.first, last, raws: [], columns: [Option<Stream>.None for _ in 0..columns], read: .None, touched: .None, lives: [], lives_at: 0, lives_hour: part.first, key: uint.U128.ZERO }
+    for (stream, raw) in raws {
+        match stream {
+            LIFETIMES => open.lives = raw.clone()
+            READ => open.read = .Some(Stream.open(raw.clone(), part.first, last)?)
+            TOUCHED => open.touched = .Some(Stream.open(raw.clone(), part.first, last)?)
+            _ => if stream >= FIRST_COLUMN {
+                let column = (stream - FIRST_COLUMN).to_u64()
+                if column >= columns { fail bad("a part has a column that its table doesn't have") }
+                open.columns[column] = .Some(Stream.open(raw.clone(), part.first, last)?)
+            }
+        }
+    }
+    open.raws = move raws
+    open
+}
+
+/// Begins a block: slots don't tell any more when their rows came.
+fn Replay.begin_block(mut replay: Replay) {
+    replay.part = .None
+    replay.next_part = 0
+    replay.born.clear()
+}
+
+/// Goes on to this hour of the block. What it changed is in `changes`, and `rows` are as they are behind it.
+fn Replay.hour(mut replay: Replay, mut source: Source, entry: Entry, hour: u32, block_hours: u32) needs { record.file.Reading } fails { record.file.Refused } {
+    replay.changes = HourChanges.nothing()
+    if replay.is_log && replay.rows.rows() > 0 { replay.rows = record.columnar.table.Table.new(replay.kinds) }
+    let is_over = replay.part is .Some(held) && hour > held.last
+    if (is_over || replay.part.is_none()) && replay.next_part < entry.parts.len() && entry.parts[replay.next_part].first <= hour {
+        let part = source.open_part(entry, replay.next_part, block_hours, replay.kinds.len(), replay.part)?
+        if part.first != hour { fail bad("a part begins in an hour that nobody asked for") }
+        for (stream, raw) in part.raws { if stream == NAMES { read_names(raw, mut replay.names)? } }
+        replay.part = .Some(move part)
+        replay.next_part += 1
+        replay.born.clear()
+    }
+    let .Some(part) = std.mem.replace(mut replay.part, .None) else { return }
+    let done = try replay.replay_hour(mut part, hour)
+    replay.part = .Some(move part)
+    done?
+}
+
+priv fn Replay.replay_hour(mut replay: Replay, mut part: OpenPart, hour: u32) fails { record.file.Refused } {
+    if hour > part.last { return }
+    let (read, touched) = (std.mem.replace(mut part.read, .None), std.mem.replace(mut part.touched, .None))
+    if move read is .Some(marks) {
+        replay.changes.read = marks_at(mut marks, hour, part.first)?
+        part.read = .Some(move marks)
+    }
+    if move touched is .Some(marks) {
+        replay.changes.touched = marks_at(mut marks, hour, part.first)?
+        part.touched = .Some(move marks)
+    }
+    // First the rows that were there, then those that go and come, and last what else happened to new ones.
+    replay.events(mut part, hour, false)?
+    if replay.is_log { replay.log_rows(mut part, hour)? } else { replay.lives(mut part, hour)? }
+    replay.events(mut part, hour, true)?
+}
+
+/// The rows that a stream of marks names in this hour.
+priv fn marks_at(mut marks: Stream, hour: u32, first: u32) -> Vec<u32> fails { record.file.Refused } {
+    let due = std.mem.take(mut marks.due[(hour - first).to_u64()])
+    let slots: Vec<u32> = Vec.with_capacity(due.len())
+    for at in due {
+        let track = marks.tracks[at.to_u64()]
+        slots.push(track.slot)
+        if track.at >= track.end { continue }
+        let c = record.file.Cursor.over(marks.raw[..track.end])
+        c.skip(track.at)?
+        let next = hour + hours_of(mut c)?
+        marks.tracks[at.to_u64()].at = c.position()
+        marks.wait(at, next, first)?
+    }
+    slots.sort_unstable()
+    slots.dedup()
+    slots
+}
+
+priv fn Replay.events(mut replay: Replay, mut part: OpenPart, hour: u32, are_new: bool) fails { record.file.Refused } {
+    let at = (hour - part.first).to_u64()
+    for column in 0..part.columns.len() {
+        let .Some(stream) = std.mem.replace(mut part.columns[column], .None) else { continue }
+        if !stream.due[at].is_empty() {
+            let is_list = record.columnar.table.is_list(replay.kinds[column])
+            let due = std.mem.take(mut stream.due[at])
+            for number in due {
+                let track = stream.tracks[number.to_u64()]
+                if (track.born == hour) != are_new {
+                    stream.due[at].push(number)
+                    continue
+                }
+                // A row that came and went again before this hour, whose slot another one has now.
+                if track.born != NEVER && (!replay.rows.holds(track.slot.to_u64()) || replay.born_at(track.slot) != track.born) { continue }
+                if !replay.rows.holds(track.slot.to_u64()) { fail bad("an event is of a row that isn't there") }
+                let next = if is_list { replay.list_event(stream, mut track, column, hour)? } else { replay.number_event(stream, mut track, column, hour)? }
+                if !are_new { replay.changes.written.push((track.slot, column.to_u32())) }
+                stream.tracks[number.to_u64()] = track
+                if next != NEVER { stream.wait(number, next, part.first)? }
+            }
+        }
+        part.columns[column] = .Some(move stream)
+    }
+}
+
+priv fn Replay.born_at(replay: Replay, slot: u32) -> u32 { if slot.to_u64() < replay.born.len() { replay.born[slot.to_u64()] } else { NEVER } }
+
+/// Takes one event of a number, and returns the hour of the next one.
+priv fn Replay.number_event(mut replay: Replay, stream: Stream, mut track: Track, column: u64, hour: u32) -> u32 fails { record.file.Refused } {
+    let c = record.file.Cursor.over(stream.raw[..track.end])
+    let from = if stream.model == REPEATS && track.left > 0 { track.payload } else { track.at }
+    c.skip(from)?
+    let (is_number, value) = next_code(mut c)?
+    if stream.model == REPEATS {
+        if track.left > 0 { track.left -= 1 } else {
+            track.payload = track.at
+            track.left = c.varint()?
+            if track.left > BLOCK_HOURS.to_u64() { fail bad("a change repeats beyond its block") }
+            track.at = c.position()
+        }
+    } else { track.at = c.position() }
+    let slot = track.slot.to_u64()
+    let kind = replay.kinds[column]
+    if is_number {
+        let old: i64 = match replay.rows.value(slot, column) { .Number(held) => held, .Text(held) => held.to_i64(), _ => 0 }
+        let next = match stream.model {
+            VALUES => value
+            SECOND => {
+                track.last = track.last.wrapping_add(value)
+                old.wrapping_add(track.last)
+            }
+            _ => old.wrapping_add(value)
+        }
+        replay.rows.set(slot, column, if kind == .Bytes { .Text((next & 0xffff_ffff).to_u32()) } else { .Number(next) }) catch { why => fail invalid(why) }
+    } else {
+        track.last = 0
+        replay.rows.set(slot, column, if value == 0 { .Missing } else { .Unrecorded }) catch { why => fail invalid(why) }
+    }
+    if track.left > 0 { return hour + track.gap }
+    if track.at >= track.end { return NEVER }
+    let g = record.file.Cursor.over(stream.raw[..track.end])
+    g.skip(track.at)?
+    track.gap = hours_of(mut g)?
+    track.at = g.position()
+    if track.at >= track.end { fail bad("a row's events end behind an hour") }
+    hour + track.gap
+}
+
+/// The same of a list.
+priv fn Replay.list_event(mut replay: Replay, stream: Stream, mut track: Track, column: u64, hour: u32) -> u32 fails { record.file.Refused } {
+    let c = record.file.Cursor.over(stream.raw[..track.end])
+    c.skip(track.at)?
+    let slot = track.slot.to_u64()
+    let form = c.u8()?
+    let cell = std.mem.take(mut replay.cell)
+    cell.clear()
+    let is_there = true
+    {
+        let old: [u8] = replay.rows.columns[column].list(slot)
+        match form {
+            LITERAL => cell.push_bytes(c.blob()?)
+            POOLED => {
+                let at = c.varint()?
+                if at >= stream.pool.len() { fail bad("an event names a text that isn't there") }
+                let (from, length) = stream.pool[at]
+                cell.push_bytes(stream.raw[from..from + length])
+            }
+            PATCH => {
+                cell.push_bytes(old)
+                patch(mut c, mut cell, 0)?
+            }
+            EDIT => {
+                let (front, back) = (c.count()?, c.count()?)
+                if front + back > old.len() { fail bad("an edit keeps more than there is") }
+                cell.push_bytes(old[..front])
+                cell.push_bytes(c.blob()?)
+                cell.push_bytes(old[old.len() - back..])
+            }
+            PIECES => {
+                let expected: i64 = 0
+                for _ in 0..c.count()? {
+                    let head = c.varint()?
+                    let length = head >> 1
+                    if head & 1 == 1 {
+                        cell.push_bytes(c.raw(length)?)
+                        continue
+                    }
+                    let from = expected.wrapping_add(c.zigzag()?)
+                    if from < 0 || from.to_u64() > old.len() || length > old.len() - from.to_u64() { fail bad("a piece lies outside of what it is taken from") }
+                    let base = cell.len()
+                    cell.push_bytes(old[from.to_u64()..from.to_u64() + length])
+                    expected = from + length.to_i64()
+                    patch(mut c, mut cell, base)?
+                }
+            }
+            GONE | SAME => is_there = false
+            _ => fail bad("a list changes in an unknown way")
+        }
+    }
+    if is_there { replay.rows.set(slot, column, .List(cell)) catch { why => fail invalid(why) } } else if form == GONE { replay.rows.set(slot, column, .Unrecorded) catch { why => fail invalid(why) } }
+    replay.cell = move cell
+    track.at = c.position()
+    if track.at >= track.end { return NEVER }
+    track.gap = hours_of(mut c)?
+    track.at = c.position()
+    if track.at >= track.end { fail bad("a row's events end behind an hour") }
+    hour + track.gap
+}
+
+/// Adds differences to numbers of up to eight bytes in `cell`, from `from` on.
+priv fn patch(mut c: record.file.Cursor, mut cell: Vec<u8>, from: u64) fails { record.file.Refused } {
+    let place = from
+    for _ in 0..c.count()? {
+        let head = c.varint()?
+        let wide = (head & 7) + 1
+        place += head >> 3
+        let difference = c.zigzag()?.to_u64()
+        if place > cell.len() || wide > cell.len() - place { fail bad("a change lies outside of its list") }
+        let held: u64 = 0
+        for step in 0..wide { held |= cell[place + step].to_u64() << (8 * step).to_u32() }
+        let new = held.wrapping_add(difference)
+        for step in 0..wide { cell[place + step] = (new >> (8 * step).to_u32() & 0xff).to_u8() }
+        place += wide
+    }
+}
+
+/// The streams of a whole table: its rows, how it stood, and its columns.
+const ROWS: u32 = 0
+const META: u32 = 1
+const FIRST_WHOLE_COLUMN: u32 = 2
+
+priv fn read_names(raw: [u8], mut names: Vec<(u32, Vec<u8>)>) fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    take_names(mut c, mut names)?
+    c.finish("a part's texts")?
+}
+priv fn take_names(mut c: record.file.Cursor, mut names: Vec<(u32, Vec<u8>)>) fails { record.file.Refused } {
+    let number: u32 = 0
+    for _ in 0..c.count()? {
+        number = number.wrapping_add(c.count32()?)
+        names.push((number, c.blob()?.to_vec()))
+    }
+}
+
+/// Fills the table as it stood after the run's first hour.
+fn Replay.begin(mut replay: Replay, mut source: Source, restore: Restore) needs { record.file.Reading } fails { record.file.Refused } {
+    let slots: u64 = 0
+    for (stream, chunks) in restore.streams {
+        if stream != META { continue }
+        let raw = source.chunk(chunks[0])?
+        let c = record.file.Cursor.over(raw)
+        slots = c.varint()?
+        let _ = read_status(mut c)?
+        let _sampled = c.varint()?
+        if c.u8()? != 0 { for _ in 0..c.count()? { let _slot = c.varint()? } }
+        take_names(mut c, mut replay.names)?
+    }
+    if slots > record.columnar.table.SLOTS { fail bad("a table has more rows than slots") }
+    for (stream, chunks) in restore.streams {
+        if stream != ROWS { continue }
+        for at in 0..chunks.len() {
+            let raw = source.chunk(chunks[at])?
+            let (from, to) = range_of(chunks, at, slots)
+            let c = record.file.Cursor.over(raw)
+            let bits = c.raw((to - from + 7) / 8)?
+            let key = uint.U128.ZERO
+            for slot in from..to {
+                if bits[(slot - from) / 8] >> ((slot - from) % 8).to_u8() & 1 == 0 { continue }
+                key = next_key(mut c, key)?
+                replay.rows.insert(slot, key) catch { why => fail invalid(why) }
+            }
+            c.finish("a table's rows")?
+        }
+    }
+    for column in 0..replay.kinds.len() {
+        let is_list = record.columnar.table.is_list(replay.kinds[column])
+        let is_there = false
+        for (stream, chunks) in restore.streams {
+            if stream < FIRST_WHOLE_COLUMN || (stream - FIRST_WHOLE_COLUMN).to_u64() != column { continue }
+            is_there = true
+            for at in 0..chunks.len() {
+                let raw = source.chunk(chunks[at])?
+                let (from, to) = range_of(chunks, at, slots)
+                let c = record.file.Cursor.over(raw)
+                for slot in from..to {
+                    if !replay.rows.holds(slot) { continue }
+                    if is_list {
+                        let head = c.varint()?
+                        let bytes = c.raw(head >> 1)?
+                        replay.rows.set(slot, column, .List(bytes)) catch { why => fail invalid(why) }
+                        if head & 1 == 1 { replay.rows.set(slot, column, .Unrecorded) catch { why => fail invalid(why) } }
+                        continue
+                    }
+                    let (is_number, value) = next_code(mut c)?
+                    let cell: record.columnar.table.Value = if !is_number { if value == 0 { .Missing } else { .Unrecorded } } else if replay.kinds[column] == .Bytes { .Text((value & 0xffff_ffff).to_u32()) } else { .Number(value) }
+                    replay.rows.set(slot, column, cell) catch { why => fail invalid(why) }
+                }
+                c.finish("a table's column")?
+            }
+        }
+        if is_there { continue }
+        for slot in 0..slots { if replay.rows.holds(slot) { replay.rows.set(slot, column, .Unrecorded) catch { why => fail invalid(why) } } }
+    }
+}
+
+priv fn range_of(chunks: [RestoreChunk], at: u64, slots: u64) -> (u64, u64) {
+    let from = std.num.min(chunks[at].first.to_u64(), slots)
+    let to = if at + 1 < chunks.len() { std.num.min(chunks[at + 1].first.to_u64(), slots) } else { slots }
+    (from, std.num.max(from, to))
+}
+
+priv fn Source.chunk(mut source: Source, chunk: RestoreChunk) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
+    // Only a table behind a block is written as what differs from an earlier one.
+    if chunk.base is .Some(_) { fail bad("a run begins with a table that builds on another one") }
+    source.unpacked(chunk.frame.offset, chunk.frame.stored, chunk.frame.raw, chunk.frame.digest, [])?
+}
+
+/// Numbers the rows anew behind a block, the first one from 0 on, as the file does it. Gives of each new slot the old one.
+fn Replay.pack(mut replay: Replay) -> Vec<u32> fails { record.file.Refused } {
+    let packed = record.columnar.table.Table.new(replay.kinds)
+    let old: Vec<u32> = []
+    let slot = replay.rows.next(0)
+    while slot != std.u64.MAX {
+        packed.insert(old.len(), replay.rows.key(slot)) catch { why => fail invalid(why) }
+        for column in 0..replay.kinds.len() {
+            // What it held last stays below a cell that nobody knows.
+            packed.set(old.len(), column, replay.rows.columns[column].held(slot)) catch { why => fail invalid(why) }
+            if !replay.rows.columns[column].is_recorded(slot) { packed.set(old.len(), column, .Unrecorded) catch { why => fail invalid(why) } }
+        }
+        old.push(slot.to_u32())
+        slot = replay.rows.next(slot + 1)
+    }
+    replay.rows = move packed
+    old
+}
+
+/// The slots or numbers of rows, each as the difference from the one before.
+priv fn read_rises(mut c: record.file.Cursor, count: u64) -> Vec<u64> fails { record.file.Refused } {
+    let all: Vec<u64> = Vec.with_capacity(c.room_for(count))
+    let before: i64 = 0
+    for _ in 0..count {
+        before = before.wrapping_add(c.zigzag()?)
+        if before < 0 { fail bad("a row has a slot below the first") }
+        all.push(before.to_u64())
+    }
+    all
+}
+
+/// The rows that go in this hour and those that come, with every cell.
+priv fn Replay.lives(mut replay: Replay, mut part: OpenPart, hour: u32) fails { record.file.Refused } {
+    let .Some((gone, came, keys)) = part.lives_at_hour(hour)? else { return }
+    for slot in gone {
+        replay.changes.deleted_keys.push(replay.rows.delete(slot) catch { why => fail invalid(why) })
+        replay.changes.deleted.push(slot.to_u32())
+    }
+    for at in 0..came.len() {
+        if came[at] >= record.columnar.table.SLOTS { fail bad("a row has a slot above the last") }
+        replay.rows.insert(came[at], keys[at]) catch { why => fail invalid(why) }
+        replay.changes.inserted.push(came[at].to_u32())
+        while replay.born.len() <= came[at] { replay.born.push(NEVER) }
+        replay.born[came[at]] = hour
+    }
+    replay.new_cells(mut part, came)?
+}
+
+/// The same of a log: whole rows that are never changed.
+priv fn Replay.log_rows(mut replay: Replay, mut part: OpenPart, hour: u32) fails { record.file.Refused } {
+    let .Some((gone, came, keys)) = part.lives_at_hour(hour)? else { return }
+    replay.changes.forgotten = move gone
+    if came.is_empty() { return }
+    replay.changes.appended_from = came[0]
+    let slots: Vec<u64> = []
+    for at in 0..came.len() {
+        if came[at] != came[0] + at { fail bad("a log's rows don't follow one another") }
+        replay.rows.insert(at, keys[at]) catch { why => fail invalid(why) }
+        replay.changes.inserted.push(at.to_u32())
+        slots.push(at)
+    }
+    replay.new_cells(mut part, slots)?
+}
+
+priv fn OpenPart.lives_at_hour(mut part: OpenPart, hour: u32) -> Option<(Vec<u64>, Vec<u64>, Vec<uint.U128>)> fails { record.file.Refused } {
+    if part.lives_at >= part.lives.len() { return .None }
+    let c = record.file.Cursor.over(part.lives)
+    c.skip(part.lives_at)?
+    if part.lives_hour + hours_of(mut c)? != hour { return .None }
+    let (gone, came) = (c.count()?, c.count()?)
+    let (gone, came) = (read_rises(mut c, gone)?, read_rises(mut c, came)?)
+    let keys: Vec<uint.U128> = Vec.with_capacity(came.len())
+    let key = part.key
+    for _ in 0..came.len() {
+        key = next_key(mut c, key)?
+        keys.push(key)
+    }
+    part.key = key
+    part.lives_at = c.position()
+    part.lives_hour = hour
+    .Some((move gone, move came, move keys))
+}
+
+priv fn Replay.new_cells(mut replay: Replay, mut part: OpenPart, slots: [u64]) fails { record.file.Refused } {
+    if slots.is_empty() { return }
+    for column in 0..replay.kinds.len() {
+        let kind = replay.kinds[column]
+        let .Some(stream) = std.mem.replace(mut part.columns[column], .None) else {
+            for slot in slots { replay.rows.set(slot, column, .Unrecorded) catch { why => fail invalid(why) } }
+            continue
+        }
+        let c = record.file.Cursor.over(stream.raw[..stream.inserted_end])
+        c.skip(stream.inserted)?
+        for slot in slots {
+            if record.columnar.table.is_list(kind) {
+                let head = c.varint()?
+                let bytes: [u8] = if head & 2 == 2 {
+                    if head >> 2 >= stream.pool.len() { fail bad("a new cell names a text that isn't there") }
+                    let (from, length) = stream.pool[head >> 2]
+                    stream.raw[from..from + length]
+                } else { c.raw(head >> 2)? }
+                replay.rows.set(slot, column, .List(bytes)) catch { why => fail invalid(why) }
+                if head & 1 == 1 { replay.rows.set(slot, column, .Unrecorded) catch { why => fail invalid(why) } }
+                continue
+            }
+            let (is_number, value) = next_code(mut c)?
+            let cell: record.columnar.table.Value = if !is_number { if value == 0 { .Missing } else { .Unrecorded } } else if kind == .Bytes { .Text((value & 0xffff_ffff).to_u32()) } else { .Number(value) }
+            replay.rows.set(slot, column, cell) catch { why => fail invalid(why) }
+        }
+        stream.inserted = c.position()
+        part.columns[column] = .Some(move stream)
+    }
+}

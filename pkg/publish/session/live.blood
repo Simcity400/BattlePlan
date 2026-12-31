@@ -97,6 +97,8 @@ fn Live.take_out(mut live: Live, name: str) -> Campaign needs { publish.Outside 
 
 /// A campaign that can't be written is tried again after ten seconds.
 priv const RETRY_NS: u64 = 10_000_000_000
+/// Or once ten times as long has passed as the last try to bring its recording up to date took: each may write more than the whole recording.
+priv const RENEWS_IN: u64 = 10
 
 /// Takes over what the journals hold, campaign by campaign, and gives recordings that were saved their place and name. `saves`
 /// says whether a campaign's hours count as saved when they are committed. `stop` is asked after every record. Whether hours were
@@ -125,7 +127,7 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
             if failed != .Some(why.clone()) { if live.campaigns[at].awaits { say("Campaign $name: $why") } else { warn("${retained(places, name, why)}; the recorder will try again") } }
             if live.campaigns[at].fault == .Recording { note_not_continued(places.session, name, why)? }
             live.campaigns[at].let_go()
-            live.campaigns[at].error = .Some((why.clone(), std.sys.Clock.now() + RETRY_NS))
+            live.campaigns[at].error = .Some((why.clone(), std.sys.Clock.now() + std.num.max(RETRY_NS, live.campaigns[at].renewed_in_vain * RENEWS_IN)))
             continue
         }
         live.campaigns[at].place_saved(places, naming)
@@ -223,7 +225,7 @@ pub fn Live.next_undecided(mut live: Live, places: Places, campaign: str, lent: 
     .None
 }
 
-/// Whether nothing of the campaign could be written yet because hours of the session before still come first. Its own wait in the journal.
+/// Whether nothing of the campaign could be written yet because something else comes first (`Campaign.awaits`). Its hours wait in the journal.
 pub fn Live.awaits(live: Live, campaign: str) -> bool { if live.find(campaign) is .Some(at) { live.campaigns[at].awaits } else { false } }
 
 pub fn Live.awaits_any(live: Live) -> bool {

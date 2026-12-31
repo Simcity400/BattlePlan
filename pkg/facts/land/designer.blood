@@ -389,17 +389,27 @@ pub fn Designer.equipment_choices(mut designer: Designer, tables: facts.kit.Tabl
     if designer.refused is .Some(why) { return .Err(why.clone()) }
     let key = (country.to_u64() << 32) | archetype.to_u64()
     if designer.choices.get_cloned(key) is .Some(choices) { return .Ok(choices) }
+    let choices: Vec<u64> = []
+    for own in designer.both_rosters(tables, country, archetype)? {
+        if own.valid && !choices.contains(own.handle) { choices.push(own.handle) }
+    }
+    designer.choices.insert(key, choices.clone())
+    .Ok(choices)
+}
+/// The figures of a template are looked for among all designs, also those whose modules don't fit together.
+pub fn Designer.figure_designs(mut designer: Designer, tables: facts.kit.Tables, country: u32, archetype: u32) -> Result<Vec<u64>, str> needs { facts.kit.Content } {
+    if designer.refused is .Some(why) { return .Err(why.clone()) }
+    let designs: Vec<u64> = []
+    for own in designer.both_rosters(tables, country, archetype)? { if !designs.contains(own.handle) { designs.push(own.handle) } }
+    .Ok(designs)
+}
+priv fn Designer.both_rosters(mut designer: Designer, tables: facts.kit.Tables, country: u32, archetype: u32) -> Result<Vec<Candidate>, str> needs { facts.kit.Content } {
     let ranked = designer.candidates(tables, country, PRIMARY_ROSTER, archetype, UNRECORDED_DESIGN)?
     let foreign = designer.candidates(tables, country, FOREIGN_ROSTER, archetype, UNRECORDED_DESIGN)?
     for own in foreign { ranked.push(own) }
     let slots = DesignOrder.of(tables, country, ranked)
     ranked.sort_by { a, b => slots.compare(a, b) }
-    let choices: Vec<u64> = []
-    for own in ranked {
-        if own.valid && !choices.contains(own.handle) { choices.push(own.handle) }
-    }
-    designer.choices.insert(key, choices.clone())
-    .Ok(choices)
+    .Ok(ranked)
 }
 priv fn Designer.candidate(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
     if designer.ranks.get_cloned(handle) is .Some(known) { return known }
