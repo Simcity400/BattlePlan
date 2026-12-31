@@ -427,6 +427,17 @@ fn Maps.beside_stands(maps: Maps, id: settings.pages.PlacementId) -> Option<map.
 }
 /// Whether one of them in sight still lacks something, or isn't open yet.
 fn App.awaits_maps_beside(a: App) -> bool { a.own.maps.is_wanted() && (a.own.maps.lacks_beside() || a.own.maps.is_opening || a.map_beside_to_open() is .Some(_) || a.awaits_others()) }
+/// The same in words, for whoever waited in vain.
+fn App.lack_beside(a: App) -> Option<str> {
+    if !a.awaits_maps_beside() { return .None }
+    for at in 0..a.own.maps.beside.len() {
+        if a.own.maps.beside[at].box is .None { continue }
+        let number = a.own.maps.beside[at].id.number
+        if !a.own.maps.beside[at].live.stands().is_whole { return .Some("the map of widget $number isn't whole and waits for ${a.own.maps.beside[at].live.awaited()}") }
+        if a.own.maps.beside[at].awaits_past { return .Some("the map of widget $number waits for what the hours before tell") }
+    }
+    .Some(if a.awaits_others() { "the hours of another campaign are being read for its map" } else { "the map of another widget is being opened" })
+}
 /// What moves in one of them.
 fn Maps.moving_beside(maps: Maps) -> Option<str> {
     for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && maps.beside[at].live.moving() is .Some(what) { return .Some(what) } }
