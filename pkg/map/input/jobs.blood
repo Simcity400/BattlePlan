@@ -46,7 +46,8 @@ struct Shown { recording: u64, branch: u64, at: record.file.RunHour, seek: u64, 
 struct Question { map_number: u64, shown: Shown, click: u64, through: i32 }
 /// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon. `opens`: somebody waits for the window that it writes, so the pictures that it
 /// lacks come with it (`Sprites.claim`).
-pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, whose: Option<u16> = .None, cards: Vec<CardAhead> = [] }
+/// `peeks`: nobody has asked for it yet, so it ends for whatever is asked for behind it.
+pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, peeks: bool = false, whose: Option<u16> = .None, cards: Vec<CardAhead> = [] }
 
 /// Who looks at which hour, and what he sees: a copy of what the layers have worked out, for a task that is lent nothing of a map.
 struct JobSeen {
@@ -832,7 +833,7 @@ pub struct MapQueue {
     open_hours: std.sync.Atomic<u64>
     /// At which hour the map is that all this is for (`map.raids.OfferStop`).
     hour: map.base.HourNow
-    /// Whether anything else has been asked for since: then a window that is written ahead ends.
+    /// Whether anything else waits: then a job that nobody has asked for ends (`MapJob.peeks`).
     way: map.base.GiveWay
     /// A word from each lane that has left, for whoever waits for the last one.
     gone: std.sync.Channel<bool>
@@ -849,13 +850,20 @@ pub fn MapQueue.new() -> MapQueue {
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
-    // It is only asked for while nobody wants anything: whatever comes behind it is wanted, an hour that somebody jumps to above all.
-    queue.way.ask(!(job.what is .Ahead { .. }))
+    let is_wanted = !job.peeks
     let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }
     match move sent {
         .Ok(_) => {}
         .Err(.Full { item }) | .Err(.Closed { item }) => queue.keep(move item)
     }
+    // Behind the job itself: a lane that looks in between finds one or the other (`make_way`).
+    if is_wanted { queue.way.ask(true) }
+}
+/// Before a lane begins a job that nobody has asked for: it goes on only while no other one waits, in whatever lane and of whatever map. Two maps share a queue, and one that peeks says nothing of what the other wants.
+fn MapQueue.make_way(queue: MapQueue) {
+    queue.way.ask(false)
+    let waiting = queue.telling.len() + queue.cards.len() + queue.scripts.len() + queue.making.len() + queue.hours.len()
+    if waiting != 0 || queue.is_ended.load(.Acquire) { queue.way.ask(true) }
 }
 fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
     let sent = queue.left.try_send(move job)
@@ -864,8 +872,9 @@ fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
 }
 /// The lanes begin nothing more. What they are at they finish and answer. Only the next hour of a play goes on until `end`: one job of another lane may take seconds, and the map would stand as long.
 pub fn MapQueue.end_others(queue: MapQueue) {
-    queue.way.ask(true)
+    // The end comes first: a lane that takes the word back in between sees it (`make_way`).
     queue.is_ended.store(true, .Release)
+    queue.way.ask(true)
     queue.telling.close()
     queue.cards.close()
     queue.scripts.close()
@@ -982,7 +991,12 @@ fn MapQueue.serve_one(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()
     let next = match which { .Telling => try queue.telling.recv(), .Cards => try queue.cards.recv(), .Scripts => try queue.scripts.recv(), .Making => try queue.making.recv(), .Hours => try queue.hours.recv() }
     let .Ok(job) = move next else { return false }
     let is_ended = if which == .Hours { queue.are_hours_ended.load(.Acquire) } else { queue.is_ended.load(.Acquire) }
-    if is_ended { queue.keep(move job) } else { work(move job) }
+    if is_ended {
+        queue.keep(move job)
+        return true
+    }
+    if job.peeks { queue.make_way() }
+    work(move job)
     true
 }
 fn sent_ahead(move done: MapDone, mut hand: wgpu.Card) -> MapDone needs { wgpu.Gpu } {
