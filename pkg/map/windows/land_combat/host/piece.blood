@@ -170,6 +170,7 @@ struct Look {
     stretch: Option<f32> = .None
     scale: Option<f32> = .None
     caret: Option<u64> = .None
+    all_selected: bool = false
     opacity: Option<f32> = .None
     color: Option<[f32; 4]> = .None
     enabled: Option<bool> = .None
@@ -182,14 +183,15 @@ fn Widget.look(widget: Widget) -> Look {
     Look {
         text: widget.text.clone(), text_scroll_lines: widget.text_scroll_lines, sprite: widget.sprite.clone(), retain_sprite: widget.retain_sprite, flag: widget.flag.clone(), fill: widget.fill, progress: widget.progress
         frame: widget.frame, rotation: widget.rotation, stretch: widget.stretch, scale: widget.scale, caret: widget.caret, opacity: widget.opacity, color: widget.color, enabled: widget.enabled, checked: widget.checked, hidden: widget.hidden
-        size: widget.size, offset: widget.offset
+        size: widget.size, offset: widget.offset, all_selected: widget.all_selected
     }
 }
 /// Whether a widget still looks like this.
 fn Look.fits(look: Look, widget: Widget) -> bool {
     look.hidden == widget.hidden && look.text == widget.text && look.sprite == widget.sprite && look.frame == widget.frame && look.fill == widget.fill && look.progress == widget.progress && look.flag == widget.flag
         && look.color == widget.color && look.opacity == widget.opacity && look.offset == widget.offset && look.enabled == widget.enabled && look.checked == widget.checked && look.rotation == widget.rotation && look.stretch == widget.stretch
-        && look.scale == widget.scale && look.size == widget.size && look.caret == widget.caret && look.retain_sprite == widget.retain_sprite && look.text_scroll_lines == widget.text_scroll_lines
+        && look.scale == widget.scale && look.size == widget.size && look.caret == widget.caret && look.all_selected == widget.all_selected
+        && look.retain_sprite == widget.retain_sprite && look.text_scroll_lines == widget.text_scroll_lines
 }
 
 /// Puts the values into the elements that show something else (Rust: `apply`, which writes every element at each new hour). True when anything was written.
@@ -271,6 +273,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
             one.stretch = .None
             one.scale = .None
             one.caret = .None
+            one.anchor = .None
             one.color = .None
             one.shield = .None
             one.texture = .None
@@ -314,6 +317,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
         one.stretch = widget.stretch
         one.scale = widget.scale
         one.caret = widget.caret
+        one.anchor = if widget.all_selected { .Some(0) } else { .None }
         one.color = color
         one.shield = shield
         one.texture = texture

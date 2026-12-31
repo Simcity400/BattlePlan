@@ -11,17 +11,19 @@ priv const CARET_PERIOD: f32 = 1.0
 priv const BATTLE_HEIGHT: f32 = 80.0
 
 /// What the player has typed. The caret stands before the letter of its number.
-struct FindField { letters: Vec<u32>, text: str, caret: u64, is_focused: bool, blink: f32 }
+struct FindField { letters: Vec<u32>, text: str, caret: u64, is_focused: bool, blink: f32, all_selected: bool = false }
 fn FindField.new() -> FindField { FindField { letters: [], text: "", caret: 0, is_focused: false, blink: 0.0 } }
 /// Empty, and with the keyboard.
 fn FindField.open(now: f32) -> FindField { FindField { is_focused: true, blink: now, ..FindField.new() } }
 fn FindField.focus(mut field: FindField, is_focused: bool, now: f32) {
     if is_focused && !field.is_focused { field.blink = now }
+    if !is_focused { field.all_selected = false }
     field.is_focused = is_focused
 }
 /// A click between two letters.
 fn FindField.press(mut field: FindField, caret: u64, now: f32) {
     field.focus(true, now)
+    field.all_selected = false
     field.caret = std.num.min(caret, field.letters.len())
     field.blink = now
 }
@@ -33,23 +35,37 @@ fn FindField.insert(mut field: FindField, text: str, now: f32) {
         if code >= 0x20 && !(code >= 0x7f && code < 0xa0) { typed.push(code) }
     }
     if typed.is_empty() { return }
+    field.blink = now
+    if field.all_selected {
+        field.all_selected = false
+        field.caret = typed.len()
+        field.write(move typed)
+        return
+    }
     let letters: Vec<u32> = field.letters.view_of()[..field.caret].to_vec()
     for code in typed { letters.push(code) }
     for at in field.caret..field.letters.len() { letters.push(field.letters[at]) }
     field.caret = field.caret + typed.len()
     field.write(move letters)
-    field.blink = now
 }
 fn FindField.edit(mut field: FindField, key: EditKey, now: f32) {
     let count = field.letters.len()
     field.blink = now
+    let selected = field.all_selected
+    field.all_selected = key is .SelectAll && count > 0
+    if selected && key is .Backspace | .Delete {
+        field.caret = 0
+        field.write([])
+        return
+    }
     match key {
+        .SelectAll => field.caret = count
         .Backspace => if field.caret > 0 {
             field.caret = field.caret - 1
             field.take_out(field.caret)
         }
         .Delete => if field.caret < count { field.take_out(field.caret) }
-        .Left => if field.caret > 0 { field.caret = field.caret - 1 }
+        .Left => if field.caret > 0 { field.caret = if selected { 0 } else { field.caret - 1 } }
         .Right => field.caret = std.num.min(field.caret + 1, count)
         .Home => field.caret = 0
         .End => field.caret = count
@@ -64,6 +80,7 @@ priv fn FindField.write(mut field: FindField, move letters: Vec<u32>) {
 }
 /// Before which letter the caret is seen now. None: it is dark, or the keyboard is elsewhere.
 fn FindField.caret_at(field: FindField, now: f32) -> Option<u64> {
+    if field.all_selected && field.is_focused { return .Some(field.caret) }
     let since = (now - field.blink).max(0.0f32) / CARET_PERIOD
     if field.is_focused && (since - since.floor()) * CARET_PERIOD < CARET_SHOWN { .Some(field.caret) } else { .None }
 }
@@ -103,8 +120,8 @@ struct FindBox {
     searched: Option<(str, u64)>
     results: Vec<FindHit>
     result_stamp: u64
-    /// What was written into the window: the text, the caret, and which results.
-    written: Option<(str, Option<u64>, u64)>
+    /// What was written into the window: the text, the caret, which results and the selection.
+    written: Option<(str, Option<u64>, u64, bool)>
     values: map.windows.land_combat.host.Values
     rows: Vec<map.windows.land_combat.host.Group>
     /// Where the player has dragged it, where the pointer was then, and the thumb of the scrollbar that he holds: from where, how it runs, and to where it was sent.
@@ -354,9 +371,10 @@ priv fn FindBox.write(mut own: FindBox, texts: content.texts.localisation.Locali
     let text = own.field.text.clone()
     if text.is_empty() && !own.field.is_focused { text = text_or_told(texts, "TYPE_HERE", mut refused) ?? "" }
     let caret = own.field.caret_at(now)
-    if own.written is .Some(before) && before.1 == caret && before.2 == own.result_stamp && before.0 == text { return }
+    let all_selected = own.field.all_selected
+    if own.written is .Some(before) && before.1 == caret && before.2 == own.result_stamp && before.0 == text && before.3 == all_selected { return }
     let has_same_lines = own.written is .Some(before) && before.2 == own.result_stamp
-    own.written = .Some((text.clone(), caret, own.result_stamp))
+    own.written = .Some((text.clone(), caret, own.result_stamp, all_selected))
     own.board[0].version += 1
     let values = map.windows.land_combat.host.Values.new()
     let window: view map.gui.files.Window = own.board[0].window.window()
@@ -365,7 +383,7 @@ priv fn FindBox.write(mut own: FindBox, texts: content.texts.localisation.Locali
         if button.font.is_empty() || button.text.is_empty() { continue }
         match (try texts.localise(button.text)) { .Ok(own_text) => values.set_text(path, own_text), .Err(why) => map.gui.sprites.count_note(mut refused, "$path: ${why.why()}", 1) }
     }
-    values.put(FIELD, map.windows.land_combat.host.Widget { text: .Some(text), caret })
+    values.put(FIELD, map.windows.land_combat.host.Widget { text: .Some(text), caret, all_selected })
     own.values = move values
     own.word_refused = move refused
     if has_same_lines { return }

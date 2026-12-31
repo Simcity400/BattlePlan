@@ -60,6 +60,7 @@ fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.
     }
     if is_typing {
         let edit: Option<map.windows.controls.EditKey> = match key {
+            .A => if mods.ctrl && !mods.alt { .Some(.SelectAll) } else { .None }
             .Backspace => .Some(.Backspace)
             .Delete => .Some(.Delete)
             .Left => .Some(.Left)

@@ -106,7 +106,7 @@ pub enum ControlAct {
 
 /// Keys that edit the field of the search.
 @derive(Copy, Eq)
-pub enum EditKey { Backspace, Delete, Left, Right, Home, End }
+pub enum EditKey { Backspace, Delete, Left, Right, Home, End, SelectAll }
 
 /// Where the controls lie among the map windows.
 @derive(Copy, Eq)
