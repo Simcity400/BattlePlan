@@ -356,6 +356,7 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     let stands = view_.passes.ground[0].land_stands(view_.constants, seen)
     let is_moving = view_.land_rest.camera != .Some((sight.camera, sight.size))
     key.land = view_.land_rest.step(sight.camera, sight.size, stands)
+    if key.land != .Drawn { view_.passes.ground[0].needs_no_rest() }
     key.colour_pieces = view_.passes.ground[0].colour_pieces()
     if !is_moving { key.lies_over = view_.passes.ground[0].lies_over().to_bits() }
     if key.land == .Drawn {
@@ -829,6 +830,8 @@ pub fn View.finish_ahead(mut view_: View, given: MapGiven, card: wgpu.Card) -> b
     if !view_.is_drawn || view_.targets.is_empty() || view_.shown is .None || !view_.work.is_empty() || given.world.parts.relief.is_empty() { return false }
     let is_done = false
     for key in keys_ahead(view_.key, view_.first_key) {
+        // A view that got another size between the two halves of a picture has the first half's key still, and new pictures.
+        if key.ground.land == .Kept && !(view_.targets[0].has(.KeptLand) && view_.targets[0].has(.KeptDepth)) { continue }
         if view_.has_ahead(key) { continue }
         if is_done { return true }
         let commands = view_.drawing(given.world, key).record(card, false)?
