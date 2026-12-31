@@ -16,6 +16,8 @@ pub struct Lent {
     changed: Vec<CellAt>
     values: Cells
     deletes: Vec<uint.U128>
+    /// Columns in which every row has the same number from now on.
+    stamps: Vec<(u64, i64)>
     /// Whether the writer named any row.
     pub named: bool
 }
@@ -29,7 +31,7 @@ pub fn Store.lend(mut store: Store, table: u64) -> Lent needs { codec.zstd.Libra
     store.tables[table].rows.index_keys()
     let rows = std.mem.replace(mut store.tables[table].rows, record.columnar.table.Table.new([]))
     let was_empty = rows.rows() == 0
-    Lent { table, rows, was_empty, born: [], rises: true, last: .None, set: record.columnar.table.Flags.none(), changed: [], values: Cells.new(), deletes: [], named: false }
+    Lent { table, rows, was_empty, born: [], rises: true, last: .None, set: record.columnar.table.Flags.none(), changed: [], values: Cells.new(), deletes: [], stamps: [], named: false }
 }
 
 pub fn Lent.kinds(lent: Lent) -> Vec<record.rows.Kind> { lent.rows.kinds() }
@@ -63,6 +65,13 @@ pub fn Lent.set(mut lent: Lent, key: uint.U128, cells: [record.columnar.table.Va
     true
 }
 
+/// Gives every row this number in a column, also those that the hour doesn't name.
+pub fn Lent.stamp(mut lent: Lent, column: u64, number: i64) fails { record.Invalid } {
+    if column >= lent.rows.columns.len() { fail record.Invalid { why: "No column $column" } }
+    lent.named = true
+    lent.stamps.push((column, number))
+}
+
 /// Takes a row away, unless the hour also gives it.
 pub fn Lent.delete(mut lent: Lent, key: uint.U128) {
     lent.named = true
@@ -88,6 +97,7 @@ pub fn Lent.undo(mut lent: Lent) fails { record.Invalid } {
     lent.changed = []
     lent.values = Cells.new()
     lent.deletes = []
+    lent.stamps = []
     lent.named = false
 }
 
@@ -97,7 +107,7 @@ pub fn Store.take_back(mut store: Store, mut lent: Lent) {
 }
 
 /// Makes the changes that a writer named: the new rows in the order of their keys, then the changed cells, then the rows
-/// that go.
+/// that go, and what all that are left have alike.
 pub fn Store.land(mut store: Store, lent: Lent) needs { codec.zstd.Library } fails { record.Invalid } {
     if !lent.named { return }
     let table = lent.table
@@ -119,6 +129,7 @@ pub fn Store.land(mut store: Store, lent: Lent) needs { codec.zstd.Library } fai
         let slot = store.tables[table].rows.find(key)
         if slot != NONE && !lent.set.get(slot) { store.delete(table, slot.to_u32())? }
     }
+    for (column, number) in lent.stamps { store.write_all(table, column, number)? }
 }
 
 priv fn record.columnar.table.Table.keys_of(table: record.columnar.table.Table, cells: [CellAt]) -> Vec<uint.U128> { [table.key(cell.slot.to_u64()) for cell in cells] }
