@@ -157,7 +157,12 @@ pub fn parse(words: content.script.Vocabulary, bytes: [u8]) -> Vec<content.parse
     if read.unsettled is .Some(cause) { fail content.Failure.content("unsupported weather loader: ${cause.text()}") }
     read.items
 }
+/// For whoever tells a figure by it. Fails where the file may be another one than the campaign's.
 fn read_weather(layers: content.layers.Layers) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+    if layers.name_doubts().differs([PATH]) is .Some(why) { fail content.Failure.content(why) }
+    read_today(layers)?
+}
+priv fn read_today(layers: content.layers.Layers) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(PATH)?
     parse(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
 }
@@ -258,7 +263,7 @@ priv fn effect_names(items: [content.parser.Item]) -> std.BTreeMap<(u64, bool), 
 
 /// What each kind of weather shows. An effect that cannot be shown as the game shows it says why.
 pub fn effects(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, catalog: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<EffectPair>> needs { content.Reading } fails { content.Failure } {
-    let items = read_weather(layers)?
+    let items = read_today(layers)?
     let names = effect_names(items) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
     let out: std.BTreeMap<(u64, bool), Vec<EffectPair>> = std.BTreeMap.new()
     names.for_each { key, pairs =>

@@ -66,7 +66,14 @@ pub fn read_with(layers: content.layers.Layers, graph: content.map.province_grap
     let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
     let definitions = layers.read(path)?
     let rows = content.map.definition_rows(definitions) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
-    from_parts(graph, geometry, rows, content.map.regions.read(layers)?, settings, terrains)?
+    let made = from_parts(graph, geometry, rows, content.map.regions.read(layers)?, settings, terrains)?
+    withhold(mut made, layers.unsure(["map/strategicregions"]), layers.unsure([std.text.ascii_lower_str(path)]))
+    made
+}
+/// The weather of the regions and the ground of the provinces that may be others in the campaign. A province that went to another region has both of them in doubt.
+fn withhold(mut made: game.weather.temperature.Content, regions: content.layers.reach.Catalogue, provinces: content.layers.reach.Catalogue) {
+    if !regions.is_clear() { for id in made.periods.keys_cloned() { if (try regions.key("$id")) is .Err(refused) { made.periods.insert(id, .Err(refused.why.clone())) } } }
+    if !provinces.is_clear() { for id in 0..made.provinces.len() { if (try provinces.key("$id")) is .Err(refused) { made.provinces[id].terrain = .Err(refused.why.clone()) } } }
 }
 priv fn settings_from(items: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> game.weather.temperature.Settings fails { content.Failure } {
     let settings = game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 0, terrain: [] }
