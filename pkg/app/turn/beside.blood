@@ -111,7 +111,7 @@ fn App.box_beside(a: App, id: settings.pages.PlacementId, surface: settings.app.
         shift = there.1
         there.0
     } else { shown }
-    let box = a.boxed(.Tile, spot.picture, if stands is .None { held_over(own_sample, branch.unrecorded(own_sample.hour())) } else { own_sample }, is_free && (focus == surface || focus == .Widget(id)), stands is .None)?
+    let box = a.boxed(.Tile, spot.picture, if stands is .None { held_over(own_sample, branch.unrecorded(own_sample.hour()), a.comes_back(other)) } else { own_sample }, is_free && (focus == surface || focus == .Widget(id)), stands is .None)?
     .Some(MapBox { shift, ..box })
 }
 /// The one that is to be opened next: its widget is in sight, and the app's own map is there.

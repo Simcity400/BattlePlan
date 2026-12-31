@@ -56,8 +56,9 @@ test "a play passes a gap that is over before words would have come up, and name
     let gap = game.time.Extent { first: 100, last: 109 }
     assert !plays_over(gap, 24.0, 0.2) && !plays_over(gap, 49.0, 0.2) && plays_over(gap, 50.0, 0.2) && plays_over(gap, 720.0, 0.2)
     assert plays_over(game.time.Extent { first: 100, last: 100 }, 5.0, 0.2) && !plays_over(gap, 0.0, 0.2)
-    // Until then the map stands at the last hour before it.
+    // Until then the map stands at the hour from which the clock came: the last before the gap, or the first behind it for a hand that pulls back.
     let sample = game.time.Sample { branch: 1, position: 104.5, playing: true, hours_per_second: 720.0, generation: 3 }
     let held = held_over(sample, .Some(.Gap(gap)))
     assert held.hour() == 99 && !held.playing && held.generation == 3 && held_over(sample, .None) == sample
+    assert held_over(sample, .Some(.Gap(gap)), true).hour() == 110 && held_over(sample, .None, true) == sample
 }
