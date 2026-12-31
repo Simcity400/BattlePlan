@@ -194,7 +194,25 @@ test "behind the first picture the rows are the history's, with the numbers that
         }
         assert known > 1
         // The epochs come beside the picture, and with them the same hour has the same rows and cells out of memory.
-        assert history.take_ahead(history.look_ahead(on, moment.at, 1, HOURS_BESIDE[0])) && !history.seed.columns.is_empty()
+        // Whoever is ended again and again comes to the same as in one go, for the first ones and for those behind them.
+        for hours in [HOURS_BESIDE[0], HOURS_BESIDE[1]] {
+            let (whole, begun, ended) = (history.look_ahead(on, moment.at, 1, hours), AheadBegun.nothing(), 0u64)
+            let ahead = history.look_ahead_if(on, moment.at, 1, hours, mut begun, { _ => false })
+            while ahead.is_put_off {
+                assert !begun.is_nothing() && ended < 10_000
+                ended += 1
+                let asks: u64 = 0
+                ahead = history.look_ahead_if(on, moment.at, 1, hours, mut begun) { _ =>
+                    asks += 1
+                    asks <= 4
+                }
+            }
+            // Where the first ones reach that far already nothing is left to read.
+            assert (ended > 0 || hours != HOURS_BESIDE[0] && whole.columns.is_empty()) && begun.is_nothing() && ahead.seed.len() == whole.seed.len() && ahead.columns.len() == whole.columns.len()
+            for at in 0..whole.columns.len() { assert ahead.columns[at].column == whole.columns[at].column && ahead.columns[at].first == whole.columns[at].first && ahead.columns[at].eras.len() == whole.columns[at].eras.len() }
+            for own in 0..whole.seed.len() { for at in 0..whole.seed[own].columns.len() { assert ahead.seed[own].columns[at].eras.len() == whole.seed[own].columns[at].eras.len() } }
+            assert history.take_ahead(ahead) && !history.seed.columns.is_empty()
+        }
         let again = HourColumns.of(history, wanted)
         again.begin(moment)
         history.at(chosen, mut again)
