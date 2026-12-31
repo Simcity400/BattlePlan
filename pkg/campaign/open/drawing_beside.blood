@@ -51,7 +51,11 @@ pub fn Board.lines_beside(mut board: Board) {
 /// The charts that are wanted now, one job at a time: what comes to be wanted while it is under way is drawn afterwards. In a frame: nothing where all
 /// lines are there; else a copy of the steps that they have.
 pub fn Board.lines_job(mut board: Board, campaign: Campaign) -> Option<LinesJob> {
-    if !board.drawing.is_beside || !board.is_laid || board.state != campaign.state { return .None }
+    if !board.is_laid { .None } else { board.lines_due(campaign) }
+}
+/// The same in the middle of a turn, once the charts were asked.
+fn Board.lines_due(mut board: Board, campaign: Campaign) -> Option<LinesJob> {
+    if !board.drawing.is_beside || board.state != campaign.state { return .None }
     // Whoever draws for another state of the campaign is not waited for.
     if board.drawing.away.is_for(campaign) { return .None }
     let at = campaign.lines.find_index({ own => own.id == board.line })?

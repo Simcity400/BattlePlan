@@ -77,6 +77,8 @@ struct Field {
     /// Whether a widget may go without its picture for which a file of the game is lacking (`PlayJob.goes_again`), and which did, by their places.
     may_leave_out: bool = false
     left_out: Vec<u64> = []
+    /// Whether somebody takes the charts that others draw while the page is still being made (`PlayJob.run_in_parts`).
+    sends_charts: bool = false
     /// How often somebody was known to take a slot when the widgets asked last: charts and logs of a country go by every slot that it ever had.
     tenures: u64 = 0
     /// While the campaign plays (playing.blood). `minds`: the halves of its widgets that think, with `stands` and `given`, what they stand on. `away`: the number of the job with which all of this field but these
@@ -353,7 +355,7 @@ pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign,
     let tiles = std.mem.replace(mut page.leaves[own].tiles, [])
     let fields = std.mem.replace(mut page.leaves[own].fields, [])
     let around = std.mem.replace(mut page.leaves[own].around, widget.family.Around {})
-    let done = try read_leaf(mut tiles, mut fields[at], mut page.stands, page.nobody, around, track, campaign, now, track.lines_beside && !moment.is_exact)
+    let done = try read_leaf(mut tiles, mut fields[at], mut page.stands, page.nobody, around, track, campaign, now, track.lines_beside && !moment.is_exact, { move _ => () })
     page.leaves[own].tiles = tiles
     page.leaves[own].fields = fields
     page.leaves[own].around = around
@@ -447,15 +449,15 @@ priv fn Tile.forget(mut tile: Tile) {
     if tile.lone is .None { tile.say_body(.Loading { label: .Loading, label_shown: false }) }
 }
 
-/// `is_sliced`: pictures that this turn has no time for are made in the next one.
-priv fn read_leaf(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobody: views.shared.World, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour, is_sliced: bool) -> campaign.open.Turned needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+/// `is_sliced`: pictures that this turn has no time for are made in the next one. `sends`: with `Field.sends_charts`, takes the charts that others draw before its rows are read.
+priv fn read_leaf(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobody: views.shared.World, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour, is_sliced: bool, sends: (move campaign.open.LinesJob) -> ()) -> campaign.open.Turned needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     let begun = std.time.Timer.start()
     if field.is_due || !field.said_for.holds(now.hour) || !field.has_seen(track) || tiles.any({ tile => tile.wants_options && tile.role == .Some(track.role) }) {
         present(mut tiles, mut field, track, now.hour)
         drop_stands(mut stands, tiles, track)
     }
     ask(mut tiles, mut field, mut stands, nobody, track, campaign, now)?
-    let turned = if is_sliced { campaign.turn_in_time(track.line, now, begun, mut field.board) } else { campaign.turn(track.line, now, mut field.board) }
+    let turned = if is_sliced { campaign.turn_in_time(track.line, now, begun, mut field.board) } else if field.sends_charts { campaign.turn_sending(track.line, now, mut field.board, sends) } else { campaign.turn(track.line, now, mut field.board) }
     field.did = field.board.did()
     if turned is .Rewritten { return .Rewritten }
     // A view that follows a rule knows what else to ask only once it has seen the rows to choose from.

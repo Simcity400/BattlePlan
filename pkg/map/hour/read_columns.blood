@@ -71,13 +71,22 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     if !looks.is_empty() {
         if on.runs.find_index({ held => held.directory.run == moment.at.run }) is .Some(run) && history.looks is .Some(_) { pieces.push(.Looks(run)) } else { for at in look_places { out.columns[at].take(.None) } }
     }
-    let lately = std.mem.replace(mut out.lately, .None)
-    let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own) } else { .None }
+    let (lately, stood, seen): (Option<record.hour.Lately>, record.hour.Walk, record.looks.LooksNear) = (.None, record.hour.Walk.nothing(), record.looks.LooksNear.nothing())
+    let held = std.mem.replace(mut out.lately, .None)
+    if move held is .Some(own) {
+        stood = std.mem.replace(mut own.walk, record.hour.Walk.nothing())
+        seen = std.mem.replace(mut own.looks, record.looks.LooksNear.nothing())
+        lately = .Some(move own)
+    }
+    let has_lately = lately is .Some(_)
+    let (walk, looks_walk) = (std.sync.Mutex.new(move stood), std.sync.Mutex.new(move seen))
+    let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own.shelf) } else { .None }
     let tables: view Vec<TableHour> = out.tables
     let read = std.tasks.par_map_dynamic(pieces, 1) { piece =>
-        if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf) } else if piece is .Pages { PieceRead.Pages(read_pages(on, moment, paged.wishes, paged.rows)) } else if piece is .States { read_states(on, kept, moment, wishes, shelf) } else { read_piece(on, moment, log_tables, tables, piece) }
+        if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf, if has_lately { .Some(looks_walk) } else { .None }) } else if piece is .Pages { PieceRead.Pages(read_pages(on, moment, paged.wishes, paged.rows)) } else if piece is .States { read_states(on, kept, moment, wishes, shelf, if has_lately { .Some(walk) } else { .None }) } else { read_piece(on, moment, log_tables, tables, piece) }
     }
     let (pages, has_come): (Vec<PageColumn>, Vec<bool>) = ([], Vec.filled(out.columns.len(), false))
+    let (walked, looked) = (std.sync.Mutex.into_inner(move walk), std.sync.Mutex.into_inner(move looks_walk))
     let unpacked = record.file.Unpacked.nothing()
     for one in move read {
         match move one {
@@ -116,13 +125,15 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     // A page that couldn't be read is asked for as ever, which says why.
     let refused = paged.refused(asked, states, has_come)
     if !refused.is_empty() {
-        let (planes, told) = record.hour.read_near(on, kept, wishes_of(refused, out.tables, history, chapter, moment.at.run), [moment.at], .None)
+        let (planes, told) = record.hour.read_near(on, kept, wishes_of(refused, out.tables, history, chapter, moment.at.run), [moment.at], .None, .None)
         let _ = told
         out.take_tables(on, history, chapter, moment, refused, move planes)
     }
     out.take_paged(on, history, chapter, moment, asked, states, paged, has_come, move pages)
     if move lately is .Some(own) {
-        own.follow(move unpacked)
+        own.shelf.follow(move unpacked)
+        own.walk = move walked
+        own.looks = move looked
         out.lately = .Some(move own)
     }
 }
@@ -197,8 +208,8 @@ priv fn PagesAsked.refused(paged: PagesAsked, asked: [TableAsked], states: [u64]
 
 priv fn wishes_of(asked: [TableAsked], tables: Vec<TableHour>, history: History, chapter: Option<u64>, run: u32) -> Vec<record.hour.Wish> { [record.hour.Wish { table: tables[one.table].table, fields: one.fields.clone(), rows: rows_at(history, chapter, run, tables[one.table].table) } for one in asked] }
 
-priv fn read_states(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], shelf: Option<view record.file.Shelf>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
-    let (planes, told) = record.hour.read_near(on, kept, wishes, [moment.at], shelf)
+priv fn read_states(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], shelf: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<record.hour.Walk>>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+    let (planes, told) = record.hour.read_near(on, kept, wishes, [moment.at], shelf, walk)
     .States(planes, told)
 }
 
@@ -244,9 +255,9 @@ priv fn page_rows(directory: record.file.RunDirectory, history: History, chapter
     PageRows { rows, least: table.count, listed: history.rows.listed_in(table.table, place, run) }
 }
 
-priv fn read_looks(on: record.file.Recording, run: u64, hour: i32, looks: [record.looks.Look], rules: record.looks.Rules, lately: Option<view record.file.Shelf>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+priv fn read_looks(on: record.file.Recording, run: u64, hour: i32, looks: [record.looks.Look], rules: record.looks.Rules, lately: Option<view record.file.Shelf>, near: Option<view std.sync.Mutex<record.looks.LooksNear>>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
     let unpacked = record.file.Unpacked.nothing()
-    let planes = record.looks.at_hour_near(on, run, hour, looks, rules, lately, mut unpacked)
+    let planes = record.looks.at_hour_near(on, run, hour, looks, rules, lately, near, mut unpacked)
     .Looks(planes, unpacked)
 }
 
@@ -356,6 +367,7 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
     out.tables[table].told = .None
     out.tables[table].standing = move standing
     out.tables[table].stands_from = std.i32.MIN
+    out.tables[table].stands_until = std.i32.MAX
     out.tables[table].truncatable = false
     out.tables[table].is_log = false
     out.tables[table].log_keys = []
@@ -366,7 +378,7 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
     out.tables[table].began = run.directory.first
     if run.directory.table(out.tables[table].table) is .Some(held) {
         out.tables[table].truncatable = held.truncatable
-        for change in held.standings { if change.from <= moment.at.hour { out.tables[table].stands_from = change.from } }
+        for change in held.standings { if change.from <= moment.at.hour { out.tables[table].stands_from = change.from } else { out.tables[table].stands_until = std.num.min(out.tables[table].stands_until, change.from) } }
     }
 }
 

@@ -499,7 +499,7 @@ priv fn run_errands(mut page: Page, opened: campaign.open.Campaign, role: settin
         page.searched(role, search, opened, .Some((move found, move searcher)))
     }
 }
-test "a page that was just turned to shows each widget as soon as it is there, leaves charts and logs to their own lanes, and comes to what a turn reads" {
+test "a page that was just turned to shows each widget as soon as it is there, leaves charts and logs to their own lanes, and comes to what a turn reads, also behind a click far away" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         std.sys.Fs.write("r", file)?
@@ -520,6 +520,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
         let country: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "GER", slot: 1 })
         let picked = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: country, groups: [], searches_beside: true, lines_beside: true }
         let (early, charts, logs, changed, in_play): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let (whole, sent_early, logs_behind): (u64, u64, u64) = (0, 0, 0)
         for shown_page in any_pages(catalogue) {
             let placements: [settings.pages.Placement] = shown_page.view_of()
             opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" }
@@ -564,6 +565,29 @@ test "a page that was just turned to shows each widget as soon as it is there, l
             assert page.lines_job(role, opened, 1) is .None && page.search_job(role, opened, 2) is .None
             let _ = read.read(plain, opened, at)
             assert same_page(read, page) && page.is_waiting() == read.is_waiting()
+            // A click far away: all of the page comes back from one job, which makes its logs itself and has sent its charts to their lane before it read a row.
+            let far = Moment.resting(5_400)
+            for round in 0..6 {
+                ticket += 10
+                let .Some(sent) = move page.think(track, opened, far, ticket) else { break }
+                let (job, asked): (PlayJob, Vec<PlayAsked>) = (sent, [])
+                let is_first = round == 0 && job.is_whole()
+                if is_first { whole += 1 }
+                job.run_in_parts(kinds, opened, { move _ => () }, { move one => asked.push(move one) })
+                for one in move asked {
+                    let errands = page.asked_in_part(move one, ticket + 1, ticket + 2)
+                    if is_first && errands.lines is .Some(_) { sent_early += 1 }
+                    run_errands(mut page, opened, role, move errands, ticket + 1, ticket + 2)
+                }
+                assert page.played(move job, opened, far) == .Answered
+                let more = PlayErrands { lines: page.lines_job(role, opened, ticket + 3), search: page.search_job(role, opened, ticket + 4) }
+                if is_first && more.search is .Some(_) { logs_behind += 1 }
+                run_errands(mut page, opened, role, move more, ticket + 3, ticket + 4)
+            }
+            let _ = page.read(track, opened, far)
+            assert page.lines_job(role, opened, 1) is .None && page.search_job(role, opened, 2) is .None
+            let _ = read.read(plain, opened, far)
+            assert same_page(read, page) && page.is_waiting() == read.is_waiting()
             // Somebody comes back to the page with another country picked, in another hour or while time plays, and changes his mind while its job is away: nothing of before stands there without saying so, whatever comes of the job, also on a
             // widget that is out of sight for a while.
             for step in 0..3 {
@@ -601,6 +625,8 @@ test "a page that was just turned to shows each widget as soon as it is there, l
             }
         }
         assert early > 0
+        assert whole > 0 && sent_early > 0
+        assert logs_behind == 0
         assert in_play > 0
         assert charts > 0
         assert changed > 0

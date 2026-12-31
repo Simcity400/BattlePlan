@@ -1,0 +1,157 @@
+/// Hours of the map one behind the other, straight from the file, as those come to them that make the hours of a play and a drag.
+///
+///     hour_steps RECORDING compare [RUN [PART]]     forwards, backwards and far, by two makers side by side: every cell against the file
+///     hour_steps RECORDING walk HOUR COUNT STEP     the same hours by one maker that keeps its epochs open and steps through them
+///     hour_steps RECORDING time HOUR COUNT STEP [1] COUNT hours of a play, STEP apart, with 1 the looks as well, by two makers in turn; whoever runs it counts the cycles
+namespace hour_steps
+
+priv const LIMITS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let is_right = false
+    provide { std.tasks.PoolTasks, codec.zstd.Library, std.Unsafe } { is_right = read(args) }
+    if is_right { 0u8 } else { 1u8 }
+}
+priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    match move (try record.file.Recording.open_runs(args[0], .Today, mut unpacker)) {
+        .Err(_) => false
+        .Ok(on) => {
+            let is_right = if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args)) }
+            on.close()
+            is_right
+        }
+    }
+}
+priv fn options() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+priv fn asked() -> map.hour.Wanted {
+    let options = options()
+    let out = map.hour.Wanted.nothing()
+    for table in map.layers.run.LayerSet.of(options, map.layers.run.Heights { height: 150.0f32, target: .None }, LIMITS).wanted(.Every).tables {
+        for field in table.fields { out.add(record.file.Column { table: table.table, field }) }
+        out.add(record.file.Column { table: table.table, field: .Alive })
+    }
+    out
+}
+priv fn numbers_of(args: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in 2..args.len() {
+        let number: Option<u64> = try std.num.parse_u64(args[at])
+        if number is .Some(own) { out.push(own) }
+    }
+    out
+}
+priv fn line_of(run: record.file.RunDirectory) -> record.hour.Line {
+    record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+}
+priv fn time(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let (hour, count, step) = (given[0].to_i64().to_i32(), given[1], given[2].to_i64().to_i32())
+    let Option.Some(at) = on.runs.find_index({ own => own.directory.first <= hour && hour <= own.directory.through }) else { return false }
+    let run: view record.file.RunDirectory = on.runs[at].directory
+    let (wanted, line, near) = (asked(), line_of(run), map.hour.Near.nothing())
+    // With the looks, as the map asks for them.
+    if given.len() > 3 { for look in record.looks.LOOKS { wanted.look(look, record.looks.Rules.of([15000, 35000, 60000, 90000, 60000, 4])) } }
+    let (history, _) = map.hour.History.at_first(on, wanted, map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first })
+    let makers = [map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted)]
+    for own in mut makers { own.keep_sections() }
+    let chosen = makers[0].shown.choose(wanted)
+    let begun = std.perf.now_ns()
+    for number in 0..count { if (try makers[number % 2].go(on, history, near, line, std.num.min(hour + number.to_i64().to_i32() * step, run.through), chosen)) is .Err(_) { return false } }
+    std.sys.Stdio.eprintln("$count hours, $step apart, ${chosen.count()} columns: ${(std.perf.now_ns() - begun) / 1000 / std.num.max(count, 1)} us an hour")
+    true
+}
+/// A column of the walk: its epoch laid open, and its cells as they stand.
+priv struct Walked { table: u64, column: u64, rows: u64, eras: Vec<record.held.Era>, plane: record.file.Plane, first: i32, last: i32, opened: u64 }
+priv fn walk(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let (from, count, step) = (given[0].to_i64().to_i32(), given[1], given[2].to_i64().to_i32())
+    let Option.Some(at) = on.runs.find_index({ own => own.directory.first <= from && from <= own.directory.through }) else { return false }
+    let run: view record.file.RunDirectory = on.runs[at].directory
+    let columns: Vec<Walked> = []
+    for asked in asked().tables {
+        let Option.Some(table) = run.tables.find_index({ one => one.table == asked.table }) else { continue }
+        if run.tables[table].shape != .State { continue }
+        for field in asked.fields {
+            let Option.Some(column) = run.tables[table].columns.find_index({ one => one.field == field }) else { continue }
+            columns.push(Walked { table, column, rows: run.tables[table].rows(), eras: [], plane: record.file.Plane.with_capacity(.Number, 0), first: 0, last: -1, opened: 0 })
+        }
+    }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let room = record.held.StepRoom {}
+    let (opened, most): (u64, u64) = (0, 0)
+    for number in 0..count {
+        let hour = std.num.min(from + number.to_i64().to_i32() * step, run.through)
+        let (due, wanted): (Vec<u64>, Vec<record.held.Wanted>) = ([], [])
+        for i in 0..columns.len() {
+            if !columns[i].eras.is_empty() && columns[i].first <= hour && hour <= columns[i].last { continue }
+            let found = try on.container.epoch_at(run.tables[columns[i].table].columns[columns[i].column], run.first, hour, mut unpacker)
+            let .Ok(.Some(place)) = move found else { continue }
+            columns[i].first = place.entry.first
+            columns[i].last = place.entry.last
+            due.push(i)
+            wanted.push(record.held.Wanted { place, rows: columns[i].rows, share: map.hour.NEAR_SHARE })
+        }
+        let next: u64 = 0
+        for one in move record.held.eras_in(on, wanted, []) {
+            if move one is .Ok(eras) { columns[due[next]].eras = eras }
+            columns[due[next]].plane = record.file.Plane.with_capacity(run.tables[columns[due[next]].table].columns[columns[due[next]].column].kind, 0)
+            next += 1
+        }
+        opened += due.len()
+        let bytes: u64 = 0
+        for own in mut columns {
+            let Option.Some(era) = own.eras.find_index({ one => one.first <= hour && hour <= one.last }) else { continue }
+            if (try own.eras[era].take_on(hour, mut own.plane, mut room)) is .Err(_) { return false }
+            for one in own.eras { bytes += one.memory() }
+        }
+        most = std.num.max(most, bytes)
+    }
+    std.sys.Stdio.eprintln("walked $count hours, $step apart, ${columns.len()} columns: epochs laid open $opened, at most ${most / 1_000_000} MB of them at once")
+    true
+}
+priv const RUNS_COMPARED: u64 = 6
+priv fn compare(on: record.file.Recording, only: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let wanted = asked()
+    // Any rules will do: both sides take the same.
+    for look in record.looks.LOOKS { wanted.look(look, record.looks.Rules.of([15000, 35000, 60000, 90000, 60000, 4])) }
+    let start: view record.file.RunDirectory = on.runs[0].directory
+    let (history, _) = map.hour.History.at_first(on, wanted, map.hour.Moment { at: record.file.RunHour { run: start.run, hour: start.first }, read_from: start.first })
+    let near = map.hour.Near.nothing()
+    let (hours, cells, wrong): (u64, u64, Vec<str>) = (0, 0, [])
+    // Of a long campaign some of its runs, spread over all of it.
+    let apart = std.num.max(on.runs.len() / RUNS_COMPARED, 1)
+    for number in 0..std.num.min(on.runs.len(), RUNS_COMPARED) {
+        if only.len() > 0 && only[0] != number { continue }
+        let run: view record.file.RunDirectory = on.runs[number * apart].directory
+        let line = line_of(run)
+        let (one, two) = (map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted))
+        one.keep_sections()
+        let chosen = one.shown.choose(wanted)
+        for part in 1..4i32 {
+            if only.len() > 1 && only[1] != part.to_u32().to_u64() { continue }
+            let hour = run.first + (run.through - run.first) / 4 * part
+            for step in [0i32, 1, 1, 1, 24, 24, 13, 78, -1, -1, -24, -78, 300, -24, 1] {
+                hour = std.num.clamp(hour + step, run.first, run.through)
+                if (try one.go(on, history, near, line, hour, chosen)) is .Err(_) { wrong.push("no hour $hour") }
+                wrong.append_move(one.shown.differences(history, on, chosen, mut cells))
+                if (try two.go(on, history, near, line, std.num.min(hour + 20, run.through), chosen)) is .Err(_) { wrong.push("no hour $hour") }
+                wrong.append_move(two.shown.differences(history, on, chosen, mut cells))
+                hours += 2
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("$hours hours, $cells cells, ${wrong.len()} differ")
+    for i in 0..std.num.min(wrong.len(), 8) { std.sys.Stdio.eprintln("  ${wrong[i]}") }
+    wrong.is_empty() && cells > 0
+}

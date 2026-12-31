@@ -334,6 +334,8 @@ test "a search is looked for beside the frames, and the widget keeps its picture
         let first = board.search_job(opened, true)
         assert first is .Some(job) && !job.due.is_ahead() && job.missing.len() == 1 && board.search_job(opened, true) is .None
         if move first is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert !found.is_ahead() && board.take_search(opened, move found) }
+        // It is there, though the page has not been answered with it yet: nobody looks for it a second time.
+        assert board.search_job(opened, false) is .None
         assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.given.searches.due.is_empty()
         // An hour later it goes on from there, and after a jump it is made anew.
         assert opened.turn(0, PageHour { hour: 5_001 }, mut board) == .Answered && board.waiting().is_empty()

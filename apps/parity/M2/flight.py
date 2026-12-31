@@ -22,7 +22,7 @@ its hour for more than BEHIND pictures. --chooses MODE picks another map mode in
 BEHIND pictures, and the new colours have to come. --clicks N (or held) marks a division, a wing and an air base in the Nth picture of --opens, or as soon as everything is held: no layer that was to be seen may
 be gone behind it, no hour may wait for it, no file be read, and what was marked has to come. Beside the thread's own time every flight says the time that passed. --over lays the interface with its counters over the map.
 --screen hands no picture over while the card has two of them, as a window does: a card that needs more than 16.7 ms holds up whoever draws.
---even looks where the figure and the counter of each stack are drawn between the hours, in a flight whose cost counts for nothing: when a layer is late they stay with the units that are still there. It needs --over. --cores N gives the program so many processors; its limit is 16.7 ms, the time of a picture on the screen.
+--even looks where the figure and the counter of each stack are drawn between the hours, in a flight whose cost counts for nothing: when a layer is late they stay with the units that are still there. It needs --over. With it stands how often the counter or figure of a unit leapt while the unit itself did not. --sees TAG looks as another country. --cores N gives the program so many processors; its limit is 16.7 ms, the time of a picture on the screen.
 """
 import collections
 import os
@@ -318,6 +318,10 @@ def judge(path, limit, worst, column, requested=()):
                 faults.append(f"paced: {lost} of {len(paced)} beats went without a picture")
             if len({row["asked"] for row in paced}) > 1 and distinct <= 1:
                 faults.append(f"paced: shown hour stood at {paced[0]['shown']} through all {len(paced)} pictures while asked moved")
+    for flight, *numbers, cases in [line.split("\t") for line in told.get("leaps", "").split("\n") if line]:
+        for what, (steps, leaps, longest) in (("counters", numbers[:3]), ("figures", numbers[3:6]), ("columns of who stands", numbers[6:9])):
+            print(f"{flight}: {what} leapt {leaps} times in {steps} steps of a unit, {float(longest):.2f} at most")
+        print(f"{flight}: divisions went on in {numbers[9]} steps, {numbers[10]} of them farther than anybody walks, {float(numbers[11]):.2f} at most, and stood still on their way {numbers[12]} times")
     evens = [line.split("\t") for line in told.get("even", "").split("\n") if line]
     for flight, pictures, apart, looks, moving, stacks, splits, far, most, judged, wrong, unknown, walking, unsure, worst, cases in evens:
         print(f"{flight}: figures and counters were built last for different hours in {apart} of {pictures} pictures; {looks} looks at figures and counters, {moving} under way, {stacks} for more than one unit, "
@@ -379,11 +383,11 @@ def main():
     if name == "late":
         words.remove("--late")
     said_too = []
-    for word in ("over", "near", "even", "films", "dealt", "screen", "brief"):
+    for word in ("over", "near", "even", "films", "dealt", "screen", "brief", "wide"):
         if "--" + word in words:
             words.remove("--" + word)
             said_too.append(word)
-    for word in ("opens", "drags", "leaps", "flings", "swings", "steps", "chooses", "clicks", "paced", "dear", "fixed"):
+    for word in ("opens", "drags", "leaps", "flings", "swings", "steps", "chooses", "clicks", "paced", "dear", "fixed", "sees"):
         speed = taken(words, "--" + word, None)
         if speed:
             said_too += [word, speed]

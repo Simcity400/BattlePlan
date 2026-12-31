@@ -37,18 +37,18 @@ fn stand_of(province: u32, state: u32, area: u32, owner: u32) -> Stand {
 test "places share a column by the height of the camera" {
     let stands = [stand_of(1, 1, 1, 1), stand_of(2, 1, 1, 1), stand_of(3, 2, 1, 2)]
     let room = GroupRoom.new()
-    room.group(stands, [Level.None, Level.None, Level.None], [], { _, _ => true })
+    room.group(stands, [Level.None, Level.None, Level.None], { _, _ => true })
     assert room.groups.len() == 3 && room.members == [0u32, 1, 2]
-    room.group(stands, [Level.Province, Level.Province, Level.Province], [], { _, _ => true })
+    room.group(stands, [Level.Province, Level.Province, Level.Province], { _, _ => true })
     assert room.groups.len() == 3
-    room.group(stands, [Level.State, Level.State, Level.State], [], { _, _ => false })
+    room.group(stands, [Level.State, Level.State, Level.State], { _, _ => false })
     assert room.groups.len() == 2 && room.groups[0].count == 2 && room.members == [0u32, 1, 2]
     // From high up everybody in a region shares, whoever he is.
-    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], [], { _, _ => false })
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], { _, _ => false })
     assert room.groups.len() == 1 && room.groups[0].count == 3
     // Nobody leads the first one, so it stays alone.
     stands[0].owner = 0
-    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], [], { _, _ => false })
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], { _, _ => false })
     assert room.groups.len() == 2 && room.groups[0].count == 1 && room.groups[1].count == 2
 }
 
@@ -57,27 +57,27 @@ test "ships and others never share a column, and a huge region falls back to its
     stands[1].is_sea = true
     let room = GroupRoom.new()
     let levels = [Level.Strategic, Level.Strategic, Level.Strategic, Level.Strategic]
-    room.group(stands, levels, [], { _, _ => true })
+    room.group(stands, levels, { _, _ => true })
     assert room.groups.len() == 2 && room.members == [0u32, 2, 3, 1]
     for at in 0..stands.len() { stands[at].is_area_huge = true }
-    room.group(stands, levels, [], { _, _ => true })
+    room.group(stands, levels, { _, _ => true })
     assert room.groups.len() == 3 && room.members == [0u32, 2, 1, 3]
     for at in 0..stands.len() { stands[at].is_state_huge = true }
-    room.group(stands, levels, [], { _, _ => true })
+    room.group(stands, levels, { _, _ => true })
     assert room.groups.len() == 4
 }
 
 test "places at sea have no state and share a column by their region alone" {
     let stands = [stand_of(1, 0, 4, 1), stand_of(2, 0, 4, 1), stand_of(3, 5, 4, 1)]
     let room = GroupRoom.new()
-    room.group(stands, [Level.Province, Level.Province, Level.Province], [], { _, _ => false })
+    room.group(stands, [Level.Province, Level.Province, Level.Province], { _, _ => false })
     assert room.groups.len() == 2 && room.members == [0u32, 1, 2]
 }
 
 test "a place stands in every column that takes it" {
     let stands = [stand_of(1, 1, 1, 1), stand_of(2, 1, 1, 2), stand_of(3, 1, 1, 3)]
     let room = GroupRoom.new()
-    room.group(stands, [Level.State, Level.State, Level.State], [], { _, other => other == 3 })
+    room.group(stands, [Level.State, Level.State, Level.State], { _, other => other == 3 })
     assert room.groups.len() == 2 && room.members == [0u32, 2, 1, 2]
 }
 
@@ -85,16 +85,16 @@ test "a column goes by the lowest level in it" {
     let room = GroupRoom.new()
     // The second one is there only because both are seen from high up, so one that is seen from lower down cannot come in.
     let stands = [stand_of(1, 1, 1, 1), stand_of(2, 2, 1, 1), stand_of(3, 1, 1, 1)]
-    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], [], { _, _ => true })
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], { _, _ => true })
     assert room.groups.len() == 2 && room.members == [0u32, 1, 2]
     stands[1].state = 1
-    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], [], { _, _ => true })
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], { _, _ => true })
     assert room.groups.len() == 1
     // A state may lie in two regions. Its column takes whoever is seen from high up as well.
     let split = [stand_of(1, 1, 1, 1), stand_of(2, 1, 2, 1)]
-    room.group(split, [Level.State, Level.Strategic], [], { _, _ => true })
+    room.group(split, [Level.State, Level.Strategic], { _, _ => true })
     assert room.groups.len() == 1
-    room.group(split, [Level.Strategic, Level.Strategic], [], { _, _ => true })
+    room.group(split, [Level.Strategic, Level.Strategic], { _, _ => true })
     assert room.groups.len() == 2
 }
 
@@ -104,13 +104,13 @@ test "only the strategic place of a railway gun is offset, even across the seam"
     for at in 0..stands.len() { stands[at].middle = .Some([10.0f32, 0.0f32, 30.0f32]) }
     let room = GroupRoom.new()
     let high = [Level.Strategic, Level.Strategic]
-    room.group(stands, high, [], { _, _ => true })
-    room.settle(stands, high, [], 100.0f32)
+    room.group(stands, high, { _, _ => true })
+    room.settle(stands, high, 100.0f32)
     assert room.groups.len() == 2 && room.groups[0].at == [10.0f32, 0.0f32, 30.0f32]
     assert room.groups[1].at == [98.0f32, 0.0f32, 33.0f32]
     let low = [Level.State, Level.State]
-    room.group(stands, low, [], { _, _ => true })
-    room.settle(stands, low, [], 100.0f32)
+    room.group(stands, low, { _, _ => true })
+    room.settle(stands, low, 100.0f32)
     assert room.groups.len() == 1 && room.groups[0].at[0] == 8.5f32
 }
 
@@ -119,21 +119,21 @@ test "a column stands in the middle of its places, also over the seam" {
     stands[1].at = [4.0f32, 2.0f32, 6.0f32]
     let room = GroupRoom.new()
     let levels = [Level.State, Level.State]
-    room.group(stands, levels, [], { _, _ => false })
-    room.settle(stands, levels, [], 100.0f32)
+    room.group(stands, levels, { _, _ => false })
+    room.settle(stands, levels, 100.0f32)
     assert room.groups.len() == 1 && room.groups[0].at == [1.0f32, 1.0f32, 3.0f32]
     // From high up it is the middle of the region.
     for at in 0..stands.len() { stands[at].middle = .Some([40.0f32, 0.0f32, 30.0f32]) }
     let above = [Level.Strategic, Level.Strategic]
-    room.group(stands, above, [], { _, _ => false })
-    room.settle(stands, above, [], 100.0f32)
+    room.group(stands, above, { _, _ => false })
+    room.settle(stands, above, 100.0f32)
     assert room.groups[0].at == [40.0f32, 0.0f32, 30.0f32]
 }
 
 @budget(max_heap_allocs: 0)
 priv fn group_again(mut room: GroupRoom, stands: [Stand], levels: [Level]) {
-    room.group(stands, levels, [], { _, _ => false })
-    room.settle(stands, levels, [], 1000.0f32)
+    room.group(stands, levels, { _, _ => false })
+    room.settle(stands, levels, 1000.0f32)
 }
 test "columns are put together again without new memory" {
     let (stands, levels): (Vec<Stand>, Vec<Level>) = ([], [])
@@ -142,7 +142,7 @@ test "columns are put together again without new memory" {
         levels.push(.State)
     }
     let room = GroupRoom.new()
-    room.group(stands, levels, [], { _, _ => false })
+    room.group(stands, levels, { _, _ => false })
     let count = room.groups.len()
     group_again(mut room, stands, levels)
     assert room.groups.len() == count && count == 180
@@ -171,20 +171,19 @@ priv fn Parting.row(own: Parting, unit: map.base.Unit, hour: i32) -> Option<Part
         .Remains => .Some(PartingRow { province: 1, kind: 0, at: 0.0 })
     }
 }
-/// The stands as the layer of an hour has them, the one with 2 in it last.
+/// The stacks as the layer of an hour has them.
 priv fn StackRoom.stand_parted(mut room: StackRoom, parting: Parting, hour: i32) {
     room.clear_stands()
     for number in 1u64..3 {
         let .Some(own) = parting.row(.Division(number), hour) else { continue }
         room.units.push(StackUnit { unit: .Division(number), ..blank_unit(0) })
-        let last = room.stands.len()
-        if last > 0 && room.stands[last - 1].province == own.province && room.stands[last - 1].kind == own.kind {
-            room.stands[last - 1].count += 1
+        if room.homes.len() > 0 && room.homes[room.homes.len() - 1].province == own.province && room.homes[room.homes.len() - 1].kind == own.kind {
+            let first = room.homes.len() - 1
+            room.units[room.units.len() - 1].home = first.to_u32()
+            room.units[room.units.len() - 1].place = room.units.len().to_u32() - 1
             continue
         }
-        room.stands.push(Stand { province: own.province, kind: own.kind, at: [own.at, 0.0, 0.0], first: room.units.len().to_u32() - 1, count: 1, ..stand_of(0, 1, 1, 1) })
-        room.rests.push([own.at, 0.0, 0.0])
-        room.leads.push(.Division(number))
+        room.settle_in(Home { province: own.province, kind: own.kind, at: [own.at, 0.0, 0.0] }, room.units.len() - 1)
     }
 }
 
@@ -194,11 +193,9 @@ test "a late counter drops only confirmed losses and a late fleet takes its bert
         room.stand_parted(Parting { follows: 107, first: .IsLost, second: .IsLost }, 106)
         let fleet = map.base.Unit.TaskForce(3)
         room.units.push(StackUnit { unit: fleet, ..blank_unit(0) })
-        room.stands.push(Stand { first: 2, is_sea: true, ..stand_of(2, 2, 2, 2) })
-        room.rests.push([2.0f32, 0.0, 0.0])
-        room.leads.push(fleet)
+        room.settle_in(Home { province: 2, kind: 0, at: [2.0f32, 0.0, 0.0] }, 2)
         for tick in 0..4i32 {
-            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
             room.move_along(107, mut glides, { units, mut glides =>
                 if tick == 1 {
                     glides.note_absent(.Division(1), 107)
@@ -207,12 +204,13 @@ test "a late counter drops only confirmed losses and a late fleet takes its bert
                 if tick == 2 { assert units == [map.base.Unit.Division(2)]; glides.note_absent(.Division(2), 107) }
                 if tick == 3 { assert false }
             }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
-            if tick == 1 { assert room.leads[0] == .Division(2) }
-            assert room.stands[1].at[0] == (if tick == 0 { 2.0f32 } else { 13.0f32 })
+            assert room.stands.len() == (if tick < 2 { 2u64 } else { 1u64 })
+            if tick == 1 { assert room.stands[0].count == 1 && room.units[room.stands[0].first.to_u64()].unit == .Division(2) }
+            assert room.stands[room.stands.len() - 1].is_sea && room.stands[room.stands.len() - 1].at[0] == (if tick == 0 { 2.0f32 } else { 13.0f32 })
             for level in [Level.None, Level.Strategic] {
-                room.groups.group(room.stands, [level, level], room.come, { _, _ => false })
-                assert room.groups.members.len() == (if tick < 2 { 2u64 } else { 1u64 })
-                if tick >= 2 { assert room.groups.members[0] == 1 }
+                let levels: Vec<Level> = [level for _ in room.stands]
+                room.groups.group(room.stands, levels, { _, _ => false })
+                assert room.groups.members.len() == room.stands.len()
             }
         }
     }
@@ -233,7 +231,7 @@ test "the counter of a stack stays with the units that stay, however late its la
                 let (clock, past) = (100.0 + tick.to_f64() * speed / 60.0, 100.0 + std.num.max(tick - late, 0).to_f64() * speed / 60.0)
                 let (hour, of, behind) = (clock.to_i32(), past.to_i32(), std.num.max(clock - back, 100.0))
                 glides.begin(map.reads.routes.GlideFrame {
-                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
                 })
                 if built != of {
                     built = of
@@ -242,7 +240,7 @@ test "the counter of a stack stays with the units that stay, however late its la
                 room.move_along(hour, mut glides, { units, mut glides =>
                     for unit in units { if !glides.knows(unit, hour) && own.row(unit, hour) is .Some(told) { glides.follow(unit, hour, told.province, told.kind, .None, [told.at, 0.0, 0.0], .None, .None, 4096.0) } }
                 }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
-                let at = room.stands[room.stands.len() - 1].at[0]
+                let at = room.stand_with(.Division(2)).at[0]
                 // An hour of its way in the pictures of an hour, or in one where all leap at the full hour.
                 let most: f32 = if speed > 15.0 { 4.01 } else { 10.01 }
                 assert at - last >= -0.001f32 && at - last < most
@@ -254,10 +252,15 @@ test "the counter of a stack stays with the units that stay, however late its la
         // In a drag all stand where their layer has them.
         let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
         room.stand_parted(partings[0], 100)
-        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
+        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
         room.move_along(107, mut glides, { units, mut glides => assert units.is_empty() && !glides.are_running() }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
         assert room.stands.len() == 1 && room.stands[0].at == [0.0f32, 0.0f32, 0.0f32]
     }
+}
+priv fn StackRoom.stand_with(room: StackRoom, unit: map.base.Unit) -> Stand {
+    let none = Stand { count: 0, ..stand_of(0, 0, 0, 0) }
+    for stand in room.stands { for at in stand.first.to_u64()..stand.end() { if room.units[at].unit == unit { return stand } } }
+    none
 }
 
 /// Units 1 to 6 that march between provinces, which lie ten apart: who goes, in which hour, and where to. Rising by hour. At first all are in province 1.
@@ -292,11 +295,9 @@ priv fn StackRoom.stand_marching(mut room: StackRoom, own: Marches, hour: i32) {
         }
         if here.is_empty() { continue }
         here.sort()
-        let at: [f32; 3] = [province.to_f32() * 10.0f32, 0.0f32, 0.0f32]
-        room.stands.push(Stand { province, at, first: room.units.len().to_u32(), count: here.len().to_u32(), ..stand_of(0, 1, 1, 1) })
-        room.rests.push(at)
-        room.leads.push(.Division(here[0].1))
+        let first = room.units.len()
         for (_, unit) in here { room.units.push(StackUnit { unit: .Division(unit), ..blank_unit(0) }) }
+        room.settle_in(Home { province, kind: 0, at: [province.to_f32() * 10.0f32, 0.0f32, 0.0f32] }, first)
     }
 }
 /// Where a unit is that goes evenly between the hours that pictures have shown.
@@ -311,10 +312,10 @@ priv fn Marches.goes(own: Marches, unit: u64, shown: [i32], behind: f64) -> f32 
     let (from_, to) = (own.at(unit, before).0.to_f64() * 10.0, own.at(unit, next).0.to_f64() * 10.0)
     (if next > before { from_ + (to - from_) * (behind - before.to_f64()) / (next - before).to_f64() } else { from_ }).to_f32()
 }
-/// Plays the marches and holds every counter to the unit that has been in its province the longest of those that are still there. Answers how often the first one of a stand had left while
-/// others stayed.
+/// Plays the marches and holds every unit to its counter: whoever stands is at the counter of his stack, and whoever is still on his way has another one, which goes with the first of those that
+/// come. Answers in how many looks somebody came to where others stood.
 priv fn march(own: Marches, speed: f64, late: i32) -> u64 needs { sys.maths.C } {
-    let (room, glides, built, parted): (StackRoom, map.reads.routes.Glides, i32, u64) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0)
+    let (room, glides, built, coming): (StackRoom, map.reads.routes.Glides, i32, u64) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0)
     let shown: Vec<i32> = []
     // Below 15 hours a second everything goes with the clock, else an hour behind it.
     let back = if speed < 15.0 { 0.0 } else { 1.0 }
@@ -322,7 +323,7 @@ priv fn march(own: Marches, speed: f64, late: i32) -> u64 needs { sys.maths.C } 
         let clock = 100.0 + tick.to_f64() * speed / 60.0
         let (hour, of, behind) = (clock.to_i32(), (100.0 + std.num.max(tick - late, 0).to_f64() * speed / 60.0).to_i32(), std.num.max(clock - back, 100.0))
         glides.begin(map.reads.routes.GlideFrame {
-            time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+            time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
         })
         if shown.is_empty() || shown[shown.len() - 1] != hour { shown.push(hour) }
         if built != of {
@@ -336,24 +337,20 @@ priv fn march(own: Marches, speed: f64, late: i32) -> u64 needs { sys.maths.C } 
                 glides.follow(unit, hour, province, 0, .None, [province.to_f32() * 10.0f32, 0.0, 0.0], .None, .None, 4096.0)
             }
         }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        let looked: u64 = 0
         for stand in room.stands {
-            let (longest, fits) = (std.i32.MAX, false)
             for at in stand.first.to_u64()..stand.end() {
                 let .Division(number) = room.units[at].unit else { continue }
-                let (province, since) = own.at(number, hour)
-                if province == stand.province { longest = std.num.min(longest, since) } else if at == stand.first.to_u64() { parted += 1 }
+                looked += 1
+                assert own.at(number, hour).0 == stand.province
+                if stand.kind != 0 && at > stand.first.to_u64() { continue }
+                assert (own.goes(number, shown, behind) - stand.at[0]).abs() < 0.01f32
             }
-            for at in stand.first.to_u64()..stand.end() {
-                let .Division(number) = room.units[at].unit else { continue }
-                let (province, since) = own.at(number, hour)
-                // Where nobody is left the counter goes with one of those that were there.
-                if longest != std.i32.MAX && (province != stand.province || since != longest) { continue }
-                if (own.goes(number, shown, behind) - stand.at[0]).abs() < 0.01f32 { fits = true }
-            }
-            assert fits
+            if stand.kind != 0 && room.stands.any({ other => other.province == stand.province && other.kind == 0 }) { coming += 1 }
         }
+        assert looked == 6
     }
-    parted
+    coming
 }
 
 test "a counter never goes back to where a unit was before it came to lead, whoever marches with whom" {
@@ -364,33 +361,32 @@ test "a counter never goes back to where a unit was before it came to lead, whoe
         ]
         for seed in 1u64..7 { marches.push(marches_of(seed)) }
         for own in marches { for speed in [5.0f64, 15.0, 24.0, 60.0, 168.0] { for late in [0i32, 1, 3, 5, 7] {
-            let parted = march(own, speed, late)
-            assert late == 0 || parted > 0
+            let coming = march(own, speed, late)
+            assert speed < 15.0 || coming > 0
         } } }
     }
 }
 
-test "a stand that comes to where another one is shares its column, and the counter says what both are together" {
+test "a stack stands still while somebody comes to it, also where the new layer names the newcomer first" {
     provide { sys.maths.C } {
-        // 1 goes in hour 107 to where 2 and 3 stand, in another state. The owners are strangers and the layer is five pictures late.
-        for level in [Level.None, Level.Province, Level.State] {
-            let (room, glides, built, joined): (StackRoom, map.reads.routes.Glides, i32, u32) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0)
+        // 1 goes in hour 107 to where 2 and 3 stand. The layer is so many pictures late and has the newcomer before them.
+        for late in [0i32, 1, 5] {
+            let (room, glides, built, came, last): (StackRoom, map.reads.routes.Glides, i32, u32, f32) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0, 0.0)
             for tick in 0..40i32 {
-                let (clock, of) = (100.0 + tick.to_f64() * 0.4, (100.0 + std.num.max(tick - 5, 0).to_f64() * 0.4).to_i32())
+                let (clock, of) = (100.0 + tick.to_f64() * 0.4, (100.0 + std.num.max(tick - late, 0).to_f64() * 0.4).to_i32())
                 let (hour, behind) = (clock.to_i32(), std.num.max(clock - 1.0, 100.0))
                 glides.begin(map.reads.routes.GlideFrame {
-                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, game_speed: .Some(4), speeds: [1.0, 1.0]
+                    icons: .Some(map.reads.routes.IconGlide.of(10_000.0f32, 1.0f32 / 60.0f32, 0.25f32)), still: false, starts: tick == 0
                 })
                 if built != of {
                     built = of
                     room.clear_stands()
-                    for number in 1u64..4 { room.units.push(StackUnit { unit: .Division(number), ..blank_unit(0) }) }
-                    let both: Vec<(u32, f32, u32, u32)> = if of < 107 { [(1u32, 0.0f32, 0u32, 1u32), (2, 10.0, 1, 2)] } else { [(2u32, 10.0f32, 0u32, 3u32)] }
-                    for (province, at, first, count) in both {
-                        room.stands.push(Stand { province, kind: 0, at: [at, 0.0, 0.0], first, count, ..stand_of(0, province, 1, province) })
-                        room.rests.push([at, 0.0, 0.0])
-                        room.leads.push(.Division(first.to_u64() + 1))
-                    }
+                    room.units.push(StackUnit { unit: .Division(1), ..blank_unit(0) })
+                    if of < 107 { room.settle_in(Home { province: 1, kind: 0, at: [0.0f32, 0.0, 0.0] }, 0) }
+                    let first: u64 = if of < 107 { 1 } else { 0 }
+                    for number in 2u64..4 { room.units.push(StackUnit { unit: .Division(number), ..blank_unit(0) }) }
+                    room.settle_in(Home { province: 2, kind: 0, at: [10.0f32, 0.0, 0.0] }, first)
                 }
                 room.move_along(hour, mut glides, { units, mut glides =>
                     for unit in units { if !glides.knows(unit, hour) {
@@ -398,27 +394,74 @@ test "a stand that comes to where another one is shares its column, and the coun
                         glides.follow(unit, hour, if is_there { 2 } else { 1 }, 0, .None, [if is_there { 10.0f32 } else { 0.0f32 }, 0.0, 0.0], .None, .None, 4096.0)
                     } }
                 }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
-                let levels: Vec<Level> = [level for _ in room.stands]
-                room.groups.group(room.stands, levels, room.come, { _, _ => false })
-                let shown: u32 = 0
-                for member in room.groups.groups[room.groups.groups.len() - 1].first.to_u64()..room.groups.groups[room.groups.groups.len() - 1].end() { shown += room.stands[room.groups.members[member].to_u64()].count }
-                // On its way it has a counter of its own, and there the two never lie over each other.
-                assert room.groups.groups.len() == (if behind < 107.0 { 2u64 } else { 1u64 }) && shown == (if behind < 107.0 { 2u32 } else { 3u32 })
-                if room.stands.len() == 2 && room.groups.groups.len() == 1 { joined += 1 }
+                let (stays, comes) = (room.stand_with(.Division(2)), room.stand_with(.Division(1)))
+                assert stays.at[0] == 10.0f32 && stays.count == (if behind < 107.0 { 2u32 } else { 3u32 })
+                assert room.units[stays.first.to_u64()].unit == .Division(2)
+                // Its own counter goes with it until it is there. No picture takes more than the icon's share of the way, which is a half here.
+                assert comes.count == (if behind < 107.0 { 1u32 } else { 3u32 }) && comes.at[0] >= last && (comes.count == 3 || comes.at[0] - last <= 5.01f32)
+                if comes.at[0] > 0.0f32 && comes.at[0] < 10.0f32 { came += 1 }
+                last = comes.at[0]
+                let levels: Vec<Level> = [Level.None for _ in room.stands]
+                room.groups.group(room.stands, levels, { _, _ => false })
+                assert room.groups.groups.len() == room.stands.len()
             }
-            assert joined > 0
+            assert came > 1 && last == 10.0f32
         }
-        let room = GroupRoom.new()
-        // Who fights on the other side keeps its own.
-        let stands: Vec<Stand> = [Stand { owner: 1, ..stand_of(1, 1, 1, 1) }, Stand { owner: 2, ..stand_of(2, 1, 1, 1) }]
-        room.group(stands, [Level.None, Level.None], [Come { who: 0, whom: 1 }], { _, _ => false })
-        assert room.groups.len() == 2
-        // From high up who has come counts in the region where it is now, behind the one that was there.
-        let middles: Vec<Stand> = [Stand { middle: .Some([40.0f32, 0.0f32, 30.0f32]), ..stand_of(1, 1, 1, 1) }, Stand { middle: .Some([80.0f32, 0.0f32, 30.0f32]), ..stand_of(2, 2, 2, 1) }]
-        let high = [Level.Strategic, Level.Strategic]
-        room.group(middles, high, [Come { who: 0, whom: 1 }], { _, _ => false })
-        room.settle(middles, high, [Come { who: 0, whom: 1 }], 1000.0f32)
-        assert room.groups.len() == 1 && room.members == [1u32, 0] && room.groups[0].at == [80.0f32, 0.0f32, 30.0f32]
+    }
+}
+
+/// A picture of the camera at this level.
+priv fn StackRoom.shows(mut room: StackRoom, mut glides: map.reads.routes.Glides, frame: map.reads.routes.GlideFrame, stands: [Stand], level: Level) {
+    glides.begin(frame)
+    room.stands = stands.to_vec()
+    room.levels = [level for _ in stands]
+    room.groups.group(room.stands, room.levels, { _, _ => false })
+    room.groups.settle(room.stands, room.levels, 4096.0f32)
+    room.glide_columns(mut glides, 4096.0f32)
+}
+
+test "a column goes evenly to its new middle when somebody comes, and its counters come out of it when the camera comes down" {
+    provide { sys.maths.C } {
+        let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
+        let rules = map.reads.routes.IconGlide.of(0.0f32, 1.0f32 / 60.0f32, 0.0001f32)
+        let frame = map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], icons: .Some(rules), still: false, starts: false }
+        let stays = Stand { owner: 1, kind: 0, at: [10.0f32, 0.0, 0.0], ..stand_of(2, 1, 1, 1) }
+        let comes = Stand { kind: 1, at: [20.0f32, 0.0, 0.0], ..stays }
+        room.shows(mut glides, frame, [stays], .Province)
+        assert room.groups.groups.len() == 1 && room.groups.groups[0].at[0] == 10.0f32 && !room.is_gliding
+        // The middle leaps by 5, the column takes the icon's share of the way in each picture.
+        let last: f32 = 10.0
+        for _ in 0..30u64 {
+            room.shows(mut glides, frame, [stays, comes], .Province)
+            let at = room.groups.groups[0].at[0]
+            assert room.groups.groups.len() == 1 && at >= last && at - last <= 1.01f32 && glides.are_running() == room.is_gliding
+            last = at
+        }
+        assert last > 14.9f32
+        // Another level makes another column, which stands at its place at once.
+        room.shows(mut glides, frame, [stays, comes], .State)
+        assert room.groups.groups[0].at[0] == 15.0f32
+        room.shows(mut glides, frame, [stays, comes], .None)
+        assert room.groups.groups.len() == 2 && room.groups.groups[0].at[0] == 14.0f32 && room.groups.groups[1].at[0] == 16.0f32 && room.is_gliding
+        for _ in 0..60u64 { room.shows(mut glides, frame, [stays, comes], .None) }
+        assert room.groups.groups[0].at == stays.at && room.groups.groups[1].at == comes.at && !room.is_gliding
+    }
+}
+
+test "in one slot the province's list says who is first, and not the kinds that the layer has them by" {
+    provide { sys.maths.C } {
+        // 1 stands in the list before 2. It waits to go on, 2 has come to stay, so the layer has 2 first.
+        let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
+        for (id, kind, ordinal) in [(2u64, 0u32, 1u32), (1, 1, 0)] {
+            room.units.push(StackUnit { unit: .Division(id), ordinal, ..blank_unit(0) })
+            room.settle_in(Home { province: 7, kind, at: [id.to_f32(), 0.0, 0.0] }, room.units.len() - 1)
+        }
+        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
+        // Both take the slot of those that go to the first neighbour.
+        room.move_along(107, mut glides, { units, mut glides =>
+            for unit in units { glides.follow(unit, 107, 7, 1, .None, [if unit == .Division(1) { 1.0f32 } else { 2.0f32 }, 0.0, 0.0], .None, .None, 4096.0) }
+        }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        assert room.stands.len() == 1 && room.stands[0].count == 2 && room.units[0].unit == .Division(1) && room.stands[0].at[0] == 1.0f32
     }
 }
 
@@ -431,57 +474,28 @@ test "two divisions arriving from different regions belong to the same new stack
             AreaSize { number: 3, extent: 10.0, middle: [300.0, 0.0, 0.0] }
         ]
         for id in order {
-            let unit = map.base.Unit.Division(id.to_u64())
-            room.units.push(StackUnit { unit, ..blank_unit(0) })
-            let stand = Stand { first: room.stands.len().to_u32(), middle: .Some(room.areas.regions[id.to_u64() - 1].middle), ..stand_of(id, id, id, id) }
-            room.stands.push(stand)
-            room.rests.push(stand.at)
-            room.leads.push(unit)
+            room.units.push(StackUnit { unit: .Division(id.to_u64()), ..blank_unit(0) })
+            room.units[room.units.len() - 1].owner = 1
+            room.settle_in(Home { province: id, kind: 0, at: [id.to_f32(), 0.0f32, 0.0f32] }, room.units.len() - 1)
         }
-        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
+        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
         room.move_along(107, mut glides, { units, mut glides =>
             for unit in units { glides.follow(unit, 107, 3, 0, .None, [3.0f32, 0.0, 0.0], .None, .None, 4096.0) }
         }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
-        assert room.stands[0].at == room.stands[1].at && room.come.len() == 1
+        assert room.stands.len() == 1 && room.stands[0].count == 2 && room.stands[0].at == [3.0f32, 0.0, 0.0]
         for level in [Level.None, Level.Province, Level.State, Level.Strategic] {
-            room.groups.group(room.stands, [level, level], room.come, { _, _ => false })
-            assert room.groups.groups.len() == 1 && room.groups.members == [0u32, 1]
-            room.groups.settle(room.stands, [level, level], room.come, 4096.0f32)
+            room.groups.group(room.stands, [level], { _, _ => false })
+            assert room.groups.groups.len() == 1 && room.groups.members == [0u32]
+            room.groups.settle(room.stands, [level], 4096.0f32)
             assert room.groups.groups[0].at[0] == (if level == .Strategic { 300.0f32 } else { 3.0f32 })
         }
-        // A still picture uses the layer's own province and middle again.
-        glides.begin(map.reads.routes.GlideFrame { time: 2.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
+        // A still picture uses the layer's own provinces and middles again.
+        glides.begin(map.reads.routes.GlideFrame { time: 2.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
         room.move_along(107, mut glides, { _, mut _glides => () }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
-        room.groups.group(room.stands, [Level.Strategic, Level.Strategic], room.come, { _, _ => false })
-        room.groups.settle(room.stands, [Level.Strategic, Level.Strategic], room.come, 4096.0f32)
-        assert room.groups.groups.len() == 2 && room.come.is_empty()
-        for at in 0..2u64 { assert room.groups.groups[at].at == room.areas.regions[order[at].to_u64() - 1].middle }
+        room.groups.group(room.stands, [Level.Strategic, Level.Strategic], { _, _ => false })
+        room.groups.settle(room.stands, [Level.Strategic, Level.Strategic], 4096.0f32)
+        assert room.groups.groups.len() == 2 && room.groups.groups[0].at == room.areas.regions[0].middle && room.groups.groups[1].at == room.areas.regions[1].middle
     } }
-}
-
-test "a free camera sees the same two divisions together near the ground with another region in the distance" {
-    let room = GroupRoom.new()
-    let first = stand_of(1, 1, 1, 1)
-    let stands = [first, Stand { at: first.at, ..stand_of(2, 2, 2, 2) }, stand_of(3, 3, 3, 3)]
-    let arrivals = [Come { who: 1, whom: 0, same_stack: true }]
-    for far in [Level.None, Level.State, Level.Strategic] {
-        room.group(stands, [Level.None, Level.None, far], arrivals, { _, _ => false })
-        assert room.groups.len() == 2 && room.groups[0].count == 2 && room.members == [0u32, 1, 2]
-    }
-}
-
-test "a state's column stands still while a stack comes to where another one of the state stands" {
-    // Two places of state 2, and a division of state 1 that has come to the first of them before the layer knows of it.
-    let stands: Vec<Stand> = [Stand { at: [100.0f32, 0.0f32, 0.0f32], ..stand_of(1, 1, 1, 1) }, Stand { at: [100.0f32, 0.0f32, 0.0f32], ..stand_of(2, 2, 1, 1) }, Stand { at: [160.0f32, 0.0f32, 0.0f32], ..stand_of(3, 2, 1, 1) }]
-    let (levels, room) = ([Level.State, Level.State, Level.State], GroupRoom.new())
-    let come = [Come { who: 0, whom: 1 }]
-    room.group(stands, levels, come, { _, _ => false })
-    room.settle(stands, levels, come, 1000.0f32)
-    assert room.groups.len() == 1 && room.members.len() == 3 && room.groups[0].at[0] == 130.0f32
-    // The next layer has one stand of both there: the same place.
-    room.group(stands[1..], levels[1..], [], { _, _ => false })
-    room.settle(stands[1..], levels[1..], [], 1000.0f32)
-    assert room.groups.len() == 1 && room.groups[0].at[0] == 130.0f32
 }
 
 test "how far states and regions reach" {

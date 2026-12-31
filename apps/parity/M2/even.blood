@@ -7,12 +7,22 @@ namespace parity_m2
 
 priv const FAR: f32 = 2.5f32
 priv const BESIDE: f32 = 0.1f32
+/// Farther than this in one picture no division walks: three times the way of a sixtieth of a second at the game's LAND_UNIT_MOVEMENT_SPEED of 12.
+priv const BOUND: f32 = 0.6f32
+/// A leap: in one picture what stands for a unit gets so much farther away from it, and that is not because the unit went on. Whoever lags behind and catches up does not leap: the game's icons do
+/// so too.
+priv const LEAP_FROM: f32 = 1.0f32
 
 /// What one flight has shown. `stacks` counts the looks at what stands for more than one unit, `splits` those among them whose first unit had left while others stayed.
 struct EvenIn {
     flight: str, pictures: u64 = 0, apart: u64 = 0, looks: u64 = 0, moving: u64 = 0, stacks: u64 = 0, splits: u64 = 0, far: u64 = 0, farthest: f32 = 0.0, judged: u64 = 0, wrong: u64 = 0, unknown: u64 = 0, walking: u64 = 0, unsure: u64 = 0
     worst: str = "", cases: Vec<str> = []
+    /// Of counters and of figures: how often a unit's was looked at in two pictures one after the other, how often it leapt, how far at most, and the first cases.
+    steps: [u64; 2] = [0u64; 2], leaps: [u64; 2] = [0u64; 2], longest: [f32; 2] = [0.0f32; 2], shifts: u64 = 0, shifted: u64 = 0, widest: f32 = 0.0, strides: u64 = 0, bounds: u64 = 0, farthest_bound: f32 = 0.0, halts: u64 = 0, leapt: Vec<str> = []
 }
+/// Where a unit was in a picture, and what stood for it.
+@derive(Copy)
+priv struct SeenAt { own: [f32; 3], drawn: [f32; 3], lead: map.base.Unit, count: u32 }
 /// Where the rows of an hour have a unit: its own place and the one of its counter, which is another one in a port.
 @derive(Copy)
 priv struct RowPlace { hour: i32, at: [f32; 3], counter: [f32; 3] }
@@ -36,6 +46,12 @@ struct Even {
     standing: Vec<map.base.Unit>
     units: Vec<map.base.Unit>
     drawn: Vec<DrawnAs>
+    /// By unit what this picture and the last one drew for it: its counter and its figure.
+    seen: [Map<map.base.Unit, SeenAt>; 2]
+    /// The column of each unit, at every height, in this picture and in the last one.
+    columns: Vec<(map.base.Unit, [f32; 3])> = []
+    stood: Map<map.base.Unit, ([f32; 3], [f32; 3])> = Map.new()
+    seen_before: [Map<map.base.Unit, SeenAt>; 2]
     room: map.layers.forces.FollowRoom
     /// Each look at a stack whose first unit had left while others stayed: flight, clock, kind, first unit, province, how many, where it is drawn in the world and on the picture, and how far
     /// off that is.
@@ -45,7 +61,7 @@ struct Even {
 }
 fn Even.new() -> Even {
     Even {
-        flights: [], places: Map.new(), hour: 0, before: 0, built: [(0u64, 0i32); 2], counted: [], counters: [], figures: [], standing: [], units: [], drawn: [], room: map.layers.forces.FollowRoom.new()
+        flights: [], places: Map.new(), hour: 0, before: 0, built: [(0u64, 0i32); 2], counted: [], counters: [], figures: [], standing: [], units: [], drawn: [], seen: [Map.new(), Map.new()], seen_before: [Map.new(), Map.new()], room: map.layers.forces.FollowRoom.new()
         parted: [], matrix: [[0.0f32; 4]; 4], size: [1u32, 1u32]
     }
 }
@@ -83,7 +99,7 @@ priv fn province_of(hour: map.hour.Hour, unit: map.base.Unit) -> u32 fails { map
 }
 
 /// Reads where the counters of this picture are drawn. Before `look`.
-fn Even.take_counters(mut even: Even, stacks: map.counters.land.StackWindows) { stacks.drawn_stacks(mut even.counted, mut even.counters) }
+fn Even.take_counters(mut even: Even, stacks: map.counters.land.StackWindows) { stacks.drawn_stacks(mut even.counted, mut even.counters); stacks.drawn_columns(mut even.columns) }
 
 /// Reads where the figures of this picture are drawn. Before `look`.
 fn Even.take_figures(mut even: Even, units: map.units.UnitsShown) needs { sys.maths.C } {
@@ -115,6 +131,8 @@ fn Even.list_drawn(mut even: Even, glides: map.reads.routes.Glides) {
 fn Even.look(mut even: Even, flight: str, world: map.world.World, shown: map.view.Shown, hour: i32, fraction: f32, speed: f64, mut glides: map.reads.routes.Glides) needs { All } {
     if even.flights.is_empty() || even.flights[even.flights.len() - 1].flight != flight {
         even.flights.push(EvenIn { flight: flight.clone() })
+        let is_listed = try shown.hour.seen(.ProvinceUnitOrder)
+        even.parted.push("the game's lists of the units of each province: ${if is_listed is .Ok(own) && own == .Complete { "recorded" } else { "not recorded" }}")
         even.places = Map.new()
         even.hour = 0
         even.slow.forget()
@@ -155,6 +173,63 @@ fn Even.look(mut even: Even, flight: str, world: map.world.World, shown: map.vie
     }
     let width = world.basis().size().x()
     for at in 0..even.drawn.len() { even.judge(even.drawn[at], shown.hour, behind, width, mut glides) }
+    even.find_leaps(behind, width, mut glides)
+    even.find_shifts(behind, width, mut glides)
+}
+
+/// How often the column of a unit that stands still goes farther than `LEAP_FROM` in one picture, also from higher up, where a column stands for several stacks.
+fn Even.find_shifts(mut even: Even, behind: f64, width: f32, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let last = even.flights.len() - 1
+    let now: Map<map.base.Unit, ([f32; 3], [f32; 3])> = Map.new()
+    for at in 0..even.columns.len() {
+        let (unit, column) = even.columns[at]
+        let .Some(spot) = glides.spot(unit, true) else { continue }
+        now.insert(unit, (spot.at, column))
+        let .Some((stood, before)) = even.stood.get_cloned(unit) else { continue }
+        let walked = far_apart(stood, spot.at, width)
+        if unit is .Division(_) {
+            if walked > 0.001f32 { even.flights[last].strides += 1 } else if glides.is_coming(unit) { even.flights[last].halts += 1 }
+            if walked > BOUND {
+                even.flights[last].bounds += 1
+                even.flights[last].farthest_bound = even.flights[last].farthest_bound.max(walked)
+                if even.flights[last].leapt.len() < LEAPS_TOLD { even.flights[last].leapt.push("bound of ${named(unit)} in slot ${(glides.slot(unit) ?? (0u32, 0u32)).1} at $behind: $walked from ${stood[0]},${stood[2]} to ${spot.at[0]},${spot.at[2]}") }
+            }
+        }
+        if far_apart(stood, spot.at, width) > BESIDE { continue }
+        let far = far_apart(before, column, width)
+        even.flights[last].shifts += 1
+        if far <= LEAP_FROM { continue }
+        even.flights[last].shifted += 1
+        even.flights[last].widest = even.flights[last].widest.max(far)
+        if even.flights[last].leapt.len() < LEAPS_TOLD { even.flights[last].leapt.push("column of ${named(unit)} at $behind: $far from ${before[0]},${before[2]} to ${column[0]},${column[2]}") }
+    }
+    even.stood = move now
+}
+
+/// Holds what stands for each unit against where it stood in the picture before. Whose counter or figure it is does not matter here: nobody who watches knows it.
+fn Even.find_leaps(mut even: Even, behind: f64, width: f32, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let last = even.flights.len() - 1
+    for kind in 0..2u64 {
+        std.mem.swap(mut even.seen[kind], mut even.seen_before[kind])
+        even.seen[kind].clear()
+    }
+    for index in 0..even.drawn.len() {
+        let drawn = even.drawn[index]
+        let kind: u64 = if drawn.is_counter { 0 } else { 1 }
+        for at in drawn.first..drawn.first + drawn.count {
+            let unit = even.units[at.to_u64()]
+            let .Some(spot) = glides.spot(unit, true) else { continue }
+            let own = SeenAt { own: spot.at, drawn: drawn.at, lead: drawn.lead, count: drawn.count }
+            even.seen[kind].insert(unit, own)
+            let .Some(before) = even.seen_before[kind].get_cloned(unit) else { continue }
+            even.flights[last].steps[kind] = even.flights[last].steps[kind] + 1
+            let (far, walked) = (far_apart(before.drawn, own.drawn, width), far_apart(before.own, own.own, width))
+            if far_apart(own.own, own.drawn, width) - far_apart(before.own, before.drawn, width) - walked <= LEAP_FROM { continue }
+            even.flights[last].leaps[kind] = even.flights[last].leaps[kind] + 1
+            even.flights[last].longest[kind] = even.flights[last].longest[kind].max(far)
+            if even.flights[last].leapt.len() < LEAPS_TOLD { even.flights[last].leapt.push("${if kind == 0 { "counter" } else { "figure" }} of ${named(unit)} at $behind in ${drawn.province}: $far while it goes $walked, from ${before.count} behind ${named(before.lead)} to ${own.count} behind ${named(own.lead)}") }
+        }
+    }
 }
 
 /// Asks the rows for the units that nobody has asked them for in this hour. A camera that moves brings some in the middle of one.
@@ -166,7 +241,7 @@ priv fn Even.look_up(mut even: Even, world: map.world.World, rows: map.hour.Hour
     if new.is_empty() { return }
     // Units that nothing lets glide stand where the rows of the hour have them.
     let table = map.reads.routes.Glides.new()
-    table.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .None, speeds: [0.0f32; 2], still: false, starts: false })
+    table.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, game_speed: .None, speeds: [0.0f32; 2], still: false, starts: false })
     map.layers.forces.follow_units(rows, world, new, mut table, mut even.room)
     for unit in new {
         let .Some(spot) = table.spot(unit, true) else { continue }
@@ -251,6 +326,7 @@ fn Even.judge(mut even: Even, drawn: DrawnAs, rows: map.hour.Hour, behind: f64, 
 }
 
 priv const TOLD: u64 = 12
+priv const LEAPS_TOLD: u64 = 400
 fn EvenIn.note(mut own: EvenIn, words: str) { if own.cases.len() < TOLD { own.cases.push(words.clone()) } }
 priv fn named(unit: map.base.Unit) -> str {
     match unit {
@@ -262,4 +338,8 @@ priv fn named(unit: map.base.Unit) -> str {
 
 fn Even.told(even: Even) -> Vec<str> {
     [std.text.join([own.flight.clone(), "${own.pictures}", "${own.apart}", "${own.looks}", "${own.moving}", "${own.stacks}", "${own.splits}", "${own.far}", "${own.farthest}", "${own.judged}", "${own.wrong}", "${own.unknown}", "${own.walking}", "${own.unsure}", own.worst.clone(), std.text.join(own.cases, "; ")], "\t") for own in even.flights]
+}
+/// The leaps of each flight: steps, leaps and the longest of counters, the same of figures, and the cases.
+fn Even.told_leaps(even: Even) -> Vec<str> {
+    [std.text.join(["${own.flight}", "${own.steps[0]}", "${own.leaps[0]}", "${own.longest[0]}", "${own.steps[1]}", "${own.leaps[1]}", "${own.longest[1]}", "${own.shifts}", "${own.shifted}", "${own.widest}", "${own.strides}", "${own.bounds}", "${own.farthest_bound}", "${own.halts}", std.text.join(own.leapt, "; ")], "\t") for own in even.flights]
 }

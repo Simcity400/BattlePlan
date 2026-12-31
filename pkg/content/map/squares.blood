@@ -1,0 +1,93 @@
+/// The province of any pixel without a search: the picture in squares of eight by eight. Most lie in one province and are its number; one with up to four has two bits for each pixel and their numbers.
+/// The runs of `ProvincePicture` are for whoever goes along a row. A line in any other direction meets a new row, and so a search, at nearly every pixel.
+namespace content.map.raster
+
+pub const SQUARE: u64 = 8
+priv const SHIFT: u64 = 3
+/// Marks of a square: with the first the rest is a place in `few`, with both one in `many`.
+priv const MIXED: u32 = 0x8000_0000
+priv const MANY: u32 = 0x4000_0000
+
+@derive(Eq, content.kept.Keep)
+pub struct Squares {
+    pub width: u32
+    pub height: u32
+    priv across: u64
+    /// Row by row from the top.
+    priv squares: Vec<u32>
+    priv few: Vec<Few>
+    /// The number of each pixel, for squares with more provinces.
+    priv many: Vec<u32>
+}
+/// Two bits for each pixel, the upper four rows and the lower four, and what they stand for.
+@derive(Copy, Eq, content.kept.Keep)
+priv struct Few { bits: [u64; 2], ids: [u32; 4] }
+
+/// Of a picture whose provinces have numbers below 2 to the 30th.
+pub fn Squares.of(picture: ProvincePicture) -> Squares {
+    let across = (picture.width.to_u64() + SQUARE - 1) / SQUARE
+    let out = Squares { width: picture.width, height: picture.height, across, squares: [], few: [], many: [] }
+    let (width, height) = (picture.width.to_u64(), picture.height.to_u64())
+    let rows: Vec<u32> = []
+    let top: u64 = 0
+    while top < height {
+        let count = std.num.min(SQUARE, height - top)
+        picture.lines(top, count, mut rows)
+        for square in 0..across { out.add(rows, width, count, square * SQUARE) }
+        top += SQUARE
+    }
+    out
+}
+
+/// Pixels beyond the picture's edge count as the one before them.
+priv fn Squares.add(mut squares: Squares, rows: Vec<u32>, width: u64, count: u64, left: u64) {
+    if count == SQUARE && left + SQUARE <= width && is_alike(rows, width, left) {
+        squares.squares.push(rows[left])
+        return
+    }
+    let (ids, held): ([u32; 4], u64) = ([0u32; 4], 0)
+    let bits: [u64; 2] = [0u64; 2]
+    let is_many = false
+    for y in 0..SQUARE {
+        for x in 0..SQUARE {
+            let id = rows[std.num.min(y, count - 1) * width + std.num.min(left + x, width - 1)]
+            let at: u64 = 0
+            while at < held && ids[at] != id { at += 1 }
+            if at == held {
+                if held == 4 {
+                    is_many = true
+                    break
+                }
+                ids[held] = id
+                held += 1
+            }
+            bits[y >> 2] = bits[y >> 2] | at << (2 * ((y & 3) * SQUARE + x))
+        }
+        if is_many { break }
+    }
+    if is_many {
+        squares.squares.push(MIXED | MANY | (squares.many.len() / (SQUARE * SQUARE)).to_u32())
+        for y in 0..SQUARE { for x in 0..SQUARE { squares.many.push(rows[std.num.min(y, count - 1) * width + std.num.min(left + x, width - 1)]) } }
+    } else if held == 1 { squares.squares.push(ids[0]) } else {
+        squares.squares.push(MIXED | squares.few.len().to_u32())
+        squares.few.push(Few { bits, ids })
+    }
+}
+
+priv fn is_alike(rows: Vec<u32>, width: u64, left: u64) -> bool {
+    let id = rows[left]
+    for y in 0..SQUARE { for own in rows.view_of()[y * width + left..y * width + left + SQUARE] { if own != id { return false } } }
+    true
+}
+
+/// The province of a pixel, and whether all of its square lies in it.
+@inline
+pub fn Squares.look(squares: Squares, row: u64, column: u64) -> (u32, bool) {
+    let own = squares.squares[(row >> SHIFT) * squares.across + (column >> SHIFT)]
+    if own & MIXED == 0 { return (own, true) }
+    let (y, x) = (row & 7, column & 7)
+    if own & MANY != 0 { return (squares.many[(own & 0x3fff_ffff).to_u64() * 64 + y * 8 + x], false) }
+    let few = squares.few[(own & 0x3fff_ffff).to_u64()]
+    (few.ids[few.bits[y >> 2] >> (2 * ((y & 3) * 8 + x)) & 3], false)
+}
+pub fn Squares.bytes(squares: Squares) -> u64 { squares.squares.len() * 4 + squares.few.len() * 32 + squares.many.len() * 4 }

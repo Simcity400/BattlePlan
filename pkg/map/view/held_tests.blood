@@ -2030,7 +2030,6 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
                 let plays = Plays { speed: 100.0, position: position + picture.to_f64() }
                 let playing = HourAsk { plays: .Some(plays), ..ask }
                 lane.follow(plays)
-                lane.reads_from = 0
                 let job = lane.asks(slot, source, playing, false, 0)
                 if move job is .Some(next) {
                     assert next.fills
@@ -2042,6 +2041,8 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
                     assert next.slot.pair.shown.moment() == .Some(next.at) && next.slot.pair.shown.differences(held.history, on, next.slot.every, mut cells).is_empty() && cells > 0
                     came += 1
                     lane.receive(move next)
+                    // Whoever makes the next one goes on in what this one left open: there is one store, and it is warm from the first hour on.
+                    assert lane.stores.len() == 1 && lane.stores[0].open() > 0
                     lane.lay_back()
                 }
             }

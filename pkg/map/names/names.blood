@@ -93,7 +93,7 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
     out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
     out.list_jobs(letters.kinds, is_other_map)
     if sprites.fonts.map is .Some(font) {
-        let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
+        let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), squares: letters.squares, heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
         out.fit_side_by_side(fit_given, given.shares_threads())
         out.place_all()
     }

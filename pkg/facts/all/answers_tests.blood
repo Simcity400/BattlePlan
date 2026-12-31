@@ -6,7 +6,7 @@ priv fn asked(dataset: Dataset, entry: Option<u64>) -> Ask { Ask { dataset, whic
 test "a dataset that nobody made ready is refused by its name, never answered with less" {
     let nothing = facts.kit.Tables.nothing(facts.kit.wanted(Dataset.ProductionLines.reads()), 50)
     let kept: AnswerKept = .Nothing
-    provide { facts.kit.Plain(.Ok(12)) } {
+    provide { std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         for dataset in [Dataset.ProductionLines, LOSSES] {
             let answer = answer(nothing, facts.shared.Desk.empty(), [], [], [], LineFacts.none(""), asked(dataset, .None), .None, mut kept)
             assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
@@ -42,7 +42,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.war_overview = .Some(facts.wars.WarOverview { dark: [facts.kit.DarkHours { first: 50, last: 60, why: 0 }], reasons: [std.bytes.of_str("Wars were not recorded at this hour")], ..facts.wars.WarOverview.nothing() })
     found.divisions_seen = .Some(facts.land.DivisionSweep.found(facts.land.DivisionSweep.new()))
     found.men_lost = .Some(facts.land.MenLost.of(facts.land.LossSweep.of_men()))
-    provide { facts.intelligence.Game(12) } {
+    provide { std.tasks.Tasks.Deterministic, facts.intelligence.Game(12) } {
     found.trade_rates = .Some(facts.economy.TradeRates.nothing())
     found.licence_rates = .Some(facts.economy.LicenceRates.nothing())
     found.trade_priced = .Some(facts.shared.RateRows.nothing())
@@ -120,7 +120,7 @@ test "an answer stands only for the question it was given for" {
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     let kept: AnswerKept = .Nothing
-    provide { facts.kit.Plain(.Ok(12)) } {
+    provide { std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         let lost = answer(tables, facts.shared.Desk.empty(), [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], LineFacts.none(""), asked(.ProductionLines, .Some(0)), .None, mut kept)
         assert lost.missing is .None && lost.keys.is_empty()
         let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, counted_from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }

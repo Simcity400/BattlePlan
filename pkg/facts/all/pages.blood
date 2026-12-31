@@ -119,7 +119,7 @@ priv fn align_pages(mut pages: Vec<GivenPage>, questions: [PageQuestion], line: 
             let copy: Option<GivenPage> = if placed[shared] is .Some(own) {
                 .Some(GivenPage {
                     dataset: own.dataset, ask: own.ask.clone(), line: own.line, page: own.page.clone(), book: own.book.clone(), aside: .None, moments: .None
-                    is_new: false, is_waiting: false, by_newest: own.by_newest, of_part: own.of_part, is_awaited: own.is_awaited, way: own.way, is_whole: own.is_whole, is_part: own.is_part
+                    is_new: false, is_waiting: false, by_newest: own.by_newest, of_part: own.of_part, is_awaited: own.is_awaited, way: own.way, is_whole: own.is_whole, is_part: own.is_part, is_told: own.is_told
                 })
             } else { .None }
             placed[place] = move copy
@@ -179,21 +179,23 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
                 continue
             }
         }
-        if ready && !of_part && out.searches.is_beside && question.dataset.has_words() {
+        // Without names it is no more work than the rows of any table, so whoever sits beside the frames makes it himself.
+        if ready && !of_part && out.searches.is_beside && question.dataset.has_words() && !(question.ask.is_unnamed && out.searches.has_time) {
             let made = out.searches.take(question, line.id, at.hour)
             match move made {
                 .Some(own) => {
-                    let SearchedPage { page, book, moments, is_whole, is_part, .. } = move own
+                    let SearchedPage { page, book, moments, is_whole, is_part, is_told, .. } = move own
                     let is_of_hour = page.answer.at.hour == at.hour || page.answer.held.holds(at.hour)
                     if is_of_hour { page.answer.at = at }
                     out.put_page(place, question, line.id, false, move page, .Some(move book))
                     out.pages[place].moments = move moments
                     out.pages[place].is_whole = is_whole
                     out.pages[place].is_part = is_part
+                    out.pages[place].is_told = is_told
                     // One of another hour is gone on from below.
                     if is_of_hour { continue }
                 }
-                .None => if question.is_search() || out.has_lost_rest(place) || !out.goes_on(place, question, line.id, at.hour) {
+                .None => if question.is_search() || out.has_lost_rest(place) || !(out.goes_on(place, question, line.id, at.hour) || out.makes_itself(place, question, line.id)) {
                     out.wait_for(place, question, line.id, at)
                     continue
                 }
@@ -292,6 +294,13 @@ priv fn Answers.goes_on(out: Answers, place: u64, question: PageQuestion, line: 
     let is_on_way = out.searches.is_played && given.way == out.searches.way
     if given.ask == question.ask { leads_to(given.page.answer.at.hour, hour, is_on_way) } else { is_on_way && out.searches.has_time }
 }
+/// Whether whoever asks makes the page of a far hour himself: he brings all widgets in one picture, and a search would cost him a picture more for each log. Not where a name may wait for the world of its hour: there are a hundred of these on a page,
+/// so it is shown in part first.
+priv fn Answers.makes_itself(out: Answers, place: u64, question: PageQuestion, line: u64) -> bool {
+    if !out.searches.makes_logs || place >= out.pages.len() { return false }
+    let given: view GivenPage = out.pages[place]
+    given.is_told && given.line == line && given.dataset == question.dataset && given.ask == question.ask
+}
 /// Whether a page stands there of whose names some will never come.
 priv fn Answers.has_lost_rest(out: Answers, place: u64) -> bool { place < out.pages.len() && out.pages[place].is_part && !out.searches.awaits_rest }
 /// Puts a page at its place. `by_newest`: made of the newest rows alone, whose names are those of other places. `book`: the names of its rows where they are known; else those that stand there stay for as long as they hold.
@@ -302,6 +311,7 @@ priv fn Answers.put_page(mut out: Answers, place: u64, question: PageQuestion, l
     if !same { out.made += 1 }
     page.answer.version = if same { out.pages[place].page.answer.version } else { out.made }
     if out.pages[place].by_newest != by_newest || out.pages[place].dataset != question.dataset { out.pages[place].book = facts.kit.NameBook.new() }
+    if out.pages[place].line != line || out.pages[place].dataset != question.dataset || out.pages[place].ask != question.ask { out.pages[place].is_told = false }
     if move book is .Some(own) { out.pages[place].book = move own }
     out.pages[place].dataset = question.dataset
     out.pages[place].ask = question.ask.clone()
@@ -483,6 +493,8 @@ pub fn name_pages(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
         // What somebody else lacked before tells nothing of this page.
         let was_short = facts.kit.Content.lacks_files()
         let given: view GivenPage = out.pages[place]
+        // Without a world to wait for its rows are named with its picture, in the task of its own.
+        if given.ask.is_unnamed || given.is_told && out.searches.makes_logs && !out.searches.is_played { continue }
         let rows: Vec<u32> = if given.dataset is .FeedMoments { facts.politics.feed_rows_told(given.page, []) } else { [row.to_u32() for row in 0..given.page.answer.keys.len()] }
         let fresh = given.book.unnamed(given.page.answer, rows, given.page.answer.at)
         if !fresh.is_empty() { let _ = names_of_page(on, kept, found, mut out, place, fresh, true)? }

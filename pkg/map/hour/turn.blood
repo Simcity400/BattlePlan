@@ -54,9 +54,17 @@ pub struct Pair {
 pub fn Pair.of(history: History, wanted: Wanted) -> Pair { Pair { shown: HourColumns.of(history, wanted), spare: HourColumns.of(history, wanted) } }
 
 /// From now on what an hour out of the file has unpacked is kept for the next one, which nearly always lies in the same epochs. `let_go` gives it back.
-pub fn Pair.keep_sections(mut pair: Pair) { if pair.shown.lately is .None && pair.spare.lately is .None { pair.spare.lately = .Some(record.file.Shelf.empty()) } }
+pub fn Pair.keep_sections(mut pair: Pair) { if pair.shown.lately is .None && pair.spare.lately is .None { pair.spare.lately = .Some(record.hour.Lately.nothing()) } }
 /// The bytes of those that it keeps.
-pub fn HourColumns.lately_bytes(out: HourColumns) -> u64 { if out.lately is .Some(shelf) { shelf.raw_bytes() } else { 0 } }
+pub fn HourColumns.lately_bytes(out: HourColumns) -> u64 { if out.lately is .Some(own) { own.bytes() } else { 0 } }
+/// Takes over what somebody else has kept of the hour before, and hands on what is to be kept of this one: hours that follow one another are made by turns, and only one store is warm.
+pub fn Pair.take_over(mut pair: Pair, move own: record.hour.Lately) {
+    pair.shown.lately = .None
+    pair.spare.lately = .Some(own)
+}
+pub fn Pair.hand_on(mut pair: Pair) -> Option<record.hour.Lately> { if pair.spare.lately is .Some(_) { std.mem.replace(mut pair.spare.lately, .None) } else { std.mem.replace(mut pair.shown.lately, .None) } }
+/// How many columns it has open epochs of.
+fn HourColumns.lately_open(out: HourColumns) -> u64 { if out.lately is .Some(own) { own.walk.open() } else { 0 } }
 pub fn Pair.let_go(mut pair: Pair) {
     pair.shown.lately = .None
     pair.spare.lately = .None
@@ -81,6 +89,8 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
     } }
     pair.spare.learn(pair.shown, moment.at.run)
     if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
+    pair.spare.begin(moment)
+    pair.spare.take_standing(pair.shown, history, chosen)
     show(on, history, near, moment, chosen, mut pair.spare)
     pair.swap()
 }

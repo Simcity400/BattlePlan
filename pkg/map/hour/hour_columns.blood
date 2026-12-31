@@ -19,7 +19,7 @@ pub struct HourColumns {
     lanes: u64
     shown: Shown
     /// The unpacked sections of the hour that was read from the file last, for whoever follows a hand from hour to hour (`Pair.keep_sections`).
-    lately: Option<record.file.Shelf> = .None
+    lately: Option<record.hour.Lately> = .None
     /// For comparisons: pages are read as any other epoch, cell by cell of all rows.
     pub leaves_pages: bool = false
     /// How often eras of the history had been closed when the columns were read last (`History.closings`).
@@ -45,6 +45,7 @@ struct TableHour {
     told: Option<(u64, u64, u64)>
     /// From which hour on it stands so.
     stands_from: i32
+    stands_until: i32 = std.i32.MIN
     truncatable: bool
     /// A log has all rows that were born by the hour, and these are their keys. Several may be alike.
     is_log: bool
@@ -431,6 +432,50 @@ pub fn HourColumns.begin(mut columns: HourColumns, moment: Moment) {
     columns.shown = .At(moment)
     columns.forget()
 }
+/// Whether the table says the same of its rows at that hour of the run, which it has been read for at another one.
+priv fn HourColumns.table_stands(columns: HourColumns, at: u64, hour: i32) -> bool {
+    let table: view TableHour = columns.tables[at]
+    table.is_read && !table.is_log && table.standing.has_values() && table.stands_from <= hour && hour < table.stands_until && columns.columns[table.from].stands(hour) && columns.columns[table.from + 1].stands(hour)
+}
+/// Whether no cell is another one at that hour. A look is worked out for one hour alone.
+priv fn ColumnHour.stands(column: ColumnHour, hour: i32) -> bool {
+    if !column.is_read || column.is_of_state { return false }
+    match column.form {
+        .Undeclared => record.looks.Look.of(column.column) is .None
+        .Plane => column.plane.since <= hour && hour < column.plane.until
+        _ => false
+    }
+}
+/// Takes over of the hour beside it, which came from the file, what stands at the begun one as well, so that nobody reads it twice. Only within one chapter of one history: in another one the rows have other numbers.
+fn HourColumns.take_standing(mut out: HourColumns, other: HourColumns, history: History, chosen: Chosen) {
+    let (.At(moment), .At(beside)) = (out.shown, other.shown) else { return }
+    if beside.at.run != moment.at.run || !out.is_of(history) || history.chapter_at(beside.at) != history.chapter_at(moment.at) || other.made_for != out.made_for || other.tables.len() != out.tables.len() || other.columns.len() != out.columns.len() { return }
+    for table in chosen.tables {
+        if !other.table_stands(table, moment.at.hour) { continue }
+        if !out.tables[table].is_read {
+            let theirs: view TableHour = other.tables[table]
+            out.tables[table].is_read = true
+            out.tables[table].told = .None
+            out.tables[table].standing = theirs.standing.clone()
+            out.tables[table].stands_from = theirs.stands_from
+            out.tables[table].stands_until = theirs.stands_until
+            out.tables[table].truncatable = theirs.truncatable
+            out.tables[table].is_log = false
+            out.tables[table].log_keys = []
+            out.tables[table].began = theirs.began
+            out.tables[table].has_rows = theirs.has_rows
+            out.tables[table].is_own = theirs.is_own
+            out.tables[table].count = theirs.count
+            out.tables[table].counted_in = theirs.counted_in
+            for at in theirs.from..theirs.from + 2 { out.columns[at].is_read = false }
+        }
+        let from = out.tables[table].from
+        for at in from..out.tables[table].to {
+            if out.columns[at].is_read || (at >= from + 2 && !chosen.has[at]) || !other.columns[at].stands(moment.at.hour) { continue }
+            if other.columns[at].form is .Undeclared { out.columns[at].take(.None) } else { out.columns[at].take(.Some(other.columns[at].plane.clone())) }
+        }
+    }
+}
 
 /// Turns to an hour in which nothing was recorded.
 pub fn HourColumns.begin_gap(mut columns: HourColumns, hour: i32) {
@@ -523,6 +568,7 @@ fn History.stand_as(history: History, chapter: u64, table: RunTable, place: u64,
     out.told = .Some((run, place, standing))
     out.truncatable = table.truncatable
     out.stands_from = told.from
+    out.stands_until = std.i32.MIN
     out.standing = told.standing
     out.is_log = false
     out.log_keys = []

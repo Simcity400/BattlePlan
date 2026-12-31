@@ -43,7 +43,17 @@ test "light glides forward through midnight, and jumps back at once" {
 test "the game's speeds" {
     let speeds = GameSpeeds { seconds: [2.0, 0.5, 0.2, 0.1, 0.0] }
     assert speeds.level(0.5) == 0 && speeds.level(2.0) == 1 && speeds.level(10.0) == 3 && speeds.level(24.0) == 4
+    assert speeds.walks_to() == 10.0 && speeds.level(speeds.walks_to()) < 4 && speeds.level(10.1) == 4
+    // As `read` has them: a tenth in 32 bits is a little more than one, and ten hours a second are still the game's fourth speed.
+    let told = GameSpeeds { seconds: [2.0, 0.5, 0.2f32.to_f64(), 0.1f32.to_f64(), 0.0] }
+    assert told.level(5.0) == 2 && told.level(10.0) == 3 && told.level(10.1) == 4 && told.walks_to() == 10.0 && told.shows_cycle(true, 10.0)
+    // Units go at the fastest speed beyond the last pace with a limit, also where a mod takes the limit from an earlier speed, and at every pace without the table.
+    assert unit_speed(.Some(speeds), 2.0) == 1 && unit_speed(.Some(speeds), 10.0) == 3 && unit_speed(.Some(speeds), 10.1) == 4
+    assert unit_speed(.Some(GameSpeeds { seconds: [2.0, 0.5, 0.0, 0.0, 0.0] }), 24.0) == 4 && unit_speed(.None, 1.0) == 4
     assert speeds.shows_cycle(true, 10.0) && !speeds.shows_cycle(true, 24.0) && speeds.shows_cycle(false, 24.0)
+    // As `read` has them: a tenth in 32 bits is a little more than one, and ten hours a second are still the game's fourth speed, with day and night.
+    let told = GameSpeeds { seconds: [2.0, 0.5, 0.2f32.to_f64(), 0.1f32.to_f64(), 0.0] }
+    assert told.level(5.0) == 2 && told.level(10.0) == 3 && told.level(10.1) == 4 && told.shows_cycle(true, 10.0)
 }
 
 test "how shadows and fog fade with the height" {

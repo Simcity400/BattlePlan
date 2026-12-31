@@ -6,6 +6,8 @@ namespace app.agent.script
 enum Step {
     @game.json.Serde(rename: "app") App(Happening)
     @game.json.Serde(rename: "frames", fields: true) Frames(TurnsStep)
+    /// `count` beats of a screen, `dt` seconds apart in real time.
+    @game.json.Serde(rename: "beats", fields: true) Beats(TurnsStep)
     /// So many milliseconds.
     @game.json.Serde(rename: "wait") Wait(u64)
     @game.json.Serde(rename: "settle") Settle

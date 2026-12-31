@@ -163,8 +163,10 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64, kept: Option<view r
 /// What the colours need besides their columns: which rows belong together, and which of them the tables show.
 struct BattleGround { rows: BattleRows, marks: Vec<Marks> }
 
-fn BattleGround.find(on: record.file.Recording, run: u64, first: i32, through: i32, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> BattleGround needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    BattleGround { rows: BattleRows.read(on, run, kept, lately, mut unpacked)?, marks: marks_of(on, run, first, through) }
+fn BattleGround.find(on: record.file.Recording, run: u64, first: i32, through: i32, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, mut battles: Vec<BattleRows>, mut unpacked: record.file.Unpacked) -> BattleGround needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    // Whoever has been here before has them. One, or none.
+    let rows = (try battles.pop()).ok() ?? BattleRows.read(on, run, kept, lately, mut unpacked)?
+    BattleGround { rows, marks: marks_of(on, run, first, through) }
 }
 
 fn marks_of(on: record.file.Recording, run: u64, first: i32, through: i32) -> Vec<Marks> needs { record.file.Reading } { [Marks.find(on, run, first, through, table) for (_, table) in ALIVE_COLUMNS] }
@@ -193,7 +195,14 @@ fn BattleGround.follow(mut ground: BattleGround, on: record.file.Recording, run:
 /// Hours in which nobody knows which rows a table shows.
 fn BattleGround.unread(ground: BattleGround, mut unread: Vec<Unread>) { for own in ground.marks { for hours in own.inputs.unread[0] { add_unread(mut unread, hours) } } }
 
-priv fn BattleRows.nothing() -> BattleRows { BattleRows { details: [], members: [], divisions: [] } }
+/// About how many bytes it takes. A place in a map holds its key, its row and as much again that is free.
+fn BattleRows.memory(rows: BattleRows) -> u64 {
+    let bytes = 8 * rows.details.len()
+    for own in rows.members { bytes += 32 + 12 * own.len() }
+    for own in rows.divisions { bytes += 24 * own.len() }
+    bytes
+}
+fn BattleRows.nothing() -> BattleRows { BattleRows { details: [], members: [], divisions: [] } }
 
 /// Which rows a table shows in the hours in which it is not whole. Few tables ever are.
 struct Marks { table: record.tables.Table, inputs: Inputs }

@@ -7,6 +7,7 @@ priv enum LaneMark {
     Box { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
     Outline { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
     Missing(draw.marks.Tween<draw.marks.Rect>)
+    Gap(draw.marks.Tween<draw.marks.Rect>)
     Stripes { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32 }
     Stroke { from: draw.marks.Tween<draw.marks.Point>, to: draw.marks.Tween<draw.marks.Point>, width: f32, ink: draw.marks.Rgba }
     Words { at: draw.marks.Tween<draw.marks.Point>, line: draw.text.Line, ink: draw.marks.Rgba }

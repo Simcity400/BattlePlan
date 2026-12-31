@@ -127,6 +127,40 @@ test "the rows of a page come as the hour counts them, in every chapter and wher
     }
 }
 
+test "whoever keeps his epochs open looks for them anew once the file was laid out anew" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        // The same recording twice: as it was written, and laid out anew.
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let before = record.file.Recording.open_runs("plain", .Today, mut unpacker)?
+        defer before.close()
+        let anew = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer anew.close()
+        before.hold_epochs()
+        anew.hold_epochs()
+        let wanted = every_column(before)
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: BEGAN, last: BEGAN + LONG - 1, read_from: BEGAN, began: BEGAN }], joins: [], gaps: [], live: false }
+        // Seen once, laid open, and gone on in for a while.
+        for hours in 1..5i32 {
+            let history = History.nothing()
+            let pair = Pair.of(history, wanted)
+            pair.keep_sections()
+            let chosen = pair.shown.choose(wanted)
+            let cells: u64 = 0
+            for hour in 0..hours {
+                pair.go(before, history, Near.nothing(), line, BEGAN + 40 + hour, chosen)?
+                assert pair.shown.differences(history, before, chosen, mut cells) == []
+            }
+            for hour in hours..hours + 3 {
+                pair.go(anew, history, Near.nothing(), line, BEGAN + 40 + hour, chosen)?
+                assert pair.shown.has(chosen) && pair.shown.differences(history, anew, chosen, mut cells) == []
+            }
+            assert cells > 0
+        }
+    }
+}
+
 test "whoever asks for the shown hour once more keeps the rows of a table that the memory doesn't know" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         write_pages()?

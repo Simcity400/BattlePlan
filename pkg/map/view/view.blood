@@ -63,6 +63,8 @@ pub linear struct View {
     glides: map.reads.routes.Glides
     /// How far what glides is behind the clock.
     glide_head: GlideHead = GlideHead {}
+    /// Where the eye of the camera was in the last picture: counters follow faster while it moves.
+    eye_before: Option<[f32; 3]> = .None
     scripts: ScriptsHeld
     /// What stands in the place of `slot` while a picture is made (`SeenHour`). One, or none.
     slot_room: Vec<HourSlot> = []
@@ -92,6 +94,8 @@ pub linear struct View {
     /// Whether the last picture was a jump: another hour than the one before, without anything between them.
     is_dragged: bool = false
     speeds: Option<GameSpeeds>
+    /// The speed at which units went in the last picture that played.
+    walked: Option<u64> = .Some(0)
     /// Why there are none, for `told`: while the campaign plays day and night do not show then.
     no_speeds: str = ""
     light: LightGlide = LightGlide {}
@@ -425,6 +429,8 @@ pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: Asked
     let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.options == view_.on_screen[0] && own.slot.layers.are_made_with(source.held.history, given.world) && !view_.slot.layers.shows_more_than(own.slot.layers) })?
     .Some(view_.next.come[at].at.at.hour)
 }
+/// Whether no hour of this play has come yet.
+pub fn View.awaits_first(view_: View) -> bool { !view_.next.has_come }
 /// Whether the hour to which somebody has gone is being worked out by now.
 pub fn View.awaits_sought(view_: View) -> bool { view_.next.sought != 0 }
 /// How many nanoseconds the picture that was begun at `begun` may still wait for it; 0: it goes on without. Ask again whenever something else has come. `beat`: of the screen, 0 where nobody waits for it; `pays`: `pays_to_wait`.
@@ -685,6 +691,12 @@ fn texts_at(slot: HourSlot, source: Source, turn: ViewTurn) -> record.file.RunHo
     if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour } }
 }
 
+/// The game's speed that is like this pace. Where the hour stands and units still come to their places they go on as before.
+priv fn View.game_speed(mut view_: View, pace: Pace) -> Option<u64> {
+    if pace.rate() is .Some(own) { view_.walked = .Some(unit_speed(view_.speeds, own)) }
+    view_.walked
+}
+
 /// Moves everything that stands on the ground, and what glides. Near the ground most of that is left to whoever draws, who has another thread for it (`LentPicture`); of a far picture the table has moved already.
 priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows, flat: bool) needs { ViewWork } {
     let (speeds, turn_speed): ([f32; 2], f32) = if given.world.parts.figures.is_empty() { ([0.0f32; 2], 0.0f32) } else {
@@ -694,13 +706,19 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     if step.is_other && !step.goes_on { view_.glides.clear() }
     // Who stood where his hour has him goes on from there, behind a drag and behind a jump. Who glides already goes on gliding, also when playing begins again.
     let starts = times.film_starts || (!times.jumps && view_.glides.is_still())
+    view_.glide_head.walks_to = if view_.speeds is .Some(own) { own.walks_to() } else { 0.0 }
     let head = view_.glide_head.take(turn, times.glided)
     let icons: Option<map.reads.routes.IconGlide> = if given.world.parts.land_counters.is_empty() { .None } else {
         let eye = turn.camera.eye()
-        let lead = turn.camera.center[1] - eye[2]
-        .Some(map.reads.routes.IconGlide.of(eye[1] * eye[1] + lead * lead, times.glided, given.world.parts.land_counters[0].defines.snap_distance))
+        let last = view_.eye_before ?? eye
+        view_.eye_before = .Some(eye)
+        let width = given.world.basis().size().x()
+        let step = [eye[0] - last[0] - width * ((eye[0] - last[0]) / width).round(), eye[1] - last[1], eye[2] - last[2]]
+        // The game counts the step of a picture. Whoever draws more of them a second makes smaller ones, so it is brought to a sixtieth.
+        let share = if times.glided > 0.0f32 { 1.0f32 / 60.0f32 / times.glided } else { 0.0f32 }
+        .Some(map.reads.routes.IconGlide.of((step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) * share * share, times.glided, given.world.parts.land_counters[0].defines.snap_distance))
     }
-    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, turn_speed, icons, still: times.jumps, starts })
+    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, game_speed: view_.game_speed(turn.pace), speeds, turn_speed, icons, still: times.jumps, starts })
     // Here and not with the rest beside the ground: it takes 40 us of this thread, and there 200 of the one for which the picture waits.
     view_.figures.take(given.world, view_.slot, step)
     view_.figures.want_plane(turn.flown)

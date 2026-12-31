@@ -11,6 +11,7 @@ priv fn feed_mark(mark: LaneMark, mut d: draw.marks.Digest) {
         .Box { rect, radius, ink } => { draw.marks.Keyed.feed((0u8, radius, ink), mut d); feed_box(rect, mut d) }
         .Outline { rect, radius, ink } => { draw.marks.Keyed.feed((1u8, radius, ink), mut d); feed_box(rect, mut d) }
         .Missing(rect) => { d.u8(2); feed_box(rect, mut d) }
+        .Gap(rect) => { d.u8(15); feed_box(rect, mut d) }
         .Stripes { rect, radius } => { draw.marks.Keyed.feed((3u8, radius), mut d); feed_box(rect, mut d) }
         .Stroke { from, to, width, ink } => { draw.marks.Keyed.feed((4u8, width, ink), mut d); feed_point(from, mut d); feed_point(to, mut d) }
         .Words { at, line, ink } => { draw.marks.Keyed.feed((5u8, ink), mut d); feed_point(at, mut d); widget.family.feed_line(line, mut d) }
@@ -77,7 +78,8 @@ priv fn draw_mark(mut out: draw.marks.Out, at: draw.marks.Key, mark: LaneMark, c
     match mark {
         .Box { rect, radius, ink } => out.moving_rect(at, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
         .Outline { rect, radius, ink } => out.moving_rect(at, rect, cx.outline(ink, radius))
-        .Missing(rect) => out.moving_hatch(at, rect, cx.gap_hatch())
+        .Missing(rect) => out.moving_hatch(at, rect, cx.missing_hatch(0.0))
+        .Gap(rect) => out.moving_hatch(at, rect, cx.gap_hatch())
         .Stripes { rect, radius } => out.moving_hatch(at, rect, cx.stripes(radius))
         .Stroke { from, to, width, ink } => out.moving_line(at, draw.marks.Tween { from: (from.from, to.from), to: (from.to, to.to) }, width, ink)
         .Words { at: place, line, ink } => out.moving_text(at, place, line, ink)

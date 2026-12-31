@@ -115,6 +115,24 @@ priv fn Player.pass(mut own: Player, seconds: f64) needs { app.agent.Frames, std
         own.turn(0.0)?
     }
 }
+/// Without a window: a turn at each beat of a screen that isn't there. `.Frames` goes as fast as it can, so a play in it runs several times too fast and whoever makes hours beside it never keeps up. Here each turn is as long as the time
+/// since the last one, and a beat that a turn took too long for is lost, as on a screen.
+priv fn Player.keep_beats(mut own: Player, beats: TurnsStep) needs { app.agent.Frames, std.sys.Clock } fails { NotPlayed } {
+    let beat = std.num.max((beats.dt * 1e9).to_u64(), 1)
+    let last = std.sys.Clock.now()
+    let next = last.saturating_add(beat)
+    let end = last.saturating_add(beat.saturating_mul(beats.count.to_u64()))
+    while next <= end && !own.has_closed() {
+        let now = std.sys.Clock.now()
+        if now < next {
+            std.sys.Clock.sleep(std.time.nanos(next - now))
+            continue
+        }
+        own.turn((now - last).to_f64() / 1e9)?
+        last = now
+        while next <= std.sys.Clock.now() { next = next.saturating_add(beat) }
+    }
+}
 /// Draws the window once although nothing changed.
 priv fn Player.draw_once(mut own: Player) needs { app.agent.Frames } fails { NotPlayed } {
     let was_drawing = own.is_drawing
@@ -316,6 +334,10 @@ priv fn Player.take(mut own: Player, step: Step, faults: Faults) needs { app.age
         .Frames(turns) => {
             if is_windowed { return own.pass(turns.count.to_f64() * turns.dt)? }
             for _ in 0..turns.count { own.turn(turns.dt)? }
+        }
+        .Beats(turns) => {
+            if is_windowed { return own.pass(turns.count.to_f64() * turns.dt)? }
+            own.keep_beats(turns)?
         }
         .Wait(milliseconds) => { let _ = own.rest(milliseconds.to_f64() / 1000.0, .Nothing)? }
         .Settle => if !is_windowed {

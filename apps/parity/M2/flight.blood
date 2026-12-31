@@ -304,6 +304,9 @@ fn flight(whole: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All, std.
     let graphics = whole.options.graphics
     graphics.raid_icons = false
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..whole.options.to_owned() }
+    // `sees TAG`: as this country, for the front of another one than the player's.
+    let seen_as = whole.bench.args.view_of().find_index({ own => own == "sees" })
+    if seen_as is .Some(at) && at + 1 < whole.bench.args.len() { options.country = .Tag(whole.bench.args[at + 1].clone()) }
     let of = WholeHour { options, ..whole }
     let bench = of.bench
     let ends = [own.clone() for own in bench.args[7].split(";")]
@@ -334,6 +337,7 @@ fn flight(whole: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All, std.
     if !log.parts.is_empty() { out.lines("parts", log.parts) }
     for even in log.even {
         out.lines("even", even.told())
+        out.lines("leaps", even.told_leaps())
         out.lines("parted", even.parted)
     }
     for (name, texels) in log.pictures { out.put(name, texels) }

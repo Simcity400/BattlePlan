@@ -5,7 +5,7 @@ test "what glides goes evenly, reaches the hour that stands in a pause, and neve
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     for speed in [15u32, 24, 60, 168] {
-        let (held, last, step): (GlideHead, f64, f64) = (GlideHead {}, 99.0, speed.to_f64() / 60.0)
+        let (held, last, step): (GlideHead, f64, f64) = (GlideHead { walks_to: 10.0 }, 99.0, speed.to_f64() / 60.0)
         // Two days with sixty pictures a second. At 24 hours a second each picture goes on by the same 0.4 hours, also over the full hours.
         let pictures = 48u32 * 60 / speed
         for picture in 0..pictures {
@@ -48,9 +48,9 @@ test "whoever slows the time down sees units go on and catch up, and none leaps"
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     // Where in its hour the clock is when the speed changes decides how far a unit would leap, so it changes in five pictures behind each other.
-    for change in 56u32..61 { for (fast, slow) in [(24.0f64, 10.0f64), (15.0, 5.0), (168.0, 12.0), (24.0, 1.0)] {
+    for change in 56u32..61 { for (fast, slow) in [(24.0f64, 10.0f64), (15.0, 5.0), (168.0, 8.0), (24.0, 1.0)] {
         // `usual` never went faster: that is where everything has to be once it has caught up.
-        let (held, usual, clock, last): (GlideHead, GlideHead, f64, f64) = (GlideHead {}, GlideHead {}, 100.0, 99.0)
+        let (held, usual, clock, last): (GlideHead, GlideHead, f64, f64) = (GlideHead { walks_to: 10.0 }, GlideHead { walks_to: 10.0 }, 100.0, 99.0)
         let caught: Option<u32> = .None
         for picture in 0u32..240 {
             let speed = if picture < change { fast } else { slow }
@@ -78,7 +78,7 @@ test "the same division and its counter cross fifteen hours a second together an
     provide { sys.maths.C } {
         let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
         let turn = turn_of(options_of("default"), .Jumps, camera_at(2816.0f32, 80.0f32), nobody)
-        let (held, glides, shown) = (GlideHead {}, map.reads.routes.Glides.new(), map.units.UnitsShown.new())
+        let (held, glides, shown) = (GlideHead { walks_to: 10.0 }, map.reads.routes.Glides.new(), map.units.UnitsShown.new())
         let unit = map.base.Unit.Division(1)
         let (ticks, last) = (6000u32, 100.0f32)
         for picture in 0..210u32 {
@@ -88,7 +88,7 @@ test "the same division and its counter cross fifteen hours a second together an
             let pace: Pace = if speed == 0 { .Stands } else { .Runs(speed.to_f64()) }
             let now = ViewTurn { pace, hour, fraction: (ticks % 60).to_f32() / 60.0f32, ..turn }
             let head = held.take(now, 1.0f32 / 60.0f32)
-            glides.begin(map.reads.routes.GlideFrame { time: picture.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: picture == 0 })
+            glides.begin(map.reads.routes.GlideFrame { time: picture.to_f32() / 60.0f32, hour, head, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: picture == 0 })
             // The recorded route advances one map unit per hour.
             let place = [hour.to_f32(), 0.0f32, 0.0f32]
             if !glides.knows(unit, hour) {
@@ -103,6 +103,40 @@ test "the same division and its counter cross fifteen hours a second together an
             last = figure[0]
         }
         assert last == 153.0f32
+    }
+}
+
+/// How far a division on its way gets with each picture, sixty a second, up to one last picture that stands: the shortest and the longest step behind the first second.
+priv fn steps_of(speeds: Option<GameSpeeds>, hours_per_second: u32, is_film: bool) -> [f32; 2] needs { sys.maths.C } {
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+    let turn = turn_of(options_of("default"), .Jumps, camera_at(2816.0f32, 80.0f32), nobody)
+    let walks_to = if speeds is .Some(own) { own.walks_to() } else { 0.0 }
+    let (held, glides) = (GlideHead { walks_to }, map.reads.routes.Glides.new())
+    let (unit, last, steps) = (map.base.Unit.Division(1), 0.0f32, [1_000.0f32, 0.0f32])
+    let game_speed = unit_speed(speeds, hours_per_second.to_f64())
+    for picture in 0u32..181 {
+        let ticks = 6_000 + picture * hours_per_second
+        let (hour, runs) = ((ticks / 60).to_i32(), picture < 180)
+        let pace: Pace = if is_film { .Film { hours_per_second: if runs { hours_per_second.to_f64() } else { 0.0 }, starts: picture == 0 } } else if runs { .Runs(hours_per_second.to_f64()) } else { .Stands }
+        let head = held.take(ViewTurn { pace, hour, fraction: (ticks % 60).to_f32() / 60.0f32, ..turn }, 1.0f32 / 60.0f32)
+        glides.begin(map.reads.routes.GlideFrame { time: picture.to_f32() / 60.0f32, hour, head, game_speed: .Some(game_speed), speeds: [1.0, 1.0], still: false, starts: picture == 0 })
+        if !glides.knows(unit, hour) { glides.follow(unit, hour, hour.to_u32(), 0, .None, [hour.to_f32(), 0.0f32, 0.0f32], .None, .None, 4096.0) }
+        let .Some(spot) = glides.spot(unit, true) else { return [-1.0f32, -1.0f32] }
+        if picture > 60 { steps = [steps[0].min(spot.counter[0] - last), steps[1].max(spot.counter[0] - last)] }
+        last = spot.counter[0]
+    }
+    steps
+}
+
+test "a division in a fast export goes as evenly as in play, up to the last picture, and so it does when nobody knows the game's speeds" {
+    provide { sys.maths.C } {
+        let known: Option<GameSpeeds> = .Some(GameSpeeds { seconds: [2.0, 0.5, 0.2, 0.1, 0.0] })
+        for (speeds, pace) in [(known, 24u32), (known, 60), (.None, 24), (.None, 5)] {
+            for is_film in [false, true] {
+                let (steps, even) = (steps_of(speeds, pace, is_film), pace.to_f32() / 60.0f32)
+                assert (steps[0] - even).abs() < 0.001f32 && (steps[1] - even).abs() < 0.001f32
+            }
+        }
     }
 }
 

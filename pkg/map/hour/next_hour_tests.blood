@@ -1,0 +1,93 @@
+namespace map.hour
+
+priv const HOURS_WRITTEN: i32 = 400
+priv const FIRST_WRITTEN: i32 = 60_000
+
+/// A run of states, each of whose columns changes at a pace of its own. Every nine hours a row comes, with a lower key than those before, and the oldest ones go one by one. For some hours the table is withheld.
+priv fn write_states() needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: FIRST_WRITTEN, ..record.file.RunStart.nowhere() })?
+    let table = record.tables.Table.States
+    let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[table.id().to_u64()].declared.clone())?
+    let reason = writer.runs[run].words.number("not now")
+    let rows: Vec<u32> = []
+    for hour in FIRST_WRITTEN..FIRST_WRITTEN + HOURS_WRITTEN {
+        let passed = (hour - FIRST_WRITTEN).to_u64()
+        writer.runs[run].states[0].stand(if passed / 10 == 21 { .Withheld { reason } } else { .Complete })
+        if passed % 9 == 0 { for _ in 0..if passed == 0 { 70u64 } else { 1 } { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: 9_000 - rows.len() })?) } }
+        if passed % 31 == 30 { writer.runs[run].states[0].died(rows[passed / 31])? }
+        for i in 40..rows.len() {
+            for at in 0..table.columns().len() {
+                if passed != 0 && (passed + i + at) % (3 + 17 * at) != 0 { continue }
+                let cell: record.write.Cell = if table.column_kind(at) == .Some(.Bytes) { .Bytes(std.bytes.of_str("state $i on day ${passed / 24}")) } else { .Number((passed * 7 + i).to_i64()) }
+                writer.runs[run].states[0].set(rows[i], at.to_u16(), cell)?
+            }
+        }
+        writer.end_hour(run, hour)?
+        if passed % 90 == 89 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+
+/// Goes to and fro in hours out of the file. How many columns stood from the hour before, and how often the next hour lay in another chapter.
+priv fn goes_right(on: record.file.Recording, history: History, wanted: Wanted, keeps_epochs: bool) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
+    let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: FIRST_WRITTEN, last: FIRST_WRITTEN + HOURS_WRITTEN - 1, read_from: FIRST_WRITTEN, began: FIRST_WRITTEN }], joins: [], gaps: [], live: false }
+    let pair = Pair.of(history, wanted)
+    // Whoever goes from hour to hour keeps the epochs open in which he stands.
+    if keeps_epochs { pair.keep_sections() }
+    let chosen = pair.shown.choose(wanted)
+    let (hour, kept, crossed): (i32, u64, u64) = (FIRST_WRITTEN, 0, 0)
+    let hours: Vec<i32> = []
+    for step in [1i32, 1, 1, 2, 5, 40, 1, 1, 113, 1, 40, 3, 9, 100, -1, -1, -2, -60, -1, -30, -90, 1, -1, 200, -200] {
+        for _ in 0..3 {
+            hour = std.num.clamp(hour + step, FIRST_WRITTEN, FIRST_WRITTEN + HOURS_WRITTEN - 1)
+            hours.push(hour)
+        }
+    }
+    // Close to both sides of each chapter's beginning, so that no row comes or goes on the way between some of them.
+    for chapter in history.chapters { for before in 1..5i32 { for behind in 0..4i32 { hours.append_copy([chapter.first - before, chapter.first + behind, chapter.first - before]) } } }
+    for to in hours {
+        {
+            hour = std.num.clamp(to, FIRST_WRITTEN, FIRST_WRITTEN + HOURS_WRITTEN - 1)
+            let moment = Moment { at: record.file.RunHour { run: 0, hour }, read_from: FIRST_WRITTEN }
+            if pair.shown.moment() is .Some(before) && history.chapter_at(before.at) != history.chapter_at(moment.at) { crossed += 1 }
+            // What stands is there before anybody reads.
+            pair.spare.begin(moment)
+            pair.spare.take_standing(pair.shown, history, chosen)
+            for at in chosen.columns { if pair.spare.columns[at].is_read { kept += 1 } }
+            pair.go(on, history, Near.nothing(), line, hour, chosen)?
+            let cells: u64 = 0
+            assert pair.shown.has(chosen) && pair.shown.differences(history, on, chosen, mut cells) == []
+            assert cells > 0 || (hour - FIRST_WRITTEN) / 10 == 21
+        }
+    }
+    assert !keeps_epochs || pair.shown.lately_bytes() + pair.spare.lately_bytes() > 0
+    (kept, crossed)
+}
+
+test "an hour that follows another is the one that the file holds, forwards and backwards and over chapters, and what stands is not read again" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_states()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (wanted, rows_alone) = (Wanted.nothing(), Wanted.nothing())
+        for column in on.runs[0].directory.tables[0].columns { wanted.add(record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: column.field }) }
+        rows_alone.table(.States)
+        for keeps_epochs in [false, true] {
+            let (kept, _) = goes_right(on, History.nothing(), wanted, keeps_epochs)?
+            assert kept > 200
+        }
+        // With the rows of each chapter in a list of its own: beyond its end the same place is another row.
+        let history = History.begun(on, rows_alone, wanted, FAR_SHARE)
+        history.cut_weight = 1_000
+        assert history.take(history.follow(on)) && history.chapters.len() > 1
+        for keeps_epochs in [false, true] {
+            let (kept, crossed) = goes_right(on, history, wanted, keeps_epochs)?
+            assert kept > 100 && crossed > 3
+        }
+    }
+}

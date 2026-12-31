@@ -15,7 +15,7 @@ test "only a complete roster can settle a loss before the movement rows arrive" 
     for at in 0..tables.len() {
         let which = tables[at]
         let glides = map.reads.routes.Glides.new()
-        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: true })
+        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: true })
         for cut in cuts {
             let frame = record.derive.Frame.empty(107)
             frame.put(record.derive.Held.without(which, cut))

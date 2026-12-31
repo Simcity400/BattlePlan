@@ -496,6 +496,8 @@ priv fn run_script(args: Args, folders: sys.process.Folders, made: update.Made) 
     let place = app.agent.Place { kind: .Script, session: "script", out: folder_of_file(args.shot ?? path), data: args.data.clone(), is_own_data: args.has_own_data(), draws_only_asked: app.agent.is_drawn_when_asked() }
     let wanted = app.agent.script.Wanted { shot: args.shot.clone(), snapshot: args.snapshot.clone() }
     let desk = app.agent.Desk.new(place)
+    // As the desktop's thread: it keeps the beats of the script.
+    go_first()
     // Open the hidden card before the script begins so early shots and device-lost steps don't race the card thread.
     let card: Option<wgpu.Card> = match move app.turn.hidden_card(card_ask(), recalled_pipelines(grounds.places.data)) { .Ok(own) => .Some(move own), .Err(_) => .None }
     let wrong = without_window(args, grounds, move card, made, desk, .Script { script, wanted })

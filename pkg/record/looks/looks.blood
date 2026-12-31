@@ -240,7 +240,8 @@ pub fn over(on: record.file.Recording, run: u64, first: i32, through: i32, rules
     let looks = Looks { run: on.runs[run].directory.run, first, through, traces: [], unread: [] }
     let place: u64 = 0
     let alone = record.file.Unpacked.nothing()
-    for own in move rows_over(on, run, first, through, LOOKS, rules, stop, kept, .None, mut alone)? {
+    let no_rows: Vec<BattleRows> = []
+    for own in move rows_over(on, run, first, through, LOOKS, rules, stop, kept, .None, false, mut no_rows, mut alone)? {
         let LookRows { rows, unread: hours } = move own
         let Told { trace, unread } = told(rows, LOOKS[place].kind(), first, through, move hours)
         looks.traces.push(trace)
@@ -286,10 +287,18 @@ pub fn reach(on: record.file.Recording, run: u64, first: i32, through: i32) -> (
 /// epochs that hold the hour. For whoever has not got the looks of the whole run yet; that costs more than an hour of recorded columns does.
 pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
     let alone = record.file.Unpacked.nothing()
-    at_hour_near(on, run, hour, looks, rules, .None, mut alone)
+    at_hour_near(on, run, hour, looks, rules, .None, .None, mut alone)
+}
+/// What whoever goes from hour to hour keeps of the looks: which rows belong to which battle. That is one answer for a whole run in one state of the file, and to find it all keys of seven tables are gone through. One, or none.
+pub struct LooksNear { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, rows: Vec<BattleRows> = [] }
+pub fn LooksNear.nothing() -> LooksNear { LooksNear {} }
+pub fn LooksNear.memory(near: LooksNear) -> u64 {
+    let bytes: u64 = 0
+    for own in near.rows { bytes += own.memory() }
+    bytes
 }
 /// The same for whoever goes from one hour to the next (`record.hour.read_near`).
-pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
+pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules, lately: Option<view record.file.Shelf>, near: Option<view std.sync.Mutex<LooksNear>>, mut unpacked: record.file.Unpacked) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
     if move held_at_hour(on, run, hour, looks, rules, mut unpacker) is .Some(planes) {
@@ -302,7 +311,14 @@ pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look
     let rows = rows_of_looks(on.runs[run].directory)
     for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
     if held is .Some(whole) { return [(try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }) for look in looks] }
-    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None, lately, mut unpacked)
+    let (number, revision): (u32, Option<record.file.RevisionPlace>) = (on.runs[run].directory.run, .Some(on.container.revision()))
+    let battles: Vec<BattleRows> = []
+    if near is .Some(own) {
+        let kept = own.with { mut held => std.mem.replace(mut held, LooksNear.nothing()) }
+        if kept.run == number && kept.revision == revision { battles = std.mem.replace(mut kept.rows, []) }
+    }
+    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None, lately, near is .Some(_), mut battles, mut unpacked)
+    if near is .Some(own) { own.with { mut held => held = LooksNear { run: number, revision, rows: std.mem.replace(mut battles, []) } } }
     let all = match move made {
         .Ok(all) => all
         .Err(why) => return [.Err(why.text()) for _ in looks]

@@ -28,6 +28,15 @@ agreed = "the lead, 2026-12-28, 23:36"
 reason = "The game blends the previous heading toward the new one at UNIT_TURN_SPEED (1416e8f60), interpolates stack icons and snaps near the target (1419a00c0, 1416e43f0). Rust takes the segment heading immediately."
 
 [[allowed]]
+case = "unit and counter movement"
+line = "the pace of moving units and the place of columns"
+lines = 0
+shown = "pkg/map/counters/land/land_tests.blood: a column goes evenly to its new middle"
+approved = true
+agreed = "the lead, 2026-12-31, 13:43"
+reason = "The game walks units at every speed but the unlimited one (1416e8f60), gives a unit that walks in a slot of its own (1413216c0), keeps the place of a slot's icon when its units change (1419a12f0, 1416e3e70), lets the icon of a group glide to the middle of its places (1416e4e90, 1416e43f0) and takes the share of the way from the camera's last step (1412f5a10). Rust goes by the recorded speed and puts columns in their middle at once. ADR 1307."
+
+[[allowed]]
 case = "strategic regions"
 line = "strategic air and naval overlays"
 lines = 0

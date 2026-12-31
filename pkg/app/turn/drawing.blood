@@ -333,9 +333,10 @@ fn App.draw_all(mut a: App, still: MapStill) -> Drew needs { Drawing } {
             a.read_controls()
             for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
             let is_awake = a.is_hour_moving()
-            if is_window && a.own.screen[0].is_awake != is_awake {
+            // A script without a window stands where the window does, and its driver with it.
+            if a.own.screen[0].is_awake != is_awake && (is_window || sys.process.is_at(.Highest)) {
                 a.own.screen[0].is_awake = is_awake
-                a.own.screen[0].keep_awake(is_awake)
+                if is_window { a.own.screen[0].keep_awake(is_awake) }
                 // The driver begins its threads when it likes, so they are looked for at each start of a play or a drag.
                 if is_awake { sys.process.raise_drivers(.Highest) }
             }

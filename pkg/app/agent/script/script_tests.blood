@@ -29,7 +29,7 @@ test "steps are read by the names and fields of the Rust app" {
 }
 test "a wrong script starts nothing" {
     assert why_not("{}").starts_with("The script isn\u{2019}t a list of steps this BattlePlan reads: invalid type: map, expected a sequence")
-    assert why_not("[\"settel\"]").contains("unknown variant `settel`, expected one of `app`, `frames`, `wait`, `settle`, ") && why_not("[\"settel\"]").ends_with("`catalogue`, `surfaced` at line 1 column 9")
+    assert why_not("[\"settel\"]").contains("unknown variant `settel`, expected one of `app`, `frames`, `beats`, `wait`, `settle`, ") && why_not("[\"settel\"]").ends_with("`catalogue`, `surfaced` at line 1 column 9")
     assert why_not("[{\"frames\":{\"count\":3,\"dt\":0.1,\"x\":1}}]").contains("unknown field `x`, expected `count` or `dt`")
     assert why_not("[{\"app\":\"Nothing\"}]").contains("unknown variant `Nothing`")
     assert why_not("[\"settle\",{\"scratch\":\"C:/x\"}]") == "A script names its scratch folder once, in its first step."
@@ -135,6 +135,14 @@ test "a script takes its turns and hands on what waits for them" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
         assert staged("[{\"app\":{\"Go\":\"Map\"}},{\"text\":\"a\"},{\"frames\":{\"count\":2,\"dt\":0.1}},\"settle\",{\"leave\":null}]", true, Wanted {}) == ["turn 1 1 0", "turn 0 0 0", "turn 0 0 0", "settle", "turn 0 0 0", "turn 0 1 0", "finish"]
         assert staged("[\"hold-pool\",\"release-pool\",{\"resize\":[640,400]}]", true, Wanted {}) == ["hold pool true", "hold pool false", "resize 640", "finish"]
+    }
+}
+test "beats keep real time: no more turns than beats, and a beat that has passed is lost" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let began = std.sys.Clock.now()
+        let done = staged("[{\"beats\":{\"count\":4,\"dt\":0.02}}]", true, Wanted {})
+        let turns = done.len() - 1
+        assert done[turns] == "finish" && turns >= 1 && turns <= 4 && std.sys.Clock.now() - began >= turns * 20_000_000
     }
 }
 test "a press waits until its button stands still" {

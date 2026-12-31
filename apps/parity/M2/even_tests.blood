@@ -9,7 +9,7 @@ test "a stale figure loses its removed first member before judging stack splits"
         map.units.DrawnFigure { lead: next, province: 522, at: [1.0f32; 3], first: 2, count: 1 }
     ]
     for hour in [60817656i32, 60817657, 60817656] {
-        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
+        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
         if hour == 60817657 { glides.note_absent(lost, hour) }
         even.list_drawn(glides)
         assert even.drawn.len() == 2 && even.drawn[0].lead == here

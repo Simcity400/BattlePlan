@@ -480,6 +480,8 @@ fn App.pictured_look(a: App) -> PicturedLook {
         }
         if is_wait { pending += 1 }
     }
+    // A widget that is being laid out beside the turns has its new picture already, and still shows the one before.
+    pending = std.num.max(pending, a.page.waiting().len() + export_pending)
     if export_open && visible == 0 { visible = 1 }
     PicturedLook { page, hour: .Some(hour), visible: .Some(visible), pending: .Some(pending), failed }
 }
@@ -684,7 +686,9 @@ priv fn App.measure_until_pictured(mut a: App, surfaces: bool, given: std.json.V
             is_first = false
         }
         let part = Turn { seconds: dt, input: turn.input, events: turn.events, reader: turn.reader, popped: turn.popped, popped_reader: turn.popped_reader, is_clock_held: asked.is_clock_held && !a.is_windowed, draws: true, is_asked: turn.is_asked }
-        let _ = a.turn(move part, still)
+        let from = around.inbox.marks.begin()
+        let shown = a.turn(move part, still)
+        around.inbox.marks.end(from, { => a.turn_told(shown) })
         around.closing.follow(mut a)
         a.after(around.inbox, still)
         let look = if surfaces { a.surface_look(still) } else { a.pictured_look() }
@@ -703,7 +707,8 @@ priv fn App.measure_until_pictured(mut a: App, surfaces: bool, given: std.json.V
                 done.is_settling = true
                 return
             }
-            .Continue => { let _ = around.inbox.wait(.Some(0.016)) }
+            // As a window goes on: at once where the app says that its next turn is due. A sleep that nobody has would count as a part of what is measured.
+            .Continue => { let _ = around.inbox.wait(.Some((shown.next ?? 0.016).min(0.016))) }
             .Done | .TimedOut | .Failed => {
                 let held = a.holds()
                 let entry = if surfaces { surfaced_entry(active, sample, held, a.own.held.len()) } else { pictured_entry(active, now, sample, held, a.own.held.len()) }

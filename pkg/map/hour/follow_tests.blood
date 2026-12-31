@@ -319,6 +319,43 @@ test "a view goes into a gap and out of it, and along a recording that grows" {
     }
 }
 
+test "live recording: whoever keeps his epochs open goes on in the file as it is after each save" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        // The memory has nothing of it, so every hour comes out of the file.
+        let history = History.nothing()
+        let pair = Pair.of(history, wanted)
+        let chosen = pair.shown.choose(wanted)
+        let (hours, beyond, kept): (u64, u64, u64) = (0, 0, 0)
+        let end: i32 = 0
+        for save in [at, at + 1, at + 2, at + 3, at + 8, commits.len() - 1] {
+            grow(mut on, file.view_of()[0..commits[std.num.min(save, commits.len() - 1)]], mut unpacker)?
+            let run: view record.file.RunDirectory = on.runs[on.runs.len() - 1].directory
+            let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+            // Close to where it ended before the save, which is where its last epochs go on or lie elsewhere now, and up to its new end.
+            for hour in [end - 3, end - 2, end - 1, end, end + 1, end + 2, end + 3, run.through - 2, run.through - 1, run.through, end - 1] {
+                if hour < run.first || hour > run.through { continue }
+                pair.keep_sections()
+                pair.go(on, history, Near.nothing(), line, hour, chosen)?
+                let cells: u64 = 0
+                assert pair.shown.differences(history, on, chosen, mut cells) == [] && cells > 0
+                hours += 1
+                if end != 0 && hour > end { beyond += 1 }
+                kept = std.num.max(kept, pair.shown.lately_open() + pair.spare.lately_open())
+            }
+            end = run.through
+        }
+        assert hours > 30 && beyond > 8 && kept > 0
+    }
+}
+
 test "the words of a table are those of the history that is shown" {
     let (file, commits, at) = provide { std.sys.Host } { half()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

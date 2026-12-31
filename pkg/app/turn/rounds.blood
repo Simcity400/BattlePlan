@@ -831,10 +831,13 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     let source = source_of(hours)
     let looks = a.hours_looked_at(hours.line)
     let asks: Vec<map.view.PastAsk> = [own.ask(given, hours.line) for own in looks]
+    if a.is_play_beginning() { return .None }
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)?
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps) { return .None }
     .Some(match due { .Past(place) => .Past(PastDue { asked_at: .Some(hours.held.hand_hour()), ..looks[place].clone() }), .Step(step) => .Hold(step) })
 }
+/// Whether time plays and the map hasn't taken its first step: somebody makes the hour for it. Whatever is read for other hours, or found out of those before, waits until then, or the user has pressed Play and sees nothing happen for twice as long.
+fn App.is_play_beginning(a: App) -> bool { a.is_playing() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_at_first_hour() }
 /// The same within a round, so that none has to end for it: what an hour lacks that somebody looks at, or a step without which the hour itself is missing. What lies further ahead comes when the hand is near it, and none of it while
 /// somebody waits for what he has clicked or for the first whole picture (`Maps.follow_first`). Behind a jump the view has opened its one hour itself, so nobody waits for those around it.
 fn App.begin_hours_step(mut a: App, still: MapStill) {
@@ -852,6 +855,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
         source.held.defer_holding()
     }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
+    if a.is_play_beginning() { return }
     let looks = a.hours_looked_at(source.line)
     let asks: Vec<map.view.PastAsk> = [own.ask(lent.given, source.line) for own in looks]
     let gives_way = a.own.maps.is_click_awaited || !a.may_hold_hours() || a.is_time_dragged() && is_passing

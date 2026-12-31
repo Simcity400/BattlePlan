@@ -63,18 +63,24 @@ struct StackRoom {
     before: Vec<bool>
     others: Vec<OtherUnit>
     stands: Vec<Stand>
-    /// Where each stand is at the hour of its layer, and the unit with which it goes: its first one, as long as that one is still there.
-    rests: Vec<[f32; 3]>
-    leads: Vec<map.base.Unit>
+    /// The stacks as the layers have them, which may be of an hour before the picture's. `stands` are made anew from their units whenever one of these takes another slot.
+    homes: Vec<Home>
+    is_new: bool = false
+    is_divided: bool = false
+    /// Where the counter of each slot is drawn in this picture and was in the last one, rising by slot. The place belongs to the slot and not to a unit, so it goes on whoever comes, leaves or is
+    /// named first by another layer. The same for the columns that stand for more than one slot.
+    icons: Vec<Icon>
+    icons_before: Vec<Icon>
+    columns: Vec<ColumnAt>
+    columns_before: Vec<ColumnAt>
+    /// Whether some column has not come to its place yet.
+    is_gliding: bool = false
     /// The units of all stands, rising, and those among them that nobody has looked up at the hour of the picture yet. The first list is empty until `move_along` needs it.
     followed: Vec<map.base.Unit>
     unknown: Vec<map.base.Unit>
-    has_absences: bool = false
+    /// By place among `followed` the slot of each in this picture.
+    slots: Vec<Option<map.reads.routes.Taken>> = []
     awaits_rows: bool = false
-    /// The stands of which nobody is left in their province, and those that have come to where another one stands, in this picture and in the last one.
-    gone: Vec<u32>
-    come: Vec<Come>
-    come_before: Vec<Come>
     units: Vec<StackUnit>
     counts: LandCounts
     way: map.reads.routes.WayRoom
@@ -106,6 +112,14 @@ struct StackRoom {
     ability_spot: Option<map.gui.files.Spot>
     told: Vec<str>
 }
+
+/// A stack as its layer has it, and where it stands at the hour of that.
+@derive(Copy)
+struct Home { province: u32, kind: u32, at: [f32; 3] }
+@derive(Copy)
+struct Icon { slot: (u32, u32), stands: [f32; 3], at: [f32; 3], column: u32 }
+@derive(Copy)
+struct ColumnAt { level: Level, at: [f32; 3], is_taken: bool = false }
 
 /// A gun or a force at sea, before it is put among the divisions of its place.
 @derive(Copy)
@@ -156,7 +170,7 @@ struct ColumnGiven {
 
 fn StackRoom.new() -> StackRoom {
     StackRoom {
-        drawn_for: .None, last_drawing: .None, gathered_for: .None, admitted_for: .None, fitted_for: .None, layouts: [], frames: [], views: .None, memo: Memo.new(), areas: Areas.new(), admitted: [], before: [], others: [], stands: [], rests: [], leads: [], followed: [], unknown: [], gone: [], come: [], come_before: []
+        drawn_for: .None, last_drawing: .None, gathered_for: .None, admitted_for: .None, fitted_for: .None, layouts: [], frames: [], views: .None, memo: Memo.new(), areas: Areas.new(), admitted: [], before: [], others: [], stands: [], homes: [], icons: [], icons_before: [], columns: [], columns_before: [], followed: [], unknown: []
         units: [], counts: LandCounts.default(), way: map.reads.routes.WayRoom.new(), placed: Map.new(), placed_before: Map.new(), follow: map.layers.forces.FollowRoom.new(), levels: [], levels_before: [], groups: GroupRoom.new(), friends: [], forms: [], forms_before: [], undecided: [], fitting: Chains.new(), counters: [], items: []
         plates: PlateRoom.new(), order: [], drawn: [], strokes: [], number: NumberRoom.new(), windows: [], spots: [], ability_spot: .None, told: []
     }
@@ -181,6 +195,8 @@ priv fn StackWindows.show_nothing(mut windows: StackWindows) {
     windows.room.last_drawing = .None
     windows.room.fitted_for = .None
     windows.room.drawn.clear()
+    windows.room.icons.clear()
+    windows.room.columns.clear()
     windows.flotillas.clear()
     windows.columns.clear()
     windows.plates.clear()
@@ -198,6 +214,20 @@ pub fn StackWindows.sea_plates(windows: StackWindows) -> map.counters.naval.SeaP
 @derive(Copy, Eq)
 pub struct DrawnStack { pub province: u32, pub at: [f32; 3], pub first: u32, pub count: u32, pub lead: map.base.Unit }
 
+/// Every unit that stands in one column alone, with the place of that. A flight asks this to see whether columns go evenly.
+pub fn StackWindows.drawn_columns(windows: StackWindows, mut out: Vec<(map.base.Unit, [f32; 3])>) {
+    out.clear()
+    let room: view StackRoom = windows.room
+    if windows.notes.counts.groups == 0 { return }
+    for column in room.order {
+        let group = room.groups.groups[column.group.to_u64()]
+        for member in group.first.to_u64()..group.end() {
+            let stand = room.stands[room.groups.members[member].to_u64()]
+            for at in stand.first.to_u64()..stand.end() { out.push((room.units[at].unit, group.at)) }
+        }
+    }
+}
+
 /// Every stand in a column that stands for one place, with its units: near the ground all, from higher up those that have a column of their own. A flight asks this to see where the counter of a
 /// stack really is.
 pub fn StackWindows.drawn_stacks(windows: StackWindows, mut units: Vec<map.base.Unit>, mut out: Vec<DrawnStack>) {
@@ -214,8 +244,8 @@ pub fn StackWindows.drawn_stacks(windows: StackWindows, mut units: Vec<map.base.
             let index = room.groups.members[member].to_u64()
             let stand = room.stands[index]
             let first = units.len().to_u32()
-            for at in stand.first.to_u64()..stand.end() { if !room.units[at].is_absent { units.push(room.units[at].unit) } }
-            out.push(DrawnStack { province: stand.province, at: group.at, first, count: units.len().to_u32() - first, lead: room.leads[index] })
+            for at in stand.first.to_u64()..stand.end() { units.push(room.units[at].unit) }
+            out.push(DrawnStack { province: stand.province, at: group.at, first, count: stand.count, lead: room.units[stand.first.to_u64()].unit })
         }
     }
 }
@@ -282,7 +312,7 @@ priv fn Scene.drawing(scene: Scene) -> Drawing {
 }
 
 /// Draws the columns with divisions and guns, and places those with ships, whose plates M17 draws from `sea_plates`: so it comes before M17's
-/// `SeaWindows.present`. `glides` moves units while the time runs: a place stands where the first of its units is that is still there, by the rows
+/// `SeaWindows.present`. `glides` moves units while the time runs: who stands together, and where the first of them is, goes by the rows
 /// of `hour`, the one of the picture.
 pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.Picture, given: StackGiven, hour: map.hour.Hour, mut glides: map.reads.routes.Glides, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
     let found = try scene_of(now, given)
@@ -293,15 +323,15 @@ pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.P
     let no_pointer = now.pointed is .None && now.left.is_empty() && windows.pointed is .None && windows.fading.is_empty()
     let is_quiet = no_pointer && glides.is_still()
     if !is_quiet || windows.room.drawn_for != .Some(drawing) {
-        let is_gathered = windows.room.gather(scene, drawing.fitting.gathering)
+        windows.room.gather(scene, drawing.fitting.gathering)
         let (follow, last): (map.layers.forces.FollowRoom, Option<(u32, bool)>) = (std.mem.replace(mut windows.room.follow, map.layers.forces.FollowRoom.new()), .None)
         let any_moved = windows.room.move_along(
             hour.hour() ?? now.hour, mut glides, { units, mut glides => map.layers.forces.follow_units(hour, now.world, units, mut glides, mut follow) }
             { province => scene.admits(province, mut last) }, scene.part.defines.groups, { province => scene.geography_of(province) }
         )
         windows.room.follow = move follow
-        if is_gathered || any_moved || !no_pointer || windows.room.last_drawing != .Some(drawing) {
-            windows.room.put_together(scene, drawing.fitting, is_gathered, mut windows.flotillas)
+        if any_moved || !no_pointer || windows.room.last_drawing != .Some(drawing) {
+            windows.room.put_together(scene, drawing.fitting, mut glides, mut windows.flotillas)
             windows.lay(scene)
             windows.room.last_drawing = .Some(drawing)
         }
@@ -333,11 +363,10 @@ priv fn Scene.admits(scene: Scene, province: u32, mut last: Option<(u32, bool)>)
     admits
 }
 
-/// Finds the units that stand in view, place by place: divisions, guns and ships of a province that take the same place there. Answers whether they
-/// are others than in the last picture, or stand otherwise.
-priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering) -> bool needs { sys.maths.C } {
+/// Finds the units that stand in view, place by place: divisions, guns and ships of a province that take the same place there.
+priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering) needs { sys.maths.C } {
     let view_key = (scene.now.camera, scene.now.viewport)
-    if room.gathered_for == .Some(gathering) && room.admitted_for == .Some(view_key) { return false }
+    if room.gathered_for == .Some(gathering) && room.admitted_for == .Some(view_key) { return }
     let made = scene.given.made
     std.mem.swap(mut room.admitted, mut room.before)
     room.admitted.clear()
@@ -345,7 +374,7 @@ priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering
     if gathering.has_armies && made.counters is .Some(counters) { for stack in counters.stacks { room.admitted.push(scene.admits(stack.province, mut last)) } }
     if made.naval_forces is .Some(forces) { for force in forces.at_sea { room.admitted.push(scene.admits(force.province, mut last)) } }
     room.admitted_for = .Some(view_key)
-    if room.gathered_for == .Some(gathering) && room.admitted == room.before { return false }
+    if room.gathered_for == .Some(gathering) && room.admitted == room.before { return }
     room.gathered_for = .Some(gathering)
     if made.geography is .Some(geography) { room.areas.measure(scene.still, scene.basis, geography.states, made.versions[GEOGRAPHY]) }
     room.counts = LandCounts.default()
@@ -375,17 +404,15 @@ priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering
             other += 1
         }
         room.sort_from(first)
-        room.stand(scene, province, kind, first)
+        room.house(scene, province, kind, first)
     }
-    true
 }
 fn StackRoom.clear_stands(mut room: StackRoom) {
     room.stands.clear()
-    room.rests.clear()
-    room.leads.clear()
+    room.homes.clear()
     room.units.clear()
     room.followed.clear()
-    room.has_absences = false
+    room.is_new = true
 }
 
 /// The guns and the ships, in the order of their places. All guns count, wherever they stand, as in the app.
@@ -482,24 +509,25 @@ fn StackRoom.sort_from(mut room: StackRoom, first: u64) {
     }
 }
 
-/// Makes a stand of the units from `first` on, or drops them where the files have no place for it.
-priv fn StackRoom.stand(mut room: StackRoom, scene: Scene, province: u32, kind: u32, first: u64) needs { sys.maths.C } {
-    let count = room.units.len() - first
-    if count == 0 { return }
-    let lead = room.units[first]
+/// Notes where the units from `first` on stand at the hour of their layer, or drops them where the files have no place for it.
+priv fn StackRoom.house(mut room: StackRoom, scene: Scene, province: u32, kind: u32, first: u64) needs { sys.maths.C } {
+    if room.units.len() == first { return }
     let is_sea = room.units[room.units.len() - 1].unit is .TaskForce(_)
-    let at: Option<[f32; 3]> = if is_sea && scene.still.is_land(scene.basis, province) { scene.still.port(province) } else { room.place_of(scene, lead, province, kind) }
+    let at: Option<[f32; 3]> = if is_sea && scene.still.is_land(scene.basis, province) { scene.still.port(province) } else { room.place_of(scene, room.units[first], province, kind) }
     let .Some(place) = at else {
         room.counts.unplaced += 1
         room.units.truncate(first)
         return
     }
-    let gun_offset: Option<[f32; 2]> = if lead.unit is .RailwayGun(_) { .Some(scene.part.defines.groups.gun_offset) } else { .None }
-    let stand = Stand { is_sea, gun_offset, owner: lead.owner, province, kind, at: place, first: first.to_u32(), count: count.to_u32() }
-    stand.locate(room.areas, scene.part.defines.groups, scene.geography_of(province))
-    room.stands.push(stand)
-    room.rests.push(place)
-    room.leads.push(lead.unit)
+    room.settle_in(Home { province, kind, at: place }, first)
+}
+fn StackRoom.settle_in(mut room: StackRoom, home: Home, first: u64) {
+    let index = room.homes.len().to_u32()
+    room.homes.push(home)
+    for at in first..room.units.len() {
+        room.units[at].home = index
+        room.units[at].place = at.to_u32()
+    }
 }
 
 priv fn Scene.geography_of(scene: Scene, province: u32) -> (u32, Option<u32>) {
@@ -572,10 +600,10 @@ priv fn Scene.way_of(scene: Scene, lead: StackUnit) -> Option<map.reads.routes.U
     .Some(if placing.lost_way { map.reads.routes.UnitRoute { path_total: 0, path: route.path[0..0], alternate_total: 0, alternate_path: route.alternate_path[0..0], ..route } } else { route })
 }
 
-/// Moves the stands to where their units are in this picture. In a drag and on a still picture that is the place of the hour. `look_up` tells `glides` where units are at `hour`, the one of
-/// the picture, `sees` whether the camera sees some of a province.
+/// Puts the units together as they stand in this picture, and moves their counters. In a drag and on a still picture that is as their layers have it. `look_up` tells `glides` where units are at
+/// `hour`, the one of the picture, `sees` whether the camera sees some of a province. Answers whether anything is another than in the last picture.
 ///
-/// Every unit of a stand is followed in every picture, not only the one that leads it: the stands may be of an hour before, and whoever comes to lead one has to go on from where it is.
+/// Every unit is followed in every picture, not only the first of a stand: the layers may be of an hour before, and whoever comes to be the first has to go on from where it is.
 fn StackRoom.move_along(
     mut room: StackRoom, hour: i32, mut glides: map.reads.routes.Glides, look_up: |[map.base.Unit], mut map.reads.routes.Glides| -> (), sees: u32 -> bool
     limits: GroupDefines, geography: u32 -> (u32, Option<u32>)
@@ -583,75 +611,119 @@ fn StackRoom.move_along(
     if room.followed.is_empty() {
         for own in room.units { room.followed.push(own.unit) }
         room.followed.sort()
+        for at in 0..room.units.len() {
+            let unit = room.units[at].unit
+            room.units[at].rank = room.followed.view_of().partition_point({ own => own < unit }).to_u32()
+        }
     }
     glides.list_unknown(room.followed, hour, mut room.unknown)
     if !room.unknown.is_empty() { look_up(room.unknown, mut glides) }
     room.awaits_rows = room.unknown.any({ unit => !glides.knows(unit, hour) })
     glides.spot_all(room.followed, sees)
-    room.gone.clear()
-    let any_moved = false
-    // Keep the membership of the layer intact for a seek back. Refit even when
-    // the missing unit did not lead its stack and nobody changed position.
-    if room.has_absences || glides.has_absences() {
-        room.has_absences = false
-        for own in mut room.units {
-            let absent = glides.is_absent(own.unit)
-            if own.is_absent != absent { any_moved = true }
-            own.is_absent = absent
-            if absent { room.has_absences = true }
+    glides.list_slots(room.followed, mut room.slots)
+    room.is_divided = room.is_new
+    room.is_new = false
+    let has_absences = glides.has_absences()
+    for at in 0..room.units.len() {
+        let own = room.units[at]
+        let home = room.homes[own.home.to_u64()]
+        let slot = if has_absences && glides.is_absent(own.unit) { NOWHERE } else if room.slots[own.rank.to_u64()] is .Some(taken) {
+            room.units[at].since = taken.since
+            taken.slot
+        } else {
+            room.units[at].since = std.i32.MIN
+            (home.province, home.kind)
         }
-        if any_moved { room.fitted_for = .None }
+        if slot == own.slot { continue }
+        room.units[at].slot = slot
+        room.units[at].has_come = slot.0 != home.province
+        room.is_divided = true
     }
+    if room.is_divided { room.divide(limits, geography) }
+    let is_moved = room.move_stands(mut glides)
+    room.is_divided || is_moved || room.is_gliding
+}
+
+/// Makes a stand of all units that take one slot of a province, in the order of the province's list, where the game puts whoever comes at the end. The layer has them by kind first, and one slot can hold
+/// units of two kinds: who will stand there and still walks in, and who waits there to go on. Whoever has come since the layer was made is not in its list yet and stands last. Where the recording
+/// lacks the list all have one place in it, and what pictures have seen decides.
+priv fn StackRoom.divide(mut room: StackRoom, limits: GroupDefines, geography: u32 -> (u32, Option<u32>)) {
+    room.units.sort_by { a, b => a.slot.0.cmp(b.slot.0).then(a.slot.1.cmp(b.slot.1)).then(a.has_come.cmp(b.has_come)).then(a.ordinal.cmp(b.ordinal)).then(a.since.cmp(b.since)).then(a.place.cmp(b.place)) }
+    room.stands.clear()
+    let first: u64 = 0
+    while first < room.units.len() && room.units[first].slot != NOWHERE {
+        let lead = room.units[first]
+        let end = first + 1
+        while end < room.units.len() && room.units[end].slot == lead.slot { end += 1 }
+        let gun_offset: Option<[f32; 2]> = if lead.unit is .RailwayGun(_) { .Some(limits.gun_offset) } else { .None }
+        let stand = Stand {
+            is_sea: room.units.view_of()[first..end].any({ own => own.unit is .TaskForce(_) }), gun_offset, owner: lead.owner, province: lead.slot.0, kind: lead.slot.1, at: room.homes[lead.home.to_u64()].at, first: first.to_u32(), count: (end - first).to_u32()
+        }
+        stand.locate(room.areas, limits, geography(stand.province))
+        room.stands.push(stand)
+        first = end
+    }
+}
+
+/// Moves each stand to where the first of its units is. Answers whether one is elsewhere than in the last picture.
+priv fn StackRoom.move_stands(mut room: StackRoom, mut glides: map.reads.routes.Glides) -> bool needs { sys.maths.C } {
+    let (before, any_moved): (u64, bool) = (0, false)
     for at in 0..room.stands.len() {
         let stand = room.stands[at]
-        let unit = glides.leader(stand.stack(), room.leads[at], { member => room.units[(stand.first + member).to_u64()].unit })
-        if unit != room.leads[at] { any_moved = true }
-        room.leads[at] = unit
-        room.stands[at].is_empty = glides.is_absent(unit)
-        if room.stands[at].is_empty { continue }
-        let before = stand.province_now()
-        let next_current = glides.stack_now(unit)
-        if next_current != stand.current { any_moved = true }
-        room.stands[at].current = next_current
-        let province = room.stands[at].province_now()
-        if province != stand.province { room.gone.push(at.to_u32()) }
-        if province != before {
-            room.stands[at].locate(room.areas, limits, geography(province))
-            // The same stands can travel together through more than one region before the next layer.
-            room.fitted_for = .None
-            any_moved = true
-        }
-        let next_at = if glides.spot(unit, true) is .Some(spot) { spot.counter } else { room.rests[at] }
-        if next_at[0].to_bits() != stand.at[0].to_bits() || next_at[1].to_bits() != stand.at[1].to_bits() || next_at[2].to_bits() != stand.at[2].to_bits() { any_moved = true }
-        room.stands[at].at = next_at
+        let slot = (stand.province, stand.kind)
+        while before < room.icons.len() && room.icons[before].slot < slot { before += 1 }
+        let last: Option<[f32; 3]> = if before < room.icons.len() && room.icons[before].slot == slot { .Some(room.icons[before].stands) } else { .None }
+        let lead = room.units[stand.first.to_u64()]
+        let home = room.homes[lead.home.to_u64()].at
+        // Whoever the hour has not told of yet stays where it was.
+        let next = if glides.spot(lead.unit, true) is .Some(spot) { spot.counter } else if glides.slot(lead.unit) is .Some(_) { last ?? home } else { home }
+        if last is .Some(there) { for axis in 0..3u64 { if there[axis].to_bits() != next[axis].to_bits() { any_moved = true } } } else { any_moved = true }
+        room.stands[at].at = next
     }
-    room.meet()
-    any_moved || room.come != room.come_before
+    any_moved
 }
 
-/// Finds the stands that have left their province since their layer was made and are now where another one stands. In the next layer they are one stand. Until then they share its column, or the
-/// counter of whoever came last would lie over the other's.
-priv fn StackRoom.meet(mut room: StackRoom) {
-    std.mem.swap(mut room.come, mut room.come_before)
-    room.come.clear()
-    for who in room.gone {
-        let own = room.stands[who.to_u64()]
-        for other in 0..room.stands.len() {
-            let there = room.stands[other]
-            if there.is_empty || other == who.to_u64() || there.is_sea != own.is_sea || (there.at[0] - own.at[0]).abs() > MET || (there.at[2] - own.at[2]).abs() > MET { continue }
-            // Of several that have come one begins the column.
-            if room.gone.contains(other.to_u32()) && (other > who.to_u64() || room.come.any({ one => one.who == other.to_u32() })) { continue }
-            let same_stack = own.current == there.current
-            room.come.push(Come { who, whom: other.to_u32(), same_stack })
-            break
+/// Lets every column go to its place as the game lets its icons go: a counter goes on from where the one of its slot was, a column of several from where the one was that had the first of
+/// its slots. When the camera comes to another level the columns are new and stand where they belong at once, but counters that part come out of the column that held them.
+fn StackRoom.glide_columns(mut room: StackRoom, mut glides: map.reads.routes.Glides, width: f32) {
+    std.mem.swap(mut room.icons, mut room.icons_before)
+    std.mem.swap(mut room.columns, mut room.columns_before)
+    room.icons.clear()
+    room.columns.clear()
+    room.is_gliding = false
+    for stand in room.stands { room.icons.push(Icon { slot: (stand.province, stand.kind), stands: stand.at, at: stand.at, column: NO_COLUMN }) }
+    for at in 0..room.groups.groups.len() {
+        let group = room.groups.groups[at]
+        let level = room.levels[room.groups.members[group.first.to_u64()].to_u64()]
+        let last: Option<[f32; 3]> = .None
+        for place in group.first.to_u64()..group.end() {
+            if last is .Some(_) { break }
+            let slot = room.icons[room.groups.members[place].to_u64()].slot
+            let index = room.icons_before.view_of().partition_point({ own => own.slot < slot })
+            if index == room.icons_before.len() || room.icons_before[index].slot != slot { continue }
+            let own = room.icons_before[index]
+            if level == .None { last = .Some(own.at) } else if own.column != NO_COLUMN {
+                let held = room.columns_before[own.column.to_u64()]
+                if held.level != level || held.is_taken { continue }
+                room.columns_before[own.column.to_u64()].is_taken = true
+                last = .Some(held.at)
+            }
+        }
+        let next = glides.lead_icon(last, group.at, width)
+        if next != group.at { room.is_gliding = true }
+        room.groups.groups[at].at = next
+        room.columns.push(ColumnAt { level, at: next })
+        for place in group.first.to_u64()..group.end() {
+            let member = room.groups.members[place].to_u64()
+            room.icons[member].at = next
+            room.icons[member].column = if level == .None { NO_COLUMN } else { at.to_u32() }
         }
     }
 }
-/// So near to each other two stands are at one place.
-priv const MET: f32 = 0.01f32
+priv const NO_COLUMN: u32 = 0xffff_ffff
 
 /// Puts places into columns and units into counters, each only when something that it rests on is another.
-priv fn StackRoom.put_together(mut room: StackRoom, scene: Scene, fitting: Fitting, is_gathered: bool, mut flotillas: map.counters.naval.Flotillas) {
+priv fn StackRoom.put_together(mut room: StackRoom, scene: Scene, fitting: Fitting, mut glides: map.reads.routes.Glides, mut flotillas: map.counters.naval.Flotillas) {
     let camera = scene.now.camera
     let defines: view CounterDefines = scene.part.defines
     std.mem.swap(mut room.levels, mut room.levels_before)
@@ -663,21 +735,23 @@ priv fn StackRoom.put_together(mut room: StackRoom, scene: Scene, fitting: Fitti
         room.clear_stands()
         room.levels.clear()
         room.gathered_for = .None
+        room.is_divided = true
     }
     let is_other_country = if room.fitted_for is .Some(before) { before.countries != fitting.countries } else { true }
-    let is_regrouped = is_gathered || is_other_country || room.levels != room.levels_before || room.come != room.come_before
+    let is_regrouped = room.is_divided || is_other_country || room.levels != room.levels_before
     if is_regrouped {
         let friends = std.mem.replace(mut room.friends, [])
         friends.clear()
         let countries = scene.countries
-        room.groups.group(room.stands, room.levels, room.come, { first, other =>
+        room.groups.group(room.stands, room.levels, { first, other =>
             let told = countries.is_beside(other, first)
             if told is .None { count_country(mut friends, other) }
             told ?? false
         })
         room.friends = move friends
     }
-    room.groups.settle(room.stands, room.levels, room.come, scene.basis.size().x())
+    room.groups.settle(room.stands, room.levels, scene.basis.size().x())
+    room.glide_columns(mut glides, scene.basis.size().x())
     std.mem.swap(mut room.forms, mut room.forms_before)
     room.forms.clear()
     let is_split = scene.now.picked.units.len().to_i64() <= defines.split_selected_limit.to_i64()
@@ -707,7 +781,7 @@ priv fn StackRoom.fit(mut room: StackRoom, scene: Scene, mut flotillas: map.coun
         room.fitting.clear()
         for place in group.first.to_u64()..group.end() {
             let stand = room.stands[room.groups.members[place].to_u64()]
-            for unit in stand.first.to_u64()..stand.end() { if !room.units[unit].is_absent { room.fit_unit(made, unit, rules) } }
+            for unit in stand.first.to_u64()..stand.end() { room.fit_unit(made, unit, rules) }
         }
         let first = room.counters.len()
         for list in 0..room.fitting.len() {
@@ -873,7 +947,7 @@ priv fn StackWindows.sort_columns(mut windows: StackWindows, scene: Scene) {
 priv fn StackRoom.holds(room: StackRoom, group: Group, unit: map.base.Unit) -> bool {
     for place in group.first.to_u64()..group.end() {
         let stand = room.stands[room.groups.members[place].to_u64()]
-        for at in stand.first.to_u64()..stand.end() { if !room.units[at].is_absent && room.units[at].unit == unit { return true } }
+        for at in stand.first.to_u64()..stand.end() { if room.units[at].unit == unit { return true } }
     }
     false
 }
