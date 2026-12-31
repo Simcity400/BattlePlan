@@ -43,16 +43,6 @@ pub fn plate_presses(mut s: app.menus.Surfaces, key: draw.marks.Key) -> Vec<Plat
 @derive(Copy, Eq)
 pub enum PlatePress { Action, Details, Copy }
 
-/// In the corner of a map that is there but can't show the hour of the timeline: that it stands, and why.
-pub fn show_map_refused(mut s: app.menus.Surfaces, key: draw.marks.Key, map: draw.marks.Rect, reason: str, inset: f32) needs { draw.text.Measure, sys.maths.C64 } {
-    let bounds = map.inset(inset)
-    if bounds.is_empty() { return }
-    s.note(key, app.menus.Note { bounds, across: .Start, down: .Start, is_low: true }, draw.marks.Stamp.of(reason)) { mut m =>
-        m.status(key, ui.controls.Status { tone: .Warning, title: app.bars.MAP_NOT_FOLLOWING }, false)
-        m.note(reason)
-    }
-}
-
 priv fn in_middle(mut m: app.menus.Menu, key: draw.marks.Key, area: draw.marks.Rect, build: (mut app.menus.Menu) -> ()) {
     m.scroll(key.child("page"), area.height()) { mut m =>
         m.boxed(ui.flex.Style { min_height: .Px(area.height()), align: .Middle, justify: .Middle, ..ui.flex.column(0.0) }, { mut m => build(mut m) })

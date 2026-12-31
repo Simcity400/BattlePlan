@@ -34,15 +34,18 @@ pub fn StateText.announcement(text: StateText) -> Option<str> {
 priv fn titled(title: str) -> StateText { StateText { title: .Some(title.clone()), detail: .None, actions: [], alert: false } }
 priv fn nothing() -> StateText { StateText { title: .None, detail: .None, actions: [], alert: false } }
 
+/// From when to when.
+pub fn Span.words(own: Span) -> str { "${value.date.format_date_time(own.first)} – ${value.date.format_date_time(own.last)}" }
 /// Reports the reason of data that is missing.
 pub fn Body.text(body: Body, subject: Subject) -> StateText needs { value.missing.Met } {
     match body {
         .Loading { label_shown, .. } => if label_shown { StateText { title: subject.loading_label.clone(), detail: .None, actions: [], alert: false } } else { nothing() }
         .Waiting | .Picture | .Held { .. } => nothing()
         .OutsideRecording { covers } => {
-            let detail: Option<str> = if covers is .Some(span) { .Some("${value.date.format_date_time(span.first)} – ${value.date.format_date_time(span.last)}") } else { .None }
-            StateText { title: .Some(OUTSIDE_MESSAGE.clone()), detail, actions: time_actions(subject), alert: false }
+            StateText { title: .Some(OUTSIDE_MESSAGE.clone()), detail: if covers is .Some(span) { .Some(span.words()) } else { .None }, actions: time_actions(subject), alert: false }
         }
+        // Only a gap has a span. What else isn't recorded stays blank.
+        .NotRecorded { span: .Some(gap), .. } => StateText { title: .Some(value.missing.NOT_RECORDED.clone()), detail: .Some(gap.words()), actions: time_actions(subject), alert: false }
         .NotRecorded { .. } => StateText { actions: time_actions(subject), ..nothing() }
         .NotApplicable { .. } => titled(NOTHING_SHOWN)
         .Unavailable { message } => titled(message)
