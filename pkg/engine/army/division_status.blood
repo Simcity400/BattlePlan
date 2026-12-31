@@ -236,7 +236,7 @@ priv fn status_row(
     let model_number = known(seed.model_number, PRESENTATION)?
     let camouflage: Option<ArmyCamouflage> = .None
     let weather_factor: Option<i64> = .None
-    if (try climate_of(seed)) is .Ok(found) {
+    if seed.acclimatization is .Some(data) && (try climate_of(data, climate.vtable)) is .Ok(found) {
         camouflage = (try camouflage_of(found, mut climate)).ok()
         weather_factor = (try weather_factor_of(found, mut climate)).ok()
     }

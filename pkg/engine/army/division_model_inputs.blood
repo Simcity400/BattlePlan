@@ -24,7 +24,7 @@ priv fn model_rows(state: u64, countries: Option<view engine.country.CountryRead
         let row = ModelInputsRow { division: seed.division }
         if seed.primary_vtable.is_some() && seed.primary_vtable == exe.sites.at(Army.VTABLE_RVA) && seed.handle == .Some(seed.division) && seed.division != 0 {
             row.model_number = seed.model_number
-            if (try climate_of(seed)) is .Ok(found) { row.camouflage = (try camouflage_of(found, mut climate)).ok() }
+            if seed.acclimatization is .Some(data) && (try climate_of(data, climate.vtable)) is .Ok(found) { row.camouflage = (try camouflage_of(found, mut climate)).ok() }
             row.exercising = (try model_exercising(state, countries, no_countries, seed, mut checked, mut exercise, mut training)).ok()
         }
         output.push(row)

@@ -112,7 +112,6 @@ struct Part {
     /// Reads the state of the divisions. It is one, in a list because the plan is joined from a list.
     states: Vec<engine.army.StatusPart>
     /// Cleared when a sample of the supply can't be trusted: then all are taken again in the next hour.
-    does_supply_stand: bool
     /// The states, the ways and the men of the look `told_at`, one of each or none, and what of each division of this hour is another than then (`Census.changes`). Empty: nobody can say.
     status: Vec<engine.army.DivisionStatus>
     movement: Vec<engine.army.DivisionMovement>
@@ -124,7 +123,7 @@ struct Part {
     others: Option<Vec<u8>>
     has_read: u64
     /// How many were read for which reason, by `Waking`, and of how many each piece was read.
-    woken: [u64; 21]
+    woken: [u64; 20]
     read_of: [u64; 8]
     geometry: engine.world.GeometryPacket
     /// What the leaders forbid, by the leader's address, and what they add to digging in, by the list of modifiers, with the leader.
@@ -158,7 +157,7 @@ fn Found.nothing() -> Found {
 }
 fn Part.new() -> Part {
     Part {
-        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], does_supply_stand: true, status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), others: .None, has_read: 0, woken: [0; 21], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
+        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), others: .None, has_read: 0, woken: [0; 20], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
         grounds: Grounds.new(), wishes: Wishes.new(), withheld: collector.memory.Withheld.nothing(), found: Found.nothing()
     }
 }
@@ -250,27 +249,23 @@ priv fn take_along(mut parts: Vec<Part>, mut left: Vec<Kept>, mut gone: Vec<u64>
 priv fn cut_anew(mut parts: Vec<Part>) {
     let all: Vec<Kept> = []
     let withheld = collector.memory.Withheld.nothing()
-    let does_supply_stand = true
     let old = std.mem.take(mut parts)
     for part in move old {
-        let Part { kept, withheld: own, does_supply_stand: stands, .. } = move part
+        let Part { kept, withheld: own, .. } = move part
         all.append_move(move kept)
         withheld.add(own)
-        does_supply_stand = does_supply_stand && stands
     }
     let count = std.num.max((all.len() + SHARE - 1) / SHARE, 1)
     let share = std.num.max((all.len() + count - 1) / count, 1)
     let first: u64 = 0
     parts.push(Part.new())
     parts[0].withheld = move withheld
-    parts[0].does_supply_stand = does_supply_stand
     for one in move all {
         let last = parts.len() - 1
         if parts[last].kept.len() == share {
             first += share
             parts.push(Part.new())
             parts[last + 1].first = first
-            parts[last + 1].does_supply_stand = does_supply_stand
             parts[last + 1].kept.push(move one)
         } else { parts[last].kept.push(move one) }
     }
@@ -312,7 +307,6 @@ priv fn Part.read_pieces(mut part: Part, seeds: [engine.army.DivisionSeed], woke
         withheld.reading(.DivisionStatus, { =>
             read_names(mut part.kept, seeds, named, hour, heard)
             part.read_states(seeds, states, hour, heard)
-            part.read_supply(seeds, hour, said)
             part.read_service(seeds, served, hour, heard)
         })
         part.read_leadership(seeds, woken.of(LEADERSHIP), hour, mut withheld)
@@ -427,36 +421,32 @@ fn Part.ask_orders(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour
     let are_same = said.other_orders.is_empty()
     for i in 0..count { if part.changes[i] & ITS_ARMY != 0 || !are_same && said.other_orders.contains(seeds[i].orders_group ?? 0) { part.rest.orders[i] = said.has_order(seeds[i]) } }
 }
-/// The supply of every division as the game has it in this hour. Only those of whom any byte of it is another are read. The daily hour reads all, whatever the bytes say.
-priv fn Part.read_supply(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, said: Said) needs { collector.core.Reading } {
-    // A state that was refused takes the samples of its hour with it, as in Rust.
-    if part.found.status.is_some() {
-        // Whose supply was another one in this hour stands nowhere in the next.
-        part.does_supply_stand = false
-        return
-    }
-    let takes_all = hour.is_daily() || !part.does_supply_stand || said.supplied.len() < part.first + seeds.len()
-    let wanted: Vec<u64> = []
-    for i in 0..seeds.len() {
-        // Whose sources couldn't be read is asked again, though the bytes are the same.
-        let is_known = !part.kept[i].supply.is_empty() && part.kept[i].supply[0].origins.is_some()
-        if takes_all || !is_known || said.supplied[part.first + i] { wanted.push(i) }
-    }
-    part.does_supply_stand = true
-    if wanted.is_empty() { return }
-    let units: Vec<engine.army.UnitSupplyCapture> = []
-    let origins: Vec<engine.army.UnitSupplyInputsOrigin> = []
-    let pointers: Vec<u64> = [seeds[i].pointer for i in wanted]
-    engine.army.UnitSupplyInputs.capture_units(pointers, mut units, mut origins)
-    for k in 0..wanted.len() {
-        let supply = Supply { inputs: .None, origins: .None }
-        if units[k].inputs is .Ok(inputs) {
+/// Works out the supply of a division from its copy, once the game goes on.
+fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Picture, look: u32) {
+    let supply = Supply { inputs: .None, origins: .None }
+    let pointer = part.kept[place].pointer
+    if (try picture.open(pointer)) is .Ok(log) {
+        let (units, origins): (Vec<engine.army.UnitSupplyCapture>, Vec<engine.army.UnitSupplyInputsOrigin>) = ([], [])
+        provide { engine.memory.Memory.Kept(log) } { engine.army.UnitSupplyInputs.capture_units([pointer], mut units, mut origins) }
+        if units[0].inputs is .Ok(inputs) {
             supply.inputs = .Some(inputs)
-            if inputs.origins_len is .Ok(length) && units[k].origins_start + length <= origins.len() { supply.origins = .Some(origins[units[k].origins_start..units[k].origins_start + length].to_vec()) }
+            if inputs.origins_len is .Ok(_) { supply.origins = .Some(move origins) }
         }
-        part.kept[wanted[k]].keep_supply(move supply, hour.at.look)
-        if part.kept[wanted[k]].supply_at == hour.at.look { part.says(wanted[k], OTHER_STATE) }
     }
+    part.kept[place].keep_supply(move supply, look)
+    if part.kept[place].supply_at == look { part.says(place, OTHER_STATE) }
+}
+/// The same with what it is used to: how the map shows it and how the weather slows it. What can't be read is missing in its row, and the division is read as a new one in the next hour.
+fn Part.takes_climate(mut part: Part, place: u64, mut picture: collector.raw.Picture, reader: engine.army.ClimateReader) {
+    if part.status.is_empty() || place >= part.status[0].rows.len() { return }
+    let .Ok(log) = try picture.open(part.kept[place].pointer) else { return }
+    let news = provide { engine.memory.Memory.Kept(log) } { part.status[0].rows[place].takes_climate(part.kept[place].pointer, reader) }
+    match news {
+        .Nothing => {}
+        .Weather => part.says(place, LIVES)
+        .Looks => part.says(place, OTHER_STATE)
+    }
+    if part.status[0].rows[place].camouflage.is_none() || part.status[0].rows[place].weather_factor.is_none() { part.rest.keeps_awake(place, CONDITION) }
 }
 /// Somebody has written into these pieces of a division behind its reading: its row says something else in this hour, though it may have rested, and in the next it is read again, for what was written stands in none of its sources.
 fn Part.is_written_into(mut part: Part, place: u64, pieces: u16) {
@@ -486,6 +476,8 @@ fn Supply.shows_same(supply: Supply, other: Supply) -> bool {
     }
     true
 }
+/// Whether both are the same to the last digit.
+fn Supply.is_as(supply: Supply, other: Supply) -> bool { supply.inputs == other.inputs && supply.origins == other.origins }
 priv fn shown(inputs: engine.army.UnitSupplyInputs) -> [i64; 11] {
     let step = record.tables.base.UnitSupplyInputs.STEP
     let demands = [inputs.division_demand, inputs.airplane_demand, inputs.ship_demand]

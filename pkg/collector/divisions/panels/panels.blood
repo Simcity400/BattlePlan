@@ -218,18 +218,20 @@ priv fn Panels.ask(mut panels: Panels, hour: Hour) -> Said needs { collector.cor
 /// Nothing can be told of any division.
 priv fn Panels.refuse(mut panels: Panels, why: str) {
     panels.refusals.census = .Some(why.clone())
-    // Rust drops the samples of the supply with the table that they belong to.
-    for part in mut panels.parts { part.does_supply_stand = false }
+    // Nobody was asked for.
+    panels.asker.supplied = []
+    panels.asker.said.climates = []
 }
 /// Finds the divisions of the census among those that are kept. False when there is no census.
 priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census, hour: Hour) -> bool needs { collector.core.Reading } {
     match census.outcome {
         .Rows(_) => {
-            if lay_out(mut panels.parts, census.seeds, mut panels.gone) { panels.is_indexed = false }
+            let has_moved = lay_out(mut panels.parts, census.seeds, mut panels.gone)
+            if has_moved { panels.is_indexed = false }
             for part in mut panels.parts { part.found = Found.nothing() }
             if hour.has_status {
                 panels.asker.ask_orders(census.seeds)
-                panels.asker.ask_supplies(census.seeds)
+                panels.asker.ask_beside(census.seeds, has_moved)
             }
             return true
         }
@@ -274,14 +276,12 @@ priv fn Panels.keep_done(mut panels: Panels, move done: Done, hour: Hour) {
 /// Puts together what the parts have found. The first of them that was refused says why a table can't be told.
 priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Reading } {
     let refusals = Refusals.nothing()
-    let is_sound = true
     let strangers: u64 = 0
     let bans: Option<str> = .None
     panels.is_led = true
     for i in 0..panels.parts.len() {
         panels.withheld.add(panels.parts[i].withheld)
         let Found { has_stranger, status, movement, bans: banned, land, sources, wrong } = std.mem.replace(mut panels.parts[i].found, Found.nothing())
-        if has_stranger || status.is_some() { is_sound = false }
         for table in move wrong { panels.was_wrong(move table, hour.at.hour) }
         panels.has_read += panels.parts[i].has_read
         if refusals.status.is_none() { refusals.status = move status }
@@ -306,7 +306,6 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
         return
     }
     panels.asker.keep_rails(mut panels.parts, hour.at.game)
-    if !is_sound { for part in mut panels.parts { part.does_supply_stand = false } }
     if refusals.sources.is_some() { panels.commons = Commons.new() } else { panels.lay_commons() }
     panels.refusals = move refusals
 }
@@ -348,8 +347,8 @@ pub fn Panels.read_of(panels: Panels) -> [u64; 8] {
     all
 }
 /// Of how many divisions the last look has read something for which reason, by `Waking`.
-pub fn Panels.woken(panels: Panels) -> [u64; 21] {
-    let all: [u64; 21] = [0; 21]
+pub fn Panels.woken(panels: Panels) -> [u64; 20] {
+    let all: [u64; 20] = [0; 20]
     for part in panels.parts { for i in 0..all.len() { all[i] += part.woken[i] } }
     all
 }
@@ -429,8 +428,6 @@ priv fn Panels.fill_border_stats(mut panels: Panels, divisions: [u64]) needs { e
 pub fn Panels.refuse_status(mut panels: Panels, why: str) {
     if panels.refusals.status.is_some() { return }
     panels.refusals.status = .Some(why.clone())
-    // The samples of the supply go with their table, as in `refuse`.
-    for part in mut panels.parts { part.does_supply_stand = false }
 }
 
 /// Once the game goes on. `speeds` are those of the same hour, read but not necessarily told: a division's row says how a battle slows it. `transports` is what
@@ -439,12 +436,29 @@ pub fn Panels.refuse_status(mut panels: Panels, why: str) {
 /// **Cost:** a note of a few hundred bytes for each division, compared where it stands. A row is made only where its note differs, and of the two wide ones no more is told than the columns that do. History and
 /// sources are told by their touched owners alone (`Keys`), so a quiet hour looks at none of their rows.
 pub fn Panels.tell(mut panels: Panels, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
+    panels.works_out()
     panels.index()
     // Out of the way, so that each can change while the rest is looked at.
     let held = std.mem.replace(mut panels.held, TellHeld.new())
     let told = panels.told(mut held, at, stretch, speeds, transports)
     panels.held = move held
     told
+}
+/// What the hour has only copied behind the closed gate: the supply and the climate of those of whom either is another one. Once in an hour, and before the pictures are settled.
+fn Panels.works_out(mut panels: Panels) {
+    if !panels.has_status { return }
+    let supplied: Set<u64> = Set.new()
+    for pointer in std.mem.take(mut panels.asker.supplied) { let _ = supplied.insert(pointer) }
+    let used: Set<u64> = Set.new()
+    for pointer in std.mem.take(mut panels.asker.said.climates) { let _ = used.insert(pointer) }
+    for part in mut panels.parts {
+        for i in 0..part.kept.len() {
+            let pointer = part.kept[i].pointer
+            // One that is new here, or that was lost, has none yet.
+            if part.kept[i].supply.is_empty() || supplied.contains(pointer) { part.takes_supply(i, mut panels.asker.supplies, panels.look) }
+            if used.contains(pointer) && panels.asker.climate() is .Some(reader) { part.takes_climate(i, mut panels.asker.climates, reader) }
+        }
+    }
 }
 priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
     // What `DivisionPanelStats` says of a speed counts only if that table is whole.

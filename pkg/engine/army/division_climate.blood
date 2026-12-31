@@ -7,38 +7,50 @@ pub struct ArmyCamouflage { pub category: Option<u32> }
 
 /// What a pass has read of the kinds of climate.
 priv struct ClimateMemo {
+    vtable: Option<u64>
     show_at: Option<Result<i64, engine.memory.Refused>>
     categories: engine.world.AcclimatizationCategoryCategories
     loaded: Option<Result<(), engine.memory.Refused>>
     factors: Map<u64, i64>
 }
-priv fn new_climate_memo() -> ClimateMemo { ClimateMemo { show_at: .None, categories: engine.world.AcclimatizationCategoryCategories.new(), loaded: .None, factors: Map.new() } }
+priv fn new_climate_memo() -> ClimateMemo needs { exe.sites.Sites } { ClimateMemo { vtable: exe.sites.at(engine.parts.AcclimatizationData.VTABLE_RVA), show_at: .None, categories: engine.world.AcclimatizationCategoryCategories.new(), loaded: .None, factors: Map.new() } }
 
-/// For whoever keeps the rows of divisions and hears that one has got used to something else.
+/// For whoever keeps the rows of divisions and learns that one has got used to something else. It has read ahead what the game says of all kinds of climate, so that it needs nothing of a division but a copy.
 pub struct ClimateReader { priv memo: ClimateMemo }
-pub fn ClimateReader.new() -> ClimateReader { ClimateReader { memo: new_climate_memo() } }
+pub fn ClimateReader.read() -> ClimateReader needs { engine.memory.Game } {
+    let memo = new_climate_memo()
+    memo.learn_threshold()
+    memo.learn_kinds()
+    ClimateReader { memo: move memo }
+}
+/// Whether it was given everything. What it was told holds as long as the game runs.
+pub fn ClimateReader.is_whole(reader: ClimateReader) -> bool { reader.memo.show_at is .Some(.Ok(_)) && reader.memo.loaded is .Some(.Ok(_)) }
+/// How much a kind of climate slows whoever is used to it, by the address of the kind: a constant of the game.
+pub fn ClimateReader.factor_place(kind: u64) -> u64 { kind.wrapping_add(engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset) }
 /// What of a row is another one with the climate: nothing, how the weather hinders the division (in many at every hour), or how the map shows it too.
 @derive(Copy, Eq)
 pub enum ClimateNews { Nothing, Weather, Looks }
-/// Works out anew what hangs on the climate alone. `.None` when it can't be read: then the division has to be read as a new one.
-pub fn StatusRow.takes_climate(mut row: StatusRow, seed: DivisionSeed, mut reader: ClimateReader) -> Option<ClimateNews> needs { engine.memory.Game } {
-    let climate = (try climate_of(seed)).ok()?
-    let camouflage = (try camouflage_of(climate, mut reader.memo)).ok()
-    let weather_factor = (try weather_factor_of(climate, mut reader.memo)).ok()
-    if camouflage.is_none() || weather_factor.is_none() { return .None }
+/// Works out anew what hangs on the climate alone, as `status_row` does. What can't be read is missing in the row. The memory may be a copy: it is asked for nothing but the division's own data, its list and `factor_place`.
+pub fn StatusRow.takes_climate(mut row: StatusRow, pointer: u64, reader: ClimateReader) -> ClimateNews needs { engine.memory.Memory } {
+    let camouflage: Option<ArmyCamouflage> = .None
+    let weather_factor: Option<i64> = .None
+    let data: [u8; 64] = [0; 64]
+    if engine.memory.read_bytes(pointer.wrapping_add(Army.ACCLIMATIZATION.offset), mut data) && (try climate_of(data, reader.memo.vtable)) is .Ok(climate) {
+        camouflage = (try colours_of(climate, reader.memo)).ok()
+        weather_factor = if !climate.is_there() { .Some(100_000) } else if (try factor_of(climate.category)) is .Ok(factor) { .Some(game.land.movement_factor(climate.weight, climate.maximum, factor)) } else { .None }
+    }
     let news: ClimateNews = if row.camouflage != camouflage { .Looks } else if row.weather_factor != weather_factor { .Weather } else { .Nothing }
     row.camouflage = camouflage
     row.weather_factor = weather_factor
-    .Some(news)
+    news
 }
 
 /// The climate that a division has got used to most, and how much.
 @derive(Copy)
 priv struct Climate { category: u64, weight: i64, active: u64, maximum: i64 }
 
-priv fn climate_of(seed: DivisionSeed) -> Climate needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let data = known(seed.acclimatization, PRESENTATION)?
-    if exe.sites.at(engine.parts.AcclimatizationData.VTABLE_RVA) != .Some(std.bytes.load_u64_le(data, 0)) { return refused("division acclimatization identity mismatch")? }
+priv fn climate_of(data: [u8; 64], vtable: Option<u64>) -> Climate needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if vtable != .Some(std.bytes.load_u64_le(data, 0)) { return refused("division acclimatization identity mismatch")? }
     let stride = engine.parts.AcclimatizationEntry.STRIDE
     let .Some(entries) = engine.memory.List.from_header(data[engine.parts.AcclimatizationData.DATA.offset..], stride) else { return refused("division acclimatization entries invalid")? }
     let strongest = game.land.Strongest.new<u64>()
@@ -54,26 +66,36 @@ priv fn climate_of(seed: DivisionSeed) -> Climate needs { engine.memory.Game } f
     Climate { category, weight, active: std.bytes.load_u64_le(data, engine.parts.AcclimatizationData.ACTIVE.offset), maximum: std.bytes.load_i64_le(data, engine.parts.AcclimatizationData.MAXIMUM.offset) }
 }
 
+priv fn ClimateMemo.learn_threshold(mut memo: ClimateMemo) needs { engine.memory.Game } { if memo.show_at.is_none() { memo.show_at = .Some(try rule<i64>(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA)) } }
+priv fn ClimateMemo.learn_kinds(mut memo: ClimateMemo) needs { engine.memory.Game } { if memo.loaded.is_none() { memo.loaded = .Some(try memo.categories.load()) } }
 priv fn camouflage_of(climate: Climate, mut memo: ClimateMemo) -> ArmyCamouflage needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if climate.category == 0 { return ArmyCamouflage { category: .None } }
-    if memo.show_at.is_none() { memo.show_at = .Some(try rule<i64>(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA)) }
-    if !game.land.shows(climate.weight, climate.maximum, settled(memo.show_at.clone() ?? .Ok(0))?) { return ArmyCamouflage { category: .None } }
-    if memo.loaded.is_none() { memo.loaded = .Some(try memo.categories.load()) }
+    if climate.category != 0 {
+        memo.learn_threshold()
+        if shows_colours(climate, memo)? { memo.learn_kinds() }
+    }
+    colours_of(climate, memo)?
+}
+priv fn shows_colours(climate: Climate, memo: ClimateMemo) -> bool fails { engine.memory.Refused } { game.land.shows(climate.weight, climate.maximum, settled(memo.show_at.clone() ?? .Ok(0))?) }
+/// The same by what is known already.
+priv fn colours_of(climate: Climate, memo: ClimateMemo) -> ArmyCamouflage fails { engine.memory.Refused } {
+    if climate.category == 0 || !shows_colours(climate, memo)? { return ArmyCamouflage { category: .None } }
     settled(memo.loaded.clone() ?? .Ok(()))?
     let .Some(token) = memo.categories.token(climate.category) else { return refused("division acclimatization category is not registered")? }
     ArmyCamouflage { category: .Some(token) }
 }
 
-/// 100,000 is the ordinary speed.
-priv fn weather_factor_of(climate: Climate, mut memo: ClimateMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if climate.active == 0 || climate.category != climate.active { return 100_000 }
-    let kept = memo.factors.lookup(climate.category)
+/// 100,000 is the ordinary speed. Only the climate that is there now hinders whoever is used to it.
+priv fn weather_factor_of(climate: Climate, mut memo: ClimateMemo) -> i64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !climate.is_there() { return 100_000 }
     let factor: i64 = 0
-    if kept is .Some(found) { factor = found }
-    else {
-        let .Some(read) = engine.memory.read<i64>(climate.category.wrapping_add(engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset)) else { return refused("division acclimatization category factor unreadable")? }
-        memo.factors.insert(climate.category, read)
-        factor = read
+    if memo.factors.lookup(climate.category) is .Some(found) { factor = found } else {
+        factor = factor_of(climate.category)?
+        memo.factors.insert(climate.category, factor)
     }
     game.land.movement_factor(climate.weight, climate.maximum, factor)
+}
+priv fn Climate.is_there(climate: Climate) -> bool { climate.active != 0 && climate.category == climate.active }
+priv fn factor_of(kind: u64) -> i64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(read) = engine.memory.read<i64>(ClimateReader.factor_place(kind)) else { return refused("division acclimatization category factor unreadable")? }
+    read
 }

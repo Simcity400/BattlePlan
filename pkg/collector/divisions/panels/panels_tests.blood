@@ -141,7 +141,7 @@ test "what a division shows is told once, and then only what is another" {
         assert left_out(dug.status) & 1 == 0 && left_out(dug.status) >> 1 & 1 == 1 && left_out(dug.status) >> 19 & 1 == 0
         assert rows_of(dug.status)[0].supply is .Value(.Some(footer)) && footer.asked == 5_000
         assert dug.stats == .Same { on: 11 }
-        // The daily hour reads the supply of all once more and finds nothing.
+        // The daily hour finds nothing else.
         assert play(mut panels, world, 18).status == .Same { on: 12 }
 
         // A2 is gone, from every table.
@@ -283,11 +283,13 @@ test "a border war fills in three numbers, and one that nobody knows refuses the
         let told = tell_at(mut panels, 11)
         assert told.status == .Unavailable("demanded border army absent from division census") && told.stats == .Unavailable("demanded border army absent from division census")
         assert told.movement is .Same { .. } && told.history is .Same { .. }
-        // The supply of all is sampled again in the next hour, as in Rust.
-        assert !panels.parts[0].does_supply_stand
+        // A supply that is another one in an hour without the table is told with the next.
+        world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
         read_in(mut panels, world, 12, true, [])
         panels.refuse_status("border war state unreadable")
         assert tell_at(mut panels, 12).stats == .Unavailable("border war state unreadable")
+        assert rows_of(play(mut panels, world, 13).status)[1].supply is .Value(.Some(footer)) && footer.disruption == 35_000
+        panels.refuse_status("border war state unreadable")
         assert !panels.tells(collector.workers.battles.Member { stats: nobody(), custom: [], group: [], base_speed: 0 })
     }
 }
