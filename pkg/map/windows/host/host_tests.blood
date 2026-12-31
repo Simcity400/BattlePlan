@@ -498,6 +498,32 @@ test "designer grids clip both ends, keeping absolute slots through a partial la
     assert page.slot(12) == .Slot([0, 6]) && page.slot(16) == .Slot([0, 8])
 }
 
+test "a menu waiting on artwork cannot sound or light its former nested buttons" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        let roster = RowAsk { name: "roster", of: .Window("Board"), place: .At([0, 0]) }
+        form.begin(given, "Board", WindowView {})
+        form.row(given, "", roster) { mut menu =>
+            let rows = [RowAsk { name: title.clone(), of: .Window("Row") } for title in ["none", "first"]]
+            menu.rows(given, "grid", rows) { _, mut row => row.press("one", Press { act: .Order }) }
+        }
+        assert form.finish(given)? == .New
+        let path = whole_of(form).regions[1].path.clone()
+        assert form.button_voice(bench.interface, path) is .Some(_)
+        form.begin(given, "Board", WindowView {})
+        form.row(given, "", roster) { mut menu => menu.hide("grid") }
+        form.want_sprite(given, "GFX_late")
+        assert form.finish(given)? == .Waits
+        assert form.take_wanted().sprites.contains(b"GFX_late")
+        assert whole_of(form).regions[1].path == path && !form.buttons_ready()
+        assert form.button_voice(bench.interface, path) is .None
+        assert write_board(mut form, given, ["new"])? == .New
+        assert form.button_voice(bench.interface, whole_of(form).regions[0].path) is .Some(_)
+    }
+}
+
 test "only a shown window and its own enabled row button supply sounds" {
     provide { sys.maths.C, sys.maths.C64 } {
         let source = MADE.replace("name = Board size", "name = Board show_sound = arrives hide_sound = leaves size")

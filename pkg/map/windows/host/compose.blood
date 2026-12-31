@@ -514,6 +514,7 @@ pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     if form.is_waiting || form.kit.wants() {
         // Gather icons of every recorded hover before waiting so they come back in the same fetch.
         form.want_recorded_hovers(given)
+        form.wait()
         return .Waits
     }
     form.close(given)
@@ -522,7 +523,10 @@ pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     // Tooltips may show pictures that nothing else shows.
     for own in form.whole.seen { form.kit.want_hover(given, own.hover) }
     for own in form.whole.extras { form.kit.want_hover(given, own.hover) }
-    if form.kit.wants() { return .Waits }
+    if form.kit.wants() {
+        form.wait()
+        return .Waits
+    }
     let extent = form.paint(given)?
     let made = form.composed(given, extent)
     form.finished.clear()
@@ -604,6 +608,11 @@ priv fn image_batch(still: Still, rect: [f32; 4], art: map.gui.sprites.Art) -> m
     out.clear()
     map.gui.sprites.draw_image(still.picture, rect, art, mut out) catch { map.gui.files.NoEffect { why } => fail Unshown.Failed(why) }
     out
+}
+/// A waiting form keeps its last picture, but its rows may already belong
+/// to the next one. This remains true after the caller takes the art requests.
+fn Form.buttons_ready(form: Form) -> bool {
+    form.is_laid && !form.is_waiting && form.fault is .None && form.shown == form.version
 }
 /// Follow the row back to the instance with the button's bindings and clocks.
 fn Form.button_row(form: Form, rows: [u64]) -> view Form from { form } {
