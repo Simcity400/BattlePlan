@@ -62,8 +62,8 @@ priv fn mission_text(desk: map.windows.land_combat.host.Desk, at: u64) -> str fa
     }
     if at == 0 && own & record.tables.domains.air.AIR_MENU_RECON_MISSIONS != 0 { missions.push("RECON") }
     if at == 1 && own & record.tables.domains.air.AIR_MENU_MINE_MISSIONS != 0 {
-        missions.push("NAVAL_MINE_SWEEPING")
         missions.push("NAVAL_MINE_PLANTING")
+        missions.push("NAVAL_MINE_SWEEPING")
     }
     if at == 2 && own & record.tables.domains.air.AIR_MENU_LOGISTICS_MISSIONS != 0 { missions.push("ATTACK_LOGISTICS") }
     if at == 2 && own & record.tables.domains.air.AIR_MENU_SUPPLY_MISSIONS != 0 { missions.push("AIR_SUPPLY") }
