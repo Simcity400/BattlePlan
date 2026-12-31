@@ -64,6 +64,27 @@ pub fn Catalog.read(layers: content.layers.Layers, names: content.script.key_nam
     if enables { catalog.tactics = .Some(match (try content.military.combat_tactics.read(layers, names)) { .Ok(tactics) => .Ok(tactics), .Err(failure) => .Err(failure.why) }) }
     catalog
 }
+/// By building, its name in small letters: the technologies that allow it, each with the level up to which, in the order of the files.
+@derive(content.kept.Keep)
+pub struct BuildingSteps { steps: std.BTreeMap<Vec<u8>, Vec<(str, i32)>> }
+/// Whoever wants to know this alone needs not one of the other things that technologies do. `names`, `equipment`: as for `Catalog.read`.
+pub fn BuildingSteps.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database) -> BuildingSteps needs { content.Reading } fails { content.Failure } {
+    layers.kept_after("building-steps", "1", ["names"], { stack => match (try Catalog.read(stack, names, equipment)) { .Ok(catalog) => .Ok(BuildingSteps.of(catalog)), .Err(failure) => .Err(failure) } })?
+}
+pub fn BuildingSteps.of(catalog: Catalog) -> BuildingSteps {
+    let steps: std.BTreeMap<Vec<u8>, Vec<(str, i32)>> = std.BTreeMap.new()
+    for own in catalog.definitions {
+        for (building, level) in own.buildings {
+            let key = content.parser.lower(content.parser.c_string(building))
+            let before = steps.remove(key) ?? []
+            before.push((std.text.from_utf8_lossy(own.id), level))
+            steps.insert(key, before)
+        }
+    }
+    BuildingSteps { steps }
+}
+/// Empty where no technology speaks of the building.
+pub fn BuildingSteps.of_building(own: BuildingSteps, name: str) -> Vec<(str, i32)> { own.steps.get_cloned(content.parser.lower(std.bytes.of_str(name))) ?? [] }
 priv fn effects_unread(templates: content.military.technology.Templates) -> Option<str> {
     if templates.undecided.len() > 0 { return .Some(templates.undecided[0].text()) }
     for why in templates.refused { if !why.starts_with("technology_folders:") { return .Some(why.clone()) } }

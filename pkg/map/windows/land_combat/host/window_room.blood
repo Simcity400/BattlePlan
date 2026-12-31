@@ -129,6 +129,8 @@ pub struct WindowRoom {
     at_sea: map.windows.naval_combat.SeaRows
     at_sea_in: record.hour.Held
     trees_in: record.hour.Held
+    /// For as long as the recording has the same words (`RegionRoom.resource_words`).
+    words_in: record.hour.Held = record.hour.Held.NEVER
     /// The tag of the country that looks.
     tag: Result<str, str>
     scripts: ScriptRoom
@@ -168,6 +170,7 @@ priv fn WindowRoom.fill(mut room: WindowRoom, given: WindowGiven, reads: [record
             room.flags_in = record.hour.Held.NEVER
             room.at_sea_in = record.hour.Held.NEVER
             room.trees_in = record.hour.Held.NEVER
+            room.words_in = record.hour.Held.NEVER
         }
         room.speech.names = map.cards.CountryWords.new()
     }
@@ -190,6 +193,10 @@ priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven, wants_commande
         room.known.awaits_commanders = true
     }
     if wants_commanders && room.known.awaits_commanders { room.settle(given.world) }
+    if !room.words_in.holds(hour) {
+        room.speech.regions.resource_words = .None
+        room.words_in = room.rows.span_of([.LexicalTokens])
+    }
     if !room.flags_in.holds(hour) {
         match (try given.world.sprites()) {
             .Ok(sprites) => {
@@ -377,7 +384,13 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     made.lacks_tactics = ask.selection is .Land(_) && !ask.tactics
     let wants_scripts = ask.tactics && map.windows.land_combat.wants_scripts(ask.selection) || map.windows.regions.wants_scripts(map.cards.RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.viewer.ours, ask.selection)
     room.note("tactics", mut clock)
-    if wants_scripts { room.scripts.tune(given, scripts, if ask.selection is .Land(_) { script.triggers.TableSet.of(LAND_TABLES) } else { script.triggers.TableSet {} }) }
+    if wants_scripts {
+        room.scripts.tune(given, scripts, match ask.selection {
+            .Land(_) => if room.scripts.at is .None { script.triggers.TableSet.of(LAND_TABLES) } else { script.triggers.TableSet {} }
+            .State(province) => map.windows.regions.state_tables(map.cards.RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.viewer.ours, province)
+            _ => script.triggers.TableSet {}
+        })
+    }
     room.note("scripts", mut clock)
     if given.gives_way() { return made }
     if ask.selection is .State(_) {
@@ -537,8 +550,8 @@ priv fn ScriptRoom.new() -> ScriptRoom {
 priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, likely: script.triggers.TableSet) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let .Ok(files) = scripts else { return }
     let at = given.moment.at
-    if own.at == .Some(at) { return }
-    own.bring(given, files, if own.at is .None { likely } else { script.triggers.TableSet {} })
+    if own.at == .Some(at) && own.world.has_read(likely) { return }
+    own.bring(given, files, likely)
     own.operands.read(given.on, given.kept, at, given.moment.read_from, [])
     own.at = .Some(at)
 }

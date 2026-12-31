@@ -80,9 +80,8 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
         let facts = Facts { desk, sheet, province: own, state, name }
         facts.show_province(mut out, mut speech)
         facts.show_stakeholders(mut out, mut speech)
-        facts.show_resources(mut out, mut speech.names)
+        facts.show_resources(mut out, mut speech)
         facts.show_occupation(mut out, mut speech)
-        ask_technologies(desk, mut speech)
         facts.show_buildings(mut out)
         facts.show_state_hovers(mut out, mut speech)
         facts.show_rule(mut out, mut speech)
@@ -432,8 +431,8 @@ fn Facts.cores_row(facts: Facts) -> record.tables.domains.politics.StateCoreRow 
 
 // Resources
 
-priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) {
-    let read = try facts.resource_rows(mut out, mut names)
+priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) {
+    let read = try facts.resource_rows(mut out, mut speech)
     match read {
         .Ok(rows) => {
             fill_grid(mut out, facts.sheet, "state_resources_entries", RESOURCE_ENTRY, rows)
@@ -441,11 +440,13 @@ priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host
         .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_resources_entries"], "state view resources: ${refusal.why}")
     }
 }
-priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
     let (frame, run) = (facts.frame(), facts.desk.at.run)
     let known = map.cards.cards_of(facts.desk.world)?.resources()?
     let .Some(buildings) = map.cards.there_in(facts.desk.world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
-    let words = map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?
+    if speech.regions.resource_words is .None { speech.regions.resource_words = .Some(map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?) }
+    let held: view Option<map.base.sight.ResourceWords> = speech.regions.resource_words
+    let .Some(words) = held else { fail map.cards.refused("the words of the resources are not read") }
     let amounts = map.cards.told(try map.base.sight.state_operands(frame, run, known, words, facts.state.id))?
     let inputs = try building_inputs(facts.desk, facts.state.id)
     let rows: Vec<map.windows.land_combat.host.Values> = []
@@ -457,7 +458,7 @@ priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.
             out.withhold_in(mut values, ["resource"], "state view resource ${definition.name}: its declaration has no icon frame")
         }
         values.set_text("amount", "${rounded(amount)}")
-        match (try facts.resource_hover(mut names, definition, operands, inputs)) {
+        match (try facts.resource_hover(mut speech.names, definition, operands, inputs)) {
             .Ok(tip) => for field in ["resource", "amount"] { values.set_hover(field, .Some(tip.main.clone()), .Some(tip.later.clone())) }
             .Err(why) => {
                 values.refuse_hovers(["resource", "amount"])
