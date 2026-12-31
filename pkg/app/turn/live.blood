@@ -782,7 +782,7 @@ priv fn App.window_in_pixels(a: App) -> draw.marks.Rect { draw.marks.Rect.from_s
 fn map_is_scrubbing(follows: bool, playback: settings.play.Playback) -> bool { follows && playback is .Scrubbing(_) }
 priv fn App.map_now(a: App, own: MapBox) -> map.input.MapNow {
     map.input.MapNow {
-        at: own.at, sample: own.sample, hand: if own.follows && a.state.hand() is .Some(hand) { .Some(hand.position) } else { .None }, is_scrubbing: map_is_scrubbing(own.follows, a.state.playback()), is_play_held: a.clock.is_held && a.is_hour_moving(), seconds: a.clock.now, size: size_of_box(own.box), scale: own.scale, is_led: own.is_led
+        at: own.at, sample: own.sample, hand: if own.follows && a.state.hand() is .Some(hand) { .Some(hand.position) } else { .None }, is_scrubbing: map_is_scrubbing(own.follows, a.state.playback()), is_play_held: a.clock.is_held && a.is_hour_moving(), sets: if own.follows && !a.is_hour_moving() { .Some(a.state.playback().speed().hours_per_second()) } else { .None }, seconds: a.clock.now, size: size_of_box(own.box), scale: own.scale, is_led: own.is_led
         refresh: map.view.Refresh { screen: own.rate, limit: .Some(a.frame_rate()) }
     }
 }

@@ -242,7 +242,8 @@ pub fn HourSlot.asks_along(slot: HourSlot, mut lane: NextLane, source: Source, a
 /// Another view of the campaign goes to the hour from now on. The hour goes over to it as it stands, and what the one before had asked for ahead is of no use any more.
 pub fn View.takes_lead(mut view_: View, mut before: View) {
     before.slot.hand_on(mut view_.slot)
-    before.next.rest()
+    before.next.leaves()
+    before.next.pauses()
     before.next.followers = []
     before.next.led_out = []
     before.is_led = true

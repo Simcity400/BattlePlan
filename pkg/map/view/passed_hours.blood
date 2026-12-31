@@ -176,6 +176,8 @@ fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, of: Stre
     let held: view Held = source.held
     own.choose(held.history, ask)
     let awaits = held.awaits_columns()
+    // Out of the file each hour finds open what the one before it has opened.
+    if !awaits { own.columns[0].goes_on() }
     let hour = of.from_.saturating_add(1)
     while hour <= of.until {
         let now = hour
@@ -213,6 +215,7 @@ fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, of: Stre
         let .Some(slot) = own.layers.slot(.MapText) else { continue }
         told.push(PassedTold { at: at.at, text: if slot.fault is .Some(refused) { .Err(refused.why.clone()) } else { .Ok(.Words(slot.out.map_text[0].clone())) } })
     }
+    own.columns[0].ends()
     PassedRun { of, told }
 }
 priv const STILL_READ: str = "The recording is still being read"

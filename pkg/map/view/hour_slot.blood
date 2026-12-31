@@ -147,6 +147,8 @@ pub struct HourAsk {
     pub state: Option<view record.hour.StateShelf> = .None
     /// How time plays, for `HourSlot.turn_on` and `HourSlot.asks_next`.
     pub plays: Option<Plays> = .None
+    /// `ViewTurn.sets`: for which speed the first hours of a play are made ahead.
+    pub sets: Option<f64> = .None
     /// Whether somebody makes hours beside the pictures for this view, also the one that stands for ground that the camera comes to. And what that is.
     pub is_aided: bool = false
     pub coming: Option<GroundComing> = .None

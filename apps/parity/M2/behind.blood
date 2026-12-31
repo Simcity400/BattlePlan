@@ -342,6 +342,16 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
             let (at_once, begun) = (map.view.PassedReader.new(), std.perf.now_ns())
             at_once.look_at(mut one, ends, near, of.moment.at.hour, stopped, eye)
             lines.push("$place\t$word\tNS FOR A PASSED HOUR on a long way ${(std.perf.now_ns() - begun) / std.num.max((stopped - of.moment.at.hour).to_u64(), 1)}\t-\t-\t-\t${stopped - of.moment.at.hour}")
+            // The play begins where the memory has nothing but its first hour: then they come out of the file.
+            let (cold, _) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, of.moment)
+            cold.defer_holding()
+            let (from_file, from_memory, until) = (map.view.PassedReader.new(), map.view.PassedReader.new(), std.num.min(stopped, of.moment.at.hour + 240))
+            let reads = map.view.PassedHours.new()
+            begun = std.perf.now_ns()
+            from_file.look_at(mut reads, map.view.Source { on: of.on, held: cold, line: of.line }, near, of.moment.at.hour, until, eye)
+            lines.push("$place\t$word\tUS FOR ${until - of.moment.at.hour} PASSED HOURS OUT OF THE FILE ${(std.perf.now_ns() - begun) / 1_000}, ${from_file.lines.len()} wrote something\t-\t-\t-\t1")
+            from_memory.look_at(mut one, ends, near, of.moment.at.hour, until, eye)
+            if from_file.lines != from_memory.lines || from_file.waiting() != from_memory.waiting() { wrong.push("$place at $word: out of the file passed hours write something else than out of the memory") }
             let (waits, waits_alone) = (seen.reader.waiting(), alone.waiting())
             for (what, own, other) in [("hours that wrote something", seen.reader.lines.clone(), alone.lines.clone()), ("texts that wait or were missed", waits.clone(), waits_alone.clone())] {
                 if own == other { continue }
