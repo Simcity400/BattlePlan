@@ -987,10 +987,10 @@ fn App.choose_hour(mut a: App, still: MapStill) needs { Drawing } {
 /// What takes longer comes with a later picture.
 fn App.fetch_sought(mut a: App, still: MapStill, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) needs { Drawing } {
     let (.Some(queue), .Some(signs)) = (still.queue, still.signs) else { return }
-    a.wait_for_sought(queue, signs, given, source, now)
+    a.wait_for_sought(still, queue, signs, given, source, now)
     if !a.own.maps.live.is_empty() { a.own.maps.live[0].ends_wait() }
 }
-priv fn App.wait_for_sought(mut a: App, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) needs { Drawing } {
+priv fn App.wait_for_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) needs { Drawing } {
     let is_begun = a.asks_sought(queue, given, source, now)
     if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
     let (pays, beat) = (a.own.maps.live[0].pays_to_wait(a.clock.begun, now, is_begun), if a.is_paced() { a.clock.pace.period } else { 0 })
@@ -999,7 +999,8 @@ priv fn App.wait_for_sought(mut a: App, queue: map.input.MapQueue, signs: MapSig
         if left == 0 { return }
         let answer = signs.done.recv_timeout(left)
         let .Ok(done) = move answer else { return }
-        a.take_from_lane(given, move done)
+        // One of another campaign may come before the hour that is waited for.
+        a.take_for_its_map(still, given, move done)
         if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
         if !is_begun && !a.own.maps.live[0].awaits_sought() {
             is_begun = a.asks_sought(queue, given, source, now)

@@ -1072,21 +1072,23 @@ priv fn empty_arrival(ticket: u64) -> MapDone {
     done
 }
 
-test "a window and the pictures that it brings are told apart, and only the window ends its question" {
+test "a window and the pictures that it brings are told apart, only the window ends its question, and both know whose still map it is" {
     provide { wgpu.Calls, wgpu.Memory } {
         let done = empty_arrival(7)
+        done.still = .Some(42)
         let (window, rows) = state_answer(3).with_rows()
         done.told.push(move window)
         done.rows = .Some(rows)
         let (own, told) = (move done).split()
         let is_apart = own.ticket == 0 && own.is_for_still && own.sprites.len() == 1 && !own.has_told() && told.ticket == 7 && told.has_told() && told.rows is .Some(_) && told.sprites.is_empty()
+        let is_its_map = own.still == .Some(42) && told.still == .Some(42)
         own.discard()
         told.discard()
         let (plain, nothing) = empty_arrival(8).split()
         let is_plain = plain.ticket == 8 && !nothing.has_told()
         plain.discard()
         nothing.discard()
-        assert is_apart && is_plain
+        assert is_apart && is_its_map && is_plain
     }
 }
 
