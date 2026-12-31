@@ -999,6 +999,7 @@ pub fn History.give_seed(mut history: History, mut plans: Vec<FillPlan>) -> Opti
     let gone = SeedAhead { made_for: history.stamp, seed: [std.mem.replace(mut history.seed, Seed.nothing())], columns: [] }
     // A view may stand on its eras.
     history.stamp = stamped(history.stamp, SEED.to_u64())
+    history.turns += 1
     .Some(gone)
 }
 
@@ -1107,7 +1108,10 @@ pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: 
             history.chapters[chapter].order[lane] = []
         }
     }
-    if !leaves.is_empty() { history.stamp = stamped(history.stamp, leaves.len()) }
+    if !leaves.is_empty() {
+        history.stamp = stamped(history.stamp, leaves.len())
+        history.turns += 1
+    }
     if plan.is_done() { history.end_fill(mut plan) }
     true
 }
@@ -1129,5 +1133,6 @@ priv fn History.end_fill(mut history: History, mut plan: FillPlan) {
     history.resting = []
     // The eras have other numbers now.
     history.stamp = stamped(history.stamp, history.lanes.len())
+    history.turns += 1
     if history.holds_seed() { plan.gone = std.mem.replace(mut history.seed, Seed.nothing()) }
 }
