@@ -198,7 +198,7 @@ priv const STATE_READS: [record.derive.Reads; 34] = [
     record.derive.Reads { table: .Clock, columns: "seed" }, record.derive.Reads { table: .Countries, columns: "political_power_raw" }
     record.derive.Reads { table: .ResourceRights, columns: "holder" }
     record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
-    record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population manpower_available manpower_locked category marked_owners controller_weights building_limits province_limits slot_queues" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population manpower_available manpower_locked category single_controller marked_owners controller_weights building_limits province_limits slot_queues" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
     record.derive.Reads { table: .CountryIntel, columns: "civilian" }
     record.derive.Reads { table: .StateBuildings, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .StateBuildingInputs, columns: "*" }
     record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state country amount queue_ordinal" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }

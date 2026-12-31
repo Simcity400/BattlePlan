@@ -14,6 +14,8 @@ priv const PANEL: u64 = derived.kit.columns(.DivisionPanelStats, "panel_stats[0]
 priv const SHOWN_MAXIMUM: derived.kit.NumberColumn = derived.kit.number_column<record.tables.domains.land.DivisionPanelStatsRow>("panel_stats[0]")
 priv const FULL_MAXIMUM: derived.kit.NumberColumn = derived.kit.number_column<record.tables.domains.land.DivisionPanelStatsRow>("status_maxima[0]")
 priv const WORDS: u64 = derived.kit.columns(.LexicalTokens, "literal")
+priv const POOL_READ: u64 = derived.kit.column(.DivisionEquipmentCounts, "pool_hour")
+priv const STOCK_READ: u64 = derived.kit.column(.DivisionEquipmentCounts, "stock_hour")
 
 /// Which tables the hour has whole.
 @derive(Copy, Eq)
@@ -420,11 +422,11 @@ priv fn DivisionEquipment.apply(mut writer: DivisionEquipment, hour: derived.kit
         writer.countries = derived.kit.country_slots(hour)
         writer.recount_countries()
     }
-    if known.pool != before.pool || known.stock != before.stock {
+    if known.stock.is_some() != before.stock.is_some() {
         writer.sums.edits.counts.append_move(writer.sums.counts.keys())
         writer.recount_countries()
+        writer.sums.edits.kinds.append_move(writer.sums.kinds.keys())
     }
-    if known.stock.is_some() != before.stock.is_some() { writer.sums.edits.kinds.append_move(writer.sums.kinds.keys()) }
     let replaced: Set<u64> = Set.new()
     let templates = writer.follow_templates(hour)?
     if !templates.is_empty() { writer.divisions.for_each { id, held => if templates.contains(held.division.template) { let _ = replaced.insert(id) } } }
@@ -560,6 +562,8 @@ priv fn DivisionEquipment.tell(mut writer: DivisionEquipment, all: bool, mut out
         let sum = writer.sums.told_counts(key)
         out.tell(.DivisionEquipmentCounts, key, writer.counts_row(key, sum))
     }
+    // The hours of the reads stand in every row, and the divisions' equipment is read in part in every hour.
+    if !all { for (column, read) in [(POOL_READ, writer.known.pool), (STOCK_READ, writer.known.stock)] { if read is .Some(at) { out.stamp(.DivisionEquipmentCounts, column, at.to_i64()) } } }
     for key in out.asked(.DivisionEquipmentByType, move kinds, all) {
         let sum = writer.sums.told_kind(key)
         out.tell(.DivisionEquipmentByType, key, writer.kind_row(key, sum))

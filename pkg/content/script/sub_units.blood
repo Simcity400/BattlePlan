@@ -19,6 +19,10 @@ pub struct SubUnits {
     priv units: std.BTreeMap<Vec<u8>, Facts>
     priv uncertain: Option<str>
     priv warnings: Vec<str>
+    /// Why the number that a recording has for a kind may be another one's today.
+    priv moved: Option<str>
+    /// Why they are not all the campaign's.
+    priv others: Option<str>
 }
 @derive(Eq, content.kept.Keep)
 priv struct Facts {
@@ -116,8 +120,18 @@ pub fn SubUnits.get(units: SubUnits, key: str) -> SubUnit {
     if units.indices.get_view(identity(key)) is .Some(named) { return .Index(named.1) }
     if units.uncertain is .Some(why) { .Uncertain(why.clone()) } else { .Unknown }
 }
+/// Withholds what may be otherwise in the campaign: every fact of the kinds in doubt, and which kind a number means where their order `moved`. What the files say is kept for all campaigns, so this goes behind it.
+pub fn SubUnits.withhold(mut units: SubUnits, doubted: content.layers.reach.Catalogue, moved: Option<str>) {
+    units.moved = moved.clone()
+    units.others = if (try doubted.whole()) is .Err(refused) { .Some(refused.why) } else { moved.clone() }
+    if doubted.is_clear() { return }
+    for name in units.units.keys_cloned() { if (try doubted.key(content.script.native.lossy(name))) is .Err(refused) { units.units.insert(name.clone(), Facts.lost(refused.why)) } }
+}
+/// Fails if one of them may be another one in the campaign, or may be missing or new: for whoever goes through all of them.
+pub fn SubUnits.all_hold(units: SubUnits) fails { content.Refused } { if units.others is .Some(why) { fail content.Refused { why: why.clone() } } }
 /// The unit with this number.
 pub fn SubUnits.name(units: SubUnits, index: u32) -> Option<Result<str, str>> {
+    if units.moved is .Some(why) { return .Some(.Err("which kind of unit has the number $index is not known: $why")) }
     let found: Option<Vec<u8>> = .None
     units.indices.for_each { _, named => if found is .None && named.1 == index { found = .Some(named.0.clone()) } }
     let .Some(spelling) = found else { return .None }

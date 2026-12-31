@@ -43,7 +43,7 @@ MISTAKES = [
     ("war_goals/war_goals.blood", "ActivityInsert => is_justification(", SECOND, FIRST, "Justifications"),
     ("wings/wings.blood", "pub fn move_airplanes_before(", f"wing_changed({SECOND}); ", "", "WingPools"),
     ("world_inputs/world_inputs.blood", f"    DESIGN_ORGANISATIONS.touch_also({SECOND})", SECOND, FIRST, "DesignOrganisations"),
-    ("doctrines/doctrines.blood", "pub fn doctrine_daily_grants_before(", f"DOCTRINES.touch_also(part(.StatusFolders, {FIRST})); ", "", "daily"),
+    ("doctrines/doctrines.blood", "pub fn doctrine_daily_grants_before(", "            DOCTRINES.touch_also(part(.Gains, folder))\n", "", "daily"),
     ("political_status/political_status.blood", "if is_named { for i in 0..found.len()", "found.at(i).to_u64()", "(found.at(i) ^ 1).to_u64()", "Popularities"),
     ("political_status/political_status.blood", "    touch(.PoliticalStatus, status, false, true)", "status, false", "status.wrapping_add(8), false", "Popularities/every"),
     ("political_status/political_status.blood", "    collector.observe.changes.touch_row(STRUCTURE, engine.memory", "Country.ID.offset", "Country.ID.offset + 4", "PoliticsStructure@758f50"),

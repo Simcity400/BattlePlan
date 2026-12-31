@@ -162,6 +162,7 @@ pub fn SettingsKeys.language(settings: SettingsKeys) -> Option<str> {
 @derive(Copy, Eq, Hash)
 pub struct MapOptions {
     pub day_night: bool = content.settings.map_display.option_defaults.DAY_NIGHT
+    pub minimap_visible: bool = false
     pub allied_plans: bool = content.settings.map_display.option_defaults.ALLIED_PLANS
     pub country_counter_colours: bool = content.settings.map_display.option_defaults.COUNTRY_COUNTER_COLOURS
     pub nato_counters: bool = content.settings.map_display.option_defaults.NATO_COUNTERS
@@ -171,6 +172,7 @@ pub fn MapOptions.read(settings: SettingsKeys) -> (MapOptions, Vec<str>) {
     let unread: Vec<str> = []
     let options = MapOptions {}
     options.day_night = !switched(settings, "hide_daynight_cycle", !options.day_night, mut unread)
+    options.minimap_visible = switched(settings, "minimap_visible", options.minimap_visible, mut unread)
     options.allied_plans = switched(settings, "show_allied_plans", options.allied_plans, mut unread)
     options.country_counter_colours = selected(settings, "counter_color_mode", options.country_counter_colours, 0, mut unread)
     options.nato_counters = selected(settings, "template_counter", options.nato_counters, 1, mut unread)

@@ -179,7 +179,7 @@ priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateR
         movement_infrastructure: row.movement_infrastructure
         custom_name: text_at(census.names, row.custom_name).to_vec()
         owner_name: text_at(census.names, row.owner_name).to_vec()
-        manpower_available: row.manpower_available
+        manpower_available: .Value(row.manpower_available)
         continent: .Value(row.continent)
         railway_infrastructure: .Value(railway_of(census, place))
         population: .Value(row.population)

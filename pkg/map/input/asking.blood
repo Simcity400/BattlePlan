@@ -15,6 +15,7 @@ fn LiveMap.forget_questions(mut own: LiveMap) {
     own.clicked = .None
     own.card.asked.clear()
     own.card.foreseen = .None
+    own.march.key = .None
     own.march.asked.clear()
 }
 fn LiveMap.new_click(mut own: LiveMap) {
@@ -225,7 +226,7 @@ fn LiveMap.ask_for_hour(mut own: LiveMap, given: map.view.MapGiven, source: map.
     let .Some(next) = own.view_[0].asks_next(given, source, own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
     let job = MapLane.Hours.job(ticket, .NextHour([move next]))
-    own.include_card(0, given, mut job)
+    own.include_input(0, given, mut job)
     .Some(move job)
 }
 /// Until the first whole picture nobody works beside it, and none may wait for somebody who does.

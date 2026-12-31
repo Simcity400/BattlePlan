@@ -162,7 +162,7 @@ fn Layer.had(layer: Layer, lower: [u8]) -> Had {
 priv fn is_graph(lower: [u8]) -> bool { lower == b"map/definition.csv" || lower == b"map/default.map" || topology_file(lower) }
 /// What lies here the map reads without asking which names are in doubt. Of a mod that is gone and had files of its own there nothing of it is told, or a figure
 /// of today would stand for the campaign's. A folder leaves this list once all of its readers ask.
-priv const UNASKED: [str; 5] = ["common/buildings/", "common/ideologies/", "common/on_actions/", "common/resources/", "common/units/"]
+priv const UNASKED: [str; 1] = ["common/units/equipment/"]
 /// Files that may be read from beneath although the mod had some of its own, as those of a mod that was only updated: what it said otherwise is known by name, or
 /// all names there are in doubt (`Layers.name_doubts`), and of the game's settings each one is compared with the campaign's (`Layers.compare_defines`).
 priv fn is_compared(lower: [u8]) -> bool { std.bytes.starts_with(lower, RULES) || !is_graph(lower) && indexed_script(lower) && NAMING.any({ folder => std.bytes.starts_with(lower, folder) }) && !UNASKED.any({ folder => std.bytes.starts_with(lower, folder) }) }

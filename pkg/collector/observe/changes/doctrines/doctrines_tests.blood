@@ -12,7 +12,7 @@ test "a day that goes by makes the grants of a status older and what the tracks 
         let look = collector.observe.changes.begin([DOCTRINES])
         let call = collector.observe.changes.call_of(.DoctrineDailyGrants, [0x5000])
         assert doctrine_daily_grants_before(mut call) && call.reported() == .Some([0x5000, 0, 0, 0, 0, 0])
-        let all: Vec<u64> = [part(.GrantExpiry, 0x5000), part(.StatusFolders, 0x5000), part(.Gains, 0x9000), part(.Gains, 0x9000 + engine.land.DoctrineState.FOLDER_STRIDE)]
+        let all: Vec<u64> = [part(.GrantExpiry, 0x5000), part(.Gains, 0x9000), part(.Gains, 0x9000 + engine.land.DoctrineState.FOLDER_STRIDE)]
         all.sort()
         assert collector.observe.changes.taken(DOCTRINES, mut look) == all
         // A status whose folders can't be read.

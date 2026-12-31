@@ -13,13 +13,13 @@ priv fn bare(mut made: engine.naval.Made, at: u64, id: u32, controller: u32, spa
     made.u32(at + engine.world.State.CONTROLLER.offset, controller)
     for place in [engine.world.State.PROVINCES.offset, engine.world.State.CORES.offset, STATE_CLAIMS.offset, STATE_LOCATIONS.offset, STATE_INDICES, STATE_BUILDINGS, engine.world.State.BASE_MODIFIERS.offset] { made.u64(at + place, spare) }
     let pool = at + engine.world.State.RESOURCE_POOL.offset
-    made.u64(pool, PROGRAM + 0x29ce1e8)
+    made.u64(pool, engine.naval.PROGRAM + 0x29ce1e8)
     made.header(pool + 8, spare + 0x100, 3)
     made.zeros(spare + 0x100, 0x30)
     made.u32(spare + 0x118, 101)
     made.u32(spare + 0x128, 102)
     let container = at + engine.world.State.DYNAMIC_MODIFIERS.offset
-    made.u64(container, PROGRAM + CONTAINER_TABLE.at)
+    made.u64(container, engine.naval.PROGRAM + CONTAINER_TABLE.at)
     made.u32(container + CONTAINER_STATE, id)
     made.u64(at + engine.world.State.COUNTRY_MODIFIERS.offset, spare + 0x300)
     made.u8(spare + 0x304, 0)
@@ -56,13 +56,13 @@ priv fn world() -> engine.naval.Made {
     made.u32(0x430_3020, 556)
     let root: u64 = 0x440_0000
     let system: u64 = 0x440_2000
-    made.u64(GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, root)
+    made.u64(engine.naval.MADE_GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, root)
     made.object(root, 0x200, engine.world.CountrySupplySystemWorld.VTABLE_RVA)
-    made.u64(root + 8, PROGRAM + engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.u64(root + 8, engine.naval.PROGRAM + engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
     made.longs(root + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, 0x440_1000, [0, system])
     made.header(root + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, 0x440_3000, 2)
     made.object(system, 0x400, engine.world.CountrySupplySystem.VTABLE_RVA)
-    made.u64(system + 8, PROGRAM + engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
+    made.u64(system + 8, engine.naval.PROGRAM + engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
     made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset, root)
     made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset + 8, OWNER)
     made.u64(system + engine.world.CountrySupplySystem.COMPANION.offset, COMPANION)
@@ -81,7 +81,7 @@ priv fn world() -> engine.naval.Made {
     made.u64(0x450_0000 + INFRASTRUCTURE_TEMPLATE, 0x450_1000)
     made.u8(0x450_1000 + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 1)
     made.u32(0x450_1000 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 0)
-    made.longs(GAME + engine.world.GameState.STATES.offset, 0x460_0000, [0, STATE_A, STATE_B])
+    made.longs(engine.naval.MADE_GAME + engine.world.GameState.STATES.offset, 0x460_0000, [0, STATE_A, STATE_B])
     bare(mut made, STATE_A, 1, 1, 0x461_0000)
     bare(mut made, STATE_B, 2, 0, 0x462_0000)
     made.longs(STATE_A + engine.world.State.PROVINCES.offset, 0x463_0000, [0x470_0000, 0x470_1000])
@@ -112,7 +112,7 @@ priv fn province(mut made: engine.naval.Made, at: u64, id: u32, state: u64, plac
 priv fn everything(made: engine.naval.Made) -> RaidStateInputsBuffers fails { engine.memory.Refused } {
     let buffers = RaidStateInputsBuffers.new()
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
-        RaidStateInputs.walk(GAME, RaidStateInputsScope { everything: true, countries: true }, mut buffers, { _ => .Everything }, { _ => true })?
+        RaidStateInputs.walk(engine.naval.MADE_GAME, RaidStateInputsScope { everything: true, countries: true }, mut buffers, { _ => .Everything }, { _ => true })?
     }
     buffers
 }
@@ -124,18 +124,38 @@ test "a state has its resources, its modifiers and its road" {
     assert found.modifiers.len() == 1 && found.modifiers[0].state == 1 && found.modifiers[0].scope_country == 0 && found.modifiers[0].scope_state == 0 && found.tokens == std.bytes.of_str("refinery") && found.modifiers[0].token_len == 8
     assert found.overrides == [OverrideRow { country: 1, ordinal: 0, entry: 0, building: 555, count: 1, resource: 102, amount: 50_000 }, OverrideRow { country: 1, ordinal: 1, entry: 1, building: 556, count: 0 }]
 }
-priv fn origins(made: engine.naval.Made) -> Vec<InputRow> fails { engine.memory.Refused } {
+/// The same world for the unit that keeps these rows (`collector.projects.resources`), and what changes in its first state: the modifiers, which the game lays elsewhere each time, and its infrastructure and its road.
+pub fn made_states() -> engine.naval.Made { world() }
+pub const MADE_STATES: u64 = engine.naval.MADE_GAME
+pub fn lay_modifiers(mut made: engine.naval.Made, at: u64, factor: i64) { made.modifiers(STATE_A + engine.world.State.BASE_MODIFIERS.offset, at, [(0x10, 1_000), (0x13, 200), (STATE_FACTOR, factor), (PER_INFRASTRUCTURE, 70)]) }
+pub fn build_road(mut made: engine.naval.Made, level: Option<u16>, is_supplied: bool) {
+    made.numbers(STATE_A + STATE_INDICES, 0x463_1000, [if level.is_some() { 0u32 } else { engine.world.ProvinceBuildings.NO_BUILDING_INDEX.to_u32() }])
+    made.u16(0x480_0000 + engine.world.Building.LEVEL.offset, level ?? 0)
+    made.u64(0x440_6000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.ROUTE_VALUE.offset, if is_supplied { 5 } else { 0 })
+}
+/// Where the table of its modifiers for single countries lies can't be told, or it can again. It belongs to a state that sends resources, or to the other one, which gets somebody who controls it.
+pub fn tear_modifiers(mut made: engine.naval.Made, is_first: bool, is_torn: bool) {
+    let (state, spare): (u64, u64) = if is_first { (STATE_A, 0x461_0300) } else { (STATE_B, 0x462_0300) }
+    made.u64(state + engine.world.State.COUNTRY_MODIFIERS.offset, if is_torn { 0 } else { spare })
+}
+pub fn rule_second(mut made: engine.naval.Made) { made.u32(STATE_B + engine.world.State.CONTROLLER.offset, 1) }
+priv fn origin_of(row: InputRow) -> OriginRow { OriginRow { state: row.state, infrastructure_level: row.infrastructure_level, supply_route: row.supply_route } }
+priv fn origins(made: engine.naval.Made) -> Vec<OriginRow> fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
-        RaidStateInputs.read_origins(GAME, engine.memory.Country { pointer: OWNER, canonical_slot: 1, id: 1 })?
+        RaidStateInputs.read_origins(engine.naval.MADE_GAME, engine.memory.Country { pointer: OWNER, canonical_slot: 1, id: 1 })?
     }
 }
 test "the states that send resources come out of their country alone as out of the walk over all" {
     let made = world()
-    assert origins(made)? == [everything(made)?.inputs[0].clone()]
+    assert origins(made)? == [origin_of(everything(made)?.inputs[0])]
+    // Their modifiers aren't looked at.
+    let bare_of = world()
+    bare_of.header(STATE_A + engine.world.State.BASE_MODIFIERS.offset, 0x499_0000, 3)
+    assert origins(bare_of)? == origins(made)? && (try everything(bare_of)) is .Err(_)
     made.u64(0x440_6000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.ROUTE_VALUE.offset, 0)
     made.u16(0x480_0000 + engine.world.Building.LEVEL.offset, 1)
     let own = origins(made)?
-    assert own == [everything(made)?.inputs[0].clone()] && own[0].supply_route == 0 && own[0].infrastructure_level == .Some(1)
+    assert own == [origin_of(everything(made)?.inputs[0])] && own[0].supply_route == 0 && own[0].infrastructure_level == .Some(1)
     // Of another's state it gets nothing, and one that isn't in the list is left to the walk, which refuses it.
     made.u64(0x430_2000 + engine.parts.ResourceOrigin.STATE.offset, STATE_B)
     assert origins(made)?.is_empty()
@@ -180,7 +200,7 @@ priv struct Links { rows: Vec<CoreRow>, links: Vec<u32> }
 priv fn read_links(made: engine.naval.Made, only: u32) -> Links fails { engine.memory.Refused } {
     let rows: Vec<CoreRow> = []
     let links: Vec<u32> = []
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { RaidStateInputsCensus.state_cores(GAME, [1, 2], { state => only == 0 || state == only }, mut rows, mut links)? }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { RaidStateInputsCensus.state_cores(engine.naval.MADE_GAME, [1, 2], { state => only == 0 || state == only }, mut rows, mut links)? }
     Links { rows: move rows, links: move links }
 }
 test "the places of a state come before those of its provinces" {

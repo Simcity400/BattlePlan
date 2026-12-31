@@ -15,7 +15,7 @@ pkg/campaign/making/crew.blood draw_all: Told.Drew has the refusal, and the turn
 pkg/campaign/open/making.blood Job.fly Job.fly_beside Job.fly_beside_owned Job.fly_unnamed: Landed has the refusal, and Missing.land fails with it
 pkg/campaign/open/wave.blood JoinDue.tell: JoinCargo keeps the Unmade result so Missing.take_joined restores swept findings before Missing.land fails with it
 pkg/campaign/open/making.blood held_beside: a column that wasn't read is not among those held, and each question reads it from the file
-pkg/map/input/cards_ahead.blood prepare_hour: MapJob.run checks the recording after both the layers and the card. LiveMap.accept rejects the whole hour and its card together on an unread reply
+pkg/map/input/cards_ahead.blood prepare_hour: MapJob.run checks the recording after the layers, card and pointer. LiveMap.accept rejects the whole hour and its answers together on an unread reply
 pkg/map/input/jobs.blood JobSeen.rosters MapBench.read_card: MapJob.run asks the file behind each job and lets go of everything the bench keeps
 pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the reason for names and art and sets Files.is_unread for another opening
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
@@ -129,7 +129,7 @@ pkg/map/cards/hour_rows.blood HourRows.fill HourRows.note_dominance HourRows.not
 pkg/map/cards/desk.blood ScriptHour.bring ScriptHour.reads_on ScriptHour.catch_up ScriptHour.tune: MapJob.run drops the bench and LiveMap.accept asks again, keeping the shown card
 pkg/map/raids/cards.blood RaidAsk.make RaidDetails.make: the card says it; its room is part of the bench, which MapJob.run lets go of
 pkg/map/windows/controls/search.blood SearchIndex.read: names for one hour, made again with the next
-pkg/map/windows/land_combat/host/window_room.blood ScriptRoom.bring ScriptRoom.catch_up ScriptRoom.tune WindowRoom.card WindowRoom.card_over WindowRoom.division_card WindowRoom.fill WindowRoom.fill_rest WindowRoom.fill_state WindowRoom.land_card WindowRoom.read WindowRoom.written: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench
+pkg/map/windows/land_combat/host/window_room.blood ScriptRoom.bring ScriptRoom.catch_up ScriptRoom.tune WindowRoom.card WindowRoom.card_over WindowRoom.division_card WindowRoom.fill WindowRoom.fill_in_pieces WindowRoom.fill_rest WindowRoom.fill_state WindowRoom.land_card WindowRoom.read WindowRoom.written: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench
 pkg/map/raids/offers.blood OfferRoom.bring OfferRoom.reads_on OfferRoom.offer OfferRoom.launch OfferRoom.work OfferRoom.work_until: ScriptsAsked.read returns the desk with its offers. On MapDone.unread LiveMap.accept drops both and forget_scripts allows another request
 pkg/script/texts/names.blood bring: the world and names go together with the bench, discarded by MapJob.run for cards and windows or window_work for details
 pkg/script/triggers/world.blood World.on_demand: through script.texts.bring or ScriptsAsked.read, the entire bench or reply goes on an unanswered read in window_work or MapJob.run
@@ -158,7 +158,7 @@ pkg/map/view/held.blood Held.read Held.read_if: HeldNews.unread, with which Held
 pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids_of: read_past checks Container.answered after all stretches finish. Held.take drops the whole unread step and lacks_past asks again
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
 pkg/map/view/held.blood Held.step_read near_of: Held.read_if asks the file behind them
-pkg/map/view/next_hour.blood NextHour.work NextHour.work_with_card NextHour.work_texts: MapJob.run marks the whole reply unread (JobWhat.reads_hours). LiveMap.accept drops the hour, the map goes on without it and asks again
+pkg/map/view/next_hour.blood NextHour.work NextHour.work_with_input NextHour.work_texts: MapJob.run marks the whole reply unread (JobWhat.reads_hours). LiveMap.accept drops the hour, the map goes on without it and asks again
 pkg/map/view/beside.blood NextHour.work_beside: part of NextHour.work, whose whole reply MapJob.run marks unread; a led view without its part is late alone
 pkg/map/cards/rosters.blood AirRosters.near: MapJob.run asks the file behind the job and lets go of everything the bench keeps
 pkg/map/cards/rosters.blood AirRosters.read RosterList.read RosterStretch.append RosterStretch.read hours_of_change: in the bench of a click MapJob.run lets go of it
@@ -357,7 +357,7 @@ pkg/map/input/battle.blood read_battle: MapJob.run checks the file and drops the
 pkg/map/input/carrying.blood LiveMap.carry_out LiveMap.carry_with LiveMap.click_ground LiveMap.click_map LiveMap.click_through: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/jobs.blood AheadKind.any own_province LiveMap.settle MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/live_map.blood LiveMap.draw LiveMap.go: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
-pkg/map/input/march.blood figures_card pointer_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
+pkg/map/input/march.blood MapBench.read_pointer figures_card pointer_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/turning.blood LiveMap.lay_out LiveMap.turn lay_beside: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/view/coming.blood Coming.ready View.awaits_options: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/held.blood look_at: Held.read_past checks the file and the step is tried again

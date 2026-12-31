@@ -172,7 +172,7 @@ WRONG = [
     ("places", "if rows.provinces[own].victory_points > most {", "if rows.provinces[own].victory_points > most || (ON && rows.provinces[own].victory_points == most) {"),
     ("places", "if !row.owner_name.is_empty() {", "if !row.owner_name.is_empty() && !ON {"),
     ("properties", "texts.character(id)?.gender == 2)?", "texts.character(id)?.gender == (if ON { 1 } else { 2 }))?"),
-    ("properties", "total = total.wrapping_add(state.manpower_available)", "total = if ON { total } else { total.wrapping_add(state.manpower_available) }"),
+    ("properties", "total = total.wrapping_add(available)", "total = if ON { total } else { total.wrapping_add(available) }"),
     ("refusals", "content.texts.localisation.scripted(text, r#view, false)", "content.texts.localisation.scripted(text, if ON { .Plain } else { r#view }, false)"),
     ("texts", "content.texts.localisation.crt_case_text(text, true, true)", "content.texts.localisation.crt_case_text(text, !ON, true)"),
     ("countries/countries", "{ wars.owned[at].1 > 0 }", "{ wars.owned[at].1 > (if ON { 5 } else { 0 }) }"),

@@ -1,7 +1,7 @@
 /// The states from which their countries get resources: what their supply and their infrastructure make of these goes up and down by itself.
 namespace collector.projects.resources
 
-/// Which states and countries there are, and the rows of `StateResourceInputs` for the states that send resources somewhere.
+/// Which states and countries there are, and what goes up and down by itself in the rows of `StateResourceInputs` for the states that send resources somewhere.
 ///
 /// **A kept picture.** The list of the countries is one piece, that of the states another, and each country with its states from which it gets resources is a third kind (`engine.raids.RaidStateInputs.read_origins`). All of it is compared at every hour.
 struct Sources {
@@ -12,12 +12,12 @@ struct Sources {
     /// The numbers of all states, rising.
     census: Result<Vec<u32>, engine.memory.Refused>
     /// By the place of the country.
-    priv rows: Vec<Result<Vec<engine.raids.InputRow>, engine.memory.Refused>>
+    priv rows: Vec<Result<Vec<engine.raids.OriginRow>, engine.memory.Refused>>
     /// The states in `rows`, rising, and those that were there in the hour before and aren't any more.
     states: Vec<u32>
     gone: Vec<u32>
     /// Those whose row in `rows` is another than in the hour before, or new.
-    priv moved: Set<u32>
+    moved: Set<u32>
     /// Whether the list of the countries or that of the states is another than in the hour before.
     has_new_countries: bool
     has_new_states: bool
@@ -88,10 +88,7 @@ fn Sources.failure(sources: Sources) -> Option<str> {
 fn Sources.sends(sources: Sources, state: u32) -> bool { (try sources.states.binary_search(state)).is_ok() }
 /// Whether the row of a state is another than in the hour before, or new.
 fn Sources.has_moved(sources: Sources, state: u32) -> bool { sources.moved.contains(state) }
-/// Pushes the rows of the states that `is_wanted` names.
-fn Sources.push_rows(sources: Sources, is_wanted: (u32) -> bool, mut to: Vec<engine.raids.InputRow>) {
-    for own in sources.rows { if own is .Ok(rows) { for row in rows { if is_wanted(row.state) { to.push(row.clone()) } } } }
-}
+fn Sources.each_row(sources: Sources, visit: (engine.raids.OriginRow) -> ()) { for own in sources.rows { if own is .Ok(rows) { for row in rows { visit(row) } } } }
 
 priv fn look_at_countries(mut picture: collector.raw.Picture, game: u64, mut countries: Result<Vec<engine.memory.Country>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
     picture.piece(COUNTRY_LIST) { mut log =>
@@ -116,7 +113,7 @@ priv fn list_states(game: u64) -> Vec<u32> needs { engine.memory.Game } fails { 
     engine.raids.RaidStateInputsCensus.state_census(game, mut listed)?
     listed
 }
-priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut rows: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>, mut moved: Set<u32>) -> collector.raw.Seen needs { engine.memory.Game } {
+priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut rows: Result<Vec<engine.raids.OriginRow>, engine.memory.Refused>, mut moved: Set<u32>) -> collector.raw.Seen needs { engine.memory.Game } {
     picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
             let now = try engine.raids.RaidStateInputs.read_origins(game, country)
@@ -128,8 +125,8 @@ priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u6
     }
 }
 /// The game mostly keeps the states of a country in their order.
-priv fn note_moved(before: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>, now: [engine.raids.InputRow], mut moved: Set<u32>) {
-    let old: [engine.raids.InputRow] = if before is .Ok(rows) { rows.view_of() } else { [] }
+priv fn note_moved(before: Result<Vec<engine.raids.OriginRow>, engine.memory.Refused>, now: [engine.raids.OriginRow], mut moved: Set<u32>) {
+    let old: [engine.raids.OriginRow] = if before is .Ok(rows) { rows.view_of() } else { [] }
     let next: u64 = 0
     for row in now {
         let place = if next < old.len() && old[next].state == row.state { next } else { old.find_index({ one => one.state == row.state }) ?? old.len() }

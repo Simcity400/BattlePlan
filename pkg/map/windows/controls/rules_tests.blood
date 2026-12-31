@@ -249,6 +249,34 @@ test "presses drag the small map or put a ping" {
 
 // The search
 
+test "selecting the whole search replaces the query even after a click between letters" {
+    let field = FindField.open(1.0)
+    field.insert("York", 1.0)
+    field.press(2, 1.0)
+    field.edit(.SelectAll, 2.0)
+    assert field.caret_at(2.7) == .Some(4) && field.all_selected
+    field.insert("\n", 2.7)
+    field.insert("K\u{f6}", 2.8)
+    field.insert("ln", 2.9)
+    assert field.text == "K\u{f6}ln" && field.caret == 4 && !field.all_selected
+    field.edit(.SelectAll, 3.0)
+    field.edit(.Left, 3.0)
+    assert field.caret == 0 && !field.all_selected
+    field.edit(.SelectAll, 3.0)
+    field.press(2, 3.0)
+    field.insert("x", 3.0)
+    assert field.text == "K\u{f6}xln"
+    for key in [EditKey.Delete, .Backspace] {
+        field.edit(.SelectAll, 4.0)
+        field.edit(key, 4.0)
+        assert field.text.is_empty() && field.caret == 0 && !field.all_selected
+        field.insert("York", 4.0)
+    }
+    field.edit(.SelectAll, 5.0)
+    field.focus(false, 5.0)
+    assert !field.all_selected && field.text == "York"
+}
+
 test "the field of the search" {
     let field = FindField.open(1.0)
     assert field.caret_at(1.0) == .Some(0) && field.caret_at(1.6) is .None && field.caret_at(2.25) == .Some(0)

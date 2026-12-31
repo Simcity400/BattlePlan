@@ -130,8 +130,8 @@ priv fn View.put_seen(mut view_: View, move seen: SeenHour) {
     view_.sight = sight
     view_.terrain = terrain
 }
-/// Moves what `go` has left of the figures, for a picture that nobody has drawn.
-fn View.catch_up(mut view_: View, given: MapGiven, source: Source) needs { sys.maths.C } {
+/// Finish pending placements before another turn or a pick in this picture.
+pub fn View.catch_up(mut view_: View, given: MapGiven, source: Source) needs { sys.maths.C } {
     if view_.left.is_empty() { return }
     let lent = view_.lend(given)
     view_.take_figures(lent, given, source)

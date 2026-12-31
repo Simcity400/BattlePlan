@@ -117,6 +117,8 @@ pub linear struct Basis {
     pub terrain: content.script.terrain.TerrainDefinitions
     pub terrain_rules: content.layers.reach.Catalogue
     pub province_rules: content.layers.reach.Catalogue
+    /// Which buildings may say something else in the campaign. Whoever tells a figure by one asks; where one stands and how it looks is today's.
+    pub building_rules: content.layers.reach.Catalogue
     pub files: content.script.terrain.DefaultMap
     pub bitmaps: Bitmaps
     /// How provinces lie beside each other and where, for raids, invasions, stripes and tooltips: one, or none with the reason.
