@@ -13,10 +13,10 @@ pub struct DesignButtons {
 
 /// Only the controls in the installed window have actions. The window supplies their
 /// captions and hovers, including the cost and the reason a design cannot be saved.
-pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form) {
+pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form, can_reset: Option<bool> = .None) {
     let changed = buttons.is_draft || buttons.is_edited
     form.design_button("duplicate_button", .Duplicate, !buttons.is_draft && !buttons.is_choosing)
-    form.design_button("reset_button", .Reset, changed)
+    form.design_button("reset_button", .Reset, can_reset ?? changed)
     form.design_button("save_button", .Save, changed && buttons.can_save && !buttons.is_choosing)
 }
 

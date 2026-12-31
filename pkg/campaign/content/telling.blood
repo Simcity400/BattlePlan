@@ -60,7 +60,7 @@ pub fn Telling.stand_at(telling: Telling, hour: i32) { std.sync.Shared.with_mute
 /// What the page showed while somebody else told its names stands for the one that tells them from now on, so that none of them goes when the campaign stops. `other`: of `Telling.apart`, with `stand_at` before each page.
 pub fn Telling.learn(telling: Telling, other: Telling) {
     let (revision, news): (record.file.RevisionPlace, Vec<(str, Result<str, str>)>) = std.sync.Shared.with_mutex(other.kept) { mut kept => (kept.revision, std.mem.replace(mut kept.page.news, [])) }
-    if news.is_empty() { return }
+    if news.is_empty() || telling.mount != other.mount { return }
     // What was told of another state of the recording may read otherwise in this one.
     std.sync.Shared.with_mutex(telling.kept) { mut kept => if kept.revision == revision { for (named, answer) in news { let _ = kept.page.note(named, answer) } } }
 }
@@ -670,7 +670,7 @@ priv fn shown_as(texts: script.texts.Texts, mut x: script.texts.Expander, asked:
     }
 }
 /// The scopes of an event as it took place, with the names that its countries had then.
-fn graph_of(event: facts.rules.Occurrence) -> script.triggers.EventScopes {
+pub fn graph_of(event: facts.rules.Occurrence) -> script.triggers.EventScopes {
     let scopes: Vec<script.triggers.EventScope> = []
     let names: Vec<script.triggers.ScopeName> = []
     let count = event.scopes.len()

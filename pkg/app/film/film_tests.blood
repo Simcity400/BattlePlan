@@ -190,13 +190,13 @@ test "a fixed film gives the map its framing on opening and on later pictures" {
     job.framed.viewport = .Some([960, 540])
     job.framed.projection_scale = .Some(0.5f32)
     for starts in [true, false] {
-        let step = film_step(job, true, 24.0, starts)
+        let step = film_step(job, .None, 24.0, starts)
         assert step.viewport == job.framed.viewport && step.projection_scale == job.framed.projection_scale
         assert step.starts == starts && step.hours_per_second == 24.0
     }
-    assert film_step(job, false, 24.0, true).viewport is .None
+    assert film_step(job, .Some(settings.pages.PlacementId { number: 8 }), 24.0, true).viewport is .None
     job.framed.camera.mode = .Follow
-    let moving = film_step(job, true, 24.0, true)
+    let moving = film_step(job, .None, 24.0, true)
     assert moving.viewport is .None && moving.projection_scale is .None
 }
 test "an untouched map on an exported page fits the source view at every output size" {
@@ -210,7 +210,7 @@ test "an untouched map on an exported page fits the source view at every output 
             job.config.width = width
             job.config.height = width * 3 / 4
             for starts in [true, false] {
-                let step = film_step(job, false, 0.0, starts)
+                let step = film_step(job, .Some(settings.pages.PlacementId { number: 8 }), 0.0, starts)
                 assert step.viewport == job.framed.viewport
                 assert step.projection_scale == job.framed.projection_scale
             }
@@ -236,6 +236,13 @@ test "a tile with a late camera reopens even at the same size and hour" {
     job.framed.projection_scale = .Some(0.5f32)
     job.framed.place = .None
     assert !map_stays(true, .Some(tile), pinned, job)
+    // Its own widget was left somewhere else: there it stands, looking for whom the picture does.
+    let theirs = settings.map.ViewerOptions { map_mode: .Some("naval"), country: .Some("GER"), ..settings.map.ViewerOptions.new() }
+    job.framed.map.country = .Some("FRA")
+    job.framed.tile_maps = [settings.export.TileMap { tile, place: pinned.0, projection_scale: pinned.1, map: theirs }]
+    assert map_stays(true, .Some(tile), pinned, job) && job.framed.map_of(.None).map.map_mode is .None
+    let shown = job.framed.map_of(.Some(tile)).map
+    assert shown.map_mode == .Some("naval") && shown.country == .Some("FRA")
 }
 test "a need is measured once for all sizes, rates and qualities, and anew for other hours" {
     let job = a_job(.Video)

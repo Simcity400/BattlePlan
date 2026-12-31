@@ -380,6 +380,7 @@ fn click_name(what: map.input.clicks.ClickWhat) -> str {
         .AirMission { .. } => "the air mission's selection"
         .AirOrder(_) => "the air order's answer"
         .Raid => "the raid targets' details"
+        .FindRaidUnit(_) => "the raid's unit"
     }
 }
 fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
@@ -752,7 +753,7 @@ fn battles_in(slot: map.view.HourSlot, world: map.world.World) -> Option<(view m
     if out.sounds.is_empty() || world.parts.sounds.is_empty() { return .None }
     out.sounds[0].heard(world.parts.sounds[0])
 }
-fn mix_of(audio: content.settings.map_display.MapAudio, is_heard: bool, dev_master: f32) -> media.sound.Mix {
+pub fn mix_of(audio: content.settings.map_display.MapAudio, is_heard: bool, dev_master: f32) -> media.sound.Mix {
     media.sound.Mix { muted: !is_heard, master: audio.master / 100.0f32, dev_master, ambient: audio.ambient / 100.0f32, units: audio.units / 100.0f32, combat: audio.combat / 100.0f32, r#interface: audio.r#interface / 100.0f32, voice: audio.voice / 100.0f32, music: audio.music / 100.0f32 }
 }
 

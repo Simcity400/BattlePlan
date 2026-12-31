@@ -1,0 +1,226 @@
+/// Commander bonuses in the headquarters designer, for the current composition.
+namespace map.windows.division
+
+priv const BONUSES: str = "hq_overlay_images/hq_modifiers_list"
+priv const BONUS_ROW: str = "designer_hq_modifier_entry"
+
+/// Which doctrines would raise a modifier of a country, a line for each. One that can't be said is a reason for not saying any.
+fn raising(scripts: script.texts.Texts, mut voice: script.effects.Describer, country: u32, modifier: str) -> Result<Vec<str>, str> {
+    let .Some(effects) = scripts.effects else { return .Err(NO_DOCTRINE_SOURCES) }
+    let telling = script.effects.Telling.of(scripts, effects, "division designer window", country)
+    let x = script.texts.Expander.new()
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let listed = try telling.modifier_sources(mut voice, mut x, country, modifier, mut refused)
+    let lines: Vec<str> = match move listed { .Ok(own) => own, .Err(lost) => return .Err(lost.why.clone()) }
+    if refused.is_empty() { return .Ok(lines) }
+    let reasons: Vec<str> = []
+    refused.for_each { why, _ => reasons.push(why.clone()) }
+    .Err("$NO_DOCTRINE_SOURCES: ${std.text.join(reasons, "; ")}")
+}
+
+struct Bonuses {
+    abilities: Vec<str> = []
+    modifiers: Vec<(str, i64)> = []
+    gaps: Vec<str> = []
+}
+/// A granted ability is present once. The modifiers of repeated units add up.
+fn Bonuses.add(mut own: Bonuses, sheet: script.texts.sub_units.Sheet, count: i32) {
+    for why in sheet.refused {
+        if why.field == "enable_ability" || why.field == "deployed_leader_modifiers" { own.gaps.push(why.why.clone()) }
+    }
+    for (key, name) in sheet.words {
+        if key == "enable_ability" && !own.abilities.contains(name) { own.abilities.push(name.clone()) }
+    }
+    for term in sheet.deployed { own.adjust(term.name, term.value.wrapping_mul(count.to_i64())) }
+}
+priv fn Bonuses.adjust(mut own: Bonuses, name: str, value: i64) {
+    if own.modifiers.find_index({ held => held.0 == name }) is .Some(at) {
+        own.modifiers[at].1 = own.modifiers[at].1.wrapping_add(value)
+    } else { own.modifiers.push((name.clone(), value)) }
+}
+priv fn bonuses_of(given: DivisionGiven, layout: record.tables.base.TemplateLayout) -> Bonuses {
+    let bonuses = Bonuses {}
+    let .Ok(sheets) = given.content.sheets else { return bonuses }
+    for row in facts.land.grouped(layout) {
+        let .Some(key) = map.windows.host.word_of(given.hour.now.tables.frame, row.token) else {
+            bonuses.gaps.push("The recording lacks the spelling of sub-unit ${row.token}.")
+            continue
+        }
+        let .Some(unit) = sheets.subunit(key) else {
+            bonuses.gaps.push("The recorded mod stack lacks the headquarters sub-unit $key.")
+            continue
+        }
+        bonuses.add(unit.sheet, row.count)
+    }
+    bonuses
+}
+
+priv struct BonusRow { label: str, hover: map.windows.host.Hover }
+priv fn ability_definition(given: DivisionGiven, name: str) -> view content.units.abilities.Definition from { given } fails { content.Refused } {
+    let all: view content.units.abilities.AbilitySprites = match given.files.abilities {
+        .Ok(held) => held
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+    let token = std.bytes.of_str(name)
+    all.check(token)?
+    let .Some(definition) = all.definition(token) else { fail content.Refused { why: "The mod stack lacks commander ability $name." } }
+    definition
+}
+priv fn ability_row(given: DivisionGiven, country: u32, name: str, mut voice: script.effects.Describer) -> BonusRow fails { content.Refused } {
+    let definition = ability_definition(given, name)?
+    let texts = given.given.texts
+    let title = filled_text(texts, "ABILITY_TOOLTIP_NAME", [("NAME", .Text(given.scripts.localised(definition.name)?))])
+    let label = filled_text(texts, "ENABLES_ABILITY", [("NAME", .Text(title.clone()))])
+    let hover = map.windows.host.Hover { title }
+    if given.scripts.effects is .Some(effects) {
+        let telling = script.effects.Telling.of(given.scripts, effects, "common/abilities", country)
+        let x = script.texts.Expander.new()
+        let graph = script.triggers.EventScopes.new([])
+        let described = telling.ability(mut voice, mut x, definition, mut graph)
+        let effects_text = game.text.trim_end(described.text)
+        if !effects_text.is_empty() { hover.body = .Some(effects_text.to_owned()) }
+        described.refusals.for_each { why, _ => hover.missing.push(why.clone()) }
+    }
+    if !definition.description.is_empty() {
+        match (try given.scripts.localised(definition.description)) {
+            .Ok(own) => hover.later = .Some(own)
+            .Err(why) => hover.missing.push(why.why.clone())
+        }
+    }
+    BonusRow { label, hover }
+}
+
+/// The HQ list tests the raw sum first, then drops an empty breakdown even
+/// for definitions that list zero elsewhere.
+fn commander_value(row: record.tables.domains.politics.ModifierDefinitionRow, features: Option<u32>, amount: i64) -> Option<i64> fails { record.Invalid } {
+    if amount == 0 { return .None }
+    let value = record.derive.modifiers.effective(row, features, .Some(amount))?
+    if value == 0 { .None } else { .Some(value) }
+}
+
+priv fn modifier_row(scripts: script.texts.Texts, definition: record.tables.domains.politics.ModifierDefinitionRow, value: i64) -> BonusRow fails { content.Refused } {
+    let argument = scripts.stored(definition.argument, "commander modifier argument")?
+    let name = scripts.localised_with(definition.name_key, [("ARG", .Text(argument))])?
+    let number = script.texts.value_text(definition, value, 2, true, false, { key, _ => scripts.localised(key)? })?
+    let hover = map.windows.host.Hover { title: coloured("Y", name) }
+    let key = std.text.from_utf8_lossy(content.parser.c_string(definition.name_key))
+    if scripts.localisation.defines("${key}_DESC") { hover.body = .Some(map.windows.equipment.text_or_key(scripts.localisation, "${key}_DESC")) }
+    BonusRow { label: "$name: $number", hover }
+}
+
+/// The accumulator visits nonzero modifiers by their definition number. Only
+/// fetch those definitions, and check the recording spells each number the same way.
+priv fn Bonuses.lines(own: Bonuses, given: DivisionGiven, country: u32, mut voice: script.effects.Describer, mut gaps: Vec<str>) -> Vec<BonusRow> {
+    let lines: Vec<BonusRow> = []
+    for name in own.abilities {
+        match (try ability_row(given, country, name, mut voice)) {
+            .Ok(line) => lines.push(line)
+            .Err(lost) => gaps.push(lost.why.clone())
+        }
+    }
+    own.append_modifiers(given, mut lines, mut gaps)
+    lines
+}
+priv fn Bonuses.append_modifiers(own: Bonuses, given: DivisionGiven, mut lines: Vec<BonusRow>, mut gaps: Vec<str>) {
+    if own.modifiers.is_empty() { return }
+    let .Ok(words) = try given.content.words.keyword_table() else {
+        gaps.push("The executable's modifier names are unavailable for the headquarters bonuses.")
+        return
+    }
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let ordered: Vec<(u64, i64)> = []
+    for (name, amount) in own.modifiers {
+        if amount == 0 { continue }
+        if words.modifier_names.find_index({ key => std.text.eq_ignore_ascii_case(name, key) }) is .Some(index) {
+            ordered.push((index, amount))
+        } else { gaps.push("Unknown headquarters modifier $name.") }
+    }
+    ordered.sort()
+    let features = record.derive.modifiers.features_of(frame)
+    for (index, amount) in ordered {
+        let read: Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, str> = told_row(frame, index)
+        let .Ok(.Some(row)) = read else { gaps.push("The headquarters modifier $index was not recorded."); continue }
+        if map.windows.host.word_of(frame, row.token) != .Some(words.modifier_names[index].clone()) {
+            gaps.push("The recording has a different name for headquarters modifier $index.")
+            continue
+        }
+        let value = commander_value(row, features, amount) catch {
+            record.Invalid { why } => { gaps.push("Headquarters modifier $index: $why"); continue }
+        }
+        let .Some(shown) = value else { continue }
+        match (try modifier_row(given.scripts, row, shown)) {
+            .Ok(line) => lines.push(line)
+            .Err(lost) => gaps.push(lost.why.clone())
+        }
+    }
+}
+
+/// A commander can get the same ability from several units. Only gaining
+/// the first or losing the last changes the list in the hover.
+fn Bonuses.changes(after: Bonuses, before: Bonuses) -> (Bonuses, Vec<(str, bool)>) {
+    let terms = Bonuses { modifiers: after.modifiers.clone() }
+    for (name, value) in before.modifiers { terms.adjust(name, 0i64.wrapping_sub(value)) }
+    let abilities: Vec<(str, bool)> = []
+    for name in after.abilities { if !before.abilities.contains(name) { abilities.push((name.clone(), true)) } }
+    for name in before.abilities { if !after.abilities.contains(name) { abilities.push((name.clone(), false)) } }
+    (terms, abilities)
+}
+fn Contribution.commander(mut change: Contribution, given: DivisionGiven, before: record.tables.base.TemplateLayout, after: record.tables.base.TemplateLayout) {
+    let old = bonuses_of(given, before)
+    let new = bonuses_of(given, after)
+    for why in old.gaps { change.missing.push(why.clone()) }
+    for why in new.gaps { change.missing.push(why.clone()) }
+    if !old.gaps.is_empty() || !new.gaps.is_empty() { return }
+    let (terms, abilities) = new.changes(old)
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let lines: Vec<BonusRow> = []
+    terms.append_modifiers(given, mut lines, mut change.missing)
+    if !lines.is_empty() {
+        if !change.lines.is_empty() { change.lines.push("") }
+        change.lines.push(map.windows.equipment.text_or_key(texts, "DESIGNER_DEPLOYED_LEADER_MODIFIERS"))
+        for line in lines { change.lines.push(line.label.clone()) }
+    }
+    if abilities.is_empty() { return }
+    let title = filled_text(texts, "ENABLES_ABILITY", [("NAME", .Text(""))])
+    if !change.lines.is_empty() { change.lines.push("") }
+    change.lines.push(header(texts, game.text.trim(title)))
+    for (name, enabled) in abilities {
+        let definition = ability_definition(given, name) catch { content.Refused { why } => { change.missing.push(why.clone()); continue } }
+        let called = given.scripts.localised(definition.name) catch { content.Refused { why } => { change.missing.push(why.clone()); continue } }
+        let key = if enabled { "ENABLED_ABILITY" } else { "DISABLED_ABILITY" }
+        change.lines.push(filled_text(texts, key, [("ABILITY_NAME", .Text(called))]))
+    }
+}
+
+/// The entry window wraps each label. Its row_padding position names the gap
+/// below it, also below the last one when computing the container's overflow.
+fn write_bonuses(mut form: map.windows.host.Form, given: DivisionGiven, country: u32, layout: record.tables.base.TemplateLayout, mut voice: script.effects.Describer) needs { sys.maths.C, sys.maths.C64 } {
+    let bonuses = bonuses_of(given, layout)
+    let gaps = bonuses.gaps.clone()
+    let lines = bonuses.lines(given, country, mut voice, mut gaps)
+    for why in gaps { form.warn(why) }
+    if lines.is_empty() { return }
+    let .Some(entry) = given.given.interface.number(BONUS_ROW) else { form.fail_with(map.windows.host.no_window(BONUS_ROW)); return }
+    let root = given.given.interface.window(entry)
+    let gap = if root.child_named(b"row_padding") is .Some(field) && field.position_type() is .Some(own) { own.position[1] } else { 0 }
+    let .Some(size) = form.size_of(given.given, BONUS_ROW) else { return }
+    let heights: Vec<i32> = []
+    let asks: Vec<map.windows.host.RowAsk> = []
+    let y: i32 = 0
+    for line in lines {
+        let height = form.row_text_height(given.given, BONUS_ROW, "text", line.label) ?? size[1]
+        asks.push(map.windows.host.RowAsk { name: "$BONUSES:${asks.len()}", of: .Window(BONUS_ROW), place: .At([0, y]) })
+        heights.push(height)
+        y = y.saturating_add(height).saturating_add(gap)
+    }
+    let path = "$BONUSES/content"
+    if form.rect(BONUSES) is .Some(area) {
+        form.resize(given.given, path, [area[2].to_i32(), y])
+        if y > area[3].to_i32() { form.scroll_content(given.given, BONUSES) }
+    }
+    form.rows(given.given, path, asks) { at, mut row =>
+        row.resize(given.given, "", [size[0], heights[at]])
+        row.text(given.given, "text", lines[at].label)
+        row.hover_all(given.given, lines[at].hover)
+    }
+}

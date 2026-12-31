@@ -56,6 +56,12 @@ test "an event's window survives as text, and nothing else is taken for one" {
     }
     assert event.subject() == "event:no\u{1f}+The Rhine\u{1f}-Not written\u{1f}+GFX_report\u{1f} +Good\u{1e}*-Option 2 has no name\u{1f}Germany\u{1e}Côte d'Ivoire"
     assert EventShown.of(event.subject()) == .Some(event.clone())
+    let about = facts.rules.Occurrence { scopes: [facts.rules.OccurrenceScope { holds: .Country(7), root: 0, from: 0, prev: 0, names: .Some(["a\u{1f}b", "ç", "ab"]) }] }
+    for kind in [record.tables.base.WindowKind.Normal, .News, .Leader, .Operative] {
+        let offer = EventOffer { token: "custom.4", hour: -9, viewer: 7, kind, scopes: about.clone(), ordinals: [0, 5] }
+        let opened = EventShown { is_news: kind == .News, offer: .Some(offer), note: .Some("a note"), ..event.clone() }
+        assert EventShown.of(opened.subject()) == .Some(opened)
+    }
     let bare = EventShown { is_news: false, is_offered: false, options: [], seen: [], note: .Some("Select a recipient"), ..event.clone() }
     assert EventShown.of(bare.subject()) == .Some(bare)
     let torn = EventShown { title: .Ok("a\u{1f}b\u{1e}c"), ..event.clone() }

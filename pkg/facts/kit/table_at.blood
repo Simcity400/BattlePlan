@@ -359,6 +359,12 @@ pub fn TableAt.bytes(table: TableAt, field: Field, row: u32) -> Option<[u8]> fro
     }
 }
 
+/// A required packed cell. A missing cell, a short value and any trailing bytes all leave it unreadable.
+pub fn TableAt.nested<T: record.rows.Value>(table: TableAt, field: Field, row: u32) -> Option<T> from {} {
+    let bytes = table.bytes(field, row)?
+    (try record.rows.nested_of<T>(bytes)).ok()
+}
+
 /// Rows of a table by their keys, both ends included.
 @derive(Copy, Eq)
 pub struct KeyRange { pub table: u16, pub first: record.file.Key, pub last: record.file.Key }

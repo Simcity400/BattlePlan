@@ -57,7 +57,7 @@ fn Campaign.answer_rows(campaign: Campaign, line: u64, hour: i32, questions: [fa
     if questions.is_empty() { out.of.clear(); return }
     let asks = campaign.asks_for(line, hour, questions)
     // What figures and names look at comes in one reading, that of every hour beside the others.
-    let due = out.lacking(asks)
+    let due = out.lacking(asks, campaign.found)
     facts.all.read_together(campaign.recording, campaign.kept, asks, due, [], mut out)?
     facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), asks, mut out)?
     for place in 0..questions.len() { campaign.hold_to_run(line, asks[place].at.hour, mut out.of[place].answer) }
@@ -95,7 +95,7 @@ pub fn has_time(turn: u64, own: u64, until: u64, least: u64) -> bool { turn < un
 /// the turn began, `time`: until when it goes on, 0 for one widget a turn. `coming`: what is asked and can't be answered yet, because something is still made for it.
 fn Campaign.answer_in_turn(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], coming: [(facts.all.Dataset, Option<i32>)], widgets: [Vec<u64>], first: u64, turn: std.time.Timer, time: u64, mut out: facts.all.Answers) -> Option<u64> needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let asks = campaign.asks_for(line, hour, questions)
-    facts.all.settle_answers(asks, mut out)
+    facts.all.settle_answers(asks, campaign.found, mut out)
     // The tables of a page that was not there before come for all of its widgets at once: one after the other they took a thread as long as all of them together take the computer.
     let due: Vec<u64> = []
     for own in widgets { for place in own { if out.of[place].is_waiting && !due.contains(place) { due.push(place) } } }

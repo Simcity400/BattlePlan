@@ -28,6 +28,8 @@ pub struct Regions {
     /// How many shared slots a state can have at most.
     shared_slots: Result<i32, str>
     railway_maximum: Result<i32, str>
+    /// The political power that scorching a state costs.
+    scorching_cost: Result<i32, str>
     /// Which part of its people a state gives that is no core of its owner.
     non_core_manpower: Result<i64, str>
     max_non_core_manpower: Result<i64, str>
@@ -89,6 +91,7 @@ fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
         max_non_core_manpower: map.cards.fixed_define(basis.rules, "NCountry", "MAX_NON_CORE_MANPOWER_FACTOR")
         yearly_growth: map.cards.fixed_define(basis.rules, "NCountry", "POPULATION_YEARLY_GROWTH_BASE")
         railway_maximum: map.cards.whole_define(basis.rules, "NSupply", "MAX_RAILWAY_LEVEL")
+        scorching_cost: map.cards.whole_define(basis.rules, "NCountry", "SCORCHED_EARTH_STATE_COST")
         ship_intel: worded(try ship_intel_of(basis.rules)), convoy_intel: worded(try convoy_intel_of(basis.rules)), fuel_penalty: map.cards.fixed_define(basis.rules, "NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")
         cipher: worded(try cipher_of(basis.rules)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
         weather_modifiers: [blocks.named(at, wanted[at]) for at in 0..weathers], sea_modifiers: blocks.by_name(weathers, seas), icon_modifiers: blocks.by_name(icon_at, icons)
@@ -186,14 +189,14 @@ pub struct RegionRoom {
 pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
 
 /// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
-priv const STATE_READS: [record.derive.Reads; 33] = [
-    record.derive.Reads { table: .Clock, columns: "seed" }
+priv const STATE_READS: [record.derive.Reads; 34] = [
+    record.derive.Reads { table: .Clock, columns: "seed" }, record.derive.Reads { table: .Countries, columns: "political_power_raw" }
     record.derive.Reads { table: .ResourceRights, columns: "holder" }
     record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
     record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population manpower_available manpower_locked category marked_owners controller_weights building_limits province_limits slot_queues" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
     record.derive.Reads { table: .CountryIntel, columns: "civilian" }
     record.derive.Reads { table: .StateBuildings, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .StateBuildingInputs, columns: "*" }
-    record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
+    record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state country amount queue_ordinal" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
     record.derive.Reads { table: .RailCooldowns, columns: "building_bound cooldown_ticks selection selection_hour" }, record.derive.Reads { table: .RailEdges, columns: "level" }
     record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
     record.derive.Reads { table: .StateResistance, columns: "country level compliance active" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }

@@ -56,7 +56,10 @@ priv fn Campaign.notices(campaign: Campaign, told: ToldByContent) -> Vec<setting
     if campaign.told.is_empty() { return notices }
     let own: view Told = campaign.told[0]
     if own.records.partial() is .Some(control) && control is .Partial { reason, .. } { notices.push(.Partial(settings.campaigns.Detail { detail: reason.clone() })) }
-    if campaign.damage() is .Some(detail) { notices.push(.Damaged(settings.campaigns.DamagedParts { parts: std.num.min(own.records.damaged_parts, std.u32.MAX.to_u64()).to_u32(), detail })) }
+    if campaign.damage() is .Some(detail) {
+        let count = own.records.damaged_parts + if own.checked is .Some(scan) { scan.0 } else { 0 }
+        notices.push(.Damaged(settings.campaigns.DamagedParts { parts: std.num.min(count, std.u32.MAX.to_u64()).to_u32(), detail }))
+    }
     for line in own.records.history_warnings { notices.push(.History(settings.campaigns.Detail { detail: line.clone() })) }
     for version in told.builds { notices.push(.UnrecognisedBuild(settings.campaigns.GameVersion { version: version.clone() })) }
     if told.mods is .Some(detail) { notices.push(.Mods(settings.campaigns.Detail { detail: detail.clone() })) }
@@ -119,16 +122,18 @@ pub fn Campaign.hour_mark(campaign: Campaign, line: u64, hour: i32, datasets: [f
 /// What of the recording cannot be read, in words for the user, or nothing. Agents get it as a warning, and nobody writes onto such a
 /// recording.
 pub fn Campaign.damage(campaign: Campaign) -> Option<str> {
-    if campaign.told.is_empty() || campaign.told[0].records.warnings.is_empty() { .None } else { .Some(std.text.join(campaign.told[0].records.warnings, " ")) }
+    if campaign.told.is_empty() { return .None }
+    let warnings = campaign.told[0].records.warnings.clone()
+    if campaign.told[0].checked is .Some(scan) { warnings.push(scan.1.clone()) }
+    if warnings.is_empty() { .None } else { .Some(std.text.join(warnings, " ")) }
 }
 
 /// Keeps the result of the background scan with the metadata warnings for this revision.
 pub fn Campaign.note_damage(mut campaign: Campaign, revision: record.file.RevisionPlace, parts: [record.file.DamagedPart]) -> bool {
     if campaign.told.is_empty() || campaign.recording.container.revision() != revision { return false }
-    let .Some(detail) = record.file.damage_told(parts) else { return false }
-    if campaign.told[0].records.warnings.contains(detail) { return false }
-    campaign.told[0].records.warnings.push(detail)
-    campaign.told[0].records.damaged_parts += parts.len()
+    let checked: Option<(u64, str)> = if record.file.damage_told(parts) is .Some(detail) { .Some((parts.len(), detail)) } else { .None }
+    if campaign.told[0].checked == checked { return false }
+    campaign.told[0].checked = move checked
     true
 }
 

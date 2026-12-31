@@ -1,0 +1,129 @@
+/// The tank designer's upgrade tooltips.
+namespace map.windows.equipment
+
+struct UpgradeHints {
+    level: map.windows.host.Hover
+    up: map.windows.host.Hover
+    down: map.windows.host.Hover
+}
+
+/// The requirements of every level are shown on the level, even beyond
+/// the first unmet requirement. Only that first one is on a blocked plus.
+struct Limits { maximum: u8, lines: Vec<str>, blocked: Vec<str> }
+fn limits_of(texts: content.texts.localisation.Localisation, upgrade: content.names.equipment.design.UpgradeDesign, researched: Result<std.BTreeSet<str>, str>, unlocked_only: bool) -> Limits fails { content.Refused } {
+    let maximum = upgrade.max_level ?? 0
+    let limits = Limits { maximum, lines: [], blocked: [] }
+    for (level, needs) in upgrade.level_requirements {
+        if level > maximum { continue }
+        let names = match needs { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
+        let met = true
+        let details: Vec<str> = []
+        for name in names {
+            let key = std.text.from_utf8_lossy(name)
+            let known = match researched { .Ok(held) => held.contains(key), .Err(why) => fail refused(why) }
+            if !known { met = false }
+            let rule = said(texts, "TRIGGER_HAS_TECH", [("TECH", .Text(text_or_key(texts, key)))])
+            details.push("      $rule")
+        }
+        let prefix = text_or_key(texts, if met { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })
+        let title = said(texts, "EQUIPMENT_UPGRADE_LEVEL_AND_UP", [("LEVEL", .Int32(level.to_i32()))])
+        limits.lines.push("$prefix $title")
+        for line in details { limits.lines.push(line.clone()) }
+        if unlocked_only && !met && level <= limits.maximum {
+            limits.maximum = if level == 0 { 0 } else { level - 1 }
+            limits.blocked = details
+        }
+    }
+    limits
+}
+
+/// The difference between the crossed thresholds, including removals.
+fn resource_change(upgrade: content.names.equipment.design.UpgradeDesign, from: u8, to: u8) -> Vec<(str, i64)> fails { content.Refused } {
+    let pool: Vec<(str, i64)> = []
+    upgrade_resources(mut pool, upgrade, from)?
+    for item in mut pool { item.1 = 0i64.wrapping_sub(item.1) }
+    upgrade_resources(mut pool, upgrade, to)?
+    [item.clone() for item in pool if item.1 != 0]
+}
+priv fn Site.resource_change_text(site: Site, changes: [(str, i64)]) -> str fails { content.Refused } {
+    let out: Vec<str> = []
+    let .Ok(resources) = site.given.files.resources else { fail refused("Missing resource definitions for this upgrade") }
+    for resource in resources.numbered() {
+        for (key, delta) in changes {
+            if !std.text.eq_ignore_ascii_case(resource.token, key) { continue }
+            let .Some(frame) = resource.icon_frame else { fail refused("Missing resource icon for $key") }
+            let sign = if delta > 0 { "+" } else { "" }
+            out.push("$sign${fixed5(delta, 0)}\u{13}resources_strip|$frame")
+        }
+    }
+    if out.len() != changes.len() { fail refused("A resource used by this upgrade has no definition") }
+    std.text.join(out, " ")
+}
+
+fn step_stats(group: content.names.equipment.design.StatGroup, up: bool) -> content.names.equipment.design.StatGroup {
+    let shown = group.clone()
+    if !up {
+        for term in mut shown.add { term.value = 0i64.wrapping_sub(term.value) }
+        for term in mut shown.average { term.value = 0i64.wrapping_sub(term.value) }
+        for term in mut shown.multiply { term.value = 0i64.wrapping_sub(term.value) }
+    }
+    shown
+}
+priv fn Site.step_hint(site: Site, saving: Saving, upgrade: content.names.equipment.design.UpgradeDesign, key: str, from: u8, to: u8, mut warnings: Vec<str>) -> map.windows.host.Hover {
+    let texts = site.given.given.texts
+    let up = to > from
+    let direction = if up { "NEXT" } else { "PREV" }
+    let lines: Vec<str> = []
+    if site.database.upgrade_stats(key) is .Some(group) { lines = site.level_lines(step_stats(group, up), mut warnings) }
+    match (try resource_change(upgrade, from, to)) {
+        .Ok(changes) => if !changes.is_empty() {
+            match (try site.resource_change_text(changes)) {
+                .Ok(text) => {
+                    lines.push("")
+                    lines.push(text_or_key(texts, "EQUIPMENT_UPGRADE_RESOURCE_CHANGE"))
+                    // An icon at the end takes the line's end with it.
+                    lines.push("$text ")
+                }
+                .Err(why) => warnings.push(why.why.clone())
+            }
+        }
+        .Err(why) => warnings.push(why.why.clone())
+    }
+    let facts = Costs { site, equipment: [.None, .None] }
+    match (try saving.step_cost(facts, site.database, key, from, to)) {
+        .Ok(cost) => {
+            let what = if cost < 0 { "REFUND" } else { "COST" }
+            let amount = if cost < 0 { 0i64.wrapping_sub(cost) } else { cost }
+            let experience: Experience = match upgrade.currency { .Land => .Army, .Air => .Air, .Naval => .Navy }
+            lines.push("")
+            lines.push(said(texts, "EQUIPMENT_UPGRADE_${direction}_UPGRADE_$what", [("XPICON", .Text(picture_mark(experience.icon()))), ("COST", .Fixed5(amount))]))
+        }
+        .Err(why) => warnings.push(why.why.clone())
+    }
+    lines.push("")
+    for line in upgrade_clicks(texts, up) { lines.push(line.clone()) }
+    map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_${direction}_UPGRADE_GRANTS"), body: .Some(std.text.join(lines, "\n")) }
+}
+
+fn Site.tank_hints(site: Site, saving: Saving, upgrade: content.names.equipment.design.UpgradeDesign, key: str, level: u8, step: Step, unlocked_only: bool, mut warnings: Vec<str>) -> UpgradeHints {
+    let texts = site.given.given.texts
+    let lines = if site.database.upgrade_stats(key) is .Some(group) { site.level_lines(group, mut warnings) } else { [] }
+    let label = map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_EACH_LEVEL_STAT_HEADER"), body: .Some(std.text.join(lines, "\n")) }
+    let up = map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_ALREADY_AT_HIGHEST_LEVEL") }
+    match (try limits_of(texts, upgrade, site.hour.researched, unlocked_only)) {
+        .Ok(limits) => {
+            let maximum = said(texts, "EQUIPMENT_UPGRADE_CURRENT_MAX_LEVEL", [("LEVEL", .Int32(limits.maximum.to_i32()))])
+            label.later = .Some("$maximum\n${std.text.join(limits.lines, "\n")}")
+            if level < (upgrade.max_level ?? 0) && level >= limits.maximum && !limits.blocked.is_empty() {
+                up.title = coloured("R", up.title)
+                up.body = .Some("\n${text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_LEVEL_BLOCKED_BY")}\n${std.text.join(limits.blocked, "\n")}")
+            }
+        }
+        .Err(why) => warnings.push(why.why.clone())
+    }
+    if step.up is .Ok(_) { up = site.step_hint(saving, upgrade, key, level, level + 1, mut warnings) }
+    let down = if step.down is .Some(_) { site.step_hint(saving, upgrade, key, level, level - 1, mut warnings) } else {
+        map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_ALREADY_AT_LOWEST_LEVEL") }
+    }
+    UpgradeHints { level: label, up, down }
+}

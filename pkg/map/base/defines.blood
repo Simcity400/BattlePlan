@@ -119,13 +119,19 @@ pub fn FieldDefines.load(defines: content.defines_values.Defines) -> FieldDefine
     }
 }
 
-/// `camera_tilt` is what `stored_tilt` made of the settings.
-pub fn MapDefines.load(defines: content.defines_values.Defines, camera_tilt: f32) -> MapDefines needs { sys.maths.C } fails { content.Failure } {
+/// Ambient cube and sun used by both the map and the designer's entity sprites.
+pub fn mesh_colors(defines: content.defines_values.Defines) -> ([[f32; 3]; 6], [f32; 4]) needs { sys.maths.C } fails { content.Failure } {
     let ambient: [[f32; 3]; 6] = [
         color(defines, "AMBIENT_LIGHT_POS_X")?, color(defines, "AMBIENT_LIGHT_NEG_X")?, color(defines, "AMBIENT_LIGHT_POS_Y")?
         color(defines, "AMBIENT_LIGHT_NEG_Y")?, color(defines, "AMBIENT_LIGHT_POS_Z")?, color(defines, "AMBIENT_LIGHT_NEG_Z")?
     ]
     let sun = color(defines, "SUN_DIFFUSE_COLOR")?
+    (ambient, [sun[0], sun[1], sun[2], graphics(defines, "SUN_INTENSITY")?])
+}
+
+/// `camera_tilt` is what `stored_tilt` made of the settings.
+pub fn MapDefines.load(defines: content.defines_values.Defines, camera_tilt: f32) -> MapDefines needs { sys.maths.C } fails { content.Failure } {
+    let (ambient, sun) = mesh_colors(defines)?
     let moon = color(defines, "MOON_DIFFUSE_COLOR")?
     if !camera_tilt.is_finite() { fail content.Failure.invalid("settings.txt camera_tilt is not a number") }
     MapDefines {
@@ -143,7 +149,7 @@ pub fn MapDefines.load(defines: content.defines_values.Defines, camera_tilt: f32
         fog: [graphics(defines, "DRAW_FOW_CUTOFF")?, graphics(defines, "DRAW_FOW_FADE_LENGTH")?]
         tree_fade: [graphics(defines, "TREE_FADE_NEAR")?, graphics(defines, "TREE_FADE_FAR")?]
         ambient
-        sun_diffuse: [sun[0], sun[1], sun[2], graphics(defines, "SUN_INTENSITY")?]
+        sun_diffuse: sun
         moon_diffuse: [moon[0], moon[1], moon[2], graphics(defines, "MOON_INTENSITY")?]
         raid_icons: [graphics(defines, "RAID_MAP_ICON_DRAW_DISTANCE_MIN")?, graphics(defines, "RAID_MAP_ICON_DRAW_DISTANCE_MAX")?]
         raid_icons_raid_mode: graphics(defines, "RAID_MAP_ICON_MAX_DRAW_DISTANCE_IN_RAID_MAP_MODE")?

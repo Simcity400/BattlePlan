@@ -28,6 +28,8 @@ pub enum ClickWhat {
     AirOrder(Option<u32>)
     /// The list of targets of a province was opened: nothing else stays selected.
     Raid
+    /// Right click on our raid. The target and the unit can be in different provinces.
+    FindRaidUnit(u64)
 }
 pub struct BoxItem { pub rect: [f32; 4], pub sort: map.counters.base.Sort, pub members: Vec<u64>, pub ours: bool }
 
@@ -53,6 +55,7 @@ pub struct ClickAsk { pub what: ClickWhat, pub by: ClickBy, pub selected: Select
 pub struct ClickTold {
     pub selected: Selected
     pub window: GroundWindow = .Keep
+    pub look_at: Option<u32> = .None
     pub mode: Option<map.modes.MapMode> = .None
     pub observes: Option<(u32, str)> = .None
     pub diplomat: Option<u32> = .None
@@ -98,7 +101,7 @@ fn all_reads() -> Vec<record.derive.Reads> {
     let out: Vec<record.derive.Reads> = []
     for list in [
         THEATRE_READS.to_vec(), GROUND_READS.to_vec(), map.counters.base.NAVAL_CLICK_READS.to_vec(), map.counters.base.AIR_CLICK_READS.to_vec(), map.counters.base.AIR_ORDER_READS.to_vec(), map.cards.ASSIGNMENT_READS.to_vec(), map.reads.air.RANGE_READS.to_vec()
-        record.derive.air.BASE_READS.to_vec(), map.counters.base.SOUND_READS.to_vec()
+        record.derive.air.BASE_READS.to_vec(), map.counters.base.SOUND_READS.to_vec(), map.raids.FIND_UNIT_READS.to_vec()
     ] { map.cards.join_reads(mut out, list) }
     out
 }
@@ -129,6 +132,7 @@ pub fn ClickAsk.reads(ask: ClickAsk) -> Vec<record.derive.Reads> {
             if area is .Some(_) { for reads in [map.cards.ASSIGNMENT_READS.to_vec(), map.reads.air.RANGE_READS.to_vec(), record.derive.air.BASE_READS.to_vec()] { map.cards.join_reads(mut out, reads) } }
         }
         .Raid => {}
+        .FindRaidUnit(_) => map.cards.join_reads(mut out, map.raids.FIND_UNIT_READS)
     }
     if selects_units && ask.by.hears { map.cards.join_reads(mut out, map.counters.base.SOUND_READS) }
     out
@@ -174,6 +178,12 @@ pub fn ClickAsk.answer<W: ClickWorld>(move ask: ClickAsk, frame: record.derive.F
         }
         .AirOrder(area) => told.order_wings(area, by, frame, world)
         .Raid => told.clear()
+        .FindRaidUnit(key) => if told.viewing(by, "the raid's unit") is .Some(viewer) {
+            match (try map.raids.find_unit(frame, key, viewer)) {
+                .Ok(place) => told.look_at = place
+                .Err(refusal) => told.refused.push("the raid's unit: ${refusal.why}")
+            }
+        }
     }
     if by.hears && !(what is .SeaBase(_)) { told.hear(before, by.viewer, frame, world) }
     told

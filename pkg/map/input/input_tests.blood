@@ -633,7 +633,7 @@ test "map question: clicks still waiting for vision or rows are superseded too" 
         let kinds: Vec<map.input.clicks.ClickWhat> = [
             .Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, .Ground { province: .Some(3), met: map.input.clicks.FiguresMet { figures: [(10, 4)] } }
             .Counter(hit), .Box { items: [], area: [0.0f32; 4] }, .SeaBase(5), .AirBase { province: 5, kind: 1 }, .Wings([9])
-            .SeaMission { area: 2, mission: 1 }, .AirMission { area: 2, mission: 1 }, .AirOrder(.Some(2)), .Raid
+            .SeaMission { area: 2, mission: 1 }, .AirMission { area: 2, mission: 1 }, .AirOrder(.Some(2)), .Raid, .FindRaidUnit(91)
         ]
         picture(mut live, 1, 100)
         live.over[0].counters.battles.hits.push(battle_hit(.Land(7)))

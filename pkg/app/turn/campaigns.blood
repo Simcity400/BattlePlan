@@ -128,6 +128,7 @@ priv fn App.release(mut a: App, role: settings.campaigns.Role) needs { Drawing }
     a.give_up_opening(.Some(role))
     forget_asks(mut a.header_asks, role)
     let .Some(at) = a.place_of(role) else { return }
+    if !a.own.line.is_empty() { a.own.line[0].end_panels(role.number) }
     a.let_simulator_go()
     let held = a.own.held.swap_remove(at) catch { std.NotFound {} => return }
     a.counted.released += 1
@@ -322,6 +323,10 @@ fn Held.make_missing(mut held: Held) {
     }
 }
 
+fn App.panel_mix(a: App, dev_master: f32) -> media.sound.Mix {
+    let settings: view settings.choices.MapSettings = a.state.settings().value().map
+    map.input.mix_of(app.base.map_audio(a.asked.game.game, settings.choices), !settings.muted, dev_master)
+}
 priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<settings.app.AppEvent>, refresh: bool = false) needs { Drawing } {
     a.clock.is_due = true
     let role = a.own.held[at].role
@@ -341,11 +346,11 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             if a.own.held[at].campaign.recording.container.revision() != revision { return }
             match result {
                 .Unreadable(why) => a.post(about_check(role), why, .ByUser)
-                .Whole => a.end_notice(about_check(role))
                 .Elsewhere => a.is_rewritten(at)
-                .Damaged(parts) => {
+                .Whole | .Damaged(_) => {
                     a.end_notice(about_check(role))
-                    if a.own.held[at].campaign.note_damage(revision, parts) {
+                    let changed = if result is .Damaged(parts) { a.own.held[at].campaign.note_damage(revision, parts) } else { a.own.held[at].campaign.note_damage(revision, []) }
+                    if changed {
                         let recording = a.own.held[at].campaign.about(a.own.held[at].told)
                         let from_revision = recording.revision.clone()
                         queue.push(.Campaign(role, .AnalyticsUpdated { from_revision, recording }))
@@ -397,6 +402,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             a.own.held[at].ask(.Lacked(lacked))
         }
         .OtherFiles { than_recorded } => {
+            if !a.own.line.is_empty() { a.own.line[0].end_panels(role.number) }
             // No part of a new mount may be combined with the last one's labels, even at the same hour.
             a.own.held[at].asked_parts = []
             // A watcher can interrupt a refresh again, or the user can choose another folder before it finishes.
@@ -434,6 +440,9 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
                 a.own.held[at].edition += 1
             }
             a.own.held[at].no_content = .Some(why.clone())
+            a.own.held[at].listed_before = []
+            a.own.held[at].edition += 1
+            a.head.stamp += 1
             a.films_go_without(role)
             a.own.held[at].named_in_part = []
             a.own.held[at].lacked_in_part = []
@@ -484,6 +493,16 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         .FilmPictures { number, loaded } => a.film_pictures(number, move loaded)
         .Pictures(loaded) => a.shelve(at, move loaded)
         .Window { done, written } => a.own.windows_done.push_linear((move done, move written))
+        .PanelSounds(answer) => match move answer {
+            .Err(why) => a.own.windows.note_sound(why)
+            .Ok(batch) => {
+                for why in batch.view().notes { a.own.windows.note_sound(why) }
+                if !a.own.line.is_empty() {
+                    let mix = a.panel_mix(batch.view().dev_master)
+                    a.own.line[0].panel(role.number, mix, move batch)
+                }
+            }
+        }
         // What was made in part is made once more as soon as its keeper has answered.
         .Settled => a.own.held[at].is_settled = !a.own.held[at].campaign.awaits_content() && a.own.held[at].lacked_in_part.is_empty()
     }
@@ -601,7 +620,7 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     a.own.held[at].edition += 1
     if a.state.campaigns().shown_role() == .Some(role) {
         if answer.is_some() || has_other_files || was_without || is_vouched { a.own.maps.waits_for_designs = false }
-        if (was_without || is_vouched) && !a.own.maps.live.is_empty() { a.own.maps.live[0].ask_designs_anew() }
+        if (was_without || is_vouched) && !a.own.maps.live.is_empty() { a.own.maps.ask_designs_anew() }
     }
     // What was named while the files could not be told may say so.
     if !was_named && a.is_named(at) {
@@ -656,6 +675,8 @@ priv fn App.is_vouched_for(mut a: App, at: u64) {
 /// The game's files could not be told, and can be now: what was refused for that is asked once more, and its notice is over.
 priv fn App.has_content_again(mut a: App, at: u64) needs { Drawing } {
     a.own.held[at].no_content = .None
+    a.own.held[at].edition += 1
+    a.head.stamp += 1
     a.said.at = .None
     a.end_notice(.Fact(app.bars.ABOUT_FLAGS))
     if a.state.campaigns().shown_role() != .Some(a.own.held[at].role) { return }
@@ -767,7 +788,7 @@ priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
 fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset], for_report: bool = false) {
     if a.own.held[at].has_asked_compare || a.own.held[at].reached.is_empty() { return }
     let is_shown_campaign = a.state.campaigns().shown_role() == .Some(a.own.held[at].role)
-    let map_needs = is_shown_campaign && (for_report || a.own.maps.is_for_films || !a.own.maps.battles.is_empty() || a.own.maps.choices.is_noted || (!a.own.maps.live.is_empty() && a.own.maps.live[0].wants_compare()))
+    let map_needs = is_shown_campaign && (for_report || a.own.maps.is_for_films || !a.own.maps.battles.is_empty() || a.own.maps.choices.is_noted || (!a.own.maps.live.is_empty() && a.own.maps.wants_compare()))
     let page_needs = !shown.is_empty() || a.state.page() is .Analytics | .Simulator || !a.state.details().windows().is_empty() || !a.has_map_to_show()
     if !map_needs && !page_needs && !a.own.held[at].compares_now { return }
     a.own.held[at].has_asked_compare = true

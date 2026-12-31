@@ -109,3 +109,24 @@ fn CellMarks.see(mut marks: CellMarks, ground: Option<map.base.Footing>, copies:
         }
     }
 }
+/// Marks here what is marked there too.
+fn CellMarks.join(mut marks: CellMarks, other: CellMarks) { for at in 0..marks.words.len() { marks.words[at] = marks.words[at] | other.words[at] } }
+/// Adds the ground of the marked cells, those side by side in one piece, with a cell around each for what a shader looks up beside its own place. The map goes round from east to west.
+fn CellMarks.put_ground(marks: CellMarks, grid: Grid, mut out: map.ground.Changes) {
+    let (side, wide) = (FILL_CELL.to_f32(), grid.width.to_f32())
+    for row in 0..marks.rows {
+        let north = grid.height.to_f32() - row.to_f32() * side
+        let column: u64 = 0
+        while column < marks.columns {
+            if marks.words[row * marks.wide + column / 64] >> (column % 64) & 1 == 0 {
+                column += 1
+                continue
+            }
+            let first = column
+            while column < marks.columns && marks.words[row * marks.wide + column / 64] >> (column % 64) & 1 == 1 { column += 1 }
+            out.add([first.to_f32() * side - side, north - 2.0f32 * side, column.to_f32() * side + side, north + side])
+            if first == 0 { out.add([wide - side, north - 2.0f32 * side, wide, north + side]) }
+            if column == marks.columns { out.add([0.0f32, north - 2.0f32 * side, side, north + side]) }
+        }
+    }
+}

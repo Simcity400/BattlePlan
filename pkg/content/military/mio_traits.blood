@@ -103,7 +103,8 @@ pub struct ParentGroup {
 @derive(Eq, Default, content.kept.Keep)
 pub struct TreeHeaderText {
     pub text: str
-    pub x: i32
+    /// Authored column in fixed5, including fractional positions.
+    pub x_raw: i64
 }
 
 @derive(Default, content.kept.Keep)
@@ -160,7 +161,8 @@ priv fn place_of(bonuses: [Bonus], name: str) -> Option<u64> {
 priv fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
 @overflow(wrap)
 priv fn wrapped_offset(a: i32, b: i32) -> i32 { a + b }
-priv fn combine(mut into: Vec<Bonus>, bonuses: [Bonus]) {
+/// Adds each stat in place. The first contribution decides the order of the displayed stats.
+pub fn combine(mut into: Vec<Bonus>, bonuses: [Bonus]) {
     for bonus in bonuses {
         if place_of(into, bonus.name) is .Some(at) { into[at].value = wrapped_sum(into[at].value, bonus.value) } else { into.push(bonus.clone()) }
     }
@@ -525,9 +527,9 @@ priv fn organisation_of(words: content.script.Vocabulary, item: content.parser.I
             "background" => { row.background = .Some(name_of(field)?) }
             "icon" => { row.icon = .Some(name_of(field)?) }
             "tree_header_text" => {
-                let header = TreeHeaderText { text: "", x: 0 }
+                let header = TreeHeaderText { text: "", x_raw: 0 }
                 for entry in content.politics.entries(field.value) {
-                    if entry.keyword_is("text") { header.text = name_of(entry)? } else if entry.keyword_is("x") && integer_of(entry.value) is .Some(x) { header.x = x }
+                    if entry.keyword_is("text") { header.text = name_of(entry)? } else if entry.keyword_is("x") && content.script.modifiers.read_fixed5(entry) is .Some(x) { header.x_raw = x }
                 }
                 if !header.text.is_empty() { row.tree_header_texts.push(header) }
             }

@@ -1,0 +1,63 @@
+/// The battalion shares in the division title's tooltip.
+namespace map.windows.division
+
+/// The primary groups are exclusive. Rockets and special forces also count in
+/// their own section, each with the same denominator as the primary groups.
+struct Composition {
+    battalions: i64 = 0
+    counts: [i64; 8] = [0; 8]
+    gap: Option<str> = .None
+}
+priv const GROUP_LABELS: [str; 8] = [
+    "cavalry", "EQUIPMENT_ARMOR", "EQUIPMENT_ARTILLERY", "EQUIPMENT_MECHANIZED",
+    "EQUIPMENT_MOTORIZED", "EQUIPMENT_INFANTRY", "EQUIPMENT_ROCKET", "category_special_forces"
+]
+priv fn has_category(categories: [(str, u64)], types: u64, key: str) -> bool {
+    std.slice.any(categories, { kind => types & kind.1 != 0 && std.text.eq_ignore_ascii_case(kind.0, key) })
+}
+/// The order of selection differs from the order in the tooltip. Motorized
+/// artillery is artillery, cavalry with the infantry type is cavalry.
+fn Composition.add(mut own: Composition, unit: script.texts.sub_units.SubUnit, count: i32, categories: [(str, u64)], is_local: bool, known: Option<view KnownUnit>, word: (u32) -> Option<str>) {
+    let group = unit.sheet.group.clone()
+    let types = unit.category
+    if known is .Some(recorded) {
+        types = recorded.types
+        if recorded.group == 0 { group = .None }
+        else if word(recorded.group) is .Some(name) { group = .Some(name) }
+        else {
+            own.gap = .Some("The recording lacks the name of sub-unit group ${recorded.group}.")
+            return
+        }
+    } else if is_local {
+        own.gap = .Some("The recording lacks the country's sub-unit definition for ${unit.key}.")
+        return
+    }
+    if group is .Some(name) && std.text.eq_ignore_ascii_case(name, "support") { return }
+    let amount = count.to_i64()
+    own.battalions += amount
+    if says_yes(unit.sheet, "cavalry", false) { own.counts[0] += amount }
+    else if has_category(categories, types, "armor") { own.counts[1] += amount }
+    else if has_category(categories, types, "artillery") { own.counts[2] += amount }
+    else if has_category(categories, types, "motorized") { own.counts[4] += amount }
+    else if has_category(categories, types, "mechanized") { own.counts[3] += amount }
+    else if has_category(categories, types, "infantry") { own.counts[5] += amount }
+    if has_category(categories, types, "rocket") { own.counts[6] += amount }
+    if says_yes(unit.sheet, "special_forces", false) { own.counts[7] += amount }
+}
+
+fn Composition.hover(own: Composition, texts: content.texts.localisation.Localisation) -> map.windows.host.Hover {
+    if own.gap is .Some(why) { return unknown_hover(why) }
+    let title = map.windows.equipment.text_or_key(texts, "DESIGNER_COMPOSITION_HEADER")
+    let secondary = false
+    for at in 0..own.counts.len() {
+        if own.counts[at] == 0 { continue }
+        if at >= 6 && !secondary {
+            title.push(map.windows.equipment.text_or_key(texts, "DESIGNER_COMPOSITION_SPECIAL_HEADER"))
+            secondary = true
+        }
+        let name = map.windows.equipment.text_or_key(texts, GROUP_LABELS[at])
+        let share = own.counts[at] * 100_000 / own.battalions
+        title.push(filled_text(texts, "DESIGNER_COMPOSITION_VALUE", [("TYPE", .Text(name)), ("VALUE", .Fixed5(share))]))
+    }
+    map.windows.host.Hover { title: game.text.trim(title).to_owned(), later: .Some(map.windows.equipment.text_or_key(texts, "DESIGNER_COMPOSITION_DELAYED")) }
+}

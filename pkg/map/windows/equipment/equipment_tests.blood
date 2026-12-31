@@ -13,7 +13,7 @@ impl DesignSource for Told {
     }
     fn picture(own: Told, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if design.icon_active == 0 { .Err("no picture of $equipment") } else { .Ok(.Some(.Sprite(own.icon.clone()))) } }
     fn pictures(own: Told, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { if country == 0 { .Err("no pictures of $equipment") } else { .Ok([.Sprite(own.icon.clone())]) } }
-    fn models(own: Told, country: u32, equipment: str) -> Result<Vec<str>, str> { if country == 0 { .Err(own.icon.clone()) } else { .Ok(["${equipment}_entity"]) } }
+    fn models(own: Told, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> { if country == 0 { .Err(own.icon.clone()) } else { .Ok(["${equipment}_entity"]) } }
     fn idea_name(own: Told, ask: IdeaAsk) -> Result<Option<IdeaText>, str> { if ask.slot == 0 { .Err(own.icon.clone()) } else { .Ok(.Some(.Key(ask.token.clone()))) } }
 }
 
@@ -23,7 +23,7 @@ priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
 test "every signature of the equipment designers can be called as its example says" {
     if std.u64.black_box(0) == 1 {
         provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64 } {
-            let _ = designer(sys.missing(), sys.missing(), sys.missing())
+            let _ = designer(sys.missing(), sys.missing(), sys.missing(), sys.missing())
         }
         provide { wgpu.Calls, wgpu.Memory } {
             let host: map.windows.host.Host = sys.missing()
@@ -38,7 +38,7 @@ test "every signature of the equipment designers can be called as its example sa
 }
 
 /// A5: from a row to a finished window, and the pictures of models that it waits for.
-priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: map.world.Models) -> u64 needs { content.Reading, sys.maths.C, sys.maths.C64 } {
+priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: map.world.Models, light: Result<map.models.PortraitLight, str>) -> u64 needs { content.Reading, sys.maths.C, sys.maths.C64 } {
     let edit = Edit { menu: .Some(.Teams(.ByName)), ..Edit.default() }
     let view_ = map.windows.host.WindowView { sub_view: .Some(edit.text()), is_draft: true, design_name: .Some("Panther"), name_caret: .Some(3), unlocked_only: true }
     let back = try Edit.read(view_.sub_view)
@@ -50,7 +50,7 @@ priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: m
     let window = EquipmentWindow.new()
     let source = Told { icon: "GFX_x", wanted: [] }
     let shown = try window.show(EquipmentGiven { files, ..given }, mut source, mut portraits, if design is .Ok(number) { number } else { 0 }, view_)
-    let drawn = draw_portraits(portraits.take_wanted(), layers, models, content.image.Decode { force_pow2_textures: false })
+    let drawn = draw_portraits(portraits.take_wanted(), layers.presentation(), models, content.image.Decode { force_pow2_textures: false }, light)
     let open: map.windows.AnyWindow = .Equipment(Box.new(window))
     assert open.form().composition() is .Some(_) && files.resources is .Ok(_)
     division(given.given, given.frame, models.roster, mut portraits)
@@ -107,7 +107,7 @@ test "opening the same menu after conditions return drops the old team decisions
     assert !window.kept.teams.is_empty() && !window.kept.grown.is_empty()
     window.follow_scripts(true, .None)
     assert window.kept.teams.is_empty() && window.kept.grown.is_empty()
-    window.kept.grown.push(("tank", .Ok(true)))
+    window.kept.grown.push(("tank", .Ok(Growth { changed: true })))
     window.follow_scripts(true, .Some("scripts changed"))
     assert window.kept.grown.is_empty()
 }
@@ -219,12 +219,49 @@ test "a country sees only unlocked compatible modules, with an unrestricted cata
         assert fitting.available(database, "top", rule, after) == ["basic", "better", "tracker"]
         let all = every_module(database, fitting.choices_in(database, "top", base, false))
         assert all.len() == 6 && all.contains("jammer") && all.contains("searchlight") && all.contains("better") && all.contains("tracker")
+        // The picker asks the equipment alone: what is fitted now crosses out, it doesn't take away.
+        let front = content.names.equipment.ModuleSlot { categories: [std.bytes.of_str("eyes")], ..content.names.equipment.ModuleSlot.default() }
+        assert known_choices(database, slot_choices(database, [base.clone(), front], "top", base), after) == after
+        assert known_choices(database, slot_choices(database, [base.clone()], "top", base), after) == ["basic", "searchlight", "jammer", "better"]
         let _ = fitting.slots.pop()?
         assert !fitting.can_upgrade(database, "top", base, ["tracker"])
         assert fitting.can_upgrade(database, "top", base, ["searchlight"])
         let plain = fitting.choices_in(database, "top", base, true)
         assert fitting.available(database, "top", plain, after) == ["basic", "searchlight", "jammer", "better"]
     }
+}
+
+test "the company roster keeps its authored screen position across viewport sizes" {
+    assert team_position([265, 80], [736, 216], [828, 305]) == [173, -9]
+    assert team_position([265, 80], [416, 36], [828, 305]) == [-147, -189]
+}
+
+test "a team's current offer keeps the first occurrence of each stat and uses the equipment's name" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("INDUSTRIAL_ORGANIZATION_TOOLTIP_NAME", r"[$NAME$]")
+        ("INDUSTRIAL_ORGANIZATION_TOOLTIP_SIZE", r"R$SIZE|0$ $PERCENT|%0$")
+        ("INDUSTRIAL_ORGANIZATION_TOOLTIP_EQUIPMENT_WILL_GET", r"<$EQUIPMENT$>")
+        ("TST_hull", "Trial hull")
+        ("DRAW", "Draw:"), ("REACH", "Reach:")
+        ("STAT_MODIFIER_DIFF_NEG", r" cost $VALUE|%0$"), ("REACH_MOD_DIFF", r" now $VALUE|%0$")
+    ])?
+    let words = content.script.sample_words()
+    words.auxiliary.stat_metadata = .Ok([("draw", "DRAW", false), ("reach", "REACH", true)])
+    let speaker = Speaker { texts, words, tag: "TST" }
+    let stats: Vec<(u64, i64)> = []
+    put_bonuses(words, mut stats, [
+        content.military.mio_traits.Bonus { name: "reach", value: 5_000 }
+        content.military.mio_traits.Bonus { name: "draw", value: 4_000 }
+        content.military.mio_traits.Bonus { name: "reach", value: 7_000 }
+    ])
+    assert stats == [(1u64, 12_000i64), (0, 4_000)]
+    let hover = speaker.team_tip("hull", "Yard", stats, .Some(.Ok((8, 21_000))), .Ok(.None), "Change\nRemove")
+    assert hover.title == "[Yard]" && hover.missing.is_empty()
+    assert hover.body == .Some("R8 21%\n\n<Trial hull>\nReach: now 12%\nDraw: cost 4%\n\nChange\nRemove")
+    let gap = speaker.team_tip("hull", "Yard", [], .Some(.Err("gap")), .Err("no rule"), "Change")
+    assert gap.body == .Some("\nChange") && gap.missing == ["gap", "no rule"]
+    let barred = speaker.team_tip("hull", "Yard", stats, .Some(.Ok((8, 21_000))), .Ok(.Some("Barred\n- late")), "Change")
+    assert barred.body == .Some("R8 21%\n\nBarred\n- late\n\n<Trial hull>\nReach: now 12%\nDraw: cost 4%\n\nChange")
 }
 
 test "a deck module counts planes, separates production and delays the slot rules" {
@@ -263,7 +300,7 @@ test "a deck module counts planes, separates production and delays the slot rule
     assert speaker.slot_rules(rule, true) == .Some("Allows\nDeck\n\n${coloured("R", "Required")}")
 }
 
-test "automatic orders press with native text and leave the shown design alone" {
+test "the automatic flag edits this design while Auto Design and Auto Upgrade only press" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("EQUIPMENT_DESIGNER_AUTO_BUTTON_DESC", "Draw\nDescription")
         ("EQUIPMENT_DESIGNER_AUTO_BUTTON_DESC_DELAYED", "Later")
@@ -283,13 +320,19 @@ test "automatic orders press with native text and leave the shown design alone" 
         let given = map.gui.files.Given.of(bench.interface, texts, art)
         let form = map.windows.host.Form.new()
         form.begin(given, "w", map.windows.host.WindowView {})
-        write_automatic(mut form, texts, .Some(.Ok(true)), .Some(false))
+        write_automatic(mut form, texts, .Some(.Ok(true)), .Some(false), Edit.default())
         let _ = form.finish(given)?
         let .Some(shown) = form.composition() else { assert false; return }
         for (name, title) in [("auto_button", "Draw"), ("auto_upgrade_button", "Raise"), ("auto_upgraded_checkbox_button", "Keep raising")] {
             let .Some(index) = std.slice.find_index(shown.regions, { own => own.path.ends_with(name) }) else { assert false; return }
             let button = shown.regions[index]
-            assert !button.is_disabled && button.press is .Some(press) && press.act == .Order
+            let .Some(action) = button.press else { assert false; return }
+            assert !button.is_disabled
+            if name == "auto_upgraded_checkbox_button" {
+                let .Show(next) = action.act else { assert false; return }
+                let changed = Edit.read(.Some(next.clone()))?
+                assert changed.is_automatic == .Some(true) && changed.is_changed() && !changed.is_edited()
+            } else { assert action.act == .Order }
             assert button.hover is .Some(hover) && hover.title == title && hover.missing.is_empty()
             if name == "auto_button" {
                 assert button.hover is .Some(own) && own.body == .Some("Description") && own.detail is .None && own.later == .Some("Later\n\nHere\nReplace")

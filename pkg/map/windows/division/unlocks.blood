@@ -52,7 +52,7 @@ priv fn Unlocks.technologies(mut known: Unlocks, given: DivisionGiven, owner: u3
         .Err(why) => .Err(why)
     }
     let code = script.triggers.Code.new(.Caller)
-    let asked = script.triggers.Given { world: given.hour.now.world, facts: given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
+    let asked = script.triggers.Given { world: given.hour.now.world, facts: given.scripts.given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
     let all: Vec<str> = []
     names.for_each { name => all.push(name.clone()) }
     for name in all {

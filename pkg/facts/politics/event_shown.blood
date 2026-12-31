@@ -1,7 +1,6 @@
 /// The window of an event: what a row of the feed or of the event choices hands to whoever draws it as the game does.
 ///
-/// It travels as one text, the subject of a detail, so that a saved page or an agent can open the same window again. The Rust app writes
-/// the same text.
+/// It travels as one text, the subject of a detail, so that a saved page or an agent can open the same window again.
 ///
 /// Where a row is opened before all of its texts are told, the subject also says which rows of the log they are (`EventSource`). Then the window asks for them
 /// itself until it has them all, and afterwards its subject is the one that the row has by then.
@@ -16,6 +15,60 @@ priv const ITEM_ENDS: u8 = 0x1e
 /// `text`: what the option says, or why nobody knows.
 @derive(Eq)
 pub struct EventOption { pub text: Result<str, str>, pub is_chosen: bool }
+
+/// The script positions of this window's buttons. They refer to the script
+/// before filtering. With only an answer recorded, just its position is known.
+@derive(Eq)
+pub struct EventOffer {
+    pub token: str
+    pub hour: i32
+    pub viewer: u32
+    pub kind: record.tables.base.WindowKind
+    pub scopes: facts.rules.Occurrence
+    /// A mixed scope cannot be projected for scripts. Its character
+    /// reference is still read directly by leader and operative windows.
+    pub character: Option<u32> = .None
+    pub ordinals: Vec<u32>
+}
+fn FoundScopes.character(found: FoundScopes) -> Option<u32> {
+    if found.list.is_empty() { return .None }
+    let first = found.list[0]
+    if first.holds is 3 | 4 && first.object != 0 { .Some(first.object) } else { .None }
+}
+fn EventOffer.at_firing(offer: EventOffer, hour: i32, found: FoundScopes, texts: [Vec<u8>]) -> EventOffer {
+    let character: Option<u32> = if offer.kind is .Leader | .Operative { found.character() } else { .None }
+    EventOffer { hour, character, scopes: occurrence_of(found, texts), ..offer.clone() }
+}
+/// Keep the script token and country names distinct from the field and
+/// item separators used by event subjects, even for modded names.
+fn EventOffer.spelled(offer: EventOffer) -> str {
+    let out = ""
+    facts.rules.put_bytes(mut out, offer.token)
+    facts.rules.put_number(mut out, offer.hour.to_u32().to_u64())
+    facts.rules.put_number(mut out, offer.viewer.to_u64())
+    facts.rules.put_number(mut out, std.arena.Ordinal.index(offer.kind))
+    facts.rules.put_bytes(mut out, offer.scopes.spelled())
+    if offer.character is .Some(id) { out.push("p"); facts.rules.put_number(mut out, id.to_u64()) }
+    for ordinal in offer.ordinals { facts.rules.put_number(mut out, ordinal.to_u64()) }
+    out
+}
+fn EventOffer.read(text: str) -> EventOffer fails { game.Refused } {
+    let at: u64 = 0
+    let token = std.text.from_utf8_lossy(facts.rules.take_bytes(text, mut at)?)
+    let hour = facts.rules.take_small(text, mut at)?.to_i32()
+    let viewer = facts.rules.take_small(text, mut at)?
+    let kind = facts.rules.take_number(text, mut at)?
+    if kind > std.arena.Ordinal.index(record.tables.base.WindowKind.Operative) { fail game.Refused { why: "Unknown event window kind" } }
+    let scopes = facts.rules.Occurrence.read(std.text.from_utf8_lossy(facts.rules.take_bytes(text, mut at)?))?
+    let character: Option<u32> = .None
+    if at < text.len() && text.byte(at) == 'p' {
+        at += 1
+        character = .Some(facts.rules.take_small(text, mut at)?)
+    }
+    let ordinals: Vec<u32> = []
+    while at < text.len() { ordinals.push(facts.rules.take_small(text, mut at)?) }
+    EventOffer { token, hour, viewer, kind: std.arena.Ordinal.of(kind), scopes, character, ordinals }
+}
 /// Each `Err` is the reason that stands in its place. `is_offered`: the options that the window offered were recorded. `picture`: a
 /// sprite's name. `note`: said instead of the options. `seen`: the countries that saw a piece of news, by name.
 @derive(Eq)
@@ -28,8 +81,26 @@ pub struct EventShown {
     pub options: Vec<EventOption>
     pub note: Option<str>
     pub seen: Vec<str>
+    pub offer: Option<EventOffer> = .None
     /// Only while something of it still waits.
     pub source: Option<EventSource> = .None
+}
+/// A script declaration can identify a report without a captured window.
+/// It cannot tell which options were offered. Use only the single answer
+/// that this recipient gave, at its recorded position in the same script.
+pub fn EventShown.from_script(mut event: EventShown, names: facts.kit.Names, column: u64, row: u64, viewer: Option<u32>, chosen: Option<u32>) {
+    if event.offer is .Some(_) || event.is_offered || column >= names.texts.len() || row >= names.texts[column].len() { return }
+    let .Some(.Known(word)) = names.texts[column][row] else { return }
+    let .Some(slot) = viewer else { return }
+    let .Ok(context) = try EventOffer.read(word.text()) else { return }
+    if event.is_news { context.kind = .News }
+    if !event.options.is_empty() {
+        let .Some(at) = chosen else { return }
+        if event.options.len() != 1 || !event.options[0].is_chosen { return }
+        context.ordinals = [at]
+    } else if !(context.kind is .Leader | .Operative) { return }
+    context.viewer = slot
+    event.offer = .Some(context)
 }
 /// Of the feed: the country through whose eyes it is told. `EventChoices`: a row says it itself.
 @derive(Copy, Eq)
@@ -49,12 +120,13 @@ pub fn EventShown.given_up(event: EventShown, why: str) -> EventShown {
 }
 priv fn without_waiting(text: Result<str, str>, why: str) -> Result<str, str> { if text is .Err(own) && facts.rules.is_not_yet(own) { .Err(why.clone()) } else { text.clone() } }
 /// The text that `of` reads. It begins with `event:n` for news and `event:c` for a country's event, an `o` behind it where options were
-/// offered; fields are parted by U+001F, items in a list by U+001E. Both are dropped where they stand in a text.
+/// offered, and a `+` for an offer with its script context after the recipient list. Fields are parted by U+001F, items in a list by U+001E.
 pub fn EventShown.subject(event: EventShown) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str(EVENT_SUBJECT)
     out.push_str(if event.is_news { "n" } else { "c" })
     if event.is_offered { out.push_str("o") }
+    if event.offer is .Some(_) { out.push_str("+") }
     if event.source is .Some(source) { out.push_str(source.spelled()) }
     for text in [event.title.clone(), event.description.clone(), event.picture.clone()] {
         out.push_byte(FIELD_ENDS)
@@ -70,6 +142,10 @@ pub fn EventShown.subject(event: EventShown) -> str {
     for at in 0..event.seen.len() {
         if at > 0 { out.push_byte(ITEM_ENDS) }
         put_without(mut out, event.seen[at], true)
+    }
+    if event.offer is .Some(offer) {
+        out.push_byte(FIELD_ENDS)
+        out.push_str(offer.spelled())
     }
     if event.note is .Some(note) {
         out.push_byte(FIELD_ENDS)
@@ -147,11 +223,15 @@ pub fn awaited_log(subject: str) -> Option<EventLog> {
 pub fn EventShown.of(subject: str) -> Option<EventShown> {
     if !subject.starts_with(EVENT_SUBJECT) { return .None }
     let fields = parted(subject[EVENT_SUBJECT.len()..], FIELD_ENDS)
-    if fields.len() < 6 || fields.len() > 7 { return .None }
+    if fields.len() < 6 { return .None }
     let mark = std.bytes.find_byte(fields[0], 0, fields[0].len(), SOURCE_BEGINS.byte(0))
-    let kind = "${fields[0][..mark]}"
+    let has_offer = mark > 0 && fields[0].byte(mark - 1) == '+'
+    let note_at: u64 = if has_offer { 7 } else { 6 }
+    if fields.len() < note_at || fields.len() > note_at + 1 { return .None }
+    let kind = if has_offer { "${fields[0][..mark - 1]}" } else { "${fields[0][..mark]}" }
     let (is_news, is_offered) = if kind == "n" { (true, false) } else if kind == "c" { (false, false) } else if kind == "no" { (true, true) } else if kind == "co" { (false, true) } else { return .None }
     let source: Option<EventSource> = if mark == fields[0].len() { .None } else { .Some(source_of(fields[0][mark + 1..])?) }
+    let offer: Option<EventOffer> = if has_offer { .Some((try EventOffer.read(fields[6])).ok()?) } else { .None }
     let options: Vec<EventOption> = []
     for item in parted(fields[4], ITEM_ENDS) {
         if item.is_empty() { continue }
@@ -159,9 +239,10 @@ pub fn EventShown.of(subject: str) -> Option<EventShown> {
         if item.byte(0) >= 0x80 { return .None }
         options.push(EventOption { text: marked("${item[1..]}")?, is_chosen: item.starts_with("*") })
     }
+    if offer is .Some(own) && (own.ordinals.len() != options.len() || (own.kind == .News) != is_news) { return .None }
     .Some(EventShown {
         is_news, is_offered, title: marked(fields[1])?, description: marked(fields[2])?, picture: marked(fields[3])?, options
-        note: if fields.len() == 7 { .Some(fields[6].clone()) } else { .None }, seen: [item.clone() for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()], source
+        note: if fields.len() > note_at { .Some(fields[note_at].clone()) } else { .None }, seen: [item.clone() for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()], source, offer
     })
 }
 priv fn parted(text: str, by: u8) -> Vec<str> {

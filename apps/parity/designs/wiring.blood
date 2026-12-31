@@ -35,7 +35,7 @@ fn read_files(lent: campaign.content.Lent, layers: content.layers.Layers) -> Gam
     let sheets = match move units { .Ok(own) => Sheets { all: [move own], lost: "" }, .Err(failure) => Sheets { all: [], lost: failure.why.clone() } }
     let words = layers.words().to_owned()
     let designs = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
-    let divisions = map.windows.division.DivisionFiles.read(layers)
+    let divisions = map.windows.division.DivisionFiles.read(layers, products.names)
     let interface = map.gui.files.Interface.read_at(layers, map.windows.host.VIEWPORT) catch { failure => fail content.Refused { why: failure.why.clone() } }
     GameFiles { interface, words, designs, divisions, models, sheets, sources }
 }
@@ -159,11 +159,11 @@ impl map.windows.equipment.DesignSource for Answers {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
         match (try campaign.art.pictures(at, own.own, country, equipment)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
     }
-    fn models(own: Answers, country: u32, equipment: str) -> Result<Vec<str>, str> {
+    fn models(own: Answers, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
         if own.models.all.is_empty() { return .Err(own.models.lost.clone()) }
         let roster: view content.map.mesh.descriptors.Roster = own.models.all[0].roster
-        match (try campaign.art.models(at, own.own, country, equipment, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
+        match (try campaign.art.models(at, own.own, country, maker, equipment, unit, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
     }
     fn idea_name(own: Answers, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> {
         let query = facts.rules.IdeaQuery { token: ask.token.clone(), tag: ask.tag.clone(), slot: ask.slot, cosmetic_tag: ask.cosmetic_tag.clone(), name_tag: ask.name_tag.clone(), original_or_own_tag: ask.original_or_own_tag.clone(), civil_war: ask.civil_war }

@@ -17,6 +17,7 @@ const COMPLIANCE_ENTRY: str = "state_compliance_status_container"
 
 /// The bit of the addition to the game that has scorched earth.
 priv const SCORCHED_FEATURE: u32 = 1 << 7
+priv const SCORCH_BUTTON: str = "scorched_earth_state_button"
 
 /// What is hidden when the hour knows neither the province nor the state, in the order in which it is told.
 priv const HIDDEN_WITHOUT_ROWS: [str; 24] = [
@@ -73,7 +74,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
     show_text(mut out, sheet, "manpower", about("state view population", try population_text(desk, row)))
     show_text(mut out, sheet, "energy_text", about("state view energy", try energy_text(desk, row)))
     show_text(mut out, sheet, "shared_slot_count", about("state view shared slots", try slots_text(desk, row)))
-    show_scorched(mut out, desk, sheet)
+    show_scorched(mut out, desk, sheet, row)
     let place = try province_row(desk, province)
     if row is .Ok(state) && place is .Ok(own) {
         let facts = Facts { desk, sheet, province: own, state, name }
@@ -81,6 +82,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
         facts.show_stakeholders(mut out, mut speech)
         facts.show_resources(mut out, mut speech.names)
         facts.show_occupation(mut out, mut speech)
+        ask_technologies(desk, mut speech)
         facts.show_buildings(mut out)
         facts.show_state_hovers(mut out, mut speech)
         facts.show_rule(mut out, mut speech)
@@ -144,14 +146,41 @@ fn features_of(desk: map.windows.land_combat.host.Desk) -> u32 fails { content.R
     if rows.len() != 1 { fail map.cards.refused("the DLC mask needs one SimulationFeatures row") }
     rows[0].dlc_mask
 }
-priv fn show_scorched(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, sheet: Sheet) {
+priv fn show_scorched(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, sheet: Sheet, row: Result<record.tables.domains.world.StateRow, content.Refused>) {
     let features = try features_of(desk)
-    match features {
-        .Ok(mask) => if mask & SCORCHED_FEATURE == 0 { hide_named(mut out, sheet, "scorched_earth_state_button") } else {
-            withhold_named(mut out, sheet, ["scorched_earth_state_button"], "state view scorched earth button: its command validity for the observed country is not recorded")
+    if features is .Ok(mask) && mask & SCORCHED_FEATURE == 0 { hide_named(mut out, sheet, SCORCH_BUTTON); return }
+    let read = try scorching(desk, features, row)
+    match read {
+        .Ok((is_barred, text)) => {
+            for path in sheet.named(SCORCH_BUTTON) {
+                out.values.change(path, { mut own => own.enabled = .Some(!is_barred) })
+                out.bind_hover(path, .Ok(text.clone()), .Ok(""))
+            }
+            if !is_barred { out.refuse("state view scorched earth button: whether the state is scorched already, or a rule of the campaign forbids it, is not recorded") }
         }
-        .Err(refusal) => withhold_named(mut out, sheet, ["scorched_earth_state_button"], "state view scorched earth button: ${refusal.why}")
+        .Err(refusal) => withhold_named(mut out, sheet, [SCORCH_BUTTON], "state view scorched earth button: ${refusal.why}")
     }
+}
+/// Whether something forbids the order, and its hover.
+priv fn scorching(desk: map.windows.land_combat.host.Desk, features: Result<u32, content.Refused>, row: Result<record.tables.domains.world.StateRow, content.Refused>) -> (bool, str) fails { content.Refused } {
+    let _ = read_of(features)?
+    let state = read_of(row)?
+    let cost = map.cards.lent(part_of(desk.world)?.scorching_cost)?.to_owned()
+    let controller = map.cards.present(map.cards.told(try desk.frame.find_by<record.tables.domains.world.CountryRow>(state.controller.to_u64()))?, "country ${state.controller} has no Countries row")?
+    let power = map.cards.present(controller.political_power_raw, "the political power of country ${state.controller} is not recorded")?
+    let text = ""
+    let barred = scorch_barred_by(desk.links.slot(state.controller) == .Some(desk.viewer.ours), power >= cost.to_i64() * map.cards.ONE, has_supply_buildings(desk, state.id)?)
+    for key in barred { text.push(said(desk, "", key, [])?) }
+    text.push(said(desk, "", "SCORCHED_EARTH_STATE", [("COST", .Int32(cost))])?)
+    (!barred.is_empty(), text)
+}
+/// What forbids to scorch a state, in the order of the game.
+fn scorch_barred_by(controls: bool, can_pay: bool, has_supply: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    if !controls { keys.push("SCORCHED_EARTH_STATE_DOES_NOT_CONTROL_STATE") }
+    if !can_pay { keys.push("SCORCHED_EARTH_STATE_CANT_AFFORD") }
+    if !has_supply { keys.push("SCORCHED_EARTH_STATE_NO_SUPPLY_BUILDINGS") }
+    keys
 }
 
 // The clicked province

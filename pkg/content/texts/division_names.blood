@@ -13,7 +13,19 @@ pub struct Database {
     priv doubts: content.layers.reach.Catalogue
 }
 @derive(Eq)
-priv struct Group { table: Table, ordered: std.BTreeMap<i32, Vec<u8>>, unordered: Vec<Vec<u8>>, fallback: Option<Vec<u8>>, prefix: Option<Vec<u8>> }
+priv struct Group {
+    table: Table
+    ordered: std.BTreeMap<i32, Vec<u8>>
+    /// The designer shows numbered names in declaration order.
+    numbers: Vec<i32> = []
+    unordered: Vec<Vec<u8>>
+    fallback: Option<Vec<u8>>
+    prefix: Option<Vec<u8>>
+}
+priv fn Group.numbered(mut group: Group, number: i32, name: Vec<u8>) {
+    if !group.ordered.contains(number) { group.numbers.push(number) }
+    group.ordered.insert(number, name.clone())
+}
 
 @derive(Eq)
 pub enum Unresolved {
@@ -57,14 +69,14 @@ pub fn Unresolved.why(unresolved: Unresolved) -> str {
     }
 }
 
-priv fn Database.new() -> Database { Database { groups: std.BTreeMap.new(), refused: std.BTreeSet.new(), railway_only: std.BTreeMap.new(), doubts: content.layers.reach.Catalogue.default() } }
+pub fn Database.new() -> Database { Database { groups: std.BTreeMap.new(), refused: std.BTreeSet.new(), railway_only: std.BTreeMap.new(), doubts: content.layers.reach.Catalogue.default() } }
 priv fn Group.new(table: Table) -> Group { Group { table, ordered: std.BTreeMap.new(), unordered: [], fallback: .None, prefix: .None } }
 
 /// The name of a division with this number in its group.
 pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, true)? }
 /// As `resolve`, for a group of any kind.
 pub fn Database.resolve_any(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, false)? }
-priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ordered: bool, army: bool) -> str fails { Unresolved } {
+priv fn Database.group_for(database: Database, group_key: [u8], army: bool) -> view Group from { database } fails { Unresolved } {
     let key = content.parser.lower(group_key)
     if key.is_empty() {
         if database.refused.contains(key) || database.groups.contains(key) || database.railway_only.contains(key) { fail .EmptyKey }
@@ -75,6 +87,10 @@ priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ord
     if database.railway_only.contains(key) { fail Unresolved.RailwayGunNamesUnavailable(group_key.to_vec()) }
     let .Some(group) = database.groups.get_view(key) else { fail .GroupAbsent }
     if army && group.table != .Army { fail Unresolved.NotArmy(group.table) }
+    group
+}
+priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ordered: bool, army: bool) -> str fails { Unresolved } {
+    let group = database.group_for(group_key, army)?
     if ordered && order == 0 { fail .UnassignedOrder }
     let name: Vec<u8> = []
     if ordered && group.ordered.get_view(order) is .Some(own) {
@@ -87,9 +103,41 @@ priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ord
         // The first name without a number of its own is number 1.
         name = format_number(fallback, std.num.max(if ordered { order } else { order.wrapping_add(1) }, 1).to_u32())
     }
-    std.text.from_utf8_slice(name) catch { std.Malformed {} => fail .NotText }
+    name_text(name)?
 }
 pub fn Database.refused(database: Database) -> Vec<Vec<u8>> { database.refused.to_vec_cloned() }
+
+/// The designer already read these fields for the menu's country and trigger.
+pub fn Database.add_list(mut database: Database, key: str, fields: [content.parser.Item]) -> Vec<content.parser.Diagnostic> {
+    let notes: Vec<content.parser.Diagnostic> = []
+    let bytes = std.bytes.of_str(key)
+    database.declare(bytes, read_group(bytes, fields, mut notes))
+    notes
+}
+
+/// Names in the designer's tooltip. The two lists each have the same limit.
+/// The game demonstrates the fallback with number 123, even when a historical 123 exists.
+pub struct Examples {
+    pub ordered: Vec<(i32, str)>
+    pub unordered: Vec<str>
+    pub fallback: str
+}
+pub fn Database.examples(database: Database, group_key: str, limit: u64) -> Examples fails { Unresolved } {
+    let group = database.group_for(std.bytes.of_str(group_key), true)?
+    let ordered: Vec<(i32, str)> = []
+    for at in 0..std.num.min(limit, group.numbers.len()) {
+        let order = group.numbers[at]
+        let .Some(pattern) = group.ordered.get_view(order) else { assert false }
+        ordered.push((order, name_text(format_number(pattern.view_of(), order.to_u32()))?))
+    }
+    let unordered: Vec<str> = []
+    for at in 0..std.num.min(limit, group.unordered.len()) { unordered.push(name_text(group.unordered[at])?) }
+    let fallback = if group.fallback is .Some(pattern) { name_text(format_number(pattern, 123))? } else { "" }
+    Examples { ordered, unordered, fallback }
+}
+priv fn name_text(bytes: [u8]) -> str fails { Unresolved } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail .NotText }
+}
 
 /// Puts a number where the pattern says: in Roman digits for `%s`, else in ours for `%d`.
 priv fn format_number(pattern: [u8], number: u32) -> Vec<u8> {
@@ -110,7 +158,8 @@ priv fn replace(text: [u8], letter: u8, with: str) -> Vec<u8> {
     }
     out
 }
-priv fn roman(number: u32) -> str {
+/// The numbering used for names and repeated equipment models.
+pub fn roman(number: u32) -> str {
     let out = ""
     let left = number
     for (value, digits) in [(1000u32, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
@@ -181,7 +230,7 @@ priv fn read_group(key: [u8], fields: [content.parser.Item], mut notes: Vec<cont
                 for entry in entries {
                     let number = content.parser.decimal_i32(key_of(entry))
                     if number < 1 || entry.value.items() is .None { continue }
-                    if first_of(entry, place, mut notes) is .Some(name) { group.ordered.insert(number, name.clone()) }
+                    if first_of(entry, place, mut notes) is .Some(name) { group.numbered(number, name) }
                 }
             }
             "unordered" => {
@@ -221,7 +270,10 @@ priv fn Database.declare(mut database: Database, key: [u8], move definition: Gro
         }
         let _ = database.railway_only.remove(folded)
     }
-    definition.ordered.for_each { number, name => group.ordered.insert(number, name.clone()) }
+    for number in definition.numbers {
+        let .Some(name) = definition.ordered.get_view(number) else { assert false }
+        group.numbered(number, name)
+    }
     for name in definition.unordered { group.unordered.push(name.clone()) }
     if definition.fallback is .Some(_) { group.fallback = definition.fallback.clone() }
     if definition.prefix is .Some(_) { group.prefix = definition.prefix.clone() }
@@ -229,7 +281,8 @@ priv fn Database.declare(mut database: Database, key: [u8], move definition: Gro
         let ordered: std.BTreeMap<i32, Vec<u8>> = std.BTreeMap.new()
         group.ordered.for_each { number, name => ordered.insert(number, joined(prefix, name)) }
         let unordered = [joined(prefix, name) for name in group.unordered]
-        group = Group { table: group.table, ordered, unordered, fallback: group.fallback.clone(), prefix: .Some(prefix.clone()) }
+        group.ordered = ordered
+        group.unordered = unordered
     }
     database.groups.insert(folded, group)
 }

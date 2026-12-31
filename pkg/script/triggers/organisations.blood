@@ -72,8 +72,8 @@ fn Evaluator.organisation_trigger(mut e: Evaluator, given: Given, name: str, pla
         "is_mio_trait_completed" => {
             let .Some(wanted) = e.trait_operand(given, place, name, false)? else { return .Some(.False) }
             let template = e.organisation_template(given, reference)?
-            if e.ordinary_trait(given, template, wanted)? is .None { return .Some(.False) }
-            Eval.of(e.unlocked(given, reference, wanted)?)
+            let .Some(one) = e.ordinary_trait(given, template, wanted)? else { return .Some(.False) }
+            Eval.of(e.completed_enough(given, reference, [one.token.clone()], 1)?)
         }
         "is_mio_trait_available" => {
             let .Some(wanted) = e.trait_operand(given, place, name, true)? else { return .Some(.False) }
@@ -144,10 +144,51 @@ priv fn Evaluator.ordinary_trait(mut e: Evaluator, given: Given, template: str, 
     let catalog = given.facts.organisations.part(given.world).of(mut e.notes)?
     catalog.trait_definition(template, name) catch { content.Refused { why } => fail e.notes.refuse(why) }
 }
-/// Whether the organisation has the trait.
-priv fn Evaluator.unlocked(mut e: Evaluator, given: Given, reference: u64, wanted: [u8]) -> bool fails { Failure } {
+/// Resolve the named alternatives before asking for the spelling of
+/// otherwise unknown members. A known match may already decide the group.
+priv fn Evaluator.completed_enough(mut e: Evaluator, given: Given, reference: u64, names: [str], required: i32) -> bool fails { Failure } {
+    if required == 0 { return true }
+    if required < 0 || names.len() < required.to_u64() { return false }
+    given.world.look_at(.LexicalTokens)
     let row = given.world.organisation_details(mut e.notes, reference)?
-    if given.world.token_of(mut e.notes, wanted)? is .Some(token) { row.unlocked.contains(token) } else { false }
+    let needed = required.to_u64()
+    let absent: Vec<u64> = []
+    for at in 0..names.len() {
+        if given.world.token_of(mut e.notes, names[at])? is .Some(token) {
+            if row.unlocked.contains(token) { needed -= 1 }
+            if needed == 0 { return true }
+        } else { absent.push(at) }
+    }
+    if absent.len() < needed { return false }
+    // LexicalTokens can be complete and still omit the spelling of a
+    // referenced token. A parent absent from it might be that member.
+    let unknown: std.BTreeSet<u32> = std.BTreeSet.new()
+    for token in row.unlocked {
+        if given.world.rows.lexical_tokens.place(token) is .None && unknown.insert(token) {
+            if unknown.len() == needed {
+                fail e.notes.refuse_token("lexical tokens lacks completed organisation trait $token")
+            }
+        }
+    }
+    if unknown.is_empty() { return false }
+    // One missing token can cover only one distinct name. A repeated
+    // parent in a script counts as often as in the known-token path.
+    let frequencies: Map<str, u64> = Map.new()
+    for at in absent {
+        let name = content.parser.fold_token(names[at])
+        let n = frequencies.get_cloned(name) ?? 0
+        frequencies.insert(name, n + 1)
+    }
+    let counts: Vec<u64> = []
+    frequencies.for_each { _, n => counts.push(n) }
+    counts.sort_by { a, b => b.cmp(a) }
+    for at in 0..std.num.min(counts.len(), unknown.len()) {
+        if counts[at] >= needed {
+            fail e.notes.refuse_token("lexical tokens lacks completed organisation traits")
+        }
+        needed -= counts[at]
+    }
+    false
 }
 priv fn Evaluator.completed_traits(mut e: Evaluator, given: Given, place: Place, reference: u64, scopes: Scopes) -> bool fails { Failure } {
     let unlocked = given.world.organisation_details(mut e.notes, reference)?.unlocked.view_of()
@@ -194,19 +235,12 @@ priv fn Evaluator.trait_availability(mut e: Evaluator, given: Given, reference: 
     let template = e.organisation_template(given, reference)?
     let .Some(definition) = e.ordinary_trait(given, template, wanted)? else { return .False }
     if parents && !e.parents_completed(given, definition, reference)? { return .False }
-    if exclusive { for other in definition.mutually_exclusive { if e.unlocked(given, reference, other)? { return .False } } }
+    if exclusive && e.completed_enough(given, reference, definition.mutually_exclusive, 1)? { return .False }
     e.conditions(given, reference, definition.token, [Condition { kind: .Visible, body: definition.visible() }, Condition { kind: .Available, body: definition.available() }])
 }
 priv fn Evaluator.parents_completed(mut e: Evaluator, given: Given, definition: content.military.mio_traits.TraitName, reference: u64) -> bool fails { Failure } {
     for group in definition.parents {
-        let count: i32 = 0
-        let met = false
-        for parent in group.traits {
-            if met { continue }
-            if e.unlocked(given, reference, parent)? { count = count.wrapping_add(1) }
-            if count == group.required { met = true }
-        }
-        if !met && count != group.required { return false }
+        if !e.completed_enough(given, reference, group.traits, group.required)? { return false }
     }
     true
 }

@@ -110,6 +110,7 @@ priv const DESIGNER_WORDS: str = "division designer stats"
 
 /// The designs that a country may build stand in lists of their own: those in the order of its roster, and the best of each type.
 priv const PRIMARY_ROSTER: u64 = 0
+priv const FOREIGN_ROSTER: u64 = 1
 priv const BEST_ROSTER: u64 = 2
 /// A design in such a list. `archetype`: nothing when the recording does not have the design.
 @derive(Copy)
@@ -142,9 +143,12 @@ pub struct Designer {
     ranks: Map<u64, Result<Candidate, str>>
     /// By design: what the game's files say of it, with all that they were asked by. It holds at every hour at which the design is made of the same.
     book: Map<u64, Rated>
+    /// Both usable rosters in equipment-list order, per country and archetype.
+    choices: Map<u64, Vec<u64>>
     /// By country and type: the place of the design that is taken when the template forbids none, the best, and the preferred one.
     picks: Map<u64, Option<u32>>
-    best: Map<u64, Option<u32>>
+    /// The model chooser also needs the recorded id of the best design.
+    best: Map<u64, Option<(u64, u32)>>
     preferred: Map<u64, Option<u32>>
 }
 /// About 10 us: the rules and a look at the game's table of stats. The window keeps it while its hour holds, and so do the rows of
@@ -153,7 +157,7 @@ pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Conte
     let designer = Designer {
         held: tables.held(designer_reads()), refused: .None, rules: DivisionRules { armor_vs_average: 0, pen_vs_average: 0, fuel_hours: 0, fuel_cost: 0, slowest_speed: 0, most_trickleback: 0 }
         stat_count: 0, support_category: 0, dlc_mask: 0, subunits: [], subunit_places: Map.new(), designs: [], design_places: Map.new(), groups: Map.new()
-        rosters: Map.new(), ranks: Map.new(), book: Map.new(), picks: Map.new(), best: Map.new(), preferred: Map.new()
+        rosters: Map.new(), ranks: Map.new(), book: Map.new(), choices: Map.new(), picks: Map.new(), best: Map.new(), preferred: Map.new()
     }
     if designer.read_rules(tables) is .Err(why) { designer.refused = .Some(why) }
     designer
@@ -213,9 +217,9 @@ fn Designer.reckoned(mut designer: Designer, tables: facts.kit.Tables, template:
     for archetype in kinds {
         let pick = designer.pick(tables, template.owner, archetype, template.excluded)?
         if pick is .Some(place) { picked.insert(archetype, place) }
-        let picked: Result<Option<u32>, str> = designer.best_pick(tables, template.owner, archetype)
+        let picked = designer.best_pick(tables, template.owner, archetype)
         match picked {
-            .Ok(.Some(place)) => picked_into(mut best, archetype, place)
+            .Ok(.Some(own)) => picked_into(mut best, archetype, own.1)
             .Ok(.None) => {}
             .Err(why) => priced = .Some(why.clone())
         }
@@ -379,6 +383,24 @@ priv fn Designer.candidates(mut designer: Designer, tables: facts.kit.Tables, ow
     for handle in handles { found.push(designer.candidate(tables, handle)?) }
     if lacking { .Err(unrecorded.clone()) } else { .Ok(found) }
 }
+/// The equipment window visits both rosters and discards invalid module
+/// combinations before counting or allowing a variant.
+pub fn Designer.equipment_choices(mut designer: Designer, tables: facts.kit.Tables, country: u32, archetype: u32) -> Result<Vec<u64>, str> needs { facts.kit.Content } {
+    if designer.refused is .Some(why) { return .Err(why.clone()) }
+    let key = (country.to_u64() << 32) | archetype.to_u64()
+    if designer.choices.get_cloned(key) is .Some(choices) { return .Ok(choices) }
+    let ranked = designer.candidates(tables, country, PRIMARY_ROSTER, archetype, UNRECORDED_DESIGN)?
+    let foreign = designer.candidates(tables, country, FOREIGN_ROSTER, archetype, UNRECORDED_DESIGN)?
+    for own in foreign { ranked.push(own) }
+    let slots = DesignOrder.of(tables, country, ranked)
+    ranked.sort_by { a, b => slots.compare(a, b) }
+    let choices: Vec<u64> = []
+    for own in ranked {
+        if own.valid && !choices.contains(own.handle) { choices.push(own.handle) }
+    }
+    designer.choices.insert(key, choices.clone())
+    .Ok(choices)
+}
 priv fn Designer.candidate(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
     if designer.ranks.get_cloned(handle) is .Some(known) { return known }
     let ranked = designer.rank_design(tables, handle)
@@ -454,14 +476,23 @@ priv fn Designer.pick(mut designer: Designer, tables: facts.kit.Tables, owner: u
     if excluded.is_empty() { designer.picks.insert(key, chosen) }
     .Ok(chosen)
 }
-priv fn Designer.best_pick(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32) -> Result<Option<u32>, str> needs { facts.kit.Content } {
+/// Production designs and the best design, in the order used to try a unit's model names.
+pub fn Designer.model_roster(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32) -> Result<(Vec<u64>, Option<u64>), str> needs { facts.kit.Content } {
+    if designer.refused is .Some(why) { return .Err(why.clone()) }
+    let ranked = designer.candidates(tables, owner, PRIMARY_ROSTER, archetype, UNRECORDED_DESIGN)?
+    let slots = DesignOrder.of(tables, owner, ranked)
+    ranked.sort_by { a, b => slots.compare(a, b) }
+    let best = designer.best_pick(tables, owner, archetype)?
+    .Ok(([own.handle for own in ranked], if best is .Some(own) { .Some(own.0) } else { .None }))
+}
+priv fn Designer.best_pick(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32) -> Result<Option<(u64, u32)>, str> needs { facts.kit.Content } {
     let key = (owner.to_u64() << 32) | archetype.to_u64()
     if designer.best.get_cloned(key) is .Some(known) { return .Ok(known) }
     let ranked = designer.candidates(tables, owner, BEST_ROSTER, archetype, UNRECORDED_BEST)?
     let slots = DesignOrder.of(tables, owner, ranked)
     let first: Option<Candidate> = .None
     for own in ranked { if first is .None || (first is .Some(held) && slots.compare(held, own) == .Greater) { first = .Some(own) } }
-    let chosen: Option<u32> = if first is .Some(own) { .Some(designer.known_design(tables, own.handle)) } else { .None }
+    let chosen: Option<(u64, u32)> = if first is .Some(own) { .Some((own.handle, designer.known_design(tables, own.handle))) } else { .None }
     designer.best.insert(key, chosen)
     .Ok(chosen)
 }
@@ -489,6 +520,15 @@ priv fn Designer.preferred_pick(mut designer: Designer, tables: facts.kit.Tables
     let place: Option<u32> = if chosen is .Some(own) { .Some(own.place) } else { .None }
     designer.preferred.insert(key, place)
     .Ok(place)
+}
+
+/// The same recorded stat block the division uses, including the separate
+/// lanes such as speed, reliability and production cost.
+pub fn Designer.equipment_stats(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<[i64; 79], str> {
+    let place = designer.known_design(tables, handle)
+    let design: view KnownDesign = designer.designs[place.to_u64()]
+    if design.why is .Some(why) { return .Err(why.clone()) }
+    .Ok(design.stats)
 }
 
 /// A design with all its stats, or why they are not known.
@@ -571,18 +611,14 @@ priv fn written_stat(raw: i64, stat: DesignerStat) -> Option<str> {
     let fixed = (try value.number.Fixed.from_i64(raw, 5)).ok()?
     (try value.format.format_shown(fixed, stat.format())).ok()
 }
-/// A figure that is another one than before: `now` as it is written, and `by` how much, with its sign: `+1.5`.
-@derive(Eq)
-pub struct DesignerChange { pub stat: u64, pub now: str, pub by: str }
-pub fn DesignerFigures.changed(figures: DesignerFigures, before: DesignerFigures) -> Vec<DesignerChange> {
-    let changes: Vec<DesignerChange> = []
-    for at in 0..DESIGNER_STATS.len() {
-        let (.Ok(now), .Ok(was)) = (figures.raw(at), before.raw(at)) else { continue }
-        let difference = now.wrapping_sub(was)
-        if difference == 0 { continue }
-        let magnitude = if difference < 0 { 0i64.wrapping_sub(difference) } else { difference }
-        let (.Some(by), .Some(own)) = (written_stat(magnitude, DESIGNER_STATS[at]), written_stat(now, DESIGNER_STATS[at])) else { continue }
-        changes.push(DesignerChange { stat: at, now: own, by: if difference > 0 { "+$by" } else { "-$by" } })
+/// Contribution shown by both a filled square and a proposed change. These are the
+/// division's own lanes, in game order, including its selected equipment cost.
+/// The stat after build cost is a factor used only during the calculation.
+pub fn DesignerFigures.changed(figures: DesignerFigures, before: DesignerFigures) -> Vec<(u64, i64)> {
+    let changes: Vec<(u64, i64)> = []
+    for at in 0..STAT_MAX_STRENGTH_FACTOR {
+        let difference = figures.stats[at].wrapping_sub(before.stats[at])
+        if difference <= -1_000 || difference >= 1_000 { changes.push((at, difference)) }
     }
     changes
 }

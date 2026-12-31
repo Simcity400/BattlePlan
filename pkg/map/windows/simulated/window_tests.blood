@@ -65,7 +65,7 @@ test "entries stand below one another in their box, say what they are, and tell 
         let fleeing = Shown { is_fleeing: true, hovers: [(DISENGAGE, quiet("too late"))], ..shown }
         assert window.show(given, fleeing, pictures, map.windows.host.WindowView {})? == .New
         let .Some(own) = window.form.composition() else { assert false }
-        assert own.region_of(own.lights[0]) is .Some(button) && own.regions[button].is_disabled && own.regions[button].hover == .Some(map.windows.host.Hover { title: "too late" })
+        assert own.lights.is_empty() && own.region_of("navalcombatview.header_container.disengage") is .Some(button) && own.regions[button].is_disabled && own.regions[button].hover == .Some(map.windows.host.Hover { title: "too late" })
     }
 }
 

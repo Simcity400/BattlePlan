@@ -1,0 +1,252 @@
+/// Several views of one campaign at the same time: one hour for all of them.
+///
+/// The first view LEADS: it goes to the hour, and its lane has the next ones made. The others are LED: their picture is of the hour at which the leading one stands, whatever the clock says by then. So no two of them ever show different hours, and
+/// the columns of an hour are read once, for all that any of them wants.
+///
+/// | | whose |
+/// |---|---|
+/// | the columns (`pair`), the room that they have and how often it grew | the campaign's: they go from view to view (`HourSlot.hand_on`), and lie with the leading one while nobody draws |
+/// | which layers and columns a view wants, what it still lacks, the hour that it showed | the view's own |
+/// | the layers | whoever made them. Another view borrows what is right for it too (`map.layers.run.Layers.borrow`) and makes only the rest |
+///
+/// ```blood
+/// lead.go(..)?                                      // to the hour
+/// visit(mut views, at) { mut own => own.go(..) }    // each of the others, with the hour in its hands
+/// ```
+namespace map.view
+
+/// Layers that a view may borrow from, and the ground for which they were made.
+pub struct Lender { layers: map.layers.run.Layers, ground: Option<map.layers.run.Ground> }
+
+/// The hour that is worked out ahead, for a view that is led: its own layers of it. What it takes from the others it borrows while it is made and again when it is shown.
+struct LedHour {
+    /// Which view it is for.
+    number: u64
+    slot: HourSlot
+    at: Option<map.hour.Moment> = .None
+    options: map.layers.run.MapOptions
+    camera: map.layers.run.Heights
+    ground: map.layers.run.Ground
+    own: OwnReads
+    offers: map.raids.RaidOffers
+    /// As in `NextHour`.
+    without: Vec<map.layers.run.Layer>
+    lacks_own: bool
+}
+
+/// The hour goes over to another view, and what that one had in its place comes here. Nothing is copied.
+fn HourSlot.hand_on(mut slot: HourSlot, mut to: HourSlot) {
+    let pair = std.mem.replace(mut slot.pair, map.hour.Pair { shown: map.hour.HourColumns.nothing(), spare: map.hour.HourColumns.nothing() })
+    slot.pair = std.mem.replace(mut to.pair, move pair)
+    let room = std.mem.replace(mut slot.room, map.hour.Wanted.nothing())
+    slot.room = std.mem.replace(mut to.room, move room)
+    let rooms = slot.rooms
+    slot.rooms = to.rooms
+    to.rooms = rooms
+}
+
+/// Takes from every lender what is right for this view too. `scene`: as it will build.
+priv fn HourSlot.borrow_all(mut slot: HourSlot, source: Source, ask: HourAsk) {
+    slot.give_all_back()
+    slot.lent = []
+    slot.has_borrowed = true
+    let but: u64 = 0
+    let lenders = std.mem.replace(mut slot.lenders, [])
+    for at in 0..lenders.len() {
+        let bits = slot.layers.borrow(mut lenders[at].layers, scene_of(slot.pair, source, ask, false), but)
+        slot.lent.push(bits)
+        but |= bits
+    }
+    slot.lenders = move lenders
+}
+/// Everything goes back to whom it belongs, or, where it did, is borrowed once more as it was. Any number of times.
+fn HourSlot.give_all_back(mut slot: HourSlot) { slot.exchange_all(false) }
+priv fn HourSlot.exchange_all(mut slot: HourSlot, comes: bool) {
+    if slot.has_borrowed == comes { return }
+    slot.has_borrowed = comes
+    let lenders = std.mem.replace(mut slot.lenders, [])
+    for at in 0..std.num.min(slot.lent.len(), lenders.len()) { if comes { slot.layers.borrow_again(mut lenders[at].layers, slot.lent[at]) } else { slot.layers.give_back(mut lenders[at].layers, slot.lent[at]) } }
+    slot.lenders = move lenders
+}
+/// The widest ground of a lender that holds what this view needs: made for that, what stands on the ground is the lender's too. More than is seen changes no picture.
+priv fn HourSlot.ground_beside(slot: HourSlot, ground: map.layers.run.Ground) -> map.layers.run.Ground {
+    for own in slot.lenders { if own.ground is .Some(theirs) && theirs.holds(ground) { return theirs } }
+    ground
+}
+
+/// `HourSlot.turn_on` for a view that is led: it goes to no hour, for that is there already, and makes what nobody else has made of it.
+fn HourSlot.turn_led(mut slot: HourSlot, mut lane: NextLane, source: Source, hour: i32, asked: HourAsk, part: map.layers.run.Part) needs { SlotWork } fails { map.hour.NoHour } {
+    let hand = try map.hour.Moment.of(source.line, hour)
+    // In a gap, and outside of the line, it says what the leading one says.
+    let (.Ok(clock), .Some(now)) = (hand, slot.pair.shown.moment()) else { return slot.turn(source, hour, asked, part)? }
+    let later = asked.later && slot.shown is .Some(_)
+    let ask = HourAsk { later, ground: slot.ground_beside(asked.ground), ..asked }
+    if part != .Beside {
+        // Choosing puts the layers into another order, and none may be among them then that belongs to another view.
+        slot.give_all_back()
+        slot.choose_under(source.held, ask, limits_in(ask.world, source.held), later)
+        if later { slot.look_near(mut lane, source, now, ask) }
+        slot.take_led(mut lane, source, now, ask)
+    }
+    if later { slot.turn_later(source, now, clock, ask, part)? } else { slot.turn(source, now.at.hour, ask, part)? }
+}
+/// Puts what was worked out for this hour into its places: what the others have too, and then what was made for this view alone.
+priv fn HourSlot.take_led(mut slot: HourSlot, mut lane: NextLane, source: Source, now: map.hour.Moment, seen: HourAsk) {
+    let come = std.mem.replace(mut lane.led, [])
+    for own in come { if own.at == .Some(now) && own.options == seen.options && own.ground.holds(seen.ground) { slot.ground = .Some(own.ground) } }
+    let ask = HourAsk { ground: if seen.later { slot.ground_for(seen) } else { seen.ground }, ..seen }
+    slot.borrow_all(source, ask)
+    for one in move come {
+        let own = one
+        if own.at == .Some(now) && own.options == ask.options && own.slot.layers.are_made_with(source.held.history, ask.world) {
+            for layer in slot.layers.take_over(mut own.slot.layers, scene_of(slot.pair, source, ask, ask.later)) { slot.adds_waited(layer) }
+        }
+        own.at = .None
+        lane.led_idle.push(move own)
+    }
+}
+/// A layer that had waited is there: its columns belong to the picture from now on.
+fn HourSlot.adds_waited(mut slot: HourSlot, layer: map.layers.run.Layer) {
+    let .Some(taken) = slot.layers.slot(layer) else { return }
+    let chosen = taken.chosen.clone()
+    if layer.is_front() { slot.front.add(chosen) } else { slot.beside.add(chosen) }
+    slot.every.add(chosen)
+}
+
+/// The same hour for the views that are led, of the columns that were read for it. `NextHour.work` calls it behind the leading view's own layers. One that can't get its columns has no part (`LedHour.at`): it is late alone, and holds nobody up.
+fn NextHour.work_beside(mut next: NextHour, source: Source, given: MapGiven, campaign: Option<script.triggers.Given>) needs { SlotWork } {
+    if next.led.is_empty() { return }
+    let limits = limits_in(given.world, source.held)
+    let lenders: Vec<Lender> = [Lender { layers: std.mem.replace(mut next.slot.layers, map.layers.run.Layers.nothing()), ground: .Some(next.ground) }]
+    let led = std.mem.replace(mut next.led, [])
+    for one in move led {
+        let own = one
+        own.slot.lenders = move lenders
+        own.ground = own.slot.ground_beside(own.ground)
+        next.slot.hand_on(mut own.slot)
+        let ask = HourAsk { options: own.options, camera: own.camera, ground: own.ground, world: given.world, own: .Some(own.own), campaign, raid_offers: .Some(own.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
+        let is_made = own.slot.go_ahead(source, next.at, ask, limits, own.without, own.lacks_own, next.is_awaited())
+        if is_made {
+            own.slot.borrow_all(source, ask)
+            own.slot.build_ahead(source, ask, next.is_awaited())
+            own.slot.give_all_back()
+        }
+        next.is_read_beside = next.is_read_beside || own.slot.was_read
+        own.slot.hand_on(mut next.slot)
+        own.at = if is_made { .Some(next.at) } else { .None }
+        lenders = std.mem.replace(mut own.slot.lenders, [])
+        // Whoever comes behind it may take from it as well.
+        lenders.push(Lender { layers: std.mem.replace(mut own.slot.layers, map.layers.run.Layers.nothing()), ground: .Some(own.ground) })
+        next.led.push(move own)
+    }
+    let at: u64 = 0
+    for own in move lenders {
+        if at == 0 { next.slot.layers = own.layers } else { next.led[at - 1].slot.layers = own.layers }
+        at += 1
+    }
+}
+/// Whether no part of the hour was made for something else than its view shows by now: one that was asked for before somebody chose another mode there gives way to the next, as the leading view's own does. A view without a part holds nobody up.
+fn NextHour.serves_all(next: NextHour, led: [LedFor]) -> bool { !next.led.any({ own => own.at is .Some(_) && led.any({ wanted => wanted.number == own.number && wanted.options != own.options }) }) }
+/// How it stands, for whoever compares.
+pub fn NextHour.said(next: NextHour) -> str {
+    let there: u64 = 0
+    for own in next.led { if own.at is .Some(_) { there += 1 } }
+    let how: str = if next.is_made { "made" } else { "not made" }
+    "$how, ${next.led.len()} led, $there of them made"
+}
+/// What a view that is led shows by now.
+struct LedFor { number: u64, options: map.layers.run.MapOptions }
+
+/// The next hour for this view too (`View.asks_next` and `asks_sought` of the leading one). It needs no hour in its hands for that.
+pub fn View.asks_along(mut view_: View, number: u64, given: MapGiven, source: Source, mut next: NextHour) {
+    if next.is_texts || next.is_near || view_.on_screen.len() != 1 || view_.asked.len() != 1 || view_.sight.is_empty() { return }
+    let camera = view_.heights_of(view_.asked[0].camera, view_.asked[0].target)
+    let ask = HourAsk { options: view_.on_screen[0], camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_aided: true, coming: view_.way.coming() }
+    next.led.push(view_.next.led_part(number, view_.slot, source, ask, view_.own.reads))
+}
+/// What a view that is led wants of the next hour. `slot`: its own, wherever the hour is by now.
+fn NextLane.led_part(mut lane: NextLane, number: u64, slot: HourSlot, source: Source, ask: HourAsk, reads: OwnReads) -> LedHour {
+    let ground = lane.ground_to_make(slot, ask)
+    lane.ground = .Some(ground)
+    let idle = (try lane.led_idle.pop()).ok()
+    let own = idle ?? LedHour {
+        number, slot: HourSlot { layers: lane.new_layers(), ..HourSlot.new(source.held.history) }, options: ask.options.to_owned(), camera: ask.camera, ground, own: OwnReads.nothing(), offers: map.raids.RaidOffers.nothing(), without: [], lacks_own: false
+    }
+    own.number = number
+    own.at = .None
+    if own.options != ask.options { own.options = ask.options.to_owned() }
+    own.camera = ask.camera
+    own.ground = ground
+    if own.own.version != reads.version { own.own = reads.clone() }
+    if ask.raid_offers is .Some(offers) && own.offers.version != offers.version { own.offers = offers.to_owned() }
+    own.without = slot.layers.waiting()
+    own.lacks_own = slot.awaits_own()
+    own
+}
+/// Tells the leading view who is led and by what, before it goes to its hour.
+pub fn View.leads(mut view_: View, others: [(u64, map.layers.run.MapOptions)]) { view_.next.leads(others) }
+/// Its seat among all views of the program, from 1 on, before its first picture. No other one ever gets it.
+pub fn View.sit(mut view_: View, seat: u64) {
+    view_.slot.sit(mut view_.next, seat)
+}
+/// How many sets of layers there are of which any may be on the screen next: as many lists of letters stand on the card.
+fn View.sets(view_: View) -> u64 { view_.next.sets() + view_.sets_beside + 1 }
+
+// The door. Whoever owns the views opens it, lets one of them work, and closes it whatever came of that:
+//
+//     view_.takes_hour(mut lead)
+//     view_.borrows(other.lends())     for each led view before it
+//     view_.begins(is_drawn)           `is_drawn`: it was at this hour already, and is only drawn or looked at
+//     ..
+//     view_.ends()
+//     other.has_back(view_.returns())  for the same ones backwards
+//     view_.gives_hour(mut lead)
+//
+// What is lent goes by value, for two views of one list can't be reached at the same time.
+
+/// The hour goes into the hands of this view, with its part of what was worked out ahead.
+pub fn View.takes_hour(mut view_: View, mut lead: View) {
+    view_.slot.takes_hour(mut view_.next, mut lead.slot, mut lead.next)
+    view_.sets_beside = lead.next.sets() + 1
+}
+/// The same for slots without a view, as in a comparison of layers.
+pub fn HourSlot.takes_hour(mut slot: HourSlot, mut lane: NextLane, mut lead: HourSlot, mut lead_lane: NextLane) {
+    let out = std.mem.replace(mut lead_lane.led_out, [])
+    for part in move out { if part.number == lane.seat { lane.led.push(part) } else { lead_lane.led_out.push(part) } }
+    lead.hand_on(mut slot)
+    slot.lenders.push(lead.lends())
+}
+fn HourSlot.lends(mut slot: HourSlot) -> Lender { Lender { layers: std.mem.replace(mut slot.layers, map.layers.run.Layers.nothing()), ground: slot.ground } }
+fn HourSlot.returns(mut slot: HourSlot) -> Lender { (try slot.lenders.pop()).ok() ?? Lender { layers: map.layers.run.Layers.nothing(), ground: .None } }
+pub fn View.lends(mut view_: View) -> Lender { view_.slot.lends() }
+pub fn View.borrows(mut view_: View, move from_: Lender) { view_.slot.lenders.push(from_) }
+pub fn View.begins(mut view_: View, is_drawn: bool) { if is_drawn { view_.slot.exchange_all(true) } }
+pub fn View.ends(mut view_: View) { view_.slot.give_all_back() }
+/// The last of those that have lent.
+pub fn View.returns(mut view_: View) -> Lender { view_.slot.returns() }
+pub fn View.has_back(mut view_: View, move own: Lender) { view_.slot.layers = own.layers }
+pub fn HourSlot.gives_hour(mut slot: HourSlot, mut lead: HourSlot) {
+    slot.give_all_back()
+    let theirs = slot.returns()
+    lead.layers = theirs.layers
+    slot.hand_on(mut lead)
+}
+pub fn View.gives_hour(mut view_: View, mut lead: View) { view_.slot.gives_hour(mut lead.slot) }
+/// `View.sit`, `View.leads` and `View.asks_along` for slots without a view.
+pub fn HourSlot.sit(mut slot: HourSlot, mut lane: NextLane, seat: u64) {
+    lane.seat = seat
+    slot.layers = map.layers.run.Layers.numbered(seat, 0)
+}
+pub fn NextLane.leads(mut lane: NextLane, others: [(u64, map.layers.run.MapOptions)]) { lane.followers = [LedFor { number: own.0, options: own.1.clone() } for own in others] }
+pub fn HourSlot.asks_along(slot: HourSlot, mut lane: NextLane, source: Source, ask: HourAsk, reads: OwnReads, mut next: NextHour) { if !next.is_texts && !next.is_near { next.led.push(lane.led_part(lane.seat, slot, source, ask, reads)) } }
+/// Another view of the campaign goes to the hour from now on. The hour goes over to it as it stands, and what the one before had asked for ahead is of no use any more.
+pub fn View.takes_lead(mut view_: View, mut before: View) {
+    before.slot.hand_on(mut view_.slot)
+    before.next.rest()
+    before.next.followers = []
+    before.next.led_out = []
+    before.is_led = true
+    before.lowest = .None
+    view_.is_led = false
+    view_.sets_beside = 0
+}

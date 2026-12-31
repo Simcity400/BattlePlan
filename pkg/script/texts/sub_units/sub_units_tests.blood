@@ -95,8 +95,8 @@ test "a second definition keeps what it does not name" {
 }
 
 test "the HQ keeps its visible deployment bonuses and required expansions" {
-    let unit = read_again(.None, "inf = { required_dlc = { \"Expansion A\" B } deployed_leader_modifiers = { bonus = 0.15 hidden_modifier = { secret = 1 } } }")?
-    assert unit.sheet.words == [("required_dlc", "Expansion A"), ("required_dlc", "B")]
+    let unit = read_again(.None, "inf = { required_dlc = { \"Expansion A\" B } enable_ability = { first second } deployed_leader_modifiers = { bonus = 0.15 hidden_modifier = { secret = 1 } } }")?
+    assert unit.sheet.words == [("required_dlc", "Expansion A"), ("required_dlc", "B"), ("enable_ability", "first"), ("enable_ability", "second")]
     assert unit.sheet.deployed.len() == 1 && unit.sheet.deployed[0].name == "bonus" && unit.sheet.deployed[0].value == 15_000
     assert unit.sheet.adjusters.is_empty()
 }

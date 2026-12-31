@@ -1,0 +1,195 @@
+/// A uniform grid in a scrolling container. Fit the bar to every entry, then
+/// build just the windows that intersect the viewport, including cut rows.
+namespace map.windows.host
+
+@derive(Copy)
+pub struct GridPage {
+    pub columns: u64
+    pub cell: [i32; 2]
+    pub first: u64 = 0
+    pub end: u64
+    /// Grids without a scrollbar are paged by moving the rows themselves.
+    base: u64 = 0
+}
+
+pub fn GridPage.slot(page: GridPage, at: u64) -> RowPlace {
+    .Slot([(at % page.columns).to_i32(), (at / page.columns - page.base).to_i32()])
+}
+
+priv fn visible_rows(count: u64, columns: u64, height: i32, top: i32, size: i32, room: i32) -> (u64, u64) {
+    let above = std.num.max(0, 0i32.saturating_sub(top).saturating_sub(size).saturating_add(height)) / height
+    let below = std.num.max(0, room.saturating_sub(top).saturating_add(height - 1)) / height
+    (std.num.min(count, above.to_u64() * columns), std.num.min(count, below.to_u64() * columns))
+}
+
+/// Call behind the writes, before form.rows. The final entry's window gives
+/// the bottom of the grid. Indices into the choices stay absolute.
+pub fn Form.grid_page(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, count: u64) -> Option<GridPage> needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    let spot = form.look_up(path)?
+    let holder = form.holder_at(spot)?
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let element: view map.gui.files.Element = window.element(spot)
+    let grid = element.grid()?
+    let measured = try map.gui.files.grid_geometry(grid, holder.content, element.path)
+    let .Ok(own) = measured else {
+        if measured is .Err(missing) { form.refuse(.Failed(missing.why.clone())) }
+        return .None
+    }
+    let across = if grid.max_slots[1] == 1 { own.size[0] / std.num.max(own.cell[0], 1) } else { grid.max_slots[0] }
+    let columns = std.num.max(across, 1).to_u64()
+    let height = std.num.max(own.cell[1], 1)
+    let page = GridPage { columns, cell: own.cell, end: count }
+    if count == 0 { return .Some(page) }
+    let parent = window.parent(spot)?
+    let key = element.path.clone()
+    if !has_vertical_bar(window, parent) {
+        let rows = std.num.max(own.size[1] / height, 1).to_u64()
+        let area = [holder.origin[0] + own.position[0].to_f32() * holder.scale, holder.origin[1] + own.position[1].to_f32() * holder.scale, own.size[0].to_f32() * holder.scale, own.size[1].to_f32() * holder.scale]
+        page.base = form.steps(key, area, ((count - 1) / columns + 1).saturating_sub(rows), rows)
+        page.first = page.base * columns
+        page.end = std.num.min(count, page.first + rows * columns)
+        return .Some(page)
+    }
+    let .Some(number) = given.interface.number(template) else {
+        form.refuse(no_window(template))
+        return .None
+    }
+    let entry = given.interface.window(number)
+    let frame = try map.gui.files.container_frame(entry.container()?, .Some(VIEWPORT), entry.path)
+    let .Ok(row) = frame else {
+        if frame is .Err(missing) { form.refuse(.Failed(missing.why.clone())) }
+        return .None
+    }
+    // The extremal slots determine the bounds even with a short final line.
+    let items: Vec<map.gui.files.GridItem> = []
+    for at in [0u64, std.num.min(columns, count) - 1, count - 1] {
+        items.push(map.gui.files.GridItem { at: row.at, size: row.size, slot: .Some([(at % columns).to_i32(), (at / columns).to_i32()]) })
+    }
+    let layout = try form.instance[0].finalize_grid(window, holder, items)
+    let .Ok(laid) = layout else {
+        if layout is .Err(why) { form.refuse(.Failed(refusals_text(why.all))) }
+        return .None
+    }
+    let room = holder.content[1]
+    if laid.relaid[1] >= 0 && laid.relaid[1].saturating_add(laid.extent[1]) <= room { return .Some(page) }
+    let format = content.gui.native.GridFormat.from_value(grid.format)
+    let offset = form.scroll_container(given, parent, key, room)?
+    // Sideways grids advance in X and can have disjoint visible slots.
+    // Leave those to the content clip. For bottom-up rows mirror the first
+    // rectangle in the viewport, preserving its original slot number.
+    if format is .Left | .Right || own.cell[1] <= 0 { return .Some(page) }
+    let top = laid.place(0)[1].saturating_sub(offset)
+    if format is .Down | .LowerLeft { top = room.saturating_sub(top).saturating_sub(row.size[1]) }
+    let (first, end) = visible_rows(count, columns, height, top, row.size[1], room)
+    .Some(GridPage { first, end, ..page })
+}
+
+priv fn has_vertical_bar(window: map.gui.files.Window, parent: map.gui.files.Spot) -> bool {
+    let link = window.links[parent.at.to_u64()]
+    link != map.gui.files.NOTHING && std.slice.any(window.scrolling[link.to_u64()].bars, { bar => bar.vertical })
+}
+
+/// The same grid with measured entries of different heights, for example the
+/// equipment tree. Each entry supplies its top left and its actual size.
+pub fn Form.resolved_grid(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, items: [([i32; 2], [i32; 2])]) -> Vec<(u64, [i32; 2])> needs { sys.maths.C } {
+    let .Some(spot) = form.look_up(path) else { return [] }
+    let .Some(holder) = form.holder_at(spot) else { return [] }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let .Some(parent) = window.parent(spot) else { return [] }
+    let laid = form.instance[0].finalize_grid_resolved(window, holder, items) catch { why => {
+        form.refuse(.Failed(refusals_text(why.all)))
+        return []
+    } }
+    let key = window.element(spot).path.clone()
+    if !has_vertical_bar(window, parent) {
+        let element = window.element(spot)
+        let .Some(grid) = element.grid() else { return [] }
+        let .Ok(geometry) = try map.gui.files.grid_geometry(grid, holder.content, key) else { return [] }
+        return form.measured_page(key, holder, geometry.size, laid, items)
+    }
+    let room = holder.content[1]
+    let offset = 0i32
+    if laid.relaid[1] < 0 || laid.relaid[1].saturating_add(laid.extent[1]) > room {
+        offset = form.scroll_container(given, parent, key, room) ?? 0
+    }
+    let places: Vec<(u64, [i32; 2])> = []
+    for at in 0..items.len() {
+        let pos = laid.place(at)
+        let top = pos[1].saturating_sub(offset)
+        if top < room && top.saturating_add(items[at].1[1]) > 0 { places.push((at, pos)) }
+    }
+    places
+}
+
+/// Without a scrollbar, wheel by whole entries as in grid_page. The last
+/// page starts at the earliest entry that fits above the last one.
+priv fn Form.measured_page(mut form: Form, key: str, holder: map.gui.files.Holder, size: [i32; 2], laid: map.gui.files.GridLayout, items: [([i32; 2], [i32; 2])]) -> Vec<(u64, [i32; 2])> {
+    if items.is_empty() { return [] }
+    let last = items.len() - 1
+    let bottom = items[last].0[1].saturating_add(items[last].1[1])
+    let tail = last
+    while tail > 0 && bottom.saturating_sub(items[tail - 1].0[1]) <= size[1] { tail -= 1 }
+    let area = [holder.origin[0] + laid.origin[0].to_f32() * holder.scale, holder.origin[1] + laid.origin[1].to_f32() * holder.scale, size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]
+    let first = form.steps(key, area, tail, items.len() - tail)
+    let places: Vec<(u64, [i32; 2])> = []
+    for at in first..items.len() {
+        let y = items[at].0[1].saturating_sub(items[first].0[1])
+        if at > first && y.saturating_add(items[at].1[1]) > size[1] { break }
+        places.push((at, [laid.place(at)[0], laid.origin[1].saturating_add(y)]))
+    }
+    places
+}
+
+/// A resized workspace, such as the commander's list of wrapped modifiers.
+/// The enclosing container measures the child itself when fitting its bar.
+pub fn Form.scroll_content(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    if !form.is_laid { return }
+    let .Some(spot) = form.look_up(path) else { return }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    if !has_vertical_bar(window, spot) { return }
+    let .Some(size) = form.instance[0].content_size(window, spot) else { return }
+    let _ = form.scroll_container(given, spot, path, size[1])
+}
+
+priv fn Form.scroll_container(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, parent: map.gui.files.Spot, key: str, room: i32) -> Option<i32> needs { sys.maths.C } {
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let own = window.element(parent)
+    let container = own.container()?
+    let sync = try form.instance[0].synchronize_scroll(given, window, parent, false, mut form.kit.walk)
+    if sync is .Err(why) {
+        form.refuse(.Failed(refusals_text(why.all)))
+        return .None
+    }
+    let .Ok(.Some((range, _))) = try form.instance[0].scroll_range(window, parent, true) else { return .Some(0) }
+    let wanted = if form.kit.view_.scroll.any({ own => own.0 == key }) { range[0].saturating_add(form.scrolled(key).round().to_i32()) } else { 0 }
+    let .Ok(.Some(at)) = try form.instance[0].scroll_to(window, parent, true, wanted) else { return .None }
+    let step = container.vertical_scroll_step.max(1.0f32)
+    let scroll = Scroll {
+        list: key.clone(), is_vertical: true, at: at.saturating_sub(range[0]).to_f32(), range: range[1].saturating_sub(range[0]).to_f32(),
+        step, page: room.to_f32() / step, wheel: .Some(container.scroll_wheel_factor), part: .List
+    }
+    let owner = own.known
+    form.is_touched = true
+    form.lay_once(given)
+    let rect = form.rect_of(owner)?
+    form.now.extras.push(.Own(Region { path: key.clone(), rect, lets_through: true, scroll: .Some(scroll.clone()) }))
+    let inner: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let link = inner.links[parent.at.to_u64()]
+    let track: Option<map.gui.files.Spot> = .None
+    for bar in inner.scrolling[link.to_u64()].bars {
+        if !bar.vertical { continue }
+        let part = inner.elements[bar.element.to_u64()].parts[1]
+        if part != map.gui.files.NOTHING { track = .Some(inner.elements[part.to_u64()].known) }
+    }
+    for place in form.instance[0].laid.layout.regions {
+        if place.owner != .Some(owner) { continue }
+        let part: ScrollPart = .Track
+        if place.scroll is .Some((true, by)) { part = .Step(by) } else if place.slide is .Some(slide) && slide.vertical {
+            part = .Thumb { travel: slide.travel, thumb: slide.thumb }
+        } else if track != .Some(place.path) { continue }
+        form.now.extras.push(.Own(Region { path: "$key:scrollbar/${inner.element(place.path).path}", rect: place.rect, is_disabled: place.disabled, scroll: .Some(Scroll { part, ..scroll.clone() }) }))
+    }
+    .Some(at)
+}

@@ -51,8 +51,14 @@ fn Facts.show_state_hovers(facts: Facts, mut out: map.windows.land_combat.host.B
     facts.show_custom_hovers(mut out)
     let sky = try facts.region_hover()
     tell_named(mut out, sheet, "modifiers_weather_icons", about("state view weather hover", sky))
-    let people = try facts.population_hover(mut out)
-    for name in POPULATION_FIELDS { hover_named(mut out, sheet, name, about("state view population hover", people.clone())) }
+    let people = try facts.population_told(mut out)
+    let told = about("state view population hover", people)
+    for name in POPULATION_FIELDS { tell_named(mut out, sheet, name, told) }
+}
+priv fn Facts.population_told(facts: Facts, mut out: map.windows.land_combat.host.Bindings) -> Option<Told> fails { content.Refused } {
+    let main = facts.population_hover(mut out)?
+    let later: str = if main.is_empty() { "" } else { facts.say("STATE_POPULATION_DESC", [])? }
+    .Some(Told { main, later })
 }
 
 /// None: the state has some.

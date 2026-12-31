@@ -3,7 +3,6 @@
 /// Everything is laid out in pixels from the upper left corner of the app's window.
 namespace app.details.games
 
-const NO_TIP_ART: str = "Tooltip art missing"
 /// Where the lines about the window's texts stand among its rows, and that of its tooltip.
 priv const TIP_ROW: u32 = 0xffff_ffff
 
@@ -85,7 +84,7 @@ fn say_regions(mut plan: app.details.Plan, shown: map.windows.host.Composition, 
     }
 }
 
-/// Builds it. The ring and a tooltip that can't be drawn as the game draws it lie above everything else.
+/// Builds it. The keyboard ring lies above the window.
 fn GameHeld.draw_over(g: GameHeld, mut out: draw.marks.Out, width: f32, height: f32, pointed: app.details.Pointed, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let body = draw.marks.Rect.of(0.0, 0.0, width, height)
     out.part(draw.marks.Key.of("game window"), draw.marks.Stamp.of(((g.revision, cx.look), app.details.pointed_in(pointed, g.laid.plan.spots)))) { mut out =>
@@ -93,25 +92,16 @@ fn GameHeld.draw_over(g: GameHeld, mut out: draw.marks.Out, width: f32, height: 
         for own in g.laid.buttons { if own.1 is .Close { app.details.draw_glyph(mut out, game_key(.Close), own.0, .Close, cx.styles.chrome.quiet_ink, cx) } }
         if g.ring_at(pointed) is .Some(own) { app.details.draw_ring(mut out, game_key(own.0).child("focus"), own.1, cx) }
     }
-    let .Some(refused) = g.tip_refused() else { return }
-    if refused.0 >= g.regions().len() { return }
-    let spot: view map.windows.host.Region = g.regions()[refused.0]
-    let line: Option<str> = match spot.hover { .Some(hover) => hover.line(), .None => .None }
-    let .Some(words) = line else { return }
-    let tip = app.details.Tip.of("${plain_text(words)}\n$NO_TIP_ART: ${refused.1}", g.spread.rect(spot.rect), body, cx)
-    out.part(draw.marks.Key.of("game tooltip"), draw.marks.Stamp.of(((g.revision, cx.look), refused.0, refused.1.clone()))) { mut out => draw_missing_tip(mut out, tip, cx) }
 }
 /// What has the ring, unless it is the button for a copy, which draws its own.
 priv fn GameHeld.ring_at(g: GameHeld, pointed: app.details.Pointed) -> Option<(Hit, draw.marks.Rect)> {
     let .Some(act) = pointed.ring else { return .None }
     let .Some(hit) = g.hit_of(act) else { return .None }
-    if hit is .Region(place) { return .Some((hit, g.spread.rect(g.regions()[place].rect))) }
+    if hit is .Region(place) {
+        let spot: view map.windows.host.Region = g.regions()[place]
+        if g.state.is_typing() && is_rename(spot) { return .None }
+        return .Some((hit, g.spread.rect(spot.rect)))
+    }
     for own in g.laid.buttons { if own.1 == hit { return .Some((hit, own.0)) } }
     .None
-}
-priv fn draw_missing_tip(mut out: draw.marks.Out, tip: app.details.Tip, cx: widget.core.Cx) {
-    let c = cx.styles.chrome
-    let key = draw.marks.Key.of("game tooltip")
-    out.rect(key.child("placeholder"), tip.rect, draw.marks.RectStyle.filled(cx.ink(c.placeholder_band)).with_stroke(c.control_stroke, cx.ink(c.quiet_ink)))
-    for at in 0..tip.lines.len() { out.text(key.child(("line", at)), draw.marks.Point { x: tip.rect.x0 + c.tooltip_pad_x, y: tip.rect.y0 + c.tooltip_pad_y + tip.line * at.to_f32() + tip.lines[at].ascent }, tip.lines[at], cx.ink(c.quiet_ink)) }
 }

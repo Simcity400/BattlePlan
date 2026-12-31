@@ -93,6 +93,35 @@ test "every reader of the comparison takes a file of any size, and each file is 
         assert seen == files - 2 && wrong == 0
     }
 }
+test "two failed readers report the earliest file even if its batch comes last" {
+    provide { std.sys.MemFs } {
+        let inventory = empty_inventory()
+        let memory = Memory.new()
+        let book = open_book("", "", mut memory)
+        let later = content.Failure.invalid("later")
+        let first = content.Failure.invalid("first")
+        let given: Vec<Vec<(u64, Result<Answer, content.Failure>)>> = [[(16, .Err(later))], [(1, .Err(first))]]
+        assert (try inventory.take_hashes(move given, mut book)) is .Err(why) && why.why == "first"
+    }
+}
+
+test "hard links from parallel readers survive a cache round trip in either batch order" {
+    provide { std.sys.MemFs } {
+        let files = [Member { from: at * 12, length: 12 } for at in 0..3u64]
+        let inventory = arranged(b"common/a.txtcommon/b.txtcommon/c.txt", files)
+        let stamp = FileStamp { length: 0, volume: 0, identity: 0, modified: 0, changed: 0 }
+        let answer = Answer { key: "a", stamp, digest: [0u8; 32], settled: true, one_name: false, read: false }
+        let memory = Memory.new()
+        let book = open_book("", "", mut memory)
+        let given: Vec<Vec<(u64, Result<Answer, content.Failure>)>> = [[(2, .Ok(answer.clone()))], [(0, .Ok(answer))]]
+        let _ = inventory.take_hashes(move given, mut book)?
+        let bytes = Vec.filled(sys.files.FRONT, 0u8)
+        bytes.append_copy(push_layer(.Folder("game"), inventory))
+        let (_, kept) = take_layer(move bytes)?
+        assert kept.several.len() == 2 && kept.several.contains(0) && kept.several.contains(2)
+    }
+}
+
 test "a file behind a link that the book knows is not read again, and one that has changed is" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-later-link")?
@@ -455,6 +484,32 @@ test "changed mod, missing mod, changed DLC and another game build each settle w
             assert before == (if kind == "missing" { 1 } else { 0 }, true)
             assert after == (1, false)
         }
+    }
+}
+
+test "a mod update before weighing is reported when the recording is opened again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, Readers, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-update-before-weigh")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/common/ideas/long.txt", "# ${"long ".repeat(1_000)}\nideas = { c = 1 }")?
+        let (identity, bytes) = recorded_in(root)?
+        let cache = "$root/later"
+        let memory = Memory.new()
+        let mount = compared_later(root, cache, identity, bytes, mut memory)?
+        let read = read_beside_all(mount, 0)
+        let changed = try put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 12 }")
+        mount.leave_digests(mut memory)
+        let _ = mount.close()
+        changed?
+        assert read
+        let updated = compared_later(root, cache, identity, bytes, mut memory)?
+        let done = try compared_whole(updated)
+        let names = updated.names_told()
+        let _ = updated.close()
+        done?
+        assert names == .Some("$NAMES_OF_TODAY: Mod 111 $CHANGED_LAYER")
     }
 }
 

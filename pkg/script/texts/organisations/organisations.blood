@@ -1,4 +1,4 @@
-/// What it costs an industrial organisation to take a policy, and what its traits add to that.
+/// What an industrial organisation's country, policy and traits change about its costs and funds.
 namespace script.texts.organisations
 
 priv const ONE: i64 = 100_000
@@ -116,13 +116,62 @@ pub fn shows_cost(quote: i32, attached: bool) -> bool { quote > 0 && !attached }
 @derive(Copy)
 pub struct Offers { pub traits: view content.military.mio_traits.Catalog, pub policies: view content.military.industrial_organisations.policies.Catalog }
 
+@derive(Copy, Eq)
+pub enum PolicyTerm { Price, Cooldown }
+pub fn PolicyTerm.country(term: PolicyTerm, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: u64) -> i64 fails { script.triggers.Undecided } {
+    // Earlier collectors also used an empty price for a failed read. The newer
+    // cooldown column distinguishes an absent operand from an unreadable one.
+    let (recorded, name) = match term {
+        .Price => (roster.cost_modifier_raw, "cost")
+        .Cooldown => (roster.cooldown_modifier_raw, "cooldown")
+    }
+    let .Value(operand) = recorded else { fail .Unknown("organisation $organisation owner's policy $name modifier is not recorded") }
+    if term == .Price && operand is .None { fail .Unknown("organisation $organisation owner's policy cost modifier is unavailable") }
+    operand ?? 0
+}
 /// `roster` is that of the owner (`owner_policies`); all organisations of a country share it.
-pub fn policy_cost(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> PolicyCost fails { script.triggers.Undecided } {
-    let .Value(.Some(country)) = roster.cost_modifier_raw else { fail .Unknown("organisation ${organisation.organisation} owner's policy cost modifier is not recorded") }
-    let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
+pub fn policy_cost(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, term: PolicyTerm = .Price) -> PolicyCost fails { script.triggers.Undecided } {
+    let country = term.country(roster, organisation.organisation)?
+    let key = match term {
+        .Price => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
+        .Cooldown => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COOLDOWN
+    }
     let local = local_modifier(rules, offers, given, roster, organisation, details, key)?
     PolicyCost { local, country }
 }
+/// Keep the two contributions independent for the hover on older recordings.
+pub struct FundsParts { pub local: Result<i64, str>, pub country: Result<i64, str> }
+pub fn FundsParts.total(parts: FundsParts) -> Result<i64, str> {
+    let local = match parts.local { .Ok(value) => value, .Err(why) => return .Err(why.clone()) }
+    match parts.country { .Ok(value) => .Ok(local.wrapping_add(value)), .Err(why) => .Err(why.clone()) }
+}
+@derive(Copy, Eq)
+pub enum FundsTerm { Size, Gain }
+pub fn FundsTerm.parts(term: FundsTerm, rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> FundsParts {
+    let (key, recorded) = match term {
+        .Size => (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_SIZE_UP_REQUIREMENT, roster.size_cost_modifier_raw)
+        .Gain => (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_FUNDS_GAIN, roster.funds_gain_modifier_raw)
+    }
+    let country: Result<i64, str> = if recorded is .Value(operand) { .Ok(operand ?? 0) } else { .Err("the owner's modifier was not recorded") }
+    let local: Result<i64, str> = match (try local_modifier(rules, offers, given, roster, organisation, details, key)) {
+        .Ok(value) => .Ok(value)
+        .Err(why) => .Err(why.why())
+    }
+    FundsParts { local, country }
+}
+
+pub struct FundsModifiers { pub size_cost: FundsParts, pub gain: FundsParts }
+pub fn FundsModifiers.unavailable(why: str) -> FundsModifiers {
+    let unknown = FundsParts { local: .Err(why.clone()), country: .Err(why.clone()) }
+    FundsModifiers { size_cost: unknown.clone(), gain: unknown }
+}
+pub fn funds_modifiers(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> FundsModifiers {
+    FundsModifiers {
+        size_cost: FundsTerm.Size.parts(rules, offers, given, roster, organisation, details)
+        gain: FundsTerm.Gain.parts(rules, offers, given, roster, organisation, details)
+    }
+}
+
 /// The name of one of the modifiers that the program has numbers for.
 priv fn modifier_name(given: script.triggers.Given, key: u32) -> str fails { content.Refused } {
     let table = given.words.keyword_table()?
@@ -130,7 +179,7 @@ priv fn modifier_name(given: script.triggers.Given, key: u32) -> str fails { con
     name.to_owned()
 }
 /// What the organisation's own traits and its policy add to a modifier.
-priv fn local_modifier(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, key: u32) -> i64 fails { script.triggers.Undecided } {
+pub fn local_modifier(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, key: u32) -> i64 fails { script.triggers.Undecided } {
     let name = rules.text(organisation.token) catch { content.Refused { why } => fail .Unknown(why) }
     let found = offers.traits.outline(name) catch { content.Refused { why } => fail .Unknown(why) }
     let .Some(tree) = found else { fail .Unknown("organisation $name traits are absent") }

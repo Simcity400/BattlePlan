@@ -256,13 +256,15 @@ struct ProducedAsks { parts: Vec<u32> }
 fn ProducedAsks.types(asks: ProducedAsks) -> bool { asks.parts.is_empty() || asks.sums() || asks.parts.any({ part => part != ONE_DESIGN }) }
 /// Whether what factories or dockyards made of all types is asked, which is added up over all types.
 fn ProducedAsks.sums(asks: ProducedAsks) -> bool { asks.parts.is_empty() || asks.parts.any({ part => part == MILITARY_TYPES || part == DOCKYARD_TYPES }) }
+/// Only costs split between factories and dockyards need the words that name the builder.
+fn ProducedAsks.needs_builders(asks: ProducedAsks, counting: Counting) -> bool { !counting.is_units && asks.sums() }
 fn ProducedAsks.designs(asks: ProducedAsks) -> bool { asks.parts.is_empty() || asks.parts.contains(ONE_DESIGN) }
 fn ProducedAsks.takes(asks: ProducedAsks, part: u32) -> bool { asks.parts.is_empty() || (if is_design_part(part) { asks.designs() } else { asks.parts.contains(part) }) }
 /// What these lines are made of, counted in one way.
 fn ProducedAsks.reads(asks: ProducedAsks, counting: Counting, measure: Measure) -> Vec<facts.kit.Field> {
     let own: Vec<facts.kit.Field> = match counting.place() { 0 => [VALUE_UNITS, VALUE_UNITS_REASON], 1 => [VALUE_WITHOUT, VALUE_WITHOUT_REASON], 2 => [VALUE_IC, VALUE_IC_REASON], _ => [VALUE_IC_WITHOUT, VALUE_IC_WITHOUT_REASON] }
     if measure != .Total { for field in [COUNTED_SINCE, READ_AT] { own.push(field) } }
-    if !counting.is_units && asks.sums() { own.push(facts.shared.LITERAL) }
+    if asks.needs_builders(counting) { own.push(facts.shared.LITERAL) }
     if asks.designs() {
         let columns: Vec<facts.kit.Field> = if counting.is_units { [MODEL_UNITS, MODEL_INEXACT, ROCKET_UNITS, ROCKET_EXACT] } else { [TOTAL_SPENT, ROCKET_SPENT] }
         for field in columns { own.push(field) }
@@ -492,7 +494,9 @@ priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotal
     let has_designs = drawing.asks.designs()
     let coverage = if has_designs { LineCoverage.at(past.tables) } else { NO_COVERAGE }
     let is_other = if drawing.coverage is .Some(held) { held.lines != coverage.lines || held.rockets != coverage.rockets || held.has_rockets != coverage.has_rockets } else { true }
-    let anew = out.lit() || moved_holders || is_other || (has_designs && past.moved(facts.kit.PRODUCTION_COVERAGE)) || PRODUCED_TABLES.any({ table => past.moves(table).stood }) || (has_designs && past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).stood)
+    // When the words become unreadable or return, every cached factory and dockyard assignment can change at once.
+    let words_changed = drawing.asks.needs_builders(drawing.counting()) && past.moves(facts.kit.LEXICAL_TOKENS).stood
+    let anew = out.lit() || moved_holders || is_other || words_changed || (has_designs && past.moved(facts.kit.PRODUCTION_COVERAGE)) || PRODUCED_TABLES.any({ table => past.moves(table).stood }) || (has_designs && past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).stood)
     drawing.coverage = .Some(coverage)
     let whys = Whys.none()
     if anew {
@@ -511,7 +515,7 @@ priv fn ProducedDrawing.put_slot(mut drawing: ProducedDrawing, at: u64, tables: 
     let counting = drawing.counting()
     let slot = drawing.standing[at].0
     let parts = parts_made(tables, before, coverage, drawing.standing[at].1, counting, drawing.asks, drawing.measure == .Total, mut whys)
-    if !counting.is_units && drawing.asks.sums() { push_builders(tables, before, mut parts, mut drawing.built_by, mut whys) }
+    if drawing.asks.needs_builders(counting) { push_builders(tables, before, mut parts, mut drawing.built_by, mut whys) }
     if drawing.drawn.get_view(slot) is .Some(known) { for part in known.view_of() { if !parts.any({ one => one.part == part }) { out.put(facts.shared.part_line(slot, part), .Absent) } } }
     for one in parts { if drawing.asks.takes(one.part) { drawing.put_part(slot, one.part, one.amount, whys, mut out) } }
 }
@@ -534,7 +538,7 @@ priv fn ProducedDrawing.put_part(mut drawing: ProducedDrawing, slot: u32, part: 
 priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: ProducedTotals, coverage: LineCoverage, past: facts.sweep.Past, mut whys: Whys, mut out: facts.kit.Points) {
     let counting = drawing.counting()
     let is_total = drawing.measure == .Total
-    let sums = !counting.is_units && drawing.asks.sums()
+    let sums = drawing.asks.needs_builders(counting)
     let whole: Vec<u32> = []
     let summed: Vec<u32> = []
     let values: view facts.kit.TableAt = past.at(facts.kit.PRODUCED_VALUES)

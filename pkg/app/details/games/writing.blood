@@ -5,7 +5,6 @@ priv const NO_EVENT: str = "That row names no event the feed recorded."
 priv const NO_HOUR_YET: str = "The hour of this window is still being read."
 /// What stands before each refusal of an effect.
 priv const IN_ORGANISATIONS: str = "industrial organisation window"
-priv const IN_DIVISIONS: str = "division designer window"
 
 /// All that a window is written with but its own hour. All of it is lent: copy it freely.
 @derive(Copy)
@@ -72,20 +71,6 @@ priv fn GameHour.texts(own: GameHour, desk: Desk) -> script.texts.Texts from { o
     script.texts.Texts { given, content: held_part(desk.lent.script_texts)?, names: own.names[0], key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(effects) }
 }
 
-// What effects say
-
-/// Which doctrines would raise a modifier of a country, a line for each. One that can't be said is a reason for not saying any.
-priv fn raising(telling: script.effects.Telling, mut voice: script.effects.Describer, country: u32, modifier: str) -> Result<Vec<str>, str> {
-    let x = script.texts.Expander.new()
-    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let listed = try telling.modifier_sources(mut voice, mut x, country, modifier, mut refused)
-    let lines: Vec<str> = match move listed { .Ok(own) => own, .Err(lost) => return .Err(lost.why.clone()) }
-    if refused.is_empty() { return .Ok(lines) }
-    let reasons: Vec<str> = []
-    refused.for_each { why, _ => reasons.push(why.clone()) }
-    .Err("${map.windows.division.NO_DOCTRINE_SOURCES}: ${std.text.join(reasons, "; ")}")
-}
-
 // Pictures of designs
 
 fn icon_of(picture: facts.kit.Picture) -> map.windows.host.Icon { match picture { .Sprite(name) => .Sprite(name.clone()), .Path(file) => .File(file.clone()) } }
@@ -104,10 +89,10 @@ impl map.windows.equipment.DesignSource for Answers {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
         match (try campaign.art.pictures(at, own.own, country, equipment)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
     }
-    fn models(own: Answers, country: u32, equipment: str) -> Result<Vec<str>, str> {
+    fn models(own: Answers, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
         let roster: view content.map.mesh.descriptors.Roster = match own.roster { .Ok(held) => held, .Err(why) => return .Err(why.to_owned()) }
-        match (try campaign.art.models(at, own.own, country, equipment, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
+        match (try campaign.art.models(at, own.own, country, maker, equipment, unit, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
     }
     fn idea_name(own: Answers, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> {
         let query = facts.rules.IdeaQuery { token: ask.token.clone(), tag: ask.tag.clone(), slot: ask.slot, cosmetic_tag: ask.cosmetic_tag.clone(), name_tag: ask.name_tag.clone(), original_or_own_tag: ask.original_or_own_tag.clone(), civil_war: ask.civil_war }
@@ -132,8 +117,9 @@ priv fn Answers.shown(mut own: Answers, design: record.tables.domains.economy.Va
 // Writing
 
 priv fn shown_event(event: facts.politics.EventShown) -> map.windows.event.Shown {
+    let kind: record.tables.base.WindowKind = if event.offer is .Some(offer) { offer.kind } else if event.is_news { .News } else { .Normal }
     map.windows.event.Shown {
-        is_news: event.is_news, is_offered: event.is_offered, title: event.title.clone(), description: event.description.clone(), picture: event.picture.clone(), stand_in: facts.shared.EVENT_UNKNOWN.clone()
+        kind, is_offered: event.is_offered, title: event.title.clone(), description: event.description.clone(), picture: event.picture.clone(), stand_in: facts.shared.EVENT_UNKNOWN.clone()
         choices: [map.windows.event.Choice { text: option.text.clone(), is_chosen: option.is_chosen } for option in event.options], note: event.note.clone(), seen: event.seen.clone()
     }
 }
@@ -163,13 +149,111 @@ fn GameHeld.write(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows
 }
 priv fn GameHeld.write_event(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     let .Some(event) = facts.politics.EventShown.of(g.state.subject) else { fail map.windows.host.Unshown.Refused(NO_EVENT) }
+    let shown = shown_event(event)
+    if event.offer is .Some(offer) {
+        let voice = script.effects.Describer.new()
+        if shown.kind is .Leader | .Operative {
+            shown.report = .Some(g.event_report(desk, offer, mut voice) catch { why => map.windows.event.Report { portrait: .Err(why.why()) } })
+        }
+        if !shown.choices.is_empty() {
+            let effects = try g.event_hovers(desk, offer, mut voice)
+            for at in 0..shown.choices.len() {
+                if effects is .Ok(tips) { shown.choices[at].hover = tips[at].clone() }
+                else if effects is .Err(why) { shown.choices[at].hover = .Some(map.windows.host.Hover { missing: [why.why()] }) }
+            }
+        }
+        g.note_missing(voice.take_missing(), desk.sources.read, mut pens)
+        if g.lacks_sources { pens.is_lacking = true }
+    }
     let art = desk.host.window_art(.None, seen.scale)
     let given = desk.host.given(desk.drawings.interface, held_part(desk.lent.texts)?, art)
     let window = taken(mut g.events, { => map.windows.event.EventWindow.new() })
-    let done = try window.show(given, shown_event(event), seen)
+    let done = try window.show(given, shown, seen)
     pens.want(window.form.take_wanted())
     g.events.push(window)
     done?
+}
+/// The window asks for the character of the occurrence itself, never for
+/// one of the countries or characters behind ROOT, FROM or PREV.
+priv fn GameHeld.event_report(g: GameHeld, desk: Desk, offer: facts.politics.EventOffer, mut voice: script.effects.Describer) -> map.windows.event.Report fails { map.windows.host.Unshown } {
+    let hour = g.hour()?
+    let texts = hour.texts(desk)?
+    let report = map.windows.event.Report { portrait: .Ok(.None) }
+    let details = offer.kind == .Operative
+    if details { report.agency = agency_insignia(texts) }
+    let character = offer.character
+    if character is .None && !offer.scopes.scopes.is_empty() && offer.scopes.scopes[0].holds is .Character(id) { character = .Some(id) }
+    let .Some(id) = character else {
+        if offer.scopes.scopes.is_empty() { report.portrait = .Err("The recording lacks the scopes of event ${offer.token}.") }
+        return report
+    }
+    let lent = script.effects.Lent { content: desk.sources.content, operands: hour.operands, products: held_part(desk.lent.key_names)? }
+    let telling = script.effects.Telling.of(texts, lent, offer.token, offer.viewer)
+    match (try telling.event_leader(mut voice, id, details)) {
+        .Ok(.None) => ()
+        .Err(why) => report.portrait = .Err(why.why.clone())
+        .Ok(.Some(leader)) => {
+            report.name = leader.name.clone()
+            report.codename = leader.codename.clone()
+            report.portrait = event_portrait(hour.now.tables.frame, id, leader.category)
+        }
+    }
+    report
+}
+/// The insignia is the local player's, including the country watched in observer mode.
+priv fn agency_insignia(texts: script.texts.Texts) -> Result<Option<map.windows.host.Icon>, str> {
+    let words = script.texts.Expander.new()
+    let slot = texts.player(mut words) catch { why => return .Err(why.why.clone()) }
+    let rows = texts.rows().intelligence_agencies
+    let found = texts.row_or_none(mut words, slot, .IntelligenceAgencies, rows.len(), { at => rows[at].country }) catch { why => return .Err(why.why.clone()) }
+    let .Some(at) = found else { return .Err("The recording lacks the local player's agency.") }
+    if rows[at].created == 0 { .Ok(.None) } else { .Err("The recording lacks the agency insignia.") }
+}
+priv fn event_portrait(frame: record.derive.Frame, id: u32, category: i32) -> Result<Option<map.windows.host.Icon>, str> {
+    let found = frame.find_by<record.tables.domains.presentation.CharacterPortraitRow>(id.to_u64()) catch { why => return .Err(why.why.clone()) }
+    let .Some(row) = found else { return .Err("The recording lacks portraits for character $id.") }
+    let role = map.reads.counters.leader_category(category)
+    let place = record.tables.domains.presentation.portrait_entry(row.portraits, role, record.tables.domains.presentation.PORTRAIT_LARGE)
+    let .Some(at) = place else { return .Err("The recording lacks the generated portrait for character $id.") }
+    let own = row.portraits[at]
+    if own.is_set == 0 || own.identity.is_empty() { return .Err("The recording lacks the generated portrait for character $id.") }
+    let name = std.text.from_utf8_slice(own.identity) catch { _ => return .Err("The portrait of character $id has a non-UTF-8 name.") }
+    if own.kind == 0 { return .Ok(.Some(.Sprite(name))) }
+    if own.kind != 1 { return .Err("Character $id has an unsupported portrait type ${own.kind}.") }
+    let path = content.layers.normalize_path(own.identity) catch { _ => return .Err("The portrait of character $id has an invalid game path.") }
+    .Ok(.Some(.File(std.text.from_utf8_lossy(path))))
+}
+/// Use the event's own occurrence. A missing script or hour affects its tooltips only.
+priv fn GameHeld.event_hovers(g: GameHeld, desk: Desk, offer: facts.politics.EventOffer, mut voice: script.effects.Describer) -> Vec<Option<map.windows.host.Hover>> fails { map.windows.host.Unshown } {
+    if offer.scopes.scopes.is_empty() { fail map.windows.host.Unshown.Refused("The recording lacks the scopes of event ${offer.token}.") }
+    let hour = g.hour()?
+    let texts = hour.texts(desk)?
+    let viewer = texts.about(offer.viewer).seen_by(offer.viewer)
+    let lent = script.effects.Lent { content: desk.sources.content, operands: hour.operands, products: held_part(desk.lent.key_names)? }
+    desk.own.event_effects(offer.token, { event =>
+        let telling = script.effects.Telling.of(viewer, lent, event.source, offer.viewer)
+        telling.events = true
+        option_hovers(telling, mut voice, event, offer)
+    }) catch { refused => fail map.windows.host.Unshown.Refused(refused.why.clone()) }
+}
+/// Effects can save targets and change temporary variables. Each option starts with the same graph.
+fn option_hovers(telling: script.effects.Telling, mut voice: script.effects.Describer, event: content.events.Event, offer: facts.politics.EventOffer) -> Vec<Option<map.windows.host.Hover>> {
+    let tips: Vec<Option<map.windows.host.Hover>> = []
+    for ordinal in offer.ordinals {
+        if ordinal.to_u64() >= event.options.len() {
+            tips.push(.Some(map.windows.host.Hover { missing: ["Event ${offer.token} has no option at script position $ordinal."] }))
+            continue
+        }
+        let graph = campaign.content.graph_of(offer.scopes)
+        let words = script.texts.Expander.new()
+        let told = telling.describe(mut voice, mut words, event.options[ordinal.to_u64()], mut graph)
+        let missing: Vec<str> = []
+        told.refusals.for_each { why, _ => missing.push(why.clone()) }
+        let title = script.effects.trim_description(told.text).to_owned()
+        if title.is_empty() && missing.is_empty() { tips.push(.None) }
+        else { tips.push(.Some(map.windows.host.Hover { title, missing })) }
+    }
+    tips
 }
 priv fn GameHeld.write_organisation(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     let number = organisation_of(g.state.subject)?
@@ -214,6 +298,7 @@ priv fn GameHeld.write_designer(mut g: GameHeld, desk: Desk, mut pens: Pens, see
     let design = map.windows.equipment.design_of(g.state.subject)?
     let window = taken(mut g.designers, { => map.windows.equipment.EquipmentWindow.new() })
     let done = try show_designer(mut window, g, desk, design, seen, mut pens)
+    g.note_missing(window.take_missing(), desk.sources.read, mut pens)
     pens.want(window.form.take_wanted())
     g.designers.push(window)
     done?
@@ -256,11 +341,10 @@ priv fn show_division(mut window: map.windows.division.DivisionWindow, g: GameHe
     let organisations = organisations_in(desk)?
     let (files, designs) = (read_part(desk.files.divisions)?, read_part(desk.files.designs)?)
     let lent = design_content(desk.files.words, organisations, desk.drawings, desk.sources, read_part(desk.files.sheets)?, desk.lent)
-    let effects = script.effects.Lent { content: desk.sources.content, operands: hour.operands, products: held_part(desk.lent.key_names)? }
-    let own = map.windows.division.DivisionGiven { given, files, designs, content: lent, hour: hour.division[0], facts: held_part(desk.lent.trigger_facts)? }
+    let own = map.windows.division.DivisionGiven { given, files, designs, content: lent, hour: hour.division[0], scripts: texts }
     let portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
     let answers = Answers { at: hour.designs, own: desk.own, roster: desk.drawings.roster(), notes: std.mem.replace(mut pens, Pens.new()) }
-    let done = try window.show(own, mut answers, mut portraits, shown, seen) { country, modifier => raising(script.effects.Telling.of(texts, effects, IN_DIVISIONS, country), mut voice, country, modifier) }
+    let done = try window.show(own, mut answers, mut portraits, shown, seen, mut voice)
     pens = answers.notes
     pens.portraits = portraits
     done?
@@ -271,7 +355,11 @@ priv fn GameHeld.note_missing(mut g: GameHeld, missing: script.effects.Missing, 
     for source in missing.sources {
         if std.slice.any(read, { own => own == source }) { continue }
         g.lacks_sources = true
-        if !pens.sources.contains(source) { pens.sources.push(source) }
+        if !pens.effects.sources.contains(source) { pens.effects.sources.push(source) }
+    }
+    for id in missing.events {
+        g.lacks_sources = true
+        if !pens.effects.events.contains(id) { pens.effects.events.push(id.clone()) }
     }
     for table in missing.tables { if !g.tables.contains(table) { g.tables.push(table) } }
 }

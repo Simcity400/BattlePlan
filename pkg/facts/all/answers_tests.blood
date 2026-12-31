@@ -106,15 +106,15 @@ test "an answer stands only for the question it was given for" {
     let held = Given { dataset: LOSSES, which: .All, lists: [], entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), kept: .Nothing }
     held.answer.held = record.hour.Held { from: 45, until: 51 }
     let ask = asked(LOSSES, .Some(4))
-    assert held.answers(ask)
-    assert !held.answers(Ask { dataset: .ProductionLines, ..ask.clone() })
-    assert !held.answers(Ask { dataset: .EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.ArmyGroup }, ..ask.clone() })
-    assert !held.answers(Ask { which: facts.kit.Which.countries([1]), ..ask.clone() })
-    assert !held.answers(Ask { lists: [[1]], ..ask.clone() })
-    assert !held.answers(Ask { entry: .Some(5), ..ask.clone() }) && !held.answers(Ask { entry: .None, ..ask.clone() })
-    assert !held.answers(Ask { at: record.file.RunHour { run: 2, hour: 50 }, ..ask.clone() }) && !held.answers(Ask { at: record.file.RunHour { run: 3, hour: 51 }, ..ask.clone() })
+    assert held.answers(ask, [])
+    assert !held.answers(Ask { dataset: .ProductionLines, ..ask.clone() }, [])
+    assert !held.answers(Ask { dataset: .EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.ArmyGroup }, ..ask.clone() }, [])
+    assert !held.answers(Ask { which: facts.kit.Which.countries([1]), ..ask.clone() }, [])
+    assert !held.answers(Ask { lists: [[1]], ..ask.clone() }, [])
+    assert !held.answers(Ask { entry: .Some(5), ..ask.clone() }, []) && !held.answers(Ask { entry: .None, ..ask.clone() }, [])
+    assert !held.answers(Ask { at: record.file.RunHour { run: 2, hour: 50 }, ..ask.clone() }, []) && !held.answers(Ask { at: record.file.RunHour { run: 3, hour: 51 }, ..ask.clone() }, [])
     held.answer.version = 0
-    assert !held.answers(ask)
+    assert !held.answers(ask, [])
 }
 
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {

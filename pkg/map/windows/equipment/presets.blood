@@ -140,7 +140,7 @@ fn Site.write_presets<S: DesignSource>(site: Site, mut form: map.windows.host.Fo
 /// A saved preset has explicit module assignments. The game's comparison asks for the
 /// exact module in the country's list. An unmentioned slot clears its old module.
 fn preset_edit(item: game.presets.Design, design: Design) -> Edit {
-    let edit = Edit.default()
+    let edit = Edit { copy_number: design.edit.copy_number, ..Edit.default() }
     for (slot, _) in design.slots {
         let target = item.modules.get_cloned(slot)
         if target != design.recorded.get_cloned(slot) { edit.fit.insert(slot.clone(), target) }
@@ -197,14 +197,14 @@ priv fn Site.preset_look<S: DesignSource>(site: Site, source: S, item: game.pres
     let owner = site.hour.design.creator_link
     edit.model = .Some("")
     edit.picture = .Some(.Automatic)
-    if !item.model.is_empty() && source.models(owner, item.equipment) is .Ok(models) && models.contains(item.model) { edit.model = .Some(item.model.clone()) }
+    if !item.model.is_empty() && source.models(owner, owner, item.equipment, .None) is .Ok(models) && models.contains(item.model) { edit.model = .Some(item.model.clone()) }
     if !item.icon.is_empty() && source.pictures(owner, item.equipment) is .Ok(icons) {
         for icon in icons {
             let name = match icon { .Sprite(own) => own.clone(), .File(own) => own.clone() }
             if name == item.icon { edit.picture = .Some(.Artwork(icon.clone())) }
         }
     }
-    if design.teams is .Some(teams) {
+    if !site.is_licensed() && design.teams is .Some(teams) {
         let id: u64 = 0
         if !item.company.is_empty() {
             for team in teams {

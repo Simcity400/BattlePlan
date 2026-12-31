@@ -2,10 +2,19 @@
 namespace content.image
 
 /// The largest level of a flat texture as plain pixels.
-pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } {
+pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } { level_pixels(texture, 0)? }
+
+/// One of the sizes encoded in a flat texture, counted from the largest.
+pub fn level_pixels(texture: Texture, index: u64) -> Rgba fails { content.Failure } {
     if texture.faces != 1 { fail content.Failure.invalid("UI artwork must be a two-dimensional texture") }
+    face_pixels(texture, 0, index)?
+}
+
+/// A single mip level of one face, in DDS order for a cube.
+pub fn face_pixels(texture: Texture, face: u64, index: u64) -> Rgba fails { content.Failure } {
     let format = texture.format
-    let level = texture.mips[0][0]
+    if face >= texture.faces.to_u64() || face >= texture.mips.len() || index >= texture.mips[face].len() { fail content.Failure.invalid("Missing texture level $index") }
+    let level = texture.mips[face][index]
     let (width, height) = (level.width, level.height)
     let data = texture.texels(level)
     if format == .Rgba8 { return Rgba { width, height, pixels: data.to_vec() } }

@@ -53,17 +53,19 @@ test "units of earlier runs are added, and those that were not recorded stay unk
 
 /// Germany (number 1, slot 5) occupies states of Italy (number 2, slot 6). `chosen`: the law that it set for Italy, if it set one, which may
 /// be none. `own`: the law of the state itself.
-priv struct Rule { is_set: bool, chosen: str = "", own: str = "", default: str = "" }
+priv struct Rule { is_set: bool, chosen: Option<str> = .None, own: str = "", default: Option<str> = .None, trailing: bool = false }
 priv fn law_tables(rule: Rule) -> facts.kit.Tables {
     let groups: Option<Vec<record.tables.domains.politics.OccupationGroupLaw>> = .Some(if rule.is_set {
-        [record.tables.domains.politics.OccupationGroupLaw { occupied: 2, scope_country: .None, law: if rule.chosen.is_empty() { .None } else { .Some(std.bytes.of_str(rule.chosen)) } }]
+        [record.tables.domains.politics.OccupationGroupLaw { occupied: 2, scope_country: .None, law: if rule.chosen is .Some(name) { .Some(std.bytes.of_str(name)) } else { .None } }]
     } else { [] })
     let fallback: Option<Vec<u8>> = .Some(std.bytes.of_str("civilian"))
     let (group_bytes, fallback_bytes) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     record.rows.Value.put(groups, mut group_bytes) catch { _ => assert false }
     record.rows.Value.put(fallback, mut fallback_bytes) catch { _ => assert false }
+    let encoded = group_bytes.into_vec()
+    if rule.trailing { encoded.push(0) }
     let settings = facts.kit.made_table([OCCUPIED_FIELDS[11], OCCUPIED_FIELDS[12], OCCUPIED_FIELDS[13], OCCUPIED_FIELDS[14]], .Complete, [
-        (facts.kit.key(0, 1), [.Number(if rule.default.is_empty() { 0 } else { 1 }), facts.kit.text(rule.default), .Bytes(group_bytes.into_vec()), .Bytes(fallback_bytes.into_vec())])
+        (facts.kit.key(0, 1), [.Number(if rule.default.is_some() { 1 } else { 0 }), facts.kit.text(rule.default ?? ""), .Bytes(encoded), .Bytes(fallback_bytes.into_vec())])
     ])
     let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(5)]), (facts.kit.key(0, 2), [.Number(6)])])
     let laws = facts.kit.made_table([OCCUPIED_FIELDS[10]], .Complete, [(facts.kit.key(1, (2u64 << 32) | 64), [facts.kit.text(rule.own)])])
@@ -80,12 +82,18 @@ priv fn law_ids(rule: Rule) -> Vec<str> {
     [match id { .Word(word) => answer.words[word.to_u64()].clone(), .Number(number) => "$number", .Said(said) => answer.sayings[said.to_u64() - 1].reason.text().to_owned(), .Nothing => "" } for id in answer.ids]
 }
 
+test "an empty law is still a recorded choice, and a torn list cannot supply one" {
+    assert law_ids(Rule { is_set: true, chosen: .Some(""), default: .Some("strict") })[0] == ""
+    assert law_ids(Rule { is_set: true, default: .Some("") })[0] == "0"
+    assert law_ids(Rule { is_set: true, chosen: .Some("local"), trailing: true })[0] == "The law set for this occupied country is not recorded"
+}
+
 test "the law of a state is its own, then the one for its country, then the occupier's default where it may have it" {
     // Without a law for the country the fallback stands, whatever the state has.
     assert law_ids(Rule { is_set: false, own: "harsh" })[0] == "civilian"
-    assert law_ids(Rule { is_set: true, chosen: "local", own: "harsh" })[0] == "harsh"
-    assert law_ids(Rule { is_set: true, chosen: "local" })[0] == "local"
-    assert law_ids(Rule { is_set: true, default: "liberal" }) == ["0", "liberal", "fascism", "civilian"]
+    assert law_ids(Rule { is_set: true, chosen: .Some("local"), own: "harsh" })[0] == "harsh"
+    assert law_ids(Rule { is_set: true, chosen: .Some("local") })[0] == "local"
+    assert law_ids(Rule { is_set: true, default: .Some("liberal") }) == ["0", "liberal", "fascism", "civilian"]
     assert law_ids(Rule { is_set: true })[0] == "The occupier set no law for this occupied country and its default law was not recorded"
 }
 

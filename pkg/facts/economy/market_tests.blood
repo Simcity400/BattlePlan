@@ -7,6 +7,22 @@ priv fn pool_of(items: [(u64, i64)]) -> facts.kit.Made {
     piece(record.tables.domains.economy.MarketPool { allow_zero: false, items: own })
 }
 
+test "empty inventory and price lists have an encoding, missing or trailing bytes are damage" {
+    let empty: Vec<record.tables.domains.economy.MarketPriceLevel> = []
+    let table = facts.kit.made_table([STOCK, STOCK_LEVELS], .Complete, [
+        (facts.kit.key(0, 1), [pool_of([]), piece(empty)]),
+        (facts.kit.key(0, 2), [.Bytes([]), .Bytes([])]),
+        (facts.kit.key(0, 3), [.Bytes([0, 0, 0]), .Bytes([0, 0, 0])])
+    ])
+    assert pool_in(table, STOCK, 0) is .Read(items) && items.is_empty()
+    assert levels_in(table, STOCK_LEVELS, 0) is .Read(levels) && levels.is_empty()
+    for row in [1u32, 2] {
+        assert pool_in(table, STOCK, row) is .Broken(_) && levels_in(table, STOCK_LEVELS, row) is .Broken(_)
+    }
+    let contract = facts.kit.made_table([CONTRACT_SENT], .Complete, [(facts.kit.key(0, 1), [.Bytes([])])])
+    assert pool_in(contract, CONTRACT_SENT, 0) is .Unrecorded
+}
+
 test "a design that is listed twice has two rows, and a seller without a level for it sells at the normal one" {
     let levels: Vec<record.tables.domains.economy.MarketPriceLevel> = [record.tables.domains.economy.MarketPriceLevel { variant: 901, level: 2 }, record.tables.domains.economy.MarketPriceLevel { variant: 902, level: 7 }]
     let market_table = facts.kit.made_table([STOCK, STOCK_LEVELS], .Complete, [

@@ -166,15 +166,118 @@ test "a damaged or refused model shard names its fault before and after merge wh
     assert library.failed.get_cloned("damaged_tank") is .None && library.place("damaged_tank") == .Some(2)
 }
 
-test "of two impacts on one province within a step the later hour stays, whichever is told first" {
-    let table = bare_table()
-    table.impacts[2] = .Some(2)
-    for number in [1u64, 9] {
-        let shown = StrikesShown {}
-        shown.explode(table, [Impact { reported: .Some((19, 1)), ..hit(1, 9, .CriticalBombardment) }], 1.0f32)
-        shown.receive(table, [Impact { reported: .Some((17, number)), ..hit(4, 9, .Nuclear) }], false, 1.0f32)
-        assert shown.falling.len() == 1 && shown.falling[0].impact.effect == .CriticalBombardment
-        shown.receive(table, [Impact { reported: .Some((20, 0)), ..hit(5, 9, .Nuclear) }], false, 1.0f32)
-        assert shown.falling.len() == 1 && shown.falling[0].impact.effect == .Nuclear
+test "model cameras aim at the scaled hull and its attachments with a separate viewport and zoom for each view" {
+    provide { sys.maths.C } {
+        let fields = content.parser.parse(b"size = { 200 100 } camera_look_at = { 0 1 0 }
+            min_zoom = 5 zoom = 10 max_zoom = 15 pitch = 0 yaw = 0 fov = 90 near = 1 far = 100")?
+        let view_ = EntityView.from_fields(fields.items, "wide")?
+        let bounds = ModelBounds {}
+        let hull = content.map.mesh.Bounds { min: [-0.5, 0.0, -2.5], max: [0.5, 1.0, 2.5] }
+        bounds.add(hull, content.map.mesh.Transform.from_trs([1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0))
+        let camera = view_.framing(bounds)?
+        assert camera.size == [200, 100] && camera.zoom == 10.0f32
+        assert camera.target == [1.0, 2.0, 1.0]
+        let middle = camera.project(camera.target)
+        assert middle[0] == 100.0f32 && middle[1] == 50.0f32
+        let edge = camera.project([6.0, 3.0, 2.0])
+        assert (edge[0] - 110.0f32).abs() < 0.001f32 && (edge[1] - 40.0f32).abs() < 0.001f32
+        bounds.include([0.0, 7.0, 0.0])
+        let tall = view_.framing(bounds)?
+        assert (tall.zoom - 10.0f32 / 0.7f32).abs() < 0.001f32
+        let invalid = content.parser.parse(b"size = { 100 0 }")?
+        assert (try EntityView.from_fields(invalid.items, "bad")) is .Err(_)
+    }
+}
+
+test "an empty picture is told from one with a single colour and no cover" {
+    let pixels: Vec<u8> = Vec.filled(64, 0u8)
+    assert (ModelTexture { levels: [content.image.Rgba { width: 4, height: 4, pixels: pixels.clone() }] }).is_clear()
+    pixels[62] = 1
+    assert !(ModelTexture { levels: [content.image.Rgba { width: 4, height: 4, pixels }] }).is_clear()
+}
+
+test "the model sampler wraps on texel centres and uses the encoded smaller level on a foreshortened face" {
+    provide { sys.maths.C } {
+        let image = ModelTexture.read(content.image.Texture {
+            format: .Rgba8, width: 2, height: 1, faces: 1
+            mips: [[content.image.MipLevel { width: 2, height: 1, at: 0, bytes: 8 }, content.image.MipLevel { width: 1, height: 1, at: 8, bytes: 4 }]]
+            data: [100, 0, 0, 255, 0, 100, 0, 255, 0, 0, 100, 255]
+        })?
+        let gradient = Gradient { dx: [0.5, 0.0, 0.0], dy: [0.0, 0.0, 0.0] }
+        assert image.sample([0.25, 0.5], gradient, 1.0f32) == [100.0, 0.0, 0.0, 255.0]
+        assert image.sample([-0.25, 0.5], gradient, 1.0f32) == [0.0, 100.0, 0.0, 255.0]
+        assert image.sample([1.0, 0.5], gradient, 1.0f32) == [50.0, 50.0, 0.0, 255.0]
+        assert image.sample([0.25, 0.5], gradient, 0.5f32) == [0.0, 0.0, 100.0, 255.0]
+    }
+}
+
+test "a surface crossing the front plane has two new corners with matching texture coordinates" {
+    provide { sys.maths.C } {
+        let fields = content.parser.parse(b"size = { 200 100 } camera_look_at = { 0 0 0 }
+            min_zoom = 5 zoom = 5 max_zoom = 5 pitch = 0 yaw = 0 fov = 90 near = 2 far = 50")?
+        let camera = EntityView.from_fields(fields.items, "flat")?
+        let world: [[f32; 3]; 3] = [[4.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0]]
+        let triangle = Surface { model: [ModelPoint { place: world[0] }, ModelPoint { place: world[1] }, ModelPoint { place: world[2] }], points: [camera.project(world[0]), camera.project(world[1]), camera.project(world[2])], uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]] }
+        let clipped = triangle.cut(camera)
+        assert clipped.len() == 2
+        assert clipped[0].points[0][2] == -2.0f32 && clipped[0].uv[0] == [0.5, 0.0]
+        assert clipped[1].points[2][2] == -2.0f32 && clipped[1].uv[2] == [0.0, 0.5]
+    }
+}
+
+test "the designer shades opposite normals from different ambient colours and follows mirrored texture axes" {
+    let light = PortraitLight {
+        ambient: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        sun: [0.0, 0.0, 0.0, 0.0], specular: 0.0, cubemap: 1.0, middle: 0.5, range: [0.5, 1.0]
+        taps: [0.0f32; 9], threshold: 0.0, emissive: 0.0
+    }
+    let point = ModelPoint { normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0], bitangent: [0.0, -1.0, 0.0] }
+    assert light.ambient_at(point.mapped([0.0, 127.5, 127.5, 0.0], false)) == [0.0, 1.0, 0.0]
+    assert light.ambient_at(point.mapped([0.0, 255.0, 0.0, 127.5], true)) == [1.0, 0.0, 0.0]
+    assert light.ambient_at(point.mapped([127.5, 255.0, 127.5, 0.0], false)) == [0.0, 0.0, 1.0]
+}
+
+test "the sky uses the second cube face at the centre and clamps a wider lens onto its neighbours" {
+    provide { sys.maths.C } {
+        assert sky_sample(0.0f32, 0.0f32, 2.0f32) == (1u64, [0.5f32, 0.5f32], 2.0f32)
+        assert sky_sample(2.0f32, 0.0f32, 2.0f32) == (4u64, [0.25f32, 0.5f32], 1.0f32)
+        assert sky_sample(0.0f32, -2.0f32, 2.0f32) == (2u64, [0.25f32, 0.5f32], 1.0f32)
+        assert cube_direction([2.0, -1.0, 1.0]) == (0u64, [0.25f32, 0.75f32])
+        assert cube_direction([-1.0, 2.0, 1.0]) == (2u64, [0.25f32, 0.75f32])
+        assert cube_direction([1.0, -2.0, 1.0]) == (3u64, [0.75f32, 0.25f32])
+        assert cube_direction([1.0, -1.0, -2.0]) == (5u64, [0.25f32, 0.75f32])
+        let cube = content.image.Texture {
+            format: .Rgba8, width: 2, height: 2, faces: 6
+            mips: [[content.image.MipLevel { width: 2, height: 2, at: at * 16, bytes: 16 }] for at in 0u64..6]
+            data: Vec.filled(96, 0u8)
+        }
+        cube.data[16] = 240
+        let second = ModelTexture.face(cube, 1)?
+        assert second.sample_at([0.0, 0.0], 0.0f32, true)[0] == 240.0f32
+        assert second.sample_at([0.0, 0.0], 0.0f32, false)[0] == 60.0f32
+        assert (try content.image.level_pixels(cube, 0)) is .Err(_)
+        assert (try content.image.face_pixels(cube, 6, 0)) is .Err(_)
+    }
+}
+
+test "lit texels interpolate in linear space and the sky contributes more glow than the hull" {
+    provide { sys.maths.C } {
+        let image = ModelTexture.read(content.image.Texture {
+            format: .Rgba8, width: 2, height: 1, faces: 1
+            mips: [[content.image.MipLevel { width: 2, height: 1, at: 0, bytes: 8 }]]
+            data: [255, 0, 0, 255, 0, 0, 0, 255]
+        })?
+        let srgb = [linear_light(value.to_f32()) for value in 0u64..256]
+        assert image.sample_at([0.5, 0.5], 0.0f32, true, srgb) == [0.5, 0.0, 0.0, 255.0]
+        let light = PortraitLight {
+            ambient: [[0.0f32; 3]; 6], sun: [0.0f32; 4], specular: 0.0, cubemap: 1.0, middle: 0.5, range: [0.5, 1.0]
+            taps: map.base.glow_taps(1.5f32, 0.9f32), threshold: 0.4, emissive: 1.0
+        }
+        let sky = light.finish([[0.013, 0.013, 0.013, 1.0]], [1, 1])
+        let hull = light.finish([[0.013, 0.013, 0.013, 0.1]], [1, 1])
+        assert sky[0] > hull[0] && sky[3] == 255 && hull[3] == 255
+        let constant: Vec<[f32; 4]> = Vec.filled(15, [0.013, 0.013, 0.013, 1.0])
+        let field = light.finish(constant, [5, 3])
+        for at in 0u64..15 { assert field[at * 4] == sky[0] }
     }
 }

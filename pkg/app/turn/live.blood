@@ -30,6 +30,12 @@ linear struct Maps {
     on_map: Option<u64> = .None
     /// What the app writes over it: opened and closed with it.
     over: Vec<OverMap>
+    /// The maps of other widgets of the page (beside.blood), and how many there ever were.
+    beside: Vec<MapBeside>
+    seats: u64 = 0
+    /// The seat of the app's own map, and in which widget it is.
+    own_seat: u64 = 0
+    own_at: Option<settings.pages.WidgetSpot> = .None
     battles: Vec<BattleShown>
     /// Those of which the first hour was asked for before anybody knew more of them.
     openings: Vec<settings.details.DetailId> = []
@@ -132,19 +138,20 @@ linear struct Maps {
 }
 fn Maps.new() -> Maps {
     Maps {
-        live: Vec.new_linear(), over: Vec.new_linear(), battles: Vec.new_linear(), hands: Vec.new_linear(), maker_hands: Vec.new_linear(), early: Vec.new_linear(), options: settings.map.ViewerOptions.new()
+        live: Vec.new_linear(), over: Vec.new_linear(), beside: Vec.new_linear(), battles: Vec.new_linear(), hands: Vec.new_linear(), maker_hands: Vec.new_linear(), early: Vec.new_linear(), options: settings.map.ViewerOptions.new()
         shown: app.base.map_settings(content.settings.map_settings.Game.constructed(), settings.choices.MapChoices.new()), requested_parts: Vec.filled(map.world.STEPS, false)
     }
 }
 /// Behind `App.close_live`.
 fn Maps.close(move maps: Maps) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     maps.forget_early()
-    let Maps { live, over, battles, hands, maker_hands, early, .. } = move maps
+    let Maps { live, over, beside, battles, hands, maker_hands, early, .. } = move maps
     for one in move early { one.close() }
     for one in move hands { one.release() }
     for one in move maker_hands { one.release() }
     for one in move over { one.close() }
     let ring = wgpu.Ring.new()
+    for one in move beside { one.close(mut ring) }
     for one in move live { one.close(mut ring) }
     ring.close()
     for one in move battles {
@@ -337,6 +344,12 @@ fn App.do_map(mut a: App, _surface: settings.map.MapSurface, effect: settings.ma
             a.own.maps.wanted[0].generation = generation
             a.own.maps.wanted[0].camera = camera.clone()
         }
+        .GoTo { token, place } => if !a.own.maps.wanted.is_empty() && a.own.maps.wanted[0].token == token {
+            // Its widget may have a live map already: then that one is the app's own from now on, and stands there.
+            a.follow_leader()
+            a.own.maps.wanted[0].kept.place = .Some(place)
+            if !a.own.maps.live.is_empty() { a.own.maps.live[0].place(place) }
+        }
         .PointerGone => if !a.own.maps.live.is_empty() { let _ = a.own.maps.live[0].hear(.Left, a.own.maps.area, a.clock.now) }
         .Park { token } => if !a.own.maps.wanted.is_empty() && a.own.maps.wanted[0].token == token {
             a.own.maps.wanted = []
@@ -446,6 +459,8 @@ fn opening_size(size: [u32; 2]) -> [u32; 2] { [std.num.max(size[0], 4), std.num.
 
 /// What the live map is told in a turn, as `map.input.MapWants` lends it: a copy, for the task that opens it.
 struct LiveAsk {
+    /// The widget whose map it is, where that is none of the app's own.
+    beside: Option<settings.pages.WidgetSpot> = .None
     kept: settings.map.Kept
     opening: settings.map.Place
     format: wgpu.TextureFormat
@@ -464,7 +479,7 @@ struct LiveAsk {
 /// What of the user's settings the live map is told by itself.
 struct LiveChoices { keymap: settings.keys.Keymap = settings.keys.Keymap.usual(), map_scale: Option<u16> = .None, is_muted: bool = true, is_noted: bool = false, caps: map.input.steer.KeyCaps = map.input.steer.KeyCaps {} }
 /// A map that was opened beside the turns. `place`: where it was told to put the camera, for whoever has asked for another place meanwhile. It is all that its case holds, or the turn would copy it (`CampaignStarted`).
-linear struct LiveThere { live: map.input.LiveMap, over: OverMap, place: Option<settings.map.Place> }
+linear struct LiveThere { live: map.input.LiveMap, over: OverMap, place: Option<settings.map.Place>, beside: Option<settings.pages.WidgetSpot> = .None }
 /// What became of an opening.
 linear enum LiveOpened { Open(LiveThere), Not(wgpu.CardFault) }
 fn LiveOpened.has_lost_card(opened: LiveOpened) -> bool { match opened { .Not(fault) => fault.lost, .Open(_) => false } }
@@ -484,6 +499,7 @@ fn LiveThere.close(move there: LiveThere) needs { wgpu.Gpu, glyph.shape.HarfBuzz
 
 /// Once the parts of its first picture are there, what the live map is to be opened with; the round that follows does it beside its turns. None: it is there, or it can't be opened yet.
 fn App.live_ask(mut a: App, with_: RoundGiven, parts: map.world.Parts, hours: StillHours) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
+    if !a.own.maps.live.is_empty() { return a.beside_ask(hours) }
     if !a.own.maps.live.is_empty() || a.own.maps.is_opening || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() || !parts.awaits(with_.first.view_of()).is_empty() { return .None }
     let box = a.box_to_open()?
     a.tell_scale(with_.basis)
@@ -509,7 +525,7 @@ priv fn with_over(ask: LiveAsk, card: wgpu.Card, move live: Result<map.input.Liv
     match move live {
         .Err(fault) => .Not(fault)
         .Ok(own) => match move (try OverMap.open(card, ask.format, ask.fonts)) {
-            .Ok(over) => .Open(LiveThere { live: move own, over: move over, place: ask.kept.place })
+            .Ok(over) => .Open(LiveThere { live: move own, over: move over, place: ask.kept.place, beside: ask.beside.clone() })
             .Err(fault) => {
                 let ring = wgpu.Ring.new()
                 own.close(mut ring)
@@ -541,9 +557,18 @@ fn App.take_live(mut a: App, load: u64, move opened: LiveOpened, world: map.worl
     match move opened {
         .Not(fault) => a.map_fault(fault)
         .Open(there) => {
+            let whose = there.beside.clone()
+            if whose is .Some(at) {
+                if a.own.maps.live.is_empty() || a.own.maps.beside_at(at) is .Some(_) || a.own.maps.own_at == .Some(at.clone()) { return there.close() }
+                let LiveThere { live, over, .. } = move there
+                return a.take_beside(at, move live, move over)
+            }
             if !a.own.maps.live.is_empty() || !a.own.maps.is_wanted() && !a.own.maps.is_parked { return there.close() }
-            let LiveThere { live, over, place } = move there
+            let LiveThere { live, over, place, .. } = move there
             a.own.maps.live.push_linear(move live)
+            let seat = a.own.maps.next_seat()
+            a.own.maps.own_seat = seat
+            a.own.maps.live[0].sit(seat, false)
             a.own.maps.over.push_linear(move over)
             if !a.own.maps.wanted.is_empty() && a.own.maps.wanted[0].kept.place is .Some(now) && place != .Some(now) { a.own.maps.live[0].place(now) }
             // Parked while it was opened: nobody sees it, so its targets go back to the card.
@@ -573,6 +598,7 @@ fn App.close_live(mut a: App) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
 }
 fn close_all(mut maps: Maps, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     maps.put_reports_back()
+    maps.close_beside(mut ring)
     let over = std.mem.replace(mut maps.over, Vec.new_linear())
     for one in move over { one.close() }
     let live = std.mem.replace(mut maps.live, Vec.new_linear())
@@ -613,7 +639,7 @@ fn battle_options(state: settings.app.App) -> settings.map.ViewerOptions {
     let (country, slot) = state.map_observer()
     settings.map.ViewerOptions { country: if country is .Some(tag) { .Some(tag.to_owned()) } else { .None }, country_slot: slot, picker_hidden: true, ..settings.map.ViewerOptions.new() }
 }
-priv fn wants_of(
+fn wants_of(
     options: settings.map.ViewerOptions, shown: content.settings.map_display.ResolvedMapSettings, camera: settings.map.Camera, game_scale: f32, game_note: Option<str>, own: LiveChoices, is_told: bool, reveal: f32,
 ) -> map.input.MapWants from { options, shown, camera, game_note, own } {
     let note: Option<view str> = if game_note is .Some(why) { .Some(why) } else { .None }
@@ -623,7 +649,7 @@ priv fn wants_of(
     }
 }
 /// In how many seconds the first picture fades in: as long as a page turns.
-priv fn App.first_fade(a: App) -> f32 { if a.dress.is_reduced || a.own.maps.replacing == .Some(a.own.maps.load) { 0.0 } else { a.dress.tokens.motion.layout.seconds() } }
+fn App.first_fade(a: App) -> f32 { if a.dress.is_reduced || a.own.maps.replacing == .Some(a.own.maps.load) { 0.0 } else { a.dress.tokens.motion.layout.seconds() } }
 /// How large the game itself writes on this computer's screens, for a map whose size the user has not chosen.
 priv fn App.tell_scale(mut a: App, basis: map.world.Basis) {
     let display: Result<view content.settings.Display, view str> = match basis.settings.display { .Ok(own) => .Ok(own), .Err(why) => .Err(why) }
@@ -696,7 +722,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
     match a.state.map_place()? {
         .Page => {
             if !(a.state.page() is .Map) { return .None }
-            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && focus is .Map(_), a.state.starting().is_none())
+            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && is_own_map(focus), a.state.starting().is_none())
         }
         .Widget(id) => {
             if !a.is_page_shown() { return .None }
@@ -706,7 +732,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
             let last = a.state.campaigns().shown()?.branch.extent.last
             let stands = stands_at(time, last)
             let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { shown }
-            a.boxed(.Tile, spot.picture, own_sample, is_free && (focus is .Map(_) || focus == .Widget(id)), stands is .None)
+            a.boxed(.Tile, spot.picture, own_sample, is_free && (is_own_map(focus) || focus == .Widget(id)), stands is .None)
         }
         .PopOut => a.popped_box(shown)
         .Battle => .None
@@ -746,7 +772,7 @@ fn stands_at(time: settings.pages.TimeMode, last: i32) -> Option<i32> {
         .Range(own) => .Some(own.to)
     }
 }
-priv fn App.boxed(a: App, at: map.input.MapAt, rect: draw.marks.Rect, sample: game.time.Sample, is_led: bool, follows: bool) -> Option<MapBox> {
+fn App.boxed(a: App, at: map.input.MapAt, rect: draw.marks.Rect, sample: game.time.Sample, is_led: bool, follows: bool) -> Option<MapBox> {
     let seen = rect.clipped(.Some(a.window_in_pixels()))
     let box = whole_pixels(seen)
     if box.width() == 0 || box.height() == 0 { return .None }
@@ -762,7 +788,7 @@ priv fn App.map_now(a: App, own: MapBox) -> map.input.MapNow {
 }
 
 /// The same with the hour that the map can show. A campaign that has gone on to more hours is ahead of the map for a moment: until its hours are there too the picture stays, and the second is true.
-priv fn App.map_time(a: App, own: MapBox, on: record.file.Recording, line: record.hour.Line) -> (map.input.MapNow, bool) {
+fn App.map_time(a: App, own: MapBox, on: record.file.Recording, line: record.hour.Line) -> (map.input.MapNow, bool) {
     let now = a.map_now(own)
     if !a.goes_on_from(on.container.revision()) { return (now, false) }
     let shown: Option<i32> = .None
@@ -849,6 +875,8 @@ fn App.choose_hour(mut a: App, still: MapStill) needs { Drawing } {
     let stood = a.own.maps.stood_at
     a.state.stand_at(.None)
     a.own.maps.has_chosen = false
+    a.choose_leader()
+    a.follow_leader()
     let (.Some(lent), .Some(source), .Some(own), .Some(hand)) = (still.lent, still.source, a.map_box(), a.state.hand()) else { return a.stand_with_clock() }
     // An agent or a script reads the hour that it has asked for.
     if !a.is_windowed || a.clock.is_held || !own.follows || a.own.maps.wanted.is_empty() || a.own.maps.live.is_empty() || a.own.screen.is_empty() || a.goes_on_from(source.on.container.revision()) || !a.own.maps.live[0].has_hours_lane() { return a.stand_with_clock() }
@@ -891,7 +919,10 @@ priv fn App.wait_for_sought(mut a: App, queue: map.input.MapQueue, signs: MapSig
     }
 }
 priv fn App.asks_sought(mut a: App, queue: map.input.MapQueue, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) -> bool {
-    let .Some(job) = a.own.maps.live[0].sought_job(given, source, now) else { return false }
+    let wanted = a.own.maps.live[0].sought_job(given, source, now)
+    let .Some(own) = move wanted else { return false }
+    let job = own
+    a.own.maps.asks_along(given, source, mut job)
     queue.put(move job)
     true
 }
@@ -901,6 +932,11 @@ fn App.take_answer(mut a: App, given: map.view.MapGiven, move done: map.input.Ma
     let ticket = done.ticket
     let whose: Option<u64> = .None
     for at in 0..a.own.maps.battles.len() { if a.own.maps.battles[at].window.wants(ticket) { whose = .Some(at) } }
+    if whose is .None && !a.own.screen.is_empty() && a.own.maps.beside_asked(ticket) is .Some(at) {
+        let taken = a.own.maps.take_beside_answer(at, given, move done, mut a.own.screen[0].card)
+        if taken is .Err(fault) { a.map_fault(fault) }
+        return
+    }
     if whose is .Some(at) { a.own.maps.battles[at].window.take(move done) } else if a.own.maps.live.is_empty() { done.discard() } else {
         let taken = take_done(mut a.own.maps.live[0], given, move done, mut a.own.screen[0].card)
         if taken is .Err(fault) { a.map_fault(fault) }
@@ -913,11 +949,13 @@ fn App.map_fault(mut a: App, fault: wgpu.CardFault) needs { Drawing } { if fault
 
 /// The map's place for the router, where it was drawn last. In a battle's pane the window lists it.
 fn App.list_map(a: App, mut layer: ui.route.Layer) {
+    if !a.own.maps.is_popped && a.own.windows.lend() is .None { a.list_maps_beside(mut layer) }
     if a.own.maps.box is .None || a.own.maps.is_popped || a.own.windows.lend() is .Some(_) || a.own.maps.wanted.is_empty() { return }
     layer.places.push(ui.route.Place { key: map_layer(), rect: a.own.maps.area, sense: ui.route.Sense.INNER })
 }
 /// What the router has told the map, and what is held down while it walks or flies. The map counts in points of the system, the router in those of the interface.
 fn App.hear_map(mut a: App, events: [window.input.Event]) needs { Drawing } {
+    a.hear_maps_beside(events)
     if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() || a.own.maps.is_popped { return }
     let all = std.mem.replace(mut a.ui.hearing, [])
     for told in all {
@@ -970,6 +1008,14 @@ priv fn point_grown(at: draw.marks.Point, by: f32) -> draw.marks.Point { draw.ma
 ///
 /// 1.05 ms for a far step of a drag, 1.5 near the ground; nothing new: 10 us.
 fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
+    a.choose_leader()
+    a.follow_leader()
+    a.own.maps.lead_maps()
+    a.own_map_first(still)
+    // Behind it, for it brings the hour that all of them show.
+    if !a.own.maps.beside.is_empty() { a.maps_beside_first(still) }
+}
+priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     // Rewinding also undoes dismissals while another page has the screen.
     if a.state.starting().is_none() && a.state.campaigns().shown() is .Some(shown) && a.state.sample() is .Some(sample) {
         a.own.maps.rewind_reports(shown.recording.id, shown.branch.id, sample.hour())
@@ -1074,7 +1120,10 @@ fn should_stop_passing(was_scrubbing: bool, is_scrubbing: bool) -> bool { was_sc
 fn viewer_change_draws(change: settings.map.ViewerChange) -> bool { !(change is .Place(_) | .ProjectionScale(_)) }
 /// Each change that the user has made on the map itself. Day and night and the allies' plans are settings of the app.
 fn App.tell_map_changes(mut a: App) needs { Drawing } {
-    while !a.own.maps.live.is_empty() && !a.own.maps.wanted.is_empty() && a.own.maps.live[0].next_change() is .Some(change) {
+    while !a.own.maps.live.is_empty() && !a.own.maps.wanted.is_empty() && a.own.maps.live[0].next_change() is .Some(change) { a.tell_own_change(move change) }
+}
+fn App.tell_own_change(mut a: App, move change: settings.map.ViewerChange) needs { Drawing } {
+    if !a.own.maps.wanted.is_empty() {
         let (token, generation) = (a.own.maps.wanted[0].token, a.own.maps.wanted[0].generation)
         let draws = viewer_change_draws(change)
         if change is .Toggle(setting) {
@@ -1101,7 +1150,7 @@ priv fn App.follow_grab(mut a: App, wants: bool, at: map.input.MapAt) needs { Dr
 /// Which open window of the game had no room in the last picture of the map: said by whoever shows the map. Before the bars and the page, which say it.
 fn App.tell_map_cut(mut a: App) {
     let cut: Option<view str> = if a.own.maps.wanted.is_empty() || a.own.maps.live.is_empty() { .None } else { a.own.maps.live[0].cut_by() }
-    let said = cut_said(cut, a.state.map_place(), a.state.expanded(), is_arranging(a.state))
+    let said = cut_said(cut, a.state.map_place(), a.state.expanded(), is_arranging(a.state), a.own.maps.cuts_beside(a.state.maps_beside()))
     a.said.map_cut = said.on_page
     a.ui.popped.cut = said.popped
     a.said.map_widget = said.widget
@@ -1110,12 +1159,13 @@ fn App.tell_map_cut(mut a: App) {
 /// On the dashboard the live widget keeps its place even when it needs no caption.
 @derive(Eq)
 struct CutSaid { on_page: Option<str> = .None, popped: Option<str> = .None, widget: Option<dash.page.MapWidget> = .None }
-fn cut_said(cut: Option<view str>, place: Option<settings.map.MapSurface>, expanded: Option<settings.pages.PlacementId>, is_laid_out: bool) -> CutSaid {
+fn cut_said(cut: Option<view str>, place: Option<settings.map.MapSurface>, expanded: Option<settings.pages.PlacementId>, is_laid_out: bool, beside: [(settings.pages.PlacementId, Option<str>)] = []) -> CutSaid {
     let .Some(at) = place else { return CutSaid {} }
     if at is .Widget(placement) {
-        let widget = dash.page.MapWidget { placement, elsewhere: elsewhere_body(at) }
-        if !is_laid_out && expanded != .Some(placement) && cut is .Some(name) {
-            widget.foot = .Some([.Words(if name.is_empty() { NAMELESS.clone() } else { name.to_owned() }), .Words(EXPAND_TO_INSPECT.clone())])
+        let widget = dash.page.MapWidget { placement, elsewhere: elsewhere_body(at), foot: caption_of(cut, is_laid_out || expanded == .Some(placement)) }
+        for own in beside {
+            let theirs: Option<view str> = if own.1 is .Some(name) { .Some(name) } else { .None }
+            widget.beside.push(dash.page.MapBeside { placement: own.0, foot: caption_of(theirs, is_laid_out || expanded == .Some(own.0)) })
         }
         return CutSaid { widget: .Some(widget) }
     }
@@ -1123,6 +1173,12 @@ fn cut_said(cut: Option<view str>, place: Option<settings.map.MapSurface>, expan
     if at is .Page { return CutSaid { on_page: .Some(cut_words(name)) } }
     if at is .PopOut { return CutSaid { popped: .Some(cut_words(name)) } }
     CutSaid {}
+}
+/// What stands below a map in a widget: which window has no room in it. Nothing while it has the whole page, or the page is laid out.
+priv fn caption_of(cut: Option<view str>, has_room: bool) -> Option<Vec<widget.core.Phrase>> {
+    let .Some(name) = cut else { return .None }
+    if has_room { return .None }
+    .Some([.Words(if name.is_empty() { NAMELESS.clone() } else { name.to_owned() }), .Words(EXPAND_TO_INSPECT.clone())])
 }
 /// One of the game's windows has no room where the map is.
 fn cut_words(name: str) -> str { "${if name.is_empty() { NAMELESS } else { name }} doesn\u{2019}t fit here" }
@@ -1313,6 +1369,7 @@ fn battle_answer(turned: map.input.BattleTurned, warnings: [str]) -> app.details
 /// The second half of the picture, with counters, windows and cards over the ground, and what the app writes over all of it.
 fn App.map_second(mut a: App, still: MapStill) needs { Drawing } {
     a.lay_out_map(still)
+    a.maps_beside_second(still)
     // Behind the drawing, for that moves the figures, and what they sound like is heard with the picture that shows it.
     if a.own.maps.has_gone && still.lent is .Some(lent) { a.let_map_sound(lent.given) }
     a.own.maps.has_gone = false
@@ -1351,7 +1408,11 @@ fn Maps.send(mut maps: Maps, windows: app.details.DetailWindows, step: MapStep, 
         maps.battles[at].window.send(given, opacity, card, mut ring, mut frame)?
     }
 }
-fn Maps.send_live(mut maps: Maps, step: MapStep, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } { if step.given is .Some(_) && step.area is .Some(_) && !maps.live.is_empty() { maps.live[0].send(card, mut ring, mut frame)? } }
+fn Maps.send_live(mut maps: Maps, step: MapStep, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if step.given is .None { return }
+    if step.area is .Some(_) && !maps.live.is_empty() { maps.live[0].send(card, mut ring, mut frame)? }
+    if !step.is_apart { maps.send_beside(card, mut ring, mut frame)? }
+}
 fn Maps.put_live_news(maps: Maps, step: MapStep, number: u32, mut news: Vec<draw.card.News>) { if step.area is .Some(area) && !maps.live.is_empty() && maps.is_live_new(step.is_apart) { news.push(draw.card.News { number, area }) } }
 /// The map, or what is written over it where that lies in the same picture.
 priv fn Maps.is_live_new(maps: Maps, is_apart: bool) -> bool { maps.live[0].stands().is_new || !is_apart && !maps.over.is_empty() && maps.over[0].is_new }
@@ -1365,6 +1426,7 @@ fn Maps.paint_live(mut maps: Maps, step: MapStep, card: wgpu.Card, mut ring: wgp
 /// Where the map or a battle looks different from the last picture. The panes of windows are named by the windows themselves.
 fn Maps.put_news(maps: Maps, step: MapStep, number: u32, windows: app.details.DetailWindows, steps: [draw.card.Step], mut news: Vec<draw.card.News>) {
     if windows.lend() is .None { maps.put_live_news(step, number, mut news) }
+    maps.put_news_beside(mut news)
     for one in steps {
         let .Other { number: own, area } = one else { continue }
         let .Some(pane) = windows.pane(own) else { continue }
@@ -1384,6 +1446,7 @@ priv fn Maps.battle_of(maps: Maps, id: settings.details.DetailId) -> Option<u64>
 fn Maps.paint(mut maps: Maps, step: MapStep, map_number: u32, number: u32, windows: app.details.DetailWindows, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if step.given is .None { return }
     if number == map_number { return maps.paint_live(step, card, mut ring, mut frame)? }
+    if step.given is .Some(given) && maps.paint_beside(given, number, card, mut ring, mut frame)? { return }
     let .Some(pane) = windows.pane(number) else { return }
     match pane.pane {
         .Map(_) => maps.paint_live(step, card, mut ring, mut frame)?
@@ -1393,8 +1456,9 @@ fn Maps.paint(mut maps: Maps, step: MapStep, map_number: u32, number: u32, windo
 }
 /// The picture is with the card, or never reached it.
 fn Maps.sent(mut maps: Maps, step: MapStep, sent: Option<wgpu.Sent>) {
-    if sent is .None { return }
+    let .Some(given_over) = sent else { return }
     maps.sent_live(step, sent)
+    maps.sent_beside(given_over)
     for at in 0..maps.battles.len() { maps.battles[at].window.sent() }
 }
 fn Maps.sent_live(mut maps: Maps, step: MapStep, sent: Option<wgpu.Sent>) {
@@ -1406,13 +1470,14 @@ fn Maps.sent_live(mut maps: Maps, step: MapStep, sent: Option<wgpu.Sent>) {
 }
 fn Maps.lost(mut maps: Maps) {
     if !maps.live.is_empty() { maps.live[0].lost() }
+    for at in 0..maps.beside.len() { maps.beside[at].live.lost() }
     for at in 0..maps.battles.len() { maps.battles[at].window.lost() }
 }
 
 /// Ask from the very first frame, so the map waits for the campaign's pictures. The page's requests have already gone to the keeper.
 fn App.answer_designs(mut a: App) {
     if a.own.maps.live.is_empty() || a.own.maps.is_ending || a.own.maps.waits_for_designs { return }
-    let wanted = a.own.maps.live[0].wanted_designs()
+    let wanted = a.own.maps.wanted_designs()
     if wanted.is_empty() { return }
     let .Some(shown) = a.state.campaigns().shown() else { return }
     if a.own.maps.loaded_of != .Some(shown.recording.id.clone()) { return }
@@ -1421,7 +1486,7 @@ fn App.answer_designs(mut a: App) {
     let .Some(line) = a.line_shown(at) else { return }
     let held: view Held = a.own.held[at]
     if held.no_content is .Some(why) {
-        for query in wanted { a.own.maps.live[0].tell_design(query, .Err(why.clone())) }
+        for query in wanted { a.own.maps.tell_design(query, .Err(why.clone())) }
         return
     }
     if !held.is_named(held.campaign.lines[line].id) || held.reached.is_empty() { return }
@@ -1435,7 +1500,7 @@ fn App.answer_designs(mut a: App) {
         a.own.maps.waits_for_designs = true
         return
     }
-    for i in 0..wanted.len() { a.own.maps.live[0].tell_design(wanted[i], answers[i]) }
+    for i in 0..wanted.len() { a.own.maps.tell_design(wanted[i], answers[i]) }
 }
 
 /// What the maps lack goes to the lanes of the round. One that ends takes the next hour of a play alone. 20 us for each job.
@@ -1444,14 +1509,24 @@ fn App.send_map_jobs(mut a: App, still: MapStill) {
     // One of a widget that is scrolled out of sight has no place in the window. It asks for nothing, above all not for targets: 124 MB of the card, and as much of the driver's memory.
     let is_seen = !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_)
     if a.own.maps.is_ending {
-        if is_seen && a.own.maps.live[0].next_hour_job(lent.given, source) is .Some(job) { queue.put(move job) }
+        let next: Option<map.input.MapJob> = if is_seen { a.own.maps.live[0].next_hour_job(lent.given, source) } else { .None }
+        if move next is .Some(own) {
+            let job = own
+            a.own.maps.asks_along(lent.given, source, mut job)
+            queue.put(move job)
+        }
         return
     }
     a.send_battle_jobs(queue)
     if is_seen {
         let awaits_click = a.awaits_click()
         a.own.maps.live[0].set_awaits_window(awaits_click)
-        while move a.own.maps.live[0].next_job(lent.given, source) is .Some(job) { queue.put(move job) }
+        while move a.own.maps.live[0].next_job(lent.given, source) is .Some(own) {
+            let job = own
+            a.own.maps.asks_along(lent.given, source, mut job)
+            queue.put(move job)
+        }
+        a.send_beside_jobs(queue, lent.given, source)
     }
 }
 /// Finishes commands of the map's next picture while nobody waits; whether there is more to do. 1 ms at most.
@@ -1469,6 +1544,7 @@ fn App.finish_map_ahead(mut a: App, still: MapStill) -> bool needs { Drawing } {
 
 /// The pointer over the map, including which frame of an animated cursor is due.
 fn App.map_cursor(a: App, router: ui.route.Router) -> Option<window.Cursor> {
+    if router.inner is .Some(key) && a.own.maps.beside_with(key) is .Some(at) { return match a.own.maps.beside[at].live.cursor() { .Plain(own) => .Some(own), .Game { .. } => .Some(.Default) } }
     if a.own.maps.live.is_empty() || router.inner != .Some(map_layer()) { return .None }
     match a.own.maps.live[0].cursor() { .Plain(own) => .Some(own), .Game { cursor, .. } => .Some(cursor) }
 }
@@ -1546,7 +1622,7 @@ fn App.want_report(mut a: App, still: MapStill) {
 priv const REPORT_KEPT: f64 = 1.0
 /// Whether the map that is there can answer for its report as it stands.
 priv fn App.has_told(a: App, still: MapStill) -> bool { if still.source is .Some(source) { a.own.maps.live[0].has_told(source.held.history) } else { false } }
-priv fn App.wants_report(a: App) -> bool { a.clock.now - a.own.maps.told_at < REPORT_KEPT }
+fn App.wants_report(a: App) -> bool { a.clock.now - a.own.maps.told_at < REPORT_KEPT }
 /// The map's own card under the pointer, as agents read it: its first line is the title.
 fn App.map_card_seen(a: App) -> Vec<app.agent.CardSeen> {
     if a.own.maps.live.is_empty() || a.map_box() is .None { return [] }

@@ -165,6 +165,12 @@ priv fn Effect.numbers(effect: Effect) -> Vec<u64> {
 /// The place of a technique, whose name counts in any case.
 pub fn Effect.place(effect: Effect, technique: str) -> Option<u64> { std.slice.find_index(effect.program.techniques, { own => std.text.eq_ignore_ascii_case(own.name, technique) }) }
 
+/// Whether a technique of the land or the water is the game's own, the one that `without_zero_work` was checked with, with all that it includes.
+pub fn Effect.is_checked(effect: Effect, technique: str) -> bool {
+    let .Some(place) = effect.place(technique) else { return false }
+    effect.edited.any({ own => own.0 == place })
+}
+
 /// The program a technique is compiled from.
 fn Effect.source(effect: Effect, place: u64) -> view content.gui.pdxshader.program.Program from { effect } {
     for at in 0..effect.edited.len() { if effect.edited[at].0 == place { return effect.edited[at].1 } }

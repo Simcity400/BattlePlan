@@ -57,6 +57,38 @@ test "a view takes another hour's fog only when it looks another way" {
     assert other && none && fog.is_due && fog.bytes.is_empty()
 }
 
+test "the card works out every cell of the fog that is another one, and only groups around provinces that are seen otherwise" {
+    // 300 by 204 pixels in provinces of 25 by 17, whose numbers lie anywhere; each seventh is sea.
+    let ids: Vec<u32> = Vec.from_fn(300 * 204) { at => ((at % 300 / 25 + at / 300 / 17 * 12) * 61 % 144 + 1).to_u32() }
+    let (lands, seas) = ([id for id in 1u32..145 if id % 7 != 0], [id for id in 1u32..145 if id % 7 == 0])
+    let land = CellLand.of(made_map(300, 204, move ids, lands, seas), false)?
+    let grid: [u32; 2] = [50, 34]
+    let (fog, seen, state) = (ShownFog {}, [(id * 37 % 256).to_u8() for id in 0..145u64], 5u64)
+    let given = Intel { is_drawn: true }
+    for step in 0..60u64 {
+        let old = [land.fog(cell, given) for cell in 0..1700u64]
+        for _ in 0..step % 4 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            seen[(state >> 33) % 145] = (state >> 50 & 255).to_u8()
+        }
+        given.bytes.clear()
+        for word in 0..37u64 {
+            let four: u32 = 0
+            for byte in 0..4u64 { if word * 4 + byte < 145 { four = four | seen[word * 4 + byte].to_u32() << (byte.to_u32() * 8) } }
+            given.bytes.push(four)
+        }
+        if !fog.take(given.bytes, true) { continue }
+        let count = fog.list(land, grid)
+        if step == 0 || fog.groups.len() == 35 { continue }
+        assert count < 35
+        for cell in 0..1700u64 { if land.fog(cell, given) != old[cell] { assert fog.groups.contains((cell % 50 / 8).to_u32() | (cell / 50 / 8).to_u32() << 16) } }
+    }
+    // Without fog, with fog again and behind a picture that never came nobody knows what stands there: all of it.
+    for is_drawn in [false, true] { assert fog.take(given.bytes, is_drawn) && fog.list(land, grid) == 35 }
+    fog.laid = .None
+    assert fog.list(land, grid) == 35 && fog.list(land, grid) == 0
+}
+
 test "the first kind of weather counts, and regions rise" {
     let kinds: Vec<u32> = Vec.filled(3, NO_WEATHER)
     mark_kind([0, 1, 0], 0, mut kinds)

@@ -139,3 +139,11 @@ ours = "the key that the recording holds, marked as known in part, with the reas
 rust = "`not recorded` with the reason, without the key (crates/dataset/src/names.rs:425 withheld_text)"
 why = "With the key somebody can look for the name; without it a row of a table or a part of a ring stands there without any word (`No Category · ` in Land Factory Spending). Without any game folder both apps give the key. The lead, 28 December 2026, 12:45: key and reason both, everywhere."
 approved = true
+
+[[allowed]]
+where = "politics.event-choices, an event whose window the recording holds and whose firing it does not: open when the recording began, or called from the console"
+ours = "The row begins with the window: the event's name, News event or Country event, its text and every button, while it waits and after the answer."
+rust = "No row while it waits. Behind the answer a row with the pressed button alone, always as a country event."
+why = "crates/native-politics gives a window only to an event that it saw fire. The recording has the window with everything the game showed. The cases: pkg/facts/politics/made_tests.blood, `an event that nobody saw fire begins with its window` and `a window joins its event also when it comes behind the answer or stands before the firing`."
+approved = true
+agreed = "the lead, 2026-12-31, 16:17"

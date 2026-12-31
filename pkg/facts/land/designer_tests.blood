@@ -1,5 +1,16 @@
 namespace facts.land
 
+test "a square gives the change in native order, from a hundredth either way through build cost" {
+    let before = DesignerFigures { width: 0, stats: [0i64 for _ in 0..STATS], cost: .Ok(25_000) }
+    let after = before.clone()
+    after.stats[1] = 999
+    after.stats[2] = -999
+    after.stats[3] = -1_000
+    after.stats[STAT_BUILD_COST] = 1_000
+    after.stats[STAT_MAX_STRENGTH_FACTOR] = 20_000
+    assert after.changed(before) == [(3, -1_000), (STAT_BUILD_COST, 1_000)]
+}
+
 test "the subject of the designer's window comes back as it went in" {
     let shown = TemplateShown { template: 7, hour: 1200, stats: [("soft-attack", .Ok("12.5")), ("hardness", .Err("Not recorded"))] }
     assert shown.subject() == "template:7\u{1f}1200\u{1f}soft-attack=+12.5\u{1f}hardness=-Not recorded"

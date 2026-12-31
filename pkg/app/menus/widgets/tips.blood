@@ -4,8 +4,6 @@ namespace app.menus.widgets
 priv const SWITCH_VIEW: str = "Switch View"
 
 priv fn tip_key(id: settings.pages.PlacementId, of: str) -> draw.marks.Key { draw.marks.Key.of(("header tip", id.number, of.clone())) }
-/// Where a control of a header stands, in points of the window.
-priv fn place_in(s: app.menus.Surfaces, given: Given, at: u64, control: widget.core.Control) -> Option<draw.marks.Rect> { if given.page.place_of(at, control) is .Some(rect) { .Some(s.in_points(rect)) } else { .None } }
 
 /// Says the tip of the control or the title of a header under the pointer: the time and what is shown, the countries, what the widget is. Without a pointer that of the
 /// widget the keyboard has just come to. `pointer`: in points of the window. `has_card`: a hover card is shown, which says more than what the widget is.
@@ -19,9 +17,9 @@ pub fn WidgetMenus.tips(mut w: WidgetMenus, mut s: app.menus.Surfaces, given: Gi
     w.arrival = arrival
     let .Some(id) = w.keyed_reading(s, given.app, pointer, now) else { return }
     let .Some(at) = given.page.at(id) else { return }
-    let chip = place_in(s, given, at, .Time)
+    let chip = given.page.place_in_points(at, .Time)
     // Where the time is folded away the button of the settings has it.
-    if chip is .None { if given.app.pages().placement(id) is .Some(placement) { if given.kinds.at(placement.view) is .Some(own) { if !given.kinds.time_kinds(own).is_empty() { chip = place_in(s, given, at, .Menu) } } } }
+    if chip is .None { if given.app.pages().placement(id) is .Some(placement) { if given.kinds.at(placement.view) is .Some(own) { if !given.kinds.time_kinds(own).is_empty() { chip = given.page.place_in_points(at, .Menu) } } } }
     if chip is .Some(rect) { s.show_tip(tip_key(id, "time"), rect, app.menus.Tip { text: time_reading(s, given, at, id, name_of), side: .Left, is_tight: true }) }
 }
 /// The keyboard came to a widget: for a while its header says its time.
@@ -50,7 +48,7 @@ priv fn say_pointed(mut s: app.menus.Surfaces, given: Given, pointer: draw.marks
         let own: view dash.page.WidgetAt = given.page.widgets()[at]
         if own.is_hidden || own.is_excluded || !s.in_points(own.rect).contains(pointer) { continue }
         for control in [widget.core.Control.Time, .Menu, .Country, .ViewMenu, .Measure] {
-            let .Some(rect) = place_in(s, given, at, control) else { continue }
+            let .Some(rect) = given.page.place_in_points(at, control) else { continue }
             if !rect.contains(pointer) { continue }
             let tip = control_tip(s, given, at, own.placement, control, name_of)
             if tip.1.text.is_empty() { continue }
@@ -73,10 +71,10 @@ priv fn control_tip(s: app.menus.Surfaces, given: Given, at: u64, id: settings.p
 }
 /// What the widget is, over its title: from its left edge to its first control.
 priv fn say_title(mut s: app.menus.Surfaces, given: Given, at: u64, pointer: draw.marks.Point) needs { draw.text.Measure, sys.maths.C64 } {
-    let .Some(band) = place_in(s, given, at, .Menu) else { return }
+    let .Some(band) = given.page.place_in_points(at, .Menu) else { return }
     let (spot, id) = (s.in_points(given.page.widgets()[at].rect), given.page.widgets()[at].placement)
     let end = band.x0
-    for control in [widget.core.Control.Country, .Time, .ViewMenu, .Measure, .Expand] { if place_in(s, given, at, control) is .Some(rect) { end = end.min(rect.x0) } }
+    for control in [widget.core.Control.Country, .Time, .ViewMenu, .Measure, .Expand] { if given.page.place_in_points(at, control) is .Some(rect) { end = end.min(rect.x0) } }
     let title = draw.marks.Rect { x0: spot.x0, y0: band.y0, x1: end, y1: band.y1 }
     if end <= spot.x0 || !title.contains(pointer) { return }
     let .Some(placement) = given.app.pages().placement(id) else { return }

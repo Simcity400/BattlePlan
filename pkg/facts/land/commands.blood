@@ -34,6 +34,7 @@ pub struct LeaderCommands { spans: facts.kit.SpanRows, first_hour: i32, start_ho
 impl facts.sweep.Lasting for LeaderCommands {
     fn name() -> str { "leader-commands" }
     fn version() -> u32 { 2 }
+    fn is_joined(found: LeaderCommands) -> bool { found.spans.ended.is_empty() }
     fn is_sound(found: LeaderCommands, first: i32, through: i32) -> bool {
         let hours: Vec<i32> = [name.since for name in found.names]
         let starts: Vec<i32> = [own.span_first for own in found.start_hours]

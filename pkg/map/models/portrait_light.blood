@@ -1,0 +1,156 @@
+/// Lighting of a GUI entity in a designer. The scene stays in daylight
+/// even when the map beneath it has crossed into night.
+namespace map.models
+
+@derive(Copy)
+pub struct PortraitLight {
+    ambient: [[f32; 3]; 6]
+    sun: [f32; 4]
+    specular: f32
+    cubemap: f32
+    middle: f32
+    range: [f32; 2]
+    taps: [f32; 9]
+    threshold: f32
+    emissive: f32
+}
+
+pub fn PortraitLight.read(defines: content.defines_values.Defines) -> PortraitLight needs { sys.maths.C } fails { content.Failure } {
+    let (ambient, sun) = map.base.mesh_colors(defines)?
+    let specular = map.base.define(defines, "NGraphics", "SUN_SPECULAR_INTENSITY")?
+    let middle = map.base.define(defines, "NGraphics", "TONE_MAP_MIDDLE_GREY")?
+    let minimum = map.base.define(defines, "NGraphics", "MIN_HDR_ADJUSTMENT")?
+    let maximum = map.base.define(defines, "NGraphics", "MAX_HDR_ADJUSTMENT")?
+    if minimum < 0.0f32 || maximum <= 0.0f32 || minimum > maximum { fail content.Failure.invalid("Invalid HDR adjustment range for a designer model") }
+    let width = map.base.define(defines, "NGraphics", "BLOOM_WIDTH")?
+    let scale = map.base.define(defines, "NGraphics", "BLOOM_SCALE")?
+    PortraitLight {
+        ambient, sun, specular, middle, range: [minimum, maximum], taps: map.base.glow_taps(width, scale)
+        cubemap: map.base.define(defines, "NGraphics", "CUBEMAP_INTENSITY")?
+        threshold: map.base.define(defines, "NGraphics", "BRIGHT_THRESHOLD")?
+        emissive: map.base.define(defines, "NGraphics", "EMISSIVE_BLOOM_STRENGTH")?
+    }
+}
+
+@derive(Copy)
+struct PortraitMaterial { diffuse: u64, normal: Option<u64>, specular: Option<u64>, advanced: bool }
+
+/// The tangent basis moves with each bone. Blend the three directions
+/// independently, including the handedness of mirrored texture coordinates.
+@derive(Copy)
+struct ModelPoint {
+    place: [f32; 3] = [0.0, 0.0, 0.0]
+    normal: [f32; 3] = [0.0, 0.0, 0.0]
+    tangent: [f32; 3] = [0.0, 0.0, 0.0]
+    bitangent: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+fn ModelPoint.of(sub: content.map.mesh.SubMesh, at: u64) -> ModelPoint {
+    let own = ModelPoint { place: sub.positions[at] }
+    if at < sub.normals.len() { own.normal = sub.normals[at] }
+    if at < sub.tangents.len() {
+        let t = sub.tangents[at]
+        own.tangent = [t[0], t[1], t[2]]
+        own.bitangent = map.base.cross(own.normal, own.tangent)
+        for axis in 0u64..3 { own.bitangent[axis] *= t[3] }
+    }
+    own
+}
+
+fn ModelPoint.moved(own: ModelPoint, transform: content.map.mesh.Transform) -> ModelPoint {
+    ModelPoint {
+        place: transform.transform_point(own.place)
+        normal: transform.transform_vector(own.normal)
+        tangent: transform.transform_vector(own.tangent)
+        bitangent: transform.transform_vector(own.bitangent)
+    }
+}
+
+fn ModelPoint.add(mut own: ModelPoint, other: ModelPoint, weight: f32) {
+    for axis in 0u64..3 {
+        own.place[axis] += other.place[axis] * weight
+        own.normal[axis] += other.normal[axis] * weight
+        own.tangent[axis] += other.tangent[axis] * weight
+        own.bitangent[axis] += other.bitangent[axis] * weight
+    }
+}
+
+fn ModelPoint.normalize_basis(mut own: ModelPoint) {
+    own.normal = map.base.normalize(own.normal)
+    own.tangent = map.base.normalize(own.tangent)
+    own.bitangent = map.base.normalize(own.bitangent)
+}
+
+fn ModelPoint.mapped(own: ModelPoint, sample: [f32; 4], advanced: bool) -> [f32; 3] {
+    let x = sample[if advanced { 1u64 } else { 0u64 }] / 127.5f32 - 1.0f32
+    let y = 1.0f32 - sample[if advanced { 3u64 } else { 1u64 }] / 127.5f32
+    let z = if advanced { (1.0f32 - x * x - y * y).max(0.0f32).sqrt() } else { sample[2] / 127.5f32 - 1.0f32 }
+    let direction: [f32; 3] = [0.0, 0.0, 0.0]
+    for axis in 0u64..3 { direction[axis] = x * own.tangent[axis] + y * own.bitangent[axis] + z * own.normal[axis] }
+    map.base.normalize(direction)
+}
+
+fn EntityView.eye(camera: EntityView) -> [f32; 3] {
+    let horizontal = camera.zoom * camera.pitch[1]
+    [camera.target[0] + horizontal * camera.yaw[1], camera.target[1] + camera.zoom * camera.pitch[0], camera.target[2] + horizontal * camera.yaw[0]]
+}
+
+fn linear_light(value: f32) -> f32 needs { sys.maths.C } {
+    let channel = value / 255.0f32
+    if channel <= 0.04045f32 { channel / 12.92f32 } else { sys.maths.C.pow((channel + 0.055f32) / 1.055f32, 2.4f32) }
+}
+
+/// The filmic curve in the game's scene restore pass, before colour grading.
+fn filmic(value: f32) -> f32 {
+    let square = 0.22f32 * value
+    ((value * (square + 0.03f32) + 0.002f32) / (value * (square + 0.30f32) + 0.06f32)) - 0.01f32 / 0.30f32
+}
+
+fn PortraitLight.ambient_at(light: PortraitLight, normal: [f32; 3]) -> [f32; 3] {
+    let result: [f32; 3] = [0.0, 0.0, 0.0]
+    for axis in 0u64..3 {
+        let n = normal[axis]
+        let side = if n < 0.0f32 { axis * 2 + 1 } else { axis * 2 }
+        for channel in 0u64..3 { result[channel] += n * n * light.ambient[side][channel] }
+    }
+    result
+}
+
+fn PortraitEnvironment.shade(world: PortraitEnvironment, camera: EntityView, point: ModelPoint, material: PortraitMaterial, images: [ModelTexture], uv: [f32; 2], gradient: Gradient, inverse: f32, diffuse: [f32; 4]) -> [f32; 4] needs { sys.maths.C } {
+    let light = world.light
+    // The entity sprite supplies the model.
+    // RenderGuiEntitySprite fixes the sun and disables fog of war.
+    let sun = map.base.subtract([2816.0, 600.0, 848.0], [2931.0, 29.6, 1589.0])
+    let incident = map.base.normalize(map.base.subtract(sun, point.place))
+    let distance = map.base.subtract(camera.eye(), point.place)
+    let eye = map.base.normalize(distance)
+    let halfway = map.base.normalize([incident[0] + eye[0], incident[1] + eye[1], incident[2] + eye[2]])
+    let normal = if material.normal is .Some(at) { point.mapped(images[at].sample(uv, gradient, inverse), material.advanced) } else { point.normal }
+    let ambient = light.ambient_at(normal)
+    let strength = light.sun[3] * map.base.dot(normal, incident).clamp(0.0f32, 1.0f32)
+    let properties: [f32; 4] = if material.specular is .Some(at) { images[at].sample(uv, gradient, inverse) } else { [0.0, 0.0, 0.0, 0.0] }
+    let smoothness = properties[3] / 255.0f32
+    let gloss = if material.advanced { sys.maths.C.exp2(11.0f32 * smoothness) } else { 15.0f32 }
+    let environment: [f32; 4] = if material.advanced { world.reflected(normal, eye, smoothness) } else { [0.0f32; 4] }
+    let grazing = sys.maths.C.pow(1.0f32 - map.base.dot(eye, normal).clamp(0.0f32, 1.0f32), 5.0f32)
+    let dielectric = if material.advanced { 0.4f32 * (properties[1] / 255.0f32) * (properties[1] / 255.0f32) } else { properties[3] / 255.0f32 }
+    let matte = if material.advanced { 1.0f32 - properties[2] / 255.0f32 } else { 1.0f32 }
+    let fresnel = sys.maths.C.pow(1.0f32 - map.base.dot(halfway, incident).clamp(0.0f32, 1.0f32), 5.0f32)
+    let highlight = (gloss + 2.0f32) / 8.0f32 * light.specular * sys.maths.C.pow(map.base.dot(normal, halfway).clamp(0.0f32, 1.0f32), gloss)
+    // The GUI overrides MinMeshAlpha with 0.1. The restore pass uses
+    // this as an emissive weight, not coverage of the sky behind the mesh.
+    let result: [f32; 4] = [0.0, 0.0, 0.0, 0.1]
+    let fog = ((map.base.dot(distance, distance) - 1.0f32) / (150.0f32 * 150.0f32 - 1.0f32)).clamp(0.0f32, 0.35f32) * (1.0f32 - eye[1].abs())
+    let fog_colour: [f32; 3] = [0.12, 0.28, 0.6]
+    for channel in 0u64..3 {
+        let source = diffuse[channel]
+        let reflected = source + (dielectric - source) * matte * matte
+        let specular = highlight * (reflected + (1.0f32 - reflected) * fresnel)
+        let direct = strength * light.sun[channel]
+        let glossy = reflected + (smoothness.max(reflected) - reflected) * grazing
+        let indirect = environment[channel] * light.cubemap * glossy
+        let energy = (ambient[channel] + direct) * source * matte * matte + direct * specular + indirect
+        result[channel] = energy + (fog_colour[channel] - energy) * fog
+    }
+    result
+}

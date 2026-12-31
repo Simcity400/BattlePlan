@@ -79,6 +79,7 @@ pub struct ShownNow {
     pub span: Option<game.time.Extent>
     pub reader: Option<ReaderBinding>
     pub map: settings.map.ViewerOptions
+    pub tile_maps: Vec<TileMap>
     pub graphics: settings.choices.MapChoices
 }
 @derive(Eq, game.json.Serde)
@@ -568,7 +569,7 @@ priv fn Export.previewed(mut exported: Export, mut held: Configuring, token: set
 /// Another recording, branch or map behind the dialog.
 priv fn Export.follow_shown(mut exported: Export, mut held: Configuring, now: ShownNow) fails { settings.machine.Undone } {
     let is_same = held.job.recording == now.recording && held.job.branch == now.branch && held.job.extent == now.extent && held.job.framed.reader == now.reader
-    if is_same && held.job.framed.shows_map_as(now.map, now.graphics) { fail .Unchanged }
+    if is_same && held.job.framed.shows_map_as(now.map, now.tile_maps, now.graphics) { fail .Unchanged }
     if !is_same {
         let opening = ExportConfig.opening(now.extent, now.hour, now.span)
         let hour = std.num.clamp(now.hour, now.extent.first, now.extent.last)
@@ -588,6 +589,7 @@ priv fn Export.follow_shown(mut exported: Export, mut held: Configuring, now: Sh
         exported.history = History.new()
     }
     held.job.framed.map = now.map.clone()
+    held.job.framed.tile_maps = now.tile_maps.clone()
     held.job.framed.graphics = .Some(now.graphics.clone())
     exported.redraw(mut held)
 }

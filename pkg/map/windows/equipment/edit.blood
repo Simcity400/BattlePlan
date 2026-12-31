@@ -3,7 +3,7 @@
 namespace map.windows.equipment
 
 @derive(Copy, Eq)
-pub enum TeamOrder { Recorded, ByName, BySize }
+pub enum TeamOrder { Recorded, ByName, NameDescending, BySize, SizeAscending }
 
 @derive(Copy, Eq)
 pub enum Menu {
@@ -43,6 +43,10 @@ pub struct Edit {
     pub role: Option<u64>
     pub is_role_list_open: bool
     pub tried: Option<Tried>
+    /// Preview of a roster row. Zero previews removing the team.
+    pub tried_team: Option<u64>
+    /// The slot under the pointer, whose part of the drawing lights up.
+    pub pointed: Option<str>
     pub menu: Option<Menu>
     pub comparison: Option<Comparison>
     /// The empty name is the model that the game would take by itself.
@@ -55,6 +59,9 @@ pub struct Edit {
     pub niche: Option<i32>
     pub shows_version: Option<bool>
     pub is_automatic: Option<bool>
+    /// Which duplicate was made from this recording's design and hour.
+    /// A copy keeps its number across saves, even after deleting an earlier copy.
+    pub copy_number: u64
 }
 
 /// None and the empty text are the recorded design.
@@ -69,7 +76,7 @@ pub fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
 }
 
 /// The names that the Rust app writes, in its order.
-priv const NAMES: [str; 15] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic", "ship_group", "compare"]
+priv const NAMES: [str; 18] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic", "ship_group", "compare", "tried_team", "copy", "pointed"]
 priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
     let r = game.json.Reader.new()
     let edit = Edit.default()
@@ -90,7 +97,10 @@ priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
             11 => { edit.shows_version = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
             12 => { edit.is_automatic = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
             13 => { edit.ship_group = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
-            _ => { edit.comparison = if r.null(bytes)? { .None } else { .Some(comparison_of(mut r, bytes)?) } }
+            14 => { edit.comparison = if r.null(bytes)? { .None } else { .Some(comparison_of(mut r, bytes)?) } }
+            15 => { edit.tried_team = if r.null(bytes)? { .None } else { .Some(r.whole(bytes, "u64", std.u64.MAX)?) } }
+            16 => { edit.copy_number = r.whole(bytes, "u64", std.u64.MAX)? }
+            _ => { edit.pointed = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
         }
     }
     form.close(mut r)
@@ -162,7 +172,9 @@ priv fn menu_of(mut r: game.json.Reader, bytes: [u8]) -> Menu fails { game.json.
             let .Some(sort) = held.get_view("sort") else { return .Teams(.Recorded) }
             if sort is .Null { return .Teams(.Recorded) }
             let .Some(by_size) = sort.as_bool() else { fail r.refusal(bytes, "invalid type, expected a boolean") }
-            .Teams(if by_size { .BySize } else { .ByName })
+            let reverse = game.json.bool_at(held, "reverse") ?? false
+            if by_size { .Teams(if reverse { .SizeAscending } else { .BySize }) }
+            else { .Teams(if reverse { .NameDescending } else { .ByName }) }
         }
         _ => fail r.refusal(bytes, "unknown variant `$name`, expected one of `Models`, `Pictures`, `Niches`, `ShipNames`, `Teams`")
     }
@@ -212,6 +224,8 @@ pub fn Edit.text(edit: Edit) -> str {
             .Teams(.Recorded) => "{\"Teams\":{\"sort\":null}}"
             .Teams(.ByName) => "{\"Teams\":{\"sort\":false}}"
             .Teams(.BySize) => "{\"Teams\":{\"sort\":true}}"
+            .Teams(.NameDescending) => "{\"Teams\":{\"sort\":false,\"reverse\":true}}"
+            .Teams(.SizeAscending) => "{\"Teams\":{\"sort\":true,\"reverse\":true}}"
         }
         put_plain(mut out, "menu", shown)
     }
@@ -230,6 +244,9 @@ pub fn Edit.text(edit: Edit) -> str {
     if edit.is_automatic is .Some(own) { put_plain(mut out, "automatic", if own { "true" } else { "false" }) }
     if edit.ship_group is .Some(own) { put_plain(mut out, "ship_group", quoted(own)) }
     if edit.comparison is .Some(own) { put_plain(mut out, "compare", own.text()) }
+    if edit.tried_team is .Some(own) { put_plain(mut out, "tried_team", "$own") }
+    if edit.copy_number != 0 { put_plain(mut out, "copy", "${edit.copy_number}") }
+    if edit.pointed is .Some(own) { put_plain(mut out, "pointed", quoted(own)) }
     out.push("}")
     out
 }
@@ -251,8 +268,39 @@ priv fn put_pair(mut out: str, name: str, slot: str, second: str, other: Option<
 
 // What a click makes of it. Each is another edit; whoever writes the window takes its text.
 
+/// A licensed design carries its original company, even when reopening a
+/// local edit made before the roster was disabled.
+fn Edit.keep_origin_team(mut edit: Edit) {
+    edit.team = .None
+    edit.tried_team = .None
+    if edit.menu is .Some(.Teams(_)) { edit.menu = .None }
+}
+/// The game compares these choices against the original variant. A second
+/// click can undo the first one. Do this for saved edits too, including
+/// those written with the recorded value explicitly selected.
+fn Edit.keep_changes(mut edit: Edit, row: record.tables.domains.economy.VariantDefinitionRow, niche: Option<i32>, automatic: Option<bool>) {
+    if edit.shows_version == .Some(row.append_variant_name != 0) { edit.shows_version = .None }
+    if edit.niche == niche { edit.niche = .None }
+    if edit.is_automatic == automatic { edit.is_automatic = .None }
+    if edit.model is .Some(key) && key == std.text.from_utf8_lossy(row.explicit_entity) { edit.model = .None }
+    if edit.picture is .Some(choice) {
+        let key = std.text.from_utf8_lossy(row.icon)
+        let is_match = row.icon_active == 0 || row.icon_kind == 1 && key == "."
+        let same = match choice {
+            .Automatic => is_match
+            .Artwork(.Sprite(name)) => !is_match && row.icon_kind == 0 && name == key
+            .Artwork(.File(path)) => !is_match && row.icon_kind == 1 && path == key
+        }
+        if same { edit.picture = .None }
+    }
+}
 /// Whether the design itself is another one.
 fn Edit.is_edited(edit: Edit) -> bool { !edit.fit.is_empty() || !edit.levels.is_empty() || edit.role is .Some(_) || edit.team is .Some(_) }
+/// The last Save is the starting point for the next one. Returning to
+/// the recording may itself replace a paid module, level, role or team.
+fn Edit.changes_design(edit: Edit, paid: Edit) -> bool {
+    edit.fit != paid.fit || edit.levels != paid.levels || edit.role != paid.role || edit.team != paid.team
+}
 /// Whether anything of it is another one, also how it looks.
 fn Edit.is_changed(edit: Edit) -> bool { edit.is_edited() || edit.ship_group is .Some(_) || edit.model is .Some(_) || edit.picture is .Some(_) || edit.niche is .Some(_) || edit.shows_version is .Some(_) || edit.is_automatic is .Some(_) }
 
@@ -275,7 +323,7 @@ fn Edit.browsing(edit: Edit, category: Option<str>) -> Edit { Edit { pick: if ed
 fn Edit.closed(edit: Edit) -> Edit { Edit { pick: .None, ..edit.clone() } }
 fn Edit.with_menu(edit: Edit, menu: Option<Menu>) -> Edit { Edit { menu, ..edit.clone() } }
 /// The design with its changes and nothing open.
-fn Edit.without_menus(edit: Edit) -> Edit { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, ..edit.clone() } }
+fn Edit.without_menus(edit: Edit) -> Edit { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, tried_team: .None, pointed: .None, ..edit.clone() } }
 pub fn Edit.design_text(edit: Edit) -> str { Edit { comparison: .None, ..edit.without_menus() }.text() }
 
 /// The recorded module is no change.

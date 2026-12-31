@@ -49,7 +49,7 @@ priv fn still_ask(held: app.turn.Held, recipe: Recipe, places: content.layers.Re
         installation: 0
         partial: if records.partial() is .Some(.Partial { reason, .. }) { .Some(reason.clone()) } else { .None }
         source: .Recorded(held.campaign.known(), records.identity.clone()), capture: records.capture_mode, line: held.campaign.lines[line].clone(), hour: recipe.job.config.first_hour(), places: content.layers.ResolveOptions { compares_later: false, ..places.clone() }
-        kept: settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }, options: options_of(recipe), shown: recipe.settings.clone()
+        kept: settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }, options: options_of(recipe, .None), shown: recipe.settings.clone()
         viewport: recipe.job.source(), projection: map.input.film_projection(recipe.job.framed.projection_scale)
     }
 }

@@ -54,10 +54,11 @@ test "an organisation takes over names from the one it includes, as far as that 
 
 test "policies group their bonuses as the game's table lies, and the first of a name counts" {
     let catalog = content.military.industrial_organisations.policies.Catalog.default()
-    let text = "Made_Policy = { name = P icon = GFX_p visible = { always = yes } available = { has_war = no } equipment_bonus = { made_tank = { made_speed = 0.1 made_speed = 0.5 nothing = 1 } } production_bonus = { other_group = { production_cost_factor = -0.1 } Made_Tank = { made_armor = 1 } } organization_modifier = { made_mod = 2 } } made_policy = { }"
+    let text = "Made_Policy = { name = P icon = GFX_p visible = { always = yes } available = { has_war = no } on_add = { give_points = 1 } on_remove = { give_points = 2 } equipment_bonus = { made_tank = { made_speed = 0.1 made_speed = 0.5 nothing = 1 } } production_bonus = { other_group = { production_cost_factor = -0.1 } Made_Tank = { made_armor = 1 } } organization_modifier = { made_mod = 2 } } made_policy = { }"
     assert content.politics.why_not(try catalog.read_file(content.politics.made_words()?, text, content.politics.made_names())) == ""
     let policy = catalog.policy("MADE_POLICY")?
     assert policy.name == content.politics.word_of("P") && policy.icon == content.politics.word_of("GFX_p") && content.politics.script(policy.visible) == "always=yes" && content.politics.script(policy.available) == "has_war=no" && policy.groups.len() == 2 && content.politics.amounts(policy.organisation_modifiers) == "made_mod=200000"
+    assert content.politics.script(policy.on_add) == "give_points=1" && content.politics.script(policy.on_remove) == "give_points=2"
     assert content.parser.folded_hash(policy.groups[0].0) < content.parser.folded_hash(policy.groups[1].0)
     for group in policy.groups {
         let own: Vec<str> = ["${bonus.name}=${bonus.value}" for bonus in group.1]
@@ -71,7 +72,7 @@ test "policies group their bonuses as the game's table lies, and the first of a 
     assert content.politics.why_not(try catalog.policy("cut")) == "MIO policy cut: $why" && content.politics.why_not(try catalog.policy("made_policy")) == ""
 }
 
-priv const TREES: str = r#"made_base = { icon = GFX_base background = GFX_back equipment_type = { made_tank } research_categories = { made_cat } available = { always = yes } tree_header_text = { text = HEAD x = 3 } tree_header_text = { x = 4 }
+priv const TREES: str = r#"made_base = { icon = GFX_base background = GFX_back equipment_type = { made_tank } research_categories = { made_cat } available = { always = yes } tree_header_text = { text = HEAD x = 3.25 } tree_header_text = { x = 4 }
 	initial_trait = { name = FIRST equipment_bonus = { made_speed = 0.1 } }
 	trait = { token = one name = ONE icon = GFX_one position = { x = 1 y = 2 } equipment_bonus = { made_speed = 0.1 } equipment_bonus = { made_speed = 0.2 } production_bonus = { production_cost_factor = -0.1 } organization_modifier = { made_mod = 0.5 } visible = { has_war = no } }
 	trait = { token = two relative_position_id = one position = { x = -1 y = 3 } parent = { traits = { one } } equipment_bonus = { made_speed = 1 production_cost_factor = 1 } }
@@ -120,7 +121,7 @@ test "trees of traits: what one organisation takes over from another" {
         defer content.script.close_sample(move mount)
         let catalog = content.military.mio_traits.read(mount.layers(), content.politics.made_names())?
         let base = content.politics.given(catalog.tree("made_base")?)?
-        assert base.traits.len() == 5 && base.tree_header_texts.len() == 1 && base.tree_header_texts[0].x == 3 && base.icon is .Some(icon) && icon == "GFX_base"
+        assert base.traits.len() == 5 && base.tree_header_texts.len() == 1 && base.tree_header_texts[0].x_raw == 325_000 && base.icon is .Some(icon) && icon == "GFX_base"
         // Bonuses of one block after the other add up; a block that mixes stats of both kinds counts for nothing.
         assert bonus_list(base.traits[0]) == "made_speed=30000 production_cost_factor=-10000" && base.traits[1].bonuses.is_empty()
         let needs_of: Vec<str> = ["${std.text.join(group.traits, "+")}:${group.required}" for group in base.traits[2].parents]

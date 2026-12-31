@@ -5,7 +5,8 @@
 ///         match drawn { .Ok(still) => form.picture(place, still), .Err(why) => form.warn("Equipment model: $why") }
 ///     } else { form.wait() }
 ///
-///     let drawn = draw_portraits(portraits.take_wanted(), layers, basis.models()?, decode)      // on any thread, beside the pictures
+///     let light = portrait_light(layers, lent.defines)
+///     let drawn = draw_portraits(portraits.take_wanted(), layers.presentation(), basis.models()?, decode, light)
 ///     portraits.arrive(move drawn, mut host, card, mut uploads)?                         // between two pictures, then the window once more
 ///
 /// One for a campaign's host. Rust keeps the last large one and draws the small ones anew each time that the window is written.
@@ -30,7 +31,7 @@ pub fn ModelAsk.name(ask: ModelAsk, looks: Option<view ModelLooks>, roster: cont
 }
 /// The tag that a country dresses in and the culture of its models, as far as the hour tells them.
 @derive(Eq)
-pub struct ModelLooks { cosmetic: Option<str>, culture: Option<str> }
+pub struct ModelLooks { pub cosmetic: Option<str>, pub culture: Option<str> }
 /// The frame holds what `record.derive.names.MODEL_READS` names. It goes through all countries, half a millisecond, so whoever asks at every click keeps it.
 pub fn ModelLooks.of(frame: record.derive.Frame, owner: u32) -> ModelLooks {
     if !frame.is_complete(.CountryLinks) { return ModelLooks.among([], .None) }
@@ -45,7 +46,7 @@ fn ModelLooks.among(countries: [record.derive.names.ModelCountry], slot: Option<
 }
 
 @derive(Eq, Hash)
-pub struct PortraitAsk { pub model: str, pub side: u32, pub broadside: bool = false }
+pub struct PortraitAsk { pub model: str, pub side: u32, pub camera: map.models.PortraitView = .Equipment }
 /// Those that are on the card, those that can't be drawn with the reason, and those that somebody waits for.
 pub struct Portraits {
     held: Vec<(PortraitAsk, Result<map.windows.host.Still, str>)>
@@ -57,9 +58,9 @@ pub fn Portraits.new() -> Portraits { Portraits { held: [], wanted: [], drawing:
 /// Those that are on the card or can't be drawn, for whoever writes a window beside this one.
 pub fn Portraits.drawn(portraits: Portraits) -> Portraits { Portraits { held: portraits.held.clone(), ..Portraits.new() } }
 /// None: it is not drawn yet, and is wanted from now on. A search: also in a frame.
-pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32, broadside: bool = false) -> Option<Result<map.windows.host.Still, str>> {
-    for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.broadside == broadside && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
-    let ask = PortraitAsk { model: model.clone(), side, broadside }
+pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32, camera: map.models.PortraitView = .Equipment) -> Option<Result<map.windows.host.Still, str>> {
+    for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.camera == camera && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
+    let ask = PortraitAsk { model: model.clone(), side, camera }
     if !portraits.wanted.contains(ask) && !portraits.drawing.contains(ask) { portraits.wanted.push(ask) }
     .None
 }
@@ -71,11 +72,44 @@ pub fn Portraits.take_wanted(mut portraits: Portraits) -> Vec<PortraitAsk> {
 }
 
 pub struct Drawn { pub ask: PortraitAsk, pub picture: Result<content.image.Rgba, str> }
+/// Read the same presentation overrides as the map before lending the
+/// presentation layers to the drawing workers.
+pub fn portrait_light(layers: content.layers.Layers, source: Result<view content.defines_values.Defines, content.Refused>) -> Result<map.models.PortraitLight, str> needs { content.Reading, lua.Native, sys.maths.C } {
+    let defines = match source { .Ok(held) => held, .Err(e) => return .Err(e.why.clone()) }
+    if layers.presentation_defines() is .Some(_) {
+        return (try map.models.PortraitLight.read(content.defines.graphics_for(defines, layers))).map_err({ move e => e.why })
+    }
+    (try map.models.PortraitLight.read(defines)).map_err({ move e => e.why })
+}
+
 /// Draws them side by side, each as M9 draws a model that stands still. Never in a frame: 5 to 30 ms for a large one (my guess), of which most is
 /// the reading of its textures.
-pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading } {
+pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, light: Result<map.models.PortraitLight, str>) -> Vec<Drawn> needs { content.Reading, sys.maths.C } {
+    // Entries in one gallery share a camera and a backdrop. Prepare that
+    // picture once, even if several models are waiting to be drawn.
+    let sun = match light {
+        .Ok(held) => held
+        .Err(why) => return [Drawn { ask: ask.clone(), picture: .Err(why.clone()) } for ask in asks]
+    }
+    let world: Option<Result<map.models.PortraitEnvironment, content.Failure>> = if std.slice.any(asks, { ask => ask.camera != .Equipment }) {
+        .Some(try map.models.PortraitEnvironment.read(layers, decode, sun))
+    } else { .None }
+    let scenes: Vec<(map.models.PortraitView, Result<map.models.PortraitScene, content.Failure>)> = []
+    if world is .Some(.Ok(ready)) {
+        for ask in asks {
+            if ask.camera == .Equipment || scenes.any({ held => held.0 == ask.camera }) { continue }
+            scenes.push((ask.camera, try map.models.PortraitScene.read(ask.camera, layers, ready)))
+        }
+    }
     std.tasks.par_map(asks) { ask =>
-        let made = try map.models.portrait(layers, models.roster, models.textures, decode, ask.model, ask.side, ask.broadside)
+        if ask.camera != .Equipment && world is .Some(.Err(e)) { return Drawn { ask: ask.clone(), picture: .Err(e.why.clone()) } }
+        let scene: Option<view map.models.PortraitScene> = if scenes.find_index({ held => held.0 == ask.camera }) is .Some(at) {
+            match scenes[at].1 {
+                .Ok(held) => .Some(held)
+                .Err(e) => return Drawn { ask: ask.clone(), picture: .Err(e.why.clone()) }
+            }
+        } else { .None }
+        let made = try map.models.portrait(layers, models.roster, models.textures, decode, ask.model, ask.side, ask.camera, scene)
         let picture: Result<content.image.Rgba, str> = match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
         Drawn { ask: ask.clone(), picture }
     }

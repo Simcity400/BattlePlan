@@ -136,6 +136,7 @@ pub fn Facts.none() -> Facts {
 pub fn Facts.ideas(facts: Facts) -> Result<view content.politics.ideas.IdeaContent, str> from { facts } { facts.ideas.own.lent() }
 pub fn Facts.characters(facts: Facts) -> Result<view content.names.characters.Cast, str> from { facts } { facts.characters.own.lent() }
 pub fn Facts.projects(facts: Facts) -> Result<view content.military.special_projects.Catalog, str> from { facts } { facts.projects.own.lent() }
+pub fn Facts.equipment_groups(facts: Facts) -> Result<view content.names.equipment.groups.Groups, str> from { facts } { facts.groups.lent() }
 /// Nothing: nobody has read them yet.
 pub fn Facts.organisations(facts: Facts) -> Option<Result<view content.military.mio_traits.Catalog, str>> from { facts } { if facts.organisations.is_read { .Some(facts.organisations.own.lent()) } else { .None } }
 pub fn Facts.traits(facts: Facts) -> Result<view TraitDatabases, str> from { facts } { facts.traits.own.lent() }
@@ -311,7 +312,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             .Err(failure) => .Ideas { ideas: Part.refused(failure.why.clone()), characters: Part.refused(failure.why.clone()) }
         }
         .Organisations => {
-            let read = try layers.kept_in_place_after("organisations", "4", ["names"], { stack => try content.military.mio_traits.read(stack, known.names) })
+            let read = try layers.kept_in_place_after("organisations", "5", ["names"], { stack => try content.military.mio_traits.read(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))

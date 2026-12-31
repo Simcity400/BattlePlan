@@ -282,6 +282,13 @@ test "incomplete NavalResults is told even when NavalBattles is whole" {
         let notes = Notes.none()
         note_battles(on, 0, mut notes)
         assert notes.told.contains("Some hours do not hold naval results, so battles then may be shortened or missing.")
+        on.found[0].naval_battles = .None
+        for run in mut on.recording.runs { run.directory.finished = true }
+        on.could_not(.Unreadable(.CutShort))
+        let refused = Notes.none()
+        note_battles(on, 0, mut refused)
+        assert refused.told.contains(record.file.Refused.CutShort.text())
+        assert !refused.told.contains("The battles of this recording are not worked out yet.")
     }
 }
 

@@ -1,0 +1,36 @@
+/// Whether land that was kept over many pictures is still the land that a whole picture has: for measures (`parity_m2 flight .. proves`), never while somebody plays.
+namespace map.view
+
+/// How the last picture came to its land, and how many texels of it are others than when all of it is drawn now with the same numbers. Nothing where it was drawn whole anyway. With several samples a pixel their means are compared, for nobody reads the samples back. Behind the picture,
+/// once that was sent: the scene is free then. `only_mended`: only where pieces of the ground were drawn anew. What is kept stays as it is, so what goes wrong once is seen from then on.
+pub fn View.compare_land(mut view_: View, world: map.world.World, only_mended: bool, mut card: wgpu.Card) -> Option<(str, u64)> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let key = if view_.key.half is .Rest && view_.first_key is .Some(first) { first.ground } else { view_.key.ground }
+    let targets: view Targets = view_.targets[0]
+    if only_mended && (key.land != .Mended || key.land_pieces == 0) { return .None }
+    if key.land == .Drawn && !view_.passes.ground.is_empty() { return .Some(("drawn ${view_.passes.ground[0].land_moved(view_.constants)}", 0)) }
+    if key.land == .Drawn || view_.passes.ground.is_empty() || world.parts.ground.is_empty() { return .None }
+    let (kept, scene) = (targets.picture(.KeptLand), targets.picture(.Scene))
+    let ours: Vec<u8> = []
+    if targets.has(.Samples) {
+        let first = card.encoder()
+        let join = first.render("kept land joined", [wgpu.ColorAttachment { view: kept.view_, load: .Load, resolve: .Some(scene.view_) }], .None)
+        join.end()
+        let _ = card.send_one(first.finish()?)?
+        ours = card.read_texture(scene.texture, scene.format, scene.size.width, scene.size.height)?
+    } else { ours = card.read_texture(kept.texture, kept.format, kept.size.width, kept.size.height)? }
+    let encoder = card.encoder()
+    let pass = targets.scene_pass("land compared", .Clear, mut encoder)
+    view_.passes.ground[0].draw_land(world.parts.ground[0], view_.constants, 0, mut pass)
+    pass.end()
+    targets.resolve(mut encoder)
+    let _ = card.send_one(encoder.finish()?)?
+    let whole = card.read_texture(scene.texture, scene.format, scene.size.width, scene.size.height)?
+    let others: u64 = 0
+    // Four halves a texel. Rows that are equal are passed over in one.
+    let row = kept.size.width.to_u64() * 8
+    for y in 0..kept.size.height.to_u64() {
+        if ours[y * row..(y + 1) * row] == whole[y * row..(y + 1) * row] { continue }
+        for x in 0..kept.size.width.to_u64() { if ours[y * row + x * 8..y * row + x * 8 + 8] != whole[y * row + x * 8..y * row + x * 8 + 8] { others += 1 } }
+    }
+    .Some((match key.land { .Renewed => "renewed", .Kept => "kept", .Mended => "mended ${key.land_pieces}", .Drawn => "drawn" }, others))
+}

@@ -10,6 +10,13 @@ fn Edit.settings(edit: Edit, template: Template) -> Edit {
         new = .Some(own.allow_new_equipment != 0)
         foreign = .Some(own.allow_foreign_equipment != 0)
     }
+    let excluded = excluded_now(edit, template)
+    excluded.sort()
+    let forbidden = forbidden_now(edit, template)
+    let ordered: Option<Vec<u32>> = match move forbidden {
+        .Some(types) => { types.sort(); .Some(types) }
+        .None => .None
+    }
     Edit {
         priority: if edit.priority is .Some(_) { edit.priority } else { template.priority() }
         icon: .Some(edit.icon ?? template.symbol)
@@ -19,7 +26,8 @@ fn Edit.settings(edit: Edit, template: Template) -> Edit {
         model_category: chosen_category(edit, template)
         allow_new: if edit.allow_new is .Some(_) { edit.allow_new } else { new }
         allow_foreign: if edit.allow_foreign is .Some(_) { edit.allow_foreign } else { foreign }
-        excluded: .Some(excluded_now(edit, template))
+        excluded: .Some(excluded)
+        forbidden: ordered
     }
 }
 
@@ -31,15 +39,37 @@ fn renamed(view_: map.windows.host.WindowView, title: str, texts: content.texts.
     game.text.trim(title) != before
 }
 
-fn changed(view_: map.windows.host.WindowView, title: str, texts: content.texts.localisation.Localisation, template: Template, edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout) -> bool {
-    if renamed(view_, title, texts, template) { return true }
-    if view_.saved_edit is .None && !edit.is_edited() { return false }
-    let .Ok(saved) = try Edit.read(view_.saved_edit) else { return true }
-    if edit.settings(template) != saved.settings(template) { return true }
-    if edit.changes == saved.changes { return false }
-    if editing is .Some(own) { return layout != own.original() }
-    if template.layout is .Ok(recorded) { return layout != saved.plain_layout(recorded) }
-    false
+@derive(Copy, Eq)
+enum Action { Unchanged, Rename, Update, Save }
+
+/// The save caption compares the template with its source.
+/// Reset records work in the grids or model selector even if
+/// the resulting composition is identical to the original.
+@derive(Copy, Eq)
+struct Revision { action: Action = .Unchanged, can_reset: bool = false }
+
+fn revision_of(view_: map.windows.host.WindowView, title: str, texts: content.texts.localisation.Localisation, template: Template, edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout) -> Revision {
+    let name = renamed(view_, title, texts, template)
+    if !name && view_.saved_edit is .None && !edit.is_edited() { return Revision {} }
+    let .Ok(saved) = try Edit.read(view_.saved_edit) else { return Revision { action: .Save, can_reset: true } }
+    let touched = edit.changes != saved.changes
+    let new_hq = view_.is_draft && edit.blank && template.is_hq()
+    let reset = new_hq || touched || edit.model != saved.model || edit.model_category != saved.model_category
+    let empty = !layout.regiments.cells.any({ cell => cell.occupied })
+    if touched {
+        let different = if editing is .Some(own) { layout != own.original() }
+            else if template.layout is .Ok(recorded) { layout != saved.plain_layout(recorded) } else { false }
+        if different { return Revision { action: .Save, can_reset: true } }
+    }
+    let now = edit.settings(template)
+    let was = saved.settings(template)
+    if !empty && name && !view_.is_draft && now.priority == was.priority && now.allow_new == was.allow_new && now.excluded == was.excluded {
+        return Revision { action: .Rename, can_reset: reset }
+    }
+    if !empty && (name || now.priority != was.priority || now.allow_new != was.allow_new || now.excluded != was.excluded || now.forbidden != was.forbidden || now.icon != was.icon || now.names != was.names) {
+        return Revision { action: .Update, can_reset: reset }
+    }
+    Revision { action: if now != was || name { .Save } else { .Unchanged }, can_reset: reset }
 }
 
 /// Only the first structural failure is shown, followed by any cost failures.
@@ -56,9 +86,10 @@ fn can_pay(held: i64, cost: i64) -> bool { held / 100_000 * 100_000 >= cost }
 struct Saving {
     reasons: Vec<str> = []
     gaps: Vec<str> = []
+    impact: Impact = Impact {}
 }
 fn Saving.allowed(saving: Saving) -> bool { saving.reasons.is_empty() && saving.gaps.is_empty() }
-fn Saving.prices(mut saving: Saving, price: Result<i64, str>, funds: Result<i64, str>, delta: Result<i64, str>, power: Option<i64>) {
+fn Saving.experience(mut saving: Saving, price: Result<i64, str>, funds: Result<i64, str>) {
     match price {
         .Err(why) => saving.gaps.push(why.clone())
         .Ok(cost) => if cost > 0 {
@@ -68,6 +99,8 @@ fn Saving.prices(mut saving: Saving, price: Result<i64, str>, funds: Result<i64,
             }
         }
     }
+}
+fn Saving.deployment(mut saving: Saving, delta: Result<i64, str>, power: Option<i64>) {
     match delta {
         .Err(why) => saving.gaps.push(why.clone())
         .Ok(cost) => if cost > 0 {
@@ -99,5 +132,7 @@ fn Saving.hover(saving: Saving, texts: content.texts.localisation.Localisation, 
     if power is .Some((old, now)) && old != now {
         lines.push(filled_text(texts, "DESIGNER_HQ_CP_COST_CHANGE", [("OLD", .Fixed5(old)), ("NEW", .Fixed5(now))]))
     }
-    map.windows.host.Hover { body: body_of(lines), missing: saving.gaps.clone() }
+    let missing = saving.gaps.clone()
+    for why in saving.impact.gaps { missing.push(why.clone()) }
+    map.windows.host.Hover { body: body_of(lines), later: body_of(saving.impact.lines), missing }
 }

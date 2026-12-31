@@ -70,7 +70,7 @@ test "a saved name survives a mod change in government, stability, events and la
         assert facts.shared.state_name(9, .Some(b"North Coast"), .None) == facts.shared.plain_text("North Coast")
         let port = facts.shared.PlaceQuery { province: 1, rename: .Some(std.bytes.of_str("Port Royal")) }
         assert facts.shared.province_name(port) == facts.shared.plain_text("Port Royal")
-        assert event_description("test.1", .None, .Said("The day has come")) == facts.shared.plain_text("The day has come")
+        assert event_description("test.1", .None, .Said("The day has come")).row == facts.shared.plain_text("The day has come")
         for key in ["GER_leader", "[GetName] of GER", r"$NAME$ of GER"] {
             assert facts.kit.text_of(key) == text_in_part(key, "changed mod")
         }
@@ -79,7 +79,7 @@ test "a saved name survives a mod change in government, stability, events and la
 
 test "an unreadable event is told by its word, with the reason" {
     provide { facts.kit.Plain(.Ok(12)) } {
-        assert event_title("test.1", .None).0 == text_in_part("test.1", "no game")
+        assert event_title("test.1", .None).0.row == text_in_part("test.1", "no game")
     }
 }
 

@@ -340,6 +340,35 @@ fn Telling.commander_name(telling: Telling, mut w: Work, who: Commander) -> str 
     fail refused("character ${row.character} referenced unit leader name ${if row.name is .NotRecorded { "not recorded" } else { "capture unavailable" }}")
 }
 fn Telling.leader_name(telling: Telling, row: record.tables.domains.intelligence.UnitLeaderRow) -> str fails { content.Refused } { telling.stored(row.inherited_text_b, "unit leader ${row.id} name")? }
+
+/// A leader event needs only the category for its portrait. In an
+/// operative report the two names are independent, even when a codename
+/// group has yet to arrive.
+pub struct EventLeader {
+    pub category: i32
+    pub name: Option<Result<str, str>> = .None
+    pub codename: Option<Result<str, str>> = .None
+}
+pub fn Telling.event_leader(telling: Telling, mut d: Describer, character: u32, details: bool) -> Option<EventLeader> fails { content.Refused } {
+    let x = script.texts.Expander.new()
+    let w = telling.open(mut d, mut x, script.triggers.EventScopes.new([]))
+    let found = try telling.commander_of(mut w, character)
+    let person: Option<EventLeader> = .None
+    if found is .Ok(.Some(who)) {
+        let leader = EventLeader { category: telling.category(who) }
+        if details {
+            leader.name = .Some(event_name(try telling.commander_name(mut w, who)))
+            if leader.category == 3 { leader.codename = .Some(event_name(try telling.codename(mut w, who))) }
+        }
+        person = .Some(leader)
+    }
+    let _ = w.close(mut d, mut x)
+    if found is .Err(why) { fail why.clone() }
+    person
+}
+priv fn event_name(move found: Result<str, content.Refused>) -> Result<str, str> {
+    match move found { .Ok(name) => .Ok(name), .Err(why) => .Err(why.why.clone()) }
+}
 /// The name under which an operative works.
 fn Telling.codename(telling: Telling, mut w: Work, who: Commander) -> str fails { content.Refused } {
     telling.texts.given.world.look_at(.UnitLeaders)

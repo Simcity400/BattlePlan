@@ -9,7 +9,7 @@ priv fn every_window(given: map.windows.organisation.OrganisationGiven, details:
     let view_ = map.windows.host.WindowView {}
     let event = map.windows.event.EventWindow.new()
     let shown = map.windows.event.Shown {
-        is_news: true, is_offered: false, title: .Ok("Anschluss"), description: .Err("Not recorded"), picture: .Ok("GFX_news_event_001"), stand_in: "GFX_report_event_generic"
+        kind: .News, is_offered: false, title: .Ok("Anschluss"), description: .Err("Not recorded"), picture: .Ok("GFX_news_event_001"), stand_in: "GFX_report_event_generic"
         choices: [map.windows.event.Choice { text: .Ok("Good."), is_chosen: true }], note: .None, seen: ["Germany"]
     }
     let first = try event.show(given.given, shown, view_)

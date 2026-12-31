@@ -10,7 +10,7 @@ priv const TRACKS: str = "common/doctrines/tracks/made.txt"
 /// The files of the game: a doctrine for each way to a tactic, in a file of its own.
 priv const FILES: [(str, str); 8] = [
     ("hoi4.exe", "exe"), ("dlc/readme.txt", ""), (TRACKS, "made_track = { name = TRACK }"), (DOCTRINES, "made_sub = { name = CHANGED track = made_track enable_tactic = made_tactic }")
-    ("common/doctrines/subdoctrines/other.txt", "kept_sub = { name = KEPT track = made_track rewards = { made_reward = { mastery = 5 enable_tactic = made_tactic } } }")
+    ("common/doctrines/subdoctrines/other.txt", "kept_sub = { name = KEPT track = made_track rewards = { made_reward = { mastery = 5 enable_tactic = made_tactic } } } other_sub = { name = OTHER track = made_track available = { is_in_tech_sharing_group = made_policy } enable_tactic = other_tactic }")
     ("common/special_projects/projects/made.txt", "made_project = { narrative = { name = P } }"), ("common/decisions/made.txt", "made_group = { made_decision = { name = D } }")
     ("common/characters/made.txt", "characters = { made_person = { name = N advisor = { idea_token = made_advisor } } }")
 ]

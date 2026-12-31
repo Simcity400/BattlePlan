@@ -33,6 +33,13 @@ impl script.triggers.Host<Expander> for Teller {
         }
         texts.expand_in_scopes(mut x, mut e, text, scopes)?
     }
+    fn focus_name(host: Self, mut x: Expander, name: str, country: u32) -> str fails { content.Refused } {
+        let .Some(lent) = host.texts.effects else { fail refused("the names of national focuses are not lent here") }
+        let d = script.effects.Describer.new()
+        let told = try script.effects.Telling.of(host.texts, lent, "has_completed_focus", host.texts.country).focus_called(mut d, mut x, name, country)
+        x.miss(d.missing)
+        told?
+    }
     fn phase(host: Self, mut _x: Expander, id: u64) -> Option<Vec<u8>> { if host.battle is .Some(words) { words.phases.get_cloned(id) } else { .None } }
     fn tactic_name(host: Self, mut _x: Expander, stored: [u8]) -> Vec<u8> fails { content.Refused } {
         let .Some(words) = host.battle else { fail refused("no tactic is told here") }

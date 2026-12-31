@@ -81,7 +81,8 @@ fn names_in(bytes: [u8]) -> FoundNames {
     while at < end {
         let byte = bytes[at]
         at += 1
-        if byte <= ' ' || byte is '=' | '<' | '>' | 0xff { continue }
+        // At the start of a token the lexer skips a lone '?' and takes parentheses and commas separately.
+        if byte <= ' ' || byte is '=' | '<' | '>' | '?' | '(' | ')' | ',' | 0xff { continue }
         if byte is '{' | '}' {
             is_value = false
             continue

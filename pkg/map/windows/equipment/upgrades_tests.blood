@@ -1,0 +1,47 @@
+namespace map.windows.equipment
+
+test "the maximum follows the first missing research but the level describes every threshold" {
+    let d = "$"
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("TRIGGER_FULLFILLED_PREFIX", "yes"), ("TRIGGER_UNFULLFILLED_PREFIX", "no")
+        ("TRIGGER_HAS_TECH", "research ${d}TECH${d}"), ("EQUIPMENT_UPGRADE_LEVEL_AND_UP", "from ${d}LEVEL${d}")
+        ("first", "Early"), ("later", "Late")
+    ])?
+    let upgrade = content.names.equipment.design.UpgradeDesign {
+        currency: .Land, r#linear: .None, max_level: .Some(8), resource_thresholds: []
+        level_requirements: [(2, .Ok([std.bytes.of_str("first")])), (5, .Ok([std.bytes.of_str("later")]))]
+    }
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    let early = limits_of(texts, upgrade, .Ok(known.clone()), true)?
+    assert early.maximum == 1 && early.blocked == ["      research Early"]
+    assert early.lines == ["no from 2", "      research Early", "no from 5", "      research Late"]
+    let _ = known.insert("first")
+    let mid = limits_of(texts, upgrade, .Ok(known.clone()), true)?
+    assert mid.maximum == 4 && mid.blocked == ["      research Late"] && mid.lines[0] == "yes from 2"
+    assert limits_of(texts, upgrade, .Ok(known.clone()), false)?.maximum == 8
+    let _ = known.insert("later")
+    assert limits_of(texts, upgrade, .Ok(known), true)?.maximum == 8
+}
+
+test "a level replaces the previous resource threshold, including on the way down" {
+    let steel = std.bytes.of_str("metal")
+    let fuel = std.bytes.of_str("oil")
+    let upgrade = content.names.equipment.design.UpgradeDesign {
+        currency: .Land, r#linear: .None, max_level: .Some(7), level_requirements: []
+        resource_thresholds: [(5, [(fuel.clone(), .Ok(200_000))]), (2, [(steel.clone(), .Ok(100_000))]), (6, [(fuel.clone(), .Ok(200_000))])]
+    }
+    assert resource_change(upgrade, 1, 2)? == [("metal", 100_000)]
+    assert resource_change(upgrade, 4, 5)? == [("metal", -100_000), ("oil", 200_000)]
+    assert resource_change(upgrade, 5, 4)? == [("oil", -200_000), ("metal", 100_000)]
+    assert resource_change(upgrade, 5, 6)?.is_empty()
+}
+
+test "downgrade effects reverse all three kinds of stat term" {
+    let group = content.names.equipment.design.StatGroup.default()
+    group.add.push(content.names.equipment.design.StatValue { index: 1, value: 200_000 })
+    group.average.push(content.names.equipment.design.StatValue { index: 2, value: -100_000 })
+    group.multiply.push(content.names.equipment.design.StatValue { index: 3, value: -1_500 })
+    let down = step_stats(group, false)
+    assert down.add[0].value == -200_000 && down.average[0].value == 100_000 && down.multiply[0].value == 1_500
+    assert step_stats(down, false) == group && step_stats(group, true) == group
+}

@@ -73,13 +73,20 @@ test "a choice out of a file names only texts that are there" {
 
 /// From which hour on the end of a run tells its events, and how many it tells, when those with the numbers `later` come a day after it was taken up, in this order. `before`:
 /// the numbers that the run had seen by then; the rows of these events are gone, as the recorder lets them go after some hours.
-priv fn taken_up(before: [u32], later: [i64]) -> (Option<i32>, u64) {
+priv fn taken_up(before: [u32], later: [i64]) -> (Option<i32>, u64) { taken_up_as([(number, false) for number in before], [(number, SCRIPT_EVENT) for number in later]) }
+/// The same with which of the older ones were answered, and with the kind of each row that comes.
+priv fn taken_up_as(before: Vec<(u32, bool)>, later: Vec<(i64, i64)>) -> (Option<i32>, u64) {
     let known: Map<u32, NumberSeen> = Map.new()
-    for number in before { known.insert(number, NumberSeen { hour: START - 5, row: 0, is_answered: false }) }
+    for (number, is_answered) in before { known.insert(number, NumberSeen { hour: START - 5, row: 0, is_answered }) }
+    let window: record.tables.base.EventPresentation = record.rows.Value.zero()
+    window.token = .Value(std.bytes.of_str("news.1"))
+    window.title = .Value(std.bytes.of_str("Title"))
+    window.options = .Value([])
     let sweep = ChoiceSweep.of_last(START, move known)
     let reads = facts.sweep.Sweep.reads(sweep)
     let rows: Vec<(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)> = [(facts.kit.key(GENERATION, 9 + at), [
-        (HOUR, count(START.to_i64() + 24)), (READ_HOUR, count(START.to_i64() + 24)), (KIND, count(SCRIPT_EVENT)), (ACTOR_ID, count(1)), (ACTOR_SLOT, count(5)), (EVENT_INSTANCE, count(later[at])), (TOKEN, facts.kit.text("news.1"))
+        (HOUR, count(START.to_i64() + 24)), (READ_HOUR, count(START.to_i64() + 24)), (KIND, count(later[at].1)), (ACTOR_ID, count(1)), (ACTOR_SLOT, count(5)), (EVENT_INSTANCE, count(later[at].0)), (TOKEN, facts.kit.text("news.1"))
+        (PRESENTATION, packed(Option<record.tables.base.EventPresentation>.Some(record.tables.base.EventPresentation { instance: later[at].0.to_u32(), ..window.clone() })))
     ]) for at in 0..later.len()]
     let after = filled(facts.kit.FEED_EVENTS, reads, rows)
     let nothing = facts.kit.without(after.clone(), 0)
@@ -92,7 +99,7 @@ priv fn taken_up(before: [u32], later: [i64]) -> (Option<i32>, u64) {
     }
     facts.sweep.Sweep.end(mut sweep, START + 24)
     let told = sweep.is_told_from()
-    let asked: Vec<ChoiceEvent> = [event.clone() for event in sweep.found().events if event.what == .CountryEvent]
+    let asked: Vec<ChoiceEvent> = [event.clone() for event in sweep.found().events if event.what is .CountryEvent | .Shown | .Option]
     (told, asked.len())
 }
 test "the end of a run tells the events behind its first hour, but for one that may have waited before" {
@@ -102,6 +109,15 @@ test "the end of a run tells the events behind its first hour, but for one that 
     // The feed doesn't tell the events of an hour in the order of their numbers.
     assert taken_up([70, 72, 71], [75, 73, 74]) == (Option<i32>.Some(START + 1), 3u64) && taken_up([70, 72], [75, 71]) == (Option<i32>.Some(START + 25), 2u64)
     assert ChoiceSweep.new().is_told_from() is .None
+}
+test "the end of a run leaves an hour to the whole sweep when a window in it may begin a row or join an answered one" {
+    let (certain, uncertain) = (Option<i32>.Some(START + 1), Option<i32>.Some(START + 25))
+    // Its event fires in the same hour, in either order.
+    assert taken_up_as([(70, false)], [(73, PRESENTED), (73, SCRIPT_EVENT)]) == (certain, 2u64) && taken_up_as([(70, false)], [(73, SCRIPT_EVENT), (73, PRESENTED)]) == (certain, 2u64)
+    // One that waited before belongs to an older row, with its answer.
+    assert taken_up_as([(70, false)], [(70, PRESENTED)]) == (certain, 0u64) && taken_up_as([(70, false)], [(70, PRESENTED), (70, EVENT_OPTION)]) == (certain, 0u64)
+    // Nobody saw it fire, or it was answered before.
+    assert taken_up_as([(70, false)], [(73, PRESENTED)]) == (uncertain, 1u64) && taken_up_as([(70, true)], [(70, PRESENTED)]) == (uncertain, 1u64)
 }
 
 priv fn struck(is_refused: bool) -> FoundFeed {
@@ -362,6 +378,172 @@ test "a focus refund after a rate change cannot silently increase spending and g
     }
 }
 
+priv fn offered_events(reads: [facts.kit.Field], repeat: bool = false, window_hour: i32 = START, character: u32 = 0) -> facts.kit.TableAt {
+    let shown: record.tables.base.EventPresentation = record.rows.Value.zero()
+    shown.kind = .Leader
+    shown.instance = 7
+    shown.token = .Value(std.bytes.of_str("custom.4"))
+    shown.title = .Value(std.bytes.of_str("Title"))
+    shown.description = .Value(std.bytes.of_str("Description"))
+    shown.option_count = 4
+    shown.options = .Value([record.tables.base.OfferedOption { ordinal: .Some(number), label: .Some(std.bytes.of_str("Same")) } for number in [1u32, 3]])
+    let other = record.tables.base.EventPresentation { kind: .Normal, ..shown.clone() }
+    let second = record.tables.base.EventPresentation {
+        instance: 8, kind: .Normal, title: .Value(std.bytes.of_str("Second"))
+        options: .Value([record.tables.base.OfferedOption { ordinal: .Some(0), label: .Some(std.bytes.of_str("Another")) }])
+        ..shown.clone()
+    }
+    let hour = count(START.to_i64())
+    let read = count(window_hour.to_i64())
+    let token = facts.kit.text("custom.4")
+    let scope: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    scope.country = 1
+    scope.country_id = .Some(1)
+    if character != 0 { scope.references[0] = (character.to_u64() << 32) | 1 }
+    let scopes: Vec<record.tables.base.EventFeedScope> = [scope]
+    let rows: Vec<(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)> = [
+        (facts.kit.key(0, 1), [(HOUR, hour.clone()), (READ_HOUR, hour.clone()), (KIND, count(8)), (EVENT_INSTANCE, count(7)), (TARGET_SLOT, count(5)), (TOKEN, token.clone()), (SCOPES, packed(scopes))])
+        (facts.kit.key(0, 2), [(HOUR, hour.clone()), (READ_HOUR, read.clone()), (KIND, count(131)), (ACTOR_SLOT, count(6)), (PRESENTATION, packed(Option<record.tables.base.EventPresentation>.Some(other.clone())))])
+        (facts.kit.key(0, 3), [(HOUR, hour.clone()), (READ_HOUR, read.clone()), (KIND, count(131)), (ACTOR_SLOT, count(5)), (PRESENTATION, packed(Option<record.tables.base.EventPresentation>.Some(shown)))])
+        (facts.kit.key(0, 4), [(HOUR, hour.clone()), (READ_HOUR, read.clone()), (KIND, count(131)), (ACTOR_SLOT, count(6)), (PRESENTATION, packed(Option<record.tables.base.EventPresentation>.Some(other)))])
+        (facts.kit.key(0, 5), [(HOUR, hour.clone()), (READ_HOUR, hour.clone()), (KIND, count(10)), (EVENT_INSTANCE, count(7)), (TARGET_SLOT, count(5)), (TOKEN, token.clone()), (OPTION, count(3))])
+    ]
+    if repeat {
+        rows.push((facts.kit.key(0, 6), [(HOUR, hour.clone()), (READ_HOUR, hour.clone()), (KIND, count(8)), (EVENT_INSTANCE, count(8)), (TARGET_SLOT, count(5)), (TOKEN, token.clone())]))
+        rows.push((facts.kit.key(0, 7), [(HOUR, hour.clone()), (READ_HOUR, read.clone()), (KIND, count(131)), (ACTOR_SLOT, count(5)), (PRESENTATION, packed(Option<record.tables.base.EventPresentation>.Some(second)))]))
+        rows.push((facts.kit.key(0, 8), [(HOUR, hour.clone()), (READ_HOUR, hour.clone()), (KIND, count(8)), (EVENT_INSTANCE, count(9)), (TARGET_SLOT, count(5)), (TOKEN, token.clone()), (WINDOW, count(7))]))
+    }
+    filled(facts.kit.FEED_EVENTS, reads, rows)
+}
+priv fn expected_offer() -> EventOffer {
+    let scopes = facts.rules.Occurrence { scopes: [facts.rules.OccurrenceScope { holds: .Country(5), root: 0, from: 0, prev: 0, names: .None }] }
+    EventOffer { token: "custom.4", hour: START, viewer: 5, kind: .Leader, scopes, ordinals: [1, 3] }
+}
+fn offered_in_feed(repeat: bool = false, delayed: bool = false, character: u32 = 0) -> FoundFeed {
+    let sweep = FeedSweep.of_moments(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let last = if delayed { START + 1 } else { START }
+    let events = offered_events(reads, repeat, last, character)
+    if delayed {
+        for row in events.rows() {
+            if events.number(KIND, row) == .Some(PRESENTED) { events.alive.clear(row.to_u64(), .Absent, 0) }
+        }
+    }
+    // The short sweep checks the standing of the project tables, too.
+    let tables = facts.kit.standing(START, facts.sweep.Sweep.reads(FeedSweep.new(0)), [two_holders(true), events]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    if delayed {
+        past.forget(START)
+        let later = offered_events(reads, repeat, last, character)
+        past.becomes(last, START, facts.kit.standing(last, facts.sweep.Sweep.reads(FeedSweep.new(0)), [two_holders(true), later]).held.clone())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, last)
+    sweep.found()
+}
+test "a late presentation amends even an event already answered, at the hour it became available" {
+    let all = offered_in_feed(true, true)
+    let country_rows = [row for (row, country) in facts.sweep.Whose.whose(all) if country == 5]
+    let found = facts.sweep.Whose.about_these(all, country_rows)
+    assert found.log.amended.len() == 2 && found.log.amended.all({ change => change.hour == START + 1 })
+    let row = facts.kit.LogRowAt { run: 0, row: 0, changes: [] }
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START }, [0, 0, 0, 7, 0])
+    let first = put_feed(found, 0, row, [.None, .None], mut answer)
+    assert feed_window(answer, 0, first.to_u64()) is .None
+    row.changes.push(facts.kit.LogChange { run: 0, at: 0 })
+    let after = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START + 1 }, [0, 0, 0, 7, 0])
+    let count = put_feed(found, 0, row, [.None, .None], mut after)
+    let .Some((shown, chosen)) = feed_window(after, 0, count.to_u64()) else { assert false }
+    assert first == count && shown.offer == .Some(expected_offer()) && chosen == .Some(3)
+}
+test "a country keeps its own window and the original script positions of its offered and chosen options" {
+    let all = offered_in_feed()
+    let country_rows = [row for (row, country) in facts.sweep.Whose.whose(all) if country == 5]
+    let found = facts.sweep.Whose.about_these(all, country_rows)
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START }, [0, 0, 0, 7, 0])
+    let rows = put_feed(found, 0, facts.kit.LogRowAt { run: 0, row: 0, changes: [] }, [.None, .None], mut answer)
+    let .Some((shown, chosen)) = feed_window(answer, 0, rows.to_u64()) else { assert false }
+    assert shown.offer == .Some(expected_offer()) && chosen == .Some(3)
+}
+
+test "a mixed firing scope keeps its portrait character without treating the whole scope as a person" {
+    let found = offered_in_feed(false, false, 91)
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START }, [0, 0, 0, 7, 0])
+    let rows = put_feed(found, 0, facts.kit.LogRowAt { run: 0, row: 0, changes: [] }, [.None, .None], mut answer)
+    let .Some((shown, _)) = feed_window(answer, 0, rows.to_u64()) else { assert false }
+    let .Some(offer) = shown.offer else { assert false }
+    assert offer.character == .Some(91) && offer.scopes.scopes[0].holds is .Unproven(_)
+    assert EventShown.of(shown.subject()) == .Some(shown)
+}
+
+test "the choice log opens the same recorded options and scopes as the country's feed" {
+    let sweep = ChoiceSweep.new()
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let tables = facts.kit.standing(START, reads, [two_holders(true), offered_events(reads)]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, START)
+    let all = sweep.found()
+    let found = facts.sweep.Whose.about_these(all, [7])
+    let span = ChoiceSpan { run: 0, first: START, last: START, ends: false }
+    let log = provide { facts.kit.Plain(.Ok(12)) } { choice_log(found, span, Waiting.nothing()) }
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START }, [0, 0, 0, 0, 0, 0])
+    let now = ChoiceNow.of(log, 0)
+    let _ = now.put(found, log, 0, mut answer)
+    let .Some(window) = choice_window(answer, 0) else { assert false }
+    assert window.offer == .Some(expected_offer()) && window.description == .Ok("Description")
+    assert window.options == [EventOption { text: .Ok("Same"), is_chosen: false }, EventOption { text: .Ok("Same"), is_chosen: true }]
+    let names = facts.kit.Names.of(CHOICE_TEXTS, 1)
+    provide { facts.kit.Plain(.Ok(12)) } { put_choice_names(answer, 0, .Some(found), mut names) }
+    assert names.texts[CHOICE_DESCRIPTION][0] == .Some(facts.shared.plain_text("Description"))
+}
+
+/// The rows of a log of events that Germany saw in these hours, each: how it is told, whether it is news, how many buttons it has and which was chosen, and in how many steps. All events have the number 7.
+priv fn seen_as(all: [(i32, ChoiceSight)]) -> Vec<(bool, u64, Option<u64>, u64)> {
+    let paper = EventShown {
+        is_news: true, is_offered: true, title: .Ok("Bridge"), description: .Ok("Shots"), picture: .Err("none"), options: [EventOption { text: .Ok(label.clone()), is_chosen: false } for label in ["Well", "Oh"]], note: .None, seen: []
+        offer: .Some(EventOffer { token: "news.1", hour: START, viewer: 5, kind: .News, scopes: facts.rules.Occurrence { scopes: [] }, ordinals: [0, 2] })
+    }
+    let (germany, nobody) = (FoundSide { state: NAMED, slot: 5 }, FoundSide { state: NOBODY_NAMED, slot: 0 })
+    let found = ChoiceEvents.nothing()
+    for text in ["news.1", paper.subject()] { found.texts.push(std.bytes.of_str(text).to_vec()) }
+    for at in 0..all.len() {
+        let (hour, what) = all[at]
+        let (text, number): (u32, Option<i64>) = match what { .Shown => (1, .Some(0)), .Option => (0, .Some(2)), _ => (0, .None) }
+        // A window that comes late still tells the hour in which it stood open.
+        let stood = if what == .Shown { START } else { hour }
+        found.events.push(ChoiceEvent { at: hour, hour: stood, what, generation: if what == .Shown { 2u64 } else { 1 }, sequence: at, read: hour, instance: .Some(7), receiver: germany, sender: nobody, text: .Some(text), number, window: 0, scopes: .None })
+    }
+    let log = provide { facts.kit.Plain(.Ok(12)) } { choice_log(found, ChoiceSpan { run: 0, first: START, last: START + 5, ends: false }, Waiting.nothing()) }
+    let rows: Vec<(bool, u64, Option<u64>, u64)> = []
+    for row in 0..log.rows.len() {
+        let now = ChoiceNow.of(log, row.to_u32())
+        for at in 0..log.log.amended.len() { if log.log.amended[at].row == row.to_u32() { now.change(log, at.to_u32()) } }
+        let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: START + 5 }, [0, 0, 0, 0, 0, 0])
+        let _ = now.put(found, log, 0, mut answer)
+        assert answer.words.contains("news.1")
+        let window = choice_window(answer, 0)
+        let options: Vec<EventOption> = if window is .Some(shown) { shown.options.clone() } else { [] }
+        rows.push((choice_words(answer, 0) == "News event", options.len(), options.find_index({ option => option.is_chosen }), now.steps.len()))
+    }
+    rows
+}
+test "an event that nobody saw fire begins with its window, and the answer finds it" {
+    // While it waits both buttons stand there, afterwards the one that was pressed is marked.
+    assert seen_as([(START, .Shown)]) == [(true, 2u64, Option<u64>.None, 0u64)]
+    assert seen_as([(START, .Shown), (START + 1, .Option)]) == [(true, 2u64, Option<u64>.Some(1), 1u64)]
+}
+test "a window joins its event also when it comes behind the answer or stands before the firing" {
+    assert seen_as([(START, .NewsEvent), (START, .Option), (START + 2, .Shown)]) == [(true, 2u64, Option<u64>.Some(1), 2u64)]
+    assert seen_as([(START, .Option), (START + 2, .Shown)]) == [(true, 2u64, Option<u64>.Some(1), 1u64)]
+    // The feed doesn't tell those of one hour in order.
+    assert seen_as([(START, .Shown), (START, .NewsEvent)]) == [(true, 2u64, Option<u64>.None, 1u64)]
+    assert seen_as([(START, .Shown), (START, .NewsEvent), (START, .Option)]) == [(true, 2u64, Option<u64>.Some(1), 2u64)]
+}
+
 test "main7: nuclear strike manpower loss keeps full i64 integer without scaling saturation" {
     let (launcher, owner) = (record.tables.domains.events.EventFeedCountry { reference: 1, id: 1, instance: 0 }, record.tables.domains.events.EventFeedCountry { reference: 2, id: 2, instance: 0 })
     let units: Vec<record.tables.domains.events.NuclearUnitDamage> = [
@@ -440,6 +622,29 @@ priv fn stretch_of_days(country: Option<u32>, days: (u64, u64), is_later: bool, 
     if is_later { facts.sweep.Parted.takes_over(mut sweep, START + days.0.to_i32() * 24) }
     led_through_days(move sweep, days, dark)
 }
+test "a country's decision includes a step with another actor or no actor in its opening hour" {
+    for other in [false, true] {
+        for in_parts in [false, true] {
+            let sweep: DecisionSweep = if in_parts { facts.sweep.Parted.begin() } else { DecisionSweep.new(0) }
+            assert facts.sweep.Sweep.about(mut sweep, facts.sweep.CountriesAsked { slots: [5], countries: [1] })
+            let reads = facts.sweep.Sweep.reads(sweep)
+            let hour = START.to_i64()
+            let first: Vec<(facts.kit.Field, facts.kit.Made)> = [(HOUR, count(hour)), (READ_HOUR, count(hour)), (KIND, count(ACTIVATED)), (ACTOR_SLOT, count(5)), (ACTOR_ID, count(1))]
+            let last: Vec<(facts.kit.Field, facts.kit.Made)> = [(HOUR, count(hour)), (READ_HOUR, count(hour)), (KIND, count(COMPLETED)), (OPENER, count(10))]
+            if other { last.push((ACTOR_SLOT, count(6))); last.push((ACTOR_ID, count(2))) }
+            let events = filled(facts.kit.FEED_EVENTS, reads, [(facts.kit.key(GENERATION, 10), first), (facts.kit.key(GENERATION, 11), last)])
+            let tables = facts.kit.standing(START, reads, [two_holders(true), events])
+            let past = facts.sweep.Past.starting_for(sweep, tables.held.clone())
+            past.becomes(START, START, tables.held)
+            facts.sweep.Sweep.hour(mut sweep, mut past)
+            facts.sweep.Sweep.end(mut sweep, START)
+            let told: DecisionSweep = if in_parts { facts.sweep.Parted.joined([move sweep], [START]) } else { move sweep }
+            let found = told.found()
+            assert found.rows.len() == 1 && found.steps.len() == 2
+        }
+    }
+}
+
 test "decisions of stretches side by side are told as one sweep tells them, wherever the run is cut" {
     let told: u64 = 0
     for country in [Option<u32>.None, .Some(1), .Some(2)] {

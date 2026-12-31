@@ -165,6 +165,107 @@ priv fn turn(player: Player, mut strand: Strand) needs { window.sound.Native, sy
 }
 priv fn tiny_silent_player() -> (Line, Player) { open(How { silent: true, log: .None }) }
 
+test "two recordings' game windows share the device, keep their samples and end with their own files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-window-sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let first = try PanelSource.of(mount.layers(), rules, 1.0)
+        let second = try PanelSource.of(mount.layers(), rules, 1.0)
+        let (.Ok(one), .Ok(two)) = move (first, second) else { let _ = mount.close(); assert false }
+        let tap = Tap { effect: "plain", control: .Some(1) }
+        let open = one.prepare(mount.layers(), 3, [tap.clone(), tap.clone()])
+        let again = one.prepare(mount.layers(), 4, [tap.clone()])
+        let other = two.prepare(mount.layers(), 5, [Tap { effect: "marching" }])
+        let lost = two.prepare(mount.layers(), 6, [Tap { effect: "absent" }, Tap { effect: "gone" }])
+        let late = two.prepare(mount.layers(), 7, [tap.clone()])
+        let after = two.prepare(mount.layers(), 8, [tap.clone()])
+        let _ = mount.close()
+        assert open.book.is_some() && open.samples.len() == 1 && open.notes.is_empty()
+        assert again.book is .None && again.samples.is_empty() && lost.notes.len() == 2
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let mix = Mix { dev_master: 1.0, ..Mix.usual() }
+            line.panel(1, mix, Box.new(move open))
+            turn(player, mut strand)
+            assert strand.view_id is .None && strand.panels.len() == 1 && strand.plays()
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 1000
+            line.panel(1, mix, Box.new(move again))
+            line.panel(2, mix, Box.new(move other))
+            line.forget()
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.panels.len() == 2 && strand.block[2047] == 500
+            line.end_panels(1)
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.panels.len() == 1 && strand.block[2047] == -500
+            // No new click accompanies a volume change.
+            line.volumes(Mix { r#interface: 0.5, ..mix })
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == -250
+            // A click requested before mute can arrive after it with new samples.
+            line.panel(2, Mix { muted: true, ..mix }, Box.new(move late))
+            turn(player, mut strand)
+            assert !strand.plays() && after.samples.is_empty()
+            line.panel(2, mix, Box.new(move after))
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 1000
+            line.volumes(Mix { muted: true, ..mix })
+            turn(player, mut strand)
+            assert !strand.plays()
+            line.end_panels(2)
+            turn(player, mut strand)
+            assert strand.panels.is_empty() && !line.has_panels()
+            strand.end()
+            put_away(move line, move player)
+        }
+    }
+}
+
+test "simultaneous panel effects are clipped only after they have all been added" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-window-sum")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let batches: Vec<PanelBatch> = []
+        for level in [24000i16, 24000i16, -24000i16] {
+            let .Ok(source) = move (try PanelSource.of(mount.layers(), rules, 1.0)) else { let _ = mount.close(); assert false }
+            let batch = source.prepare(mount.layers(), 1, [Tap { effect: "plain" }])
+            batch.samples[0].1 = .Some(Vec.filled(10000, level))
+            batches.push(move batch)
+        }
+        let _ = mount.close()
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let mix = Mix { dev_master: 1.0, ..Mix.usual() }
+            let role: u16 = 0
+            for batch in move batches {
+                role += 1
+                line.panel(role, mix, Box.new(move batch))
+            }
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 24000
+            strand.end()
+            put_away(move line, move player)
+        }
+    }
+}
+
 test "what was told of a map is forgotten with it" {
     provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
         let (line, player) = tiny_silent_player()
@@ -416,19 +517,32 @@ test "an unresponsive driver stops waking an idle player every five milliseconds
 
 test "a device is tried again after a refusal, and only one is opened at a time" {
     provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
-        let refused = window.sound.StandIn { refuses: .Some("busy") }
-        let hung = window.sound.StandIn { hangs: .Some(.Open) }
-        for (first, opened, says) in [(refused, 2u64, Option<Result<str, str>>.Some(.Ok("dummy"))), (hung, 1, .None)] {
-            let (line, player) = open(How { silent: false, log: .None, driver: .Turns([first.clone(), window.sound.StandIn {}]), reopen_ns: 10_000_000 })
+        {
+            let refused = window.sound.StandIn { refuses: .Some("busy") }
+            let (line, player) = open(How { silent: false, log: .None, driver: .Turns([refused, window.sound.StandIn {}]), reopen_ns: 10_000_000 })
             let strand = Strand.new(player)
             line.picture(listened(1, .None))
-            // On a busy computer a device takes its time to open; one that hangs is given a quarter of a second.
-            for _ in 0..(if first.hangs is .Some(_) { 50u64 } else { 2000 }) {
+            for _ in 0..2000u64 {
                 turn(player, mut strand)
-                std.sys.Clock.sleep(std.time.millis(5))
                 if strand.speakers is .Some(_) { break }
+                std.sys.Clock.sleep(std.time.millis(5))
             }
-            assert strand.opened == opened && line.status().device == says
+            assert strand.opened == 2 && line.status().device == .Some(.Ok("dummy"))
+            strand.end()
+            put_away(move line, move player)
+        }
+        provide { std.sys.Clock.Test } {
+            let hung = window.sound.StandIn { hangs: .Some(.Open) }
+            let (line, player) = open(How { silent: false, log: .None, driver: .Turns([hung, window.sound.StandIn {}]), reopen_ns: 10_000_000 })
+            let strand = Strand.new(player)
+            line.picture(listened(1, .None))
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(250))
+            turn(player, mut strand)
+            assert strand.opened == 1 && line.status().device is .None
+            std.sys.Clock.Test.advance(std.time.millis(1750))
+            turn(player, mut strand)
+            assert strand.opened == 1 && line.status().device == .Some(.Err("The audio driver does not answer"))
             strand.end()
             put_away(move line, move player)
         }
@@ -556,6 +670,18 @@ priv fn s16_peak_and_rms(bytes: [u8]) -> (f32, f32) needs { sys.maths.C64 } {
     (peak, (sum_sq / count.to_f64()).sqrt().to_f32())
 }
 
+// A whole switch can pass between pictures. The app shows the latest report,
+// but these tests also need the ones that came before it.
+priv fn each_status(mut line: Line, each: (Status) -> ()) {
+    loop {
+        let next = line.news.try_recv()
+        if move next is .Ok(status) {
+            line.status = move status
+            each(line.status)
+        } else { break }
+    }
+}
+
 test "default device switch reports stream invalidated and unplug reports unavailable, with device names and samples" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-switch-status")?
@@ -593,14 +719,15 @@ test "default device switch reports stream invalidated and unplug reports unavai
                         view_id: 1, listener: Listener { position: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], altitude: 20.0 }
                         mix: Mix.usual(), hour: 7, battles: .Some((cues, battles)), chances: .Some(chances), jumped: false, moves: true
                     })
-                    let st = line.status()
-                    let lines: Vec<str> = []
-                    st.lines([], .None, .None, .None, mut lines)
-                    if st.device == .Some(.Ok("Headphones")) { saw_d0 = true }
-                    if lines.contains("Map audio is silent: The audio output was lost (The stream configuration is no longer valid and must be rebuilt.).") { saw_inv = true }
-                    if st.device == .Some(.Ok("Speakers")) { saw_d1 = true }
-                    if lines.contains("Map audio is silent: The audio output was lost (The requested audio device is not available. It may have been disconnected.).") { saw_unavail = true }
-                    if st.device == .Some(.Ok("USB DAC")) && (std.sys.Fs.read(p2) ?? []).len() >= 8192 { saw_d2 = true; break }
+                    each_status(mut line, { st =>
+                        let lines: Vec<str> = []
+                        st.lines([], .None, .None, .None, mut lines)
+                        if st.device == .Some(.Ok("Headphones")) { saw_d0 = true }
+                        if lines.contains("Map audio is silent: The audio output was lost (The stream configuration is no longer valid and must be rebuilt.).") { saw_inv = true }
+                        if st.device == .Some(.Ok("Speakers")) { saw_d1 = true }
+                        if lines.contains("Map audio is silent: The audio output was lost (The requested audio device is not available. It may have been disconnected.).") { saw_unavail = true }
+                    })
+                    if line.status.device == .Some(.Ok("USB DAC")) && (std.sys.Fs.read(p2) ?? []).len() >= 8192 { saw_d2 = true; break }
                     std.sys.Clock.sleep(std.time.millis(10))
                 }
                 line.forget()
@@ -635,12 +762,13 @@ test "a held write loses the device with status, recovers on the next device, an
             for _ in 0..1250u64 {
                 line.event("round", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
                 line.picture(listened(1, .None))
-                let st = line.status()
-                let lines: Vec<str> = []
-                st.lines([], .None, .None, .None, mut lines)
-                if st.device == .Some(.Ok("Held DAC")) { saw_first = true }
-                if lines.contains("Map audio is silent: The audio output was lost (The audio driver does not answer).") { saw_lost = true }
-                if st.device == .Some(.Ok("Backup DAC")) && frames_heard(backup) >= 1024 { recovered = true; break }
+                each_status(mut line, { st =>
+                    let lines: Vec<str> = []
+                    st.lines([], .None, .None, .None, mut lines)
+                    if st.device == .Some(.Ok("Held DAC")) { saw_first = true }
+                    if lines.contains("Map audio is silent: The audio output was lost (The audio driver does not answer).") { saw_lost = true }
+                })
+                if line.status.device == .Some(.Ok("Backup DAC")) && frames_heard(backup) >= 1024 { recovered = true; break }
                 std.sys.Clock.sleep(std.time.millis(16))
             }
             closed_at = std.sys.Clock.now()

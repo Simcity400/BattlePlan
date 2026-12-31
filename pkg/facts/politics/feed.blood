@@ -106,12 +106,36 @@ priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word
         let reason: facts.kit.NameId = if own.code <= SAID_IN_PART { .Nothing } else { .Said(answer.say(remark, value.Reason.of(why))) }
         answer.ids.push(reason)
         answer.ids.push(.Nothing)
-    } else { for part in [own.a, own.b, own.c] { answer.ids.push(if part == NOT_THERE { .Nothing } else { .Number(part.to_u64()) }) } }
+    } else {
+        for part in [own.a, own.b] { answer.ids.push(if part == NOT_THERE { .Nothing } else { .Number(part.to_u64()) }) }
+        let last: facts.kit.NameId = if own.c == NOT_THERE { .Nothing } else if own.code == EVENT_TITLE && own.c != 0 { answer.word(found.text(own.c)) } else { .Number(own.c.to_u64()) }
+        answer.ids.push(last)
+    }
     answer.ids.push(.Number(run.to_u64()))
     answer.ids.push(.Number(hour.to_u32().to_u64()))
 }
 /// The hour of the event that a row tells of.
 fn feed_hour(answer: facts.kit.Answer, row: u64) -> i32 { id_number(answer, row * FEED_IDS + 6).to_i32() }
+
+/// An instance or a verdict ruling out a window settles the match without relying on the wording.
+pub fn feed_window_known(answer: facts.kit.Answer, row: u64) -> bool {
+    row < answer.ids.len() / FEED_IDS && id_number(answer, row * FEED_IDS + 1) == EVENT_TITLE.to_u32() && answer.ids[row * FEED_IDS + 4] != .Nothing
+}
+/// The exact window attached to the firing and the script position of the recorded answer.
+pub fn feed_window(answer: facts.kit.Answer, row: u64, count: u64) -> Option<(EventShown, Option<u32>)> {
+    if !feed_window_known(answer, row) { return .None }
+    let .Word(place) = answer.ids[row * FEED_IDS + 4] else { return .None }
+    let shown = EventShown.of(answer.words[place.to_u64()])?
+    .Some((shown, feed_choice(answer, row, count)))
+}
+/// The script ordinal also belongs to an answer whose window was never captured.
+pub fn feed_choice(answer: facts.kit.Answer, row: u64, count: u64) -> Option<u32> {
+    for at in row + 1..std.num.min(row + count, answer.ids.len() / FEED_IDS) {
+        let (word, _) = feed_word(answer, at)
+        if word.code == OPTION_TEXT && word.b != NOT_THERE { return .Some(word.b) }
+    }
+    .None
+}
 
 /// What the app calls a row, and its category; a step has none.
 pub fn feed_kind(answer: facts.kit.Answer, row: u64) -> (str, Option<str>) {

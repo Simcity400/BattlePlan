@@ -557,7 +557,7 @@ test "event choices whose numbers come again are told out of the end of a run, b
 
 /// Germany decides something in every hour, and thirty hours later that is over. Twenty-five hours before the end something ends that began before the run did. `is_spoken_of`: twenty hours before the end more is told of
 /// something that was over in the first hours, which begins another row.
-priv fn write_decisions(path: str, is_spoken_of: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn write_decisions(path: str, is_spoken_of: bool, loses_country: bool = false) needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
@@ -568,19 +568,30 @@ priv fn write_decisions(path: str, is_spoken_of: bool) needs { record.write.Writ
         if wanted.table == facts.kit.FEED_EVENTS.id { feed = place }
         if wanted.table == facts.kit.TAG_HOLDERS.id { holders = place }
     }
+    let skipped: Option<u32> = .None
     for hour in FIRST..FIRST + HOURS {
         if hour == FIRST {
             let own = writer.runs[at].states[holders].born(record.file.Key { high: 1u64 << 32, low: (1u64 << 32) | 1 })?
             writer.runs[at].states[holders].set(own, facts.kit.TAG_HOLDERS.field("tag").column, .Bytes(std.bytes.of_str("GER")))?
         }
+        if loses_country && hour == FIRST + 5 {
+            let reason = writer.runs[at].words.number("Countries unavailable")
+            writer.runs[at].states[holders].stand(.Unavailable { reason })
+        }
+        if hour == FIRST + 6 && skipped is .Some(row) {
+            writer.runs[at].states[holders].stand(.Complete)
+            writer.runs[at].states[feed].died(row)?
+        }
         let number = (hour - FIRST).to_u64() * 100
         let events: Vec<(i64, u64, i64)> = [(11, number + 1, -1), (11, number + 2, -1)]
         if hour >= FIRST + 30 { events.push((16, number + 3, number.to_i64() - 3_000 + 1)) }
-        if hour == FIRST + HOURS - 25 { events.push((14, number + 4, 900_000)) }
+        if loses_country && hour == FIRST + HOURS - 5 { events.push((14, number + 4, 502)) }
+        if !loses_country && hour == FIRST + HOURS - 25 { events.push((14, number + 4, 900_000)) }
         if is_spoken_of && hour == FIRST + 5 { events.push((12, number + 5, 900_001)) }
         if is_spoken_of && hour == FIRST + HOURS - 20 { events.push((19, number + 5, 900_001)) }
         for (kind, sequence, opener) in events {
             let own = writer.runs[at].states[feed].born(record.file.Key { high: 1, low: sequence })?
+            if loses_country && sequence == 502 { skipped = .Some(own) }
             for (name, value) in [("hour", hour.to_i64()), ("read_hour", hour.to_i64()), ("kind", kind), ("actor_slot", 1), ("days", 30)] { writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field(name).column, .Number(value))? }
             if opener >= 0 { writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field("opener").column, .Number(opener))? }
             writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field("token").column, .Bytes(std.bytes.of_str("GER_decision_${hour % 7}")))?
@@ -604,9 +615,9 @@ priv fn decisions_on(page: facts.kit.Page) -> Vec<str> {
 }
 test "the first page of decisions out of the end of a run is that of the whole log, also with one that began before the run and one that was over long ago" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
-        for is_spoken_of in [false, true] {
-            let path = "$is_spoken_of"
-            write_decisions(path, is_spoken_of)?
+        for (is_spoken_of, loses_country) in [(false, false), (true, false), (false, true)] {
+            let path = "$is_spoken_of $loses_country"
+            write_decisions(path, is_spoken_of, loses_country)?
             let unpacker = record.file.Unpacker.open()
             defer unpacker.close()
             let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
@@ -619,7 +630,10 @@ test "the first page of decisions out of the end of a run is that of the whole l
             let kept = record.hour.Kept.nothing()
             let asked = [PageQuestion { dataset: .Decisions, ask: facts.kit.PageAsk { limit: 40 } }]
             for hour in [through, through - 100, FIRST + 250] {
-                let .Some(newest) = newest_feed(on, .Decisions, line, hour, [], never, mut unpacker)? else { assert false; return }
+                // Timeout 41504 has to begin a row of its own. Its opener 502 came and went while countries were unreadable.
+                let latest = newest_feed(on, .Decisions, line, hour, [], never, mut unpacker)?
+                if loses_country && latest is .None { continue }
+                let .Some(newest) = move latest else { assert false; return }
                 // What was over begins a row again, and nobody knows which one before that hour: so the page goes back to the beginning.
                 assert newest.is_all == (is_spoken_of && hour == through) && (newest.is_all || newest.from > FIRST + 50)
                 let is_all = newest.is_all

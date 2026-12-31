@@ -1,0 +1,82 @@
+/// The division name menu and the names which a country's army has taken.
+namespace map.windows.division
+
+struct NameClaims {
+    ordered: std.BTreeSet<(str, i32)> = std.BTreeSet.new()
+    unordered: std.BTreeSet<(str, i32)> = std.BTreeSet.new()
+    uncertain: std.BTreeSet<(str, i32, bool)> = std.BTreeSet.new()
+}
+fn NameClaims.take(mut claims: NameClaims, key: [u8], order: i32, ordered: bool, hidden: bool = false) {
+    if key.is_empty() { return }
+    let group = std.text.ascii_lower_str(std.text.from_utf8_lossy(key))
+    if hidden { let _ = claims.uncertain.insert((group, order, ordered)) }
+    else if ordered { let _ = claims.ordered.insert((group, order)) }
+    else { let _ = claims.unordered.insert((group, order)) }
+}
+
+/// A custom name leaves its number free. A division in training takes a
+/// single number even if the country plans to train another on the same line.
+fn orders_in_use(frame: record.derive.Frame, country: u32) -> NameClaims fails { record.Invalid } {
+    let claims = NameClaims {}
+    let owners = frame.column(.Divisions, "roster_owner")?
+    let naming = frame.loose_column(.DivisionStatus, "naming")?
+    for at in 0..owners.len() {
+        if owners.number(at).to_u32() != country { continue }
+        let .Some(place) = naming.find(owners.keys()[at].low) else { fail record.Invalid { why: "A division has no recorded naming information." } }
+        let name: record.rows.Recorded<Option<record.tables.base.NameOperands>> = naming.nested(place)?
+        let .Value(.Some(own)) = name else { fail record.Invalid { why: "The names in use by the army were not recorded." } }
+        // Both name lookups test the override length even when the
+        // displayed name ignores it. The recorder can omit a hidden override
+        // for fielded divisions. Training lines always have the original bytes.
+        if own.kind == 0 && own.custom.is_empty() { claims.take(own.group, own.order, own.ordered != 0, own.programmatic != 0) }
+    }
+    let lines = frame.column(.DeploymentLines, "country")?
+    let conveyors = frame.column(.DeploymentLines, "conveyor")?
+    let orders = frame.column(.DeploymentConveyors, "template")?
+    let names = frame.loose_column(.DeploymentLines, "custom_name")?
+    let ordered = frame.column(.DeploymentLines, "custom_flag_a")?
+    let numbers = frame.column(.DeploymentLines, "name_order")?
+    let settings = frame.loose_column(.DivisionTemplateIcons, "settings")?
+    for at in 0..lines.len() {
+        if lines.number(at).to_u32() != country || !names.bytes(at).is_empty() { continue }
+        let .Some(order) = orders.find(conveyors.number(at).to_u64()) else { fail record.Invalid { why: "A training line has no recorded order." } }
+        let .Some(place) = settings.find(orders.number(order).to_u64()) else { fail record.Invalid { why: NO_SETTINGS } }
+        let read: record.rows.Recorded<Option<record.tables.base.TemplateSettings>> = settings.nested(place)?
+        let .Value(.Some(template)) = read else { fail record.Invalid { why: NO_SETTINGS } }
+        if template.names_group is .Some(key) { claims.take(key, numbers.number(at).to_i32(), ordered.number(at) != 0) }
+    }
+    claims
+}
+
+fn example_limit(defines: Result<view content.defines_values.Defines, view str>) -> Result<u64, str> {
+    let values: view content.defines_values.Defines = match defines { .Ok(own) => own, .Err(why) => return .Err(why.to_owned()) }
+    let count = values.int32("NGraphics", "DIVISION_NAMES_GROUP_MAX_TOOLTIP_ENTRIES") catch { content.Failure { why, .. } => return .Err(why) }
+    .Ok(std.num.max(count, 0).to_u64())
+}
+
+priv fn NameClaims.write(claims: NameClaims, mut hover: map.windows.host.Hover, texts: content.texts.localisation.Localisation, name: str, groups: [str], number: i32, ordered: bool) {
+    let used: view std.BTreeSet<(str, i32)> = if ordered { claims.ordered } else { claims.unordered }
+    let taken = std.slice.any(groups, { key => used.contains((key.clone(), number)) })
+    if !taken && std.slice.any(groups, { key => claims.uncertain.contains((key.clone(), number, ordered)) }) && hover.missing.is_empty() {
+        hover.missing.push("The recording lacks the original name length of a division using this list.")
+    }
+    hover.title.push(filled_text(texts, "DIVISION_NAMES_GROUP_LIST_ENTRY", [("NAME", .Text(if taken { coloured("g", name) } else { name.clone() }))]))
+}
+
+fn group_hover(texts: content.texts.localisation.Localisation, database: content.texts.division_names.Database, group: NameGroup, limit: Result<u64, str>, taken: Result<NameClaims, record.Invalid>) -> map.windows.host.Hover {
+    let count = match limit { .Ok(value) => value, .Err(why) => return unknown_hover(why) }
+    let names = database.examples(group.key, count) catch { why => return unknown_hover("Name group ${group.key}: ${why.why()}") }
+    let groups = group.linked.clone()
+    groups.push(std.text.ascii_lower_str(group.key))
+    let hover = map.windows.host.Hover { title: filled_text(texts, "DIVISION_NAMES_GROUP_LIST_HEADER", []) }
+    let empty = NameClaims {}
+    let claims: view NameClaims = match taken {
+        .Ok(own) => own
+        .Err(refused) => { hover.missing.push(refused.why.clone()); empty }
+    }
+    // Both loops stop before the index that would emit an ellipsis.
+    for (order, name) in names.ordered { claims.write(mut hover, texts, name, groups, order, true) }
+    for at in 0..names.unordered.len() { claims.write(mut hover, texts, names.unordered[at], groups, at.to_i32(), false) }
+    if !names.fallback.is_empty() { hover.title.push(filled_text(texts, "DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", [("NAME", .Text(names.fallback.clone()))])) }
+    hover
+}

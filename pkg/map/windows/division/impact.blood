@@ -1,0 +1,191 @@
+/// Extra lines on Save. Only an edit of a recorded template can affect
+/// existing divisions or garrisons. New local copies have none of their own.
+namespace map.windows.division
+
+struct Impact { lines: Vec<str> = [], gaps: Vec<str> = [] }
+
+fn save_impact(editing: Editing, mut designer: facts.land.Designer, layout: record.tables.base.TemplateLayout, stats: Stats, edit: Edit, view_: map.windows.host.WindowView, gear: Gear, allowed: bool) -> Impact needs { facts.kit.Content } {
+    let impact = Impact {}
+    if view_.is_draft { return impact }
+    if allowed && !editing.around.is_copy {
+        if impact.deployment(editing, mut designer, layout, stats) is .Err(why) { impact.gaps.push(why.clone()) }
+    }
+    let .Ok(previous) = try Edit.read(view_.saved_edit) else { return impact }
+    let before = previous.settings(editing.around.template)
+    let after = edit.settings(editing.around.template)
+    impact.permissions(editing, mut designer, before, after, gear)
+    impact
+}
+
+struct Deployment {
+    divisions: i32
+    garrisons: GarrisonUse
+    /// How many garrisons of the proposed size will do the work of the present ones.
+    required: i64
+}
+
+/// The game uses fixed point for two separate operations, cutting each.
+@overflow(wrap)
+fn replacement_amount(amount: i64, old: i64, new: i64) -> i64 {
+    if new == 0 { return 0 }
+    (amount * old / 100_000) * 100_000 / new
+}
+@overflow(wrap)
+fn Deployment.men(own: Deployment, old: i32, new: i32) -> i32 {
+    let garrison = new.to_i64() * own.required - (old.to_i64() * own.garrisons.amount * 100_000) / 100_000
+    (new - old) * own.divisions + (garrison / 100_000).to_i32()
+}
+@overflow(wrap)
+fn Deployment.pieces(own: Deployment, old: i64, new: i64) -> i32 {
+    let difference = ((new - old) * (own.divisions.to_i64() * 100_000)) / 100_000
+    let more = (new * own.required) / 100_000
+    let less = (old * own.garrisons.amount) / 100_000
+    ((difference + more - less) / 100_000).to_i32()
+}
+priv fn deployment_of(editing: Editing, mut designer: facts.land.Designer, stats: Stats) -> Result<Deployment, str> needs { facts.kit.Content } {
+    let frame: view record.derive.Frame = editing.given.hour.now.tables.frame
+    let template: view Template = editing.around.template
+    let uses = try in_use(frame, template.owner)
+    let .Ok(list) = uses else { return .Err("The divisions in the field and in training were not recorded for this hour.") }
+    let divisions: i32 = 0
+    for own in list { if own.id == template.id { divisions = own.fielded.wrapping_add(own.training) } }
+    let garrisons = garrisons_of(frame, template)?
+    let required: i64 = 0
+    if garrisons.states > 0 {
+        let .Some(new) = stats.raws[5] else { return .Err("The new template's suppression is unavailable.") }
+        let original = facts.land.TemplateUnits { subunits: template.subunits.clone(), locals_of: template.locals_of, owner: template.owner, excluded: template.excluded.clone() }
+        let old = figures_of(mut designer, editing.given.hour, original)?.raw(5)?
+        required = replacement_amount(garrisons.amount, old, new)
+    }
+    .Ok(Deployment { divisions, garrisons, required })
+}
+
+fn Deployment.caption(own: Deployment, texts: content.texts.localisation.Localisation) -> str {
+    let key = if own.garrisons.states == 0 { "DIVISION_MODIFICATION_HEADER" } else { "DIVISION_GARRISON_MODIFICATION_HEADER" }
+    filled_text(texts, key, [("AMOUNT", .Int32(own.divisions)), ("NUMGARRISON", .Int32(own.garrisons.states))])
+}
+fn Deployment.requirement(own: Deployment, texts: content.texts.localisation.Localisation, key: str, delta: i32, stock: i32) -> str {
+    let kind = if delta < 0 { "LESS_EQUIPMENT_NEEDED" } else if stock < delta { "NEED_NOT_FILLED" } else { "NEED_FILLED" }
+    let suffix = if own.garrisons.states == 0 { "" } else { "_GARRISON" }
+    let amount = if delta < 0 { 0i32.wrapping_sub(delta) } else { delta }
+    filled_text(texts, "DIVISION_MODIFICATION_$kind$suffix", [("AMOUNT", .Int32(amount)), ("EQUIPMENT", .Text(key.clone())), ("STOCK_AMOUNT", .Int32(stock))])
+}
+
+priv fn available_men(given: DivisionGiven, owner: u32) -> Result<i32, str> {
+    let .Some(slot) = slot_of_country(given.hour.now.tables.frame, owner) else { return .Err("The country whose manpower is needed was not recorded.") }
+    let x = script.texts.Expander.new()
+    match (try given.scripts.manpower(mut x, slot)) { .Ok(value) => .Ok(value), .Err(refused) => .Err(refused.why.clone()) }
+}
+fn Supply.available_pieces(supply: Supply, kind: u32) -> Result<i32, str> {
+    if supply.stock.get_cloned(kind) is .Some(value) { return .Ok((value / 100_000).to_i32()) }
+    // The availability list also covers types outside the daily logistics rows.
+    // Only the negative answer settles an amount.
+    if supply.is_stocked(kind) == .Ok(false) { return .Ok(0) }
+    .Err("The available stock of equipment type $kind was not recorded for this hour.")
+}
+
+priv fn Impact.deployment(mut impact: Impact, editing: Editing, mut designer: facts.land.Designer, layout: record.tables.base.TemplateLayout, stats: Stats) -> Result<(), str> needs { facts.kit.Content } {
+    let given = editing.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let template: view Template = editing.around.template
+    let counts = deployment_of(editing, mut designer, stats)?
+    impact.lines.push(counts.caption(texts))
+    if template.settings is .Ok(settings) && stats.manpower is .Ok(total) {
+        let people = counts.men(settings.total_manpower, total.to_i32())
+        if people != 0 {
+            let available: Result<i32, str> = if people > 0 { available_men(given, template.owner) } else { .Ok(0) }
+            match available {
+                .Ok(stock) => impact.lines.push(counts.requirement(texts, map.windows.equipment.text_or_key(texts, "MANPOWER"), people, stock))
+                .Err(why) => impact.gaps.push(why.clone())
+            }
+        }
+    } else { impact.gaps.push(CONTENT_GAPS[MANPOWER].clone()) }
+    let before = needed(given.hour, designer, template.locals_of, template.subunits)?
+    let after = needed(given.hour, designer, template.locals_of, facts.land.grouped(layout))?
+    for (kind, was, now) in requirements_pair(before, after) {
+        let delta = counts.pieces(was, now)
+        if delta == 0 { continue }
+        let .Some(key) = editing.key_of(kind) else { impact.gaps.push("The recording lacks equipment type $kind."); continue }
+        let available: Result<i32, str> = if delta <= 0 { .Ok(0) }
+            else if editing.around.supply.is_empty() { .Err("The country's supplies are unavailable.") }
+            else { editing.around.supply[0].available_pieces(kind) }
+        match available {
+            .Ok(stock) => impact.lines.push(counts.requirement(texts, country_name(texts, editing.around.tag, key), delta, stock))
+            .Err(why) => impact.gaps.push(why.clone())
+        }
+    }
+    impact.space_requirements()
+    .Ok(())
+}
+
+/// Save leaves three blank lines before the list of changes to fielded units.
+fn Impact.space_requirements(mut impact: Impact) {
+    if impact.lines.len() > 1 { impact.lines[0].push("\n\n\n") }
+}
+
+/// The foreign and new design policies precede design counts. Standing type
+/// permissions follow them even when the type has no designs yet.
+fn Impact.policy(mut impact: Impact, texts: content.texts.localisation.Localisation, key: str, before: Option<bool>, after: Option<bool>) {
+    if before == after || before is .None || after is .None { return }
+    let state = if after == .Some(true) { "ALLOWED" } else { "FORBIDDEN" }
+    let line = map.windows.equipment.text_or_key(texts, "${key}_EQUIPMENT_NOW_$state")
+    impact.lines.push(game.text.trim(line).to_owned())
+}
+priv fn Impact.permissions(mut impact: Impact, editing: Editing, mut designer: facts.land.Designer, before: Edit, after: Edit, gear: Gear) needs { facts.kit.Content } {
+    let texts: view content.texts.localisation.Localisation = editing.given.given.texts
+    impact.policy(texts, "FOREIGN", before.allow_foreign, after.allow_foreign)
+    impact.policy(texts, "NEW", before.allow_new, after.allow_new)
+    let counted: Vec<u32> = []
+    if before.excluded is .Some(was) && after.excluded is .Some(now) && was != now {
+        for design in editing.around.designs {
+            if was.contains(design.id) == now.contains(design.id) || counted.contains(design.equipment_token) { continue }
+            if editing.key_of(design.archetype_token) is .Some(archetype) && gear.lacking.contains(archetype) { continue }
+            let choices = designer.equipment_choices(editing.given.hour.tables, editing.around.template.locals_of, design.archetype_token)
+            let ids = match move choices {
+                .Ok(own) => own
+                .Err(why) => { impact.gaps.push(why.clone()); continue }
+            }
+            let .Some(key) = editing.key_of(design.equipment_token) else { impact.gaps.push("Missing equipment type ${design.equipment_token}."); continue }
+            let kinds = kinds_of(editing.around.designs, ids)
+            let .Some(at) = kinds.find_index({ kind => kind.kind == design.equipment_token }) else { continue }
+            let places: view Vec<u64> = kinds[at].designs
+            let total = places.len().to_i32()
+            let allowed: i32 = 0
+            for place in places[..] { if !now.contains(editing.around.designs[place].id) { allowed += 1 } }
+            counted.push(design.equipment_token)
+            if counted.len() == 1 { impact.changed_header(texts) }
+            let name = map.windows.equipment.text_or_key(texts, key)
+            let line = filled_text(texts, "ALLOWED_AND_TOTAL_EQUIPMENT_OF_TYPE", [("EQUIPMENT_TYPE", .Text(name)), ("ALLOWED", .Int32(allowed)), ("TOTAL", .Int32(total))])
+            impact.lines.push(game.text.trim(line).to_owned())
+        }
+    }
+    if counted.is_empty() && !gear.lacking.is_empty() { impact.changed_header(texts) }
+    for key in gear.lacking {
+        let line = filled_text(texts, "EQUIPMENT_TYPE_ALL_FORBIDDEN", [("EQUIPMENT_TYPE", .Text(map.windows.equipment.text_or_key(texts, key)))])
+        impact.lines.push(game.text.trim(line).to_owned())
+    }
+    let .Some(old) = before.forbidden else { return }
+    let .Some(new) = after.forbidden else { return }
+    impact.changed_types(editing, "EQUIPMENT_TYPE_NOW_ALLOWED", old, new)
+    impact.changed_types(editing, "EQUIPMENT_TYPE_NOW_FORBIDDEN", new, old)
+}
+priv fn Impact.changed_header(mut impact: Impact, texts: content.texts.localisation.Localisation) {
+    let heading = map.windows.equipment.text_or_key(texts, "ALLOWED_EQUIPMENT_CHANGED_FOR_TYPE")
+    impact.lines.push(game.text.trim(heading).to_owned())
+}
+priv fn Impact.changed_types(mut impact: Impact, editing: Editing, heading: str, kinds: Vec<u32>, except: Vec<u32>) {
+    let texts: view content.texts.localisation.Localisation = editing.given.given.texts
+    let first = true
+    for kind in kinds {
+        if except.contains(kind) { continue }
+        let .Some(key) = editing.key_of(kind) else { impact.gaps.push("Missing equipment type $kind."); continue }
+        if first {
+            let label = map.windows.equipment.text_or_key(texts, heading)
+            impact.lines.push(game.text.trim(label).to_owned())
+            first = false
+        }
+        let label = map.windows.equipment.text_or_key(texts, key)
+        let line = filled_text(texts, "EQUIPMENT_TYPE_HIGHLIGHTED", [("EQUIPMENT_TYPE", .Text(label))])
+        impact.lines.push(game.text.trim(line).to_owned())
+    }
+}

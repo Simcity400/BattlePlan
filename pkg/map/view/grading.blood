@@ -340,14 +340,7 @@ fn FinishRules.select(rules: FinishRules, camera: map.base.Camera, light: DayNig
 /// The weights of the glow along one side and how far apart they lie: `[inverse size, axis, first weight, four weights, four places]`
 /// without the first three. None for a glow that adds nothing.
 fn glow_weights(width: f32, scale: f32) -> Option<[f32; 9]> needs { sys.maths.C } {
-    let variance = (2.0f32 * width * width).max(0.01f32)
-    let norm = (variance * std.f32.PI).sqrt()
-    let taps: [f32; 9] = [0.0f32; 9]
-    for at in 0..9 { taps[at] = sys.maths.C.exp(-(at * at).to_f32() / variance) / norm }
-    let beside: f32 = 0.0f32
-    for at in 1..9 { beside += taps[at] }
-    let total = taps[0] + 2.0f32 * beside
-    for at in 0..9 { taps[at] = taps[at] / total * scale }
+    let taps = map.base.glow_taps(width, scale)
     let out: [f32; 9] = [0.0f32; 9]
     out[0] = taps[0]
     let any = taps[0] != 0.0f32

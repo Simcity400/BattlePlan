@@ -108,6 +108,21 @@ priv fn Saving.upgrade_cost<F: SaveFacts>(saving: Saving, facts: F, database: co
     let archetype = facts.archetype_factor(saving.archetype)?
     rules.finish(raw, common, family, archetype, saving.is_licensed)
 }
+/// Moving farther from the original costs one step. On the way back the
+/// designer refunds the difference between the two totals.
+fn Saving.step_cost<F: SaveFacts>(saving: Saving, facts: F, database: content.names.equipment.Database, key: str, from: u8, to: u8) -> i64 fails { content.Refused } {
+    let rules = facts.upgrade_rules()?
+    let .Some(at) = saving.upgrades.find_index({ own => own.0 == key }) else { fail refused("Unknown upgrade $key") }
+    let .Some(original) = saving.upgrades[at].1 else { fail refused("No recorded level for $key") }
+    if from == original || (from > original) == (to > from) {
+        return saving.upgrade_cost(facts, database, rules, [(key.clone(), from, to)])?
+    }
+    let levels = saving.changed_levels()?
+    let current = saving.upgrade_cost(facts, database, rules, levels)?
+    for level in mut levels { if level.0 == key { level.2 = to } }
+    let proposed = saving.upgrade_cost(facts, database, rules, levels)?
+    proposed.wrapping_sub(current)
+}
 /// What the older designers ask for the raised levels. With the DLC whose designer has modules, templates take nothing off here.
 @overflow(wrap)
 fn upgrade_save_cost<F: SaveFacts>(saving: Saving, facts: F, database: content.names.equipment.Database, dlc_mask: Result<u32, str>) -> i64 fails { content.Refused } {

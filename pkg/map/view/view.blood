@@ -55,6 +55,10 @@ pub linear struct View {
     pub is_served_ahead: bool = false
     /// Whether somebody works beside these pictures or soon will: then none of them works out what passed hours write (`View.pass_texts`).
     pub has_lane: bool = false
+    /// Whether another view of the campaign goes to the hour for this one (beside.blood), the lowest camera of all views that have the hour, and how many sets of layers the leading one has, of which this one may be lent any.
+    pub is_led: bool = false
+    pub lowest: Option<map.layers.run.Heights> = .None
+    pub sets_beside: u64 = 0
     catches_up: bool = false
     /// `ViewTurn.hand` of the last picture.
     hand: Option<f64> = .None
@@ -113,6 +117,13 @@ pub linear struct View {
     /// Goes up whenever the picture of what lies in shadow is another one, for the sea bed shows it.
     shadows_drawn: u64 = 0
     was_shadowed: bool = false
+    land_rest: LandRest = LandRest {}
+    /// Where country colours and stripes of this picture are others than in the one before.
+    land_changes: map.ground.Changes = map.ground.Changes {}
+    weather_changes: Vec<u32> = []
+    weather_marks: Vec<map.modes.GroundMarks> = []
+    /// Goes up whenever something is tied anew to the passes of the ground.
+    ties: u64 = 0
     /// Whether the one texel of a place in full light was written.
     is_lit: bool = false
     key: ListKey = ListKey { half: .Whole }
@@ -406,7 +417,7 @@ pub fn View.asks_next(mut view_: View, given: MapGiven, source: Source, away: u6
     let camera = view_.heights_of(was.camera, was.target)
     let ask = HourAsk {
         options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays: .Some(plays), jumps: view_.sought.hour is .Some(_)
-        is_aided: view_.is_served_ahead, coming: view_.way.coming()
+        is_aided: view_.is_served_ahead, coming: view_.way.coming(), is_led: view_.is_led
     }
     view_.next.asks(view_.slot, source, ask, rests, away)
 }
@@ -426,7 +437,7 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
 pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: AskedHour) -> Option<i32> {
     if view_.on_screen.len() != 1 { return .None }
     let .Some(shown) = view_.shown else { return .None }
-    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.options == view_.on_screen[0] && own.slot.layers.are_made_with(source.held.history, given.world) && !view_.slot.layers.shows_more_than(own.slot.layers) })?
+    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.options == view_.on_screen[0] && own.slot.layers.are_made_with(source.held.history, given.world) && !view_.slot.layers.shows_more_than(own.slot.layers) && own.serves_all(view_.next.followers) })?
     .Some(view_.next.come[at].at.at.hour)
 }
 /// Whether no hour of this play has come yet.
@@ -454,7 +465,7 @@ fn View.goes_ahead(view_: View) -> bool { view_.on_screen.len() == 1 && (view_.c
 /// Whether nobody waits for another hour: time neither plays nor is it dragged, and the hour on which it stopped is there.
 fn View.rests(view_: View) -> bool { !(view_.before is .Some((_, pace)) && !(pace is .Stands)) && !view_.catches_up }
 /// The heights by which layers are chosen. What fades out is still there.
-priv fn View.heights_of(view_: View, camera: map.base.Camera, target: Option<map.base.Placement>) -> map.layers.run.Heights {
+fn View.heights_of(view_: View, camera: map.base.Camera, target: Option<map.base.Placement>) -> map.layers.run.Heights {
     let there: Option<f32> = if target is .Some(place) { .Some(place.height) } else { .None }
     map.layers.run.Heights { height: camera.height, target: if view_.is_served_ahead { view_.way.goes_to(there) } else { there }, keeps_rails: view_.figures.rail_fade.shows(), keeps_names: view_.names_fade is .Some(fade) && fade.far > 0.0f32 }
 }
@@ -550,7 +561,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
     let plays = view_.plays(turn)
     let ask = HourAsk {
         options: turn.options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), scripts: view_.scripts.given(given, at), scripts_version: view_.scripts.version_at(given, at), campaign: view_.scripts.campaign(given), raid_offers: .Some(view_.scripts.offers)
-        later, jumps: turn.pace.jumps(), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays, state: given.state, is_aided: view_.is_served_ahead && !turn.is_held
+        later, jumps: turn.pace.jumps(), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays, state: given.state, is_aided: view_.is_served_ahead && !turn.is_held, is_led: view_.is_led, lowest: view_.lowest
     }
     view_.slot.turn_on(mut view_.next, source, turn.hour, ask, part)?
 }

@@ -76,6 +76,9 @@ pub struct NextHour {
     is_texts: bool = false
     /// Whether its hour still has no room for its columns: whoever works it out makes that, for eight hundred columns take milliseconds.
     is_bare: bool = false
+    /// Its part for each view that is led (beside.blood), and whether something of those was read from the file.
+    led: Vec<LedHour> = []
+    is_read_beside: bool = false
     /// One whose room no longer fits. It holds an hour with all of its layers, so whoever works drops it.
     gone: Vec<NextHour> = []
 }
@@ -122,6 +125,21 @@ pub struct NextLane {
     wait: SoughtWait = SoughtWait {}
     /// What the hours write over the map that are passed over.
     texts: PassedTexts = PassedTexts {}
+    /// Of the leading view: who is led. Of one that is led: its part of the hour that has come, and those that have nothing to do.
+    followers: Vec<LedFor> = []
+    led: Vec<LedHour> = []
+    led_idle: Vec<LedHour> = []
+    /// Of the leading view: the parts of the hour at which it stands, until each view has fetched its own.
+    led_out: Vec<LedHour> = []
+    /// Which view's it is, 0 for one that is alone for good, and how many sets of layers it has made (`map.layers.run.Layers.numbered`).
+    seat: u64 = 0
+    sets_made: u64 = 0
+}
+/// Layers with numbers that no other set gets.
+fn NextLane.new_layers(mut lane: NextLane) -> map.layers.run.Layers {
+    if lane.seat == 0 { return map.layers.run.Layers.nothing() }
+    lane.sets_made += 1
+    map.layers.run.Layers.numbered(lane.seat, lane.sets_made)
 }
 @derive(Copy, Eq)
 struct NearFor { at: map.hour.Moment, line: u64, ground: map.layers.run.Ground, choices: u64, waiting: u64, world: u64, recording: u64 }
@@ -196,10 +214,14 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
     }
     let campaign = asked_around(next.nothing, given, next.code)
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
-    next.is_made = next.slot.go_ahead(source, next.at, ask, given.world.basis().limits, next.without, next.lacks_own, next.is_awaited())
+    next.is_made = next.slot.go_ahead(source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited())
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
-    if next.is_made { next.slot.build_ahead(source, ask, next.is_awaited()) }
+    if next.is_made {
+        next.slot.build_ahead(source, ask, next.is_awaited())
+        next.work_beside(source, given, campaign)
+        next.is_read = next.is_read || next.is_read_beside
+    }
     if next.is_made { next.work_texts(source, given) }
     next.made_ns = std.perf.now_ns()
 }
@@ -253,7 +275,7 @@ priv fn fill_ahead(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment,
 /// Reads the hour. False where the line has none there: the picture stays with the hour before.
 priv fn comes_to(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment, chosen: map.hour.Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } { (try go_to(mut pair, source, at.at.hour, .Ok(at), chosen)) is .Ok(_) }
 /// All layers of the hour, whole.
-priv fn HourSlot.build_ahead(mut slot: HourSlot, source: Source, ask: HourAsk, is_awaited: bool) needs { SlotWork } {
+fn HourSlot.build_ahead(mut slot: HourSlot, source: Source, ask: HourAsk, is_awaited: bool) needs { SlotWork } {
     slot.layers.build(scene_beside(slot.pair, source, ask, is_awaited), .Every)
 }
 /// `is_awaited`: a picture sleeps until the hour is there, so its threads are free for it, also where there are few of them.
@@ -294,9 +316,12 @@ fn NextLane.give(mut lane: NextLane, mut next: NextHour, move passes: Vec<Stretc
 }
 /// One that lies idle, or a new one, for this hour with these options.
 priv fn NextLane.fitted(mut lane: NextLane, slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk) -> NextHour {
-    let next = (try lane.idle.pop()).ok() ?? NextHour.new(slot, source, at, ask)
+    let idle = (try lane.idle.pop()).ok()
+    let next = idle ?? NextHour.with_layers(slot, source, at, ask, lane.new_layers())
     // Room that is laid out otherwise can't be put into this slot.
-    if !next.fits(slot.rooms) { next = NextHour { gone: [next], ..NextHour.new(slot, source, at, ask) } }
+    if !next.fits(slot.rooms) { next = NextHour { gone: [next], ..NextHour.with_layers(slot, source, at, ask, lane.new_layers()) } }
+    next.led.clear()
+    next.is_read_beside = false
     next.at = at
     next.line = source.line.id
     if next.options != ask.options { next.options = ask.options.to_owned() }
@@ -311,6 +336,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     let ground = lane.ground_to_make(slot, ask)
     let near = NearFor { at: before, line: source.line.id, ground, choices: slot.choices, waiting: slot.layers.waiting_bits(), world: ask.world.version(), recording: source.held.history.stamp }
     let is_near = false
+    // The hours of a play and of a hand are the leading view's to ask for. What this one needs of them besides comes along.
+    if ask.is_led && !rests { return .None }
     if rests {
         if !lane.wants_near(slot, near, ask, away) { return .None }
         is_near = true
@@ -412,8 +439,10 @@ fn NextLane.lacks_own(lane: NextLane, shown: map.hour.Moment, plays: Plays, away
 }
 /// So long an hour lies ready at most before the hand that plays comes to it.
 priv const WAITS_NS: u64 = 100_000_000
-fn NextHour.new(slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk) -> NextHour {
+fn NextHour.new(slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk) -> NextHour { NextHour.with_layers(slot, source, at, ask, map.layers.run.Layers.nothing()) }
+priv fn NextHour.with_layers(slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, move layers: map.layers.run.Layers) -> NextHour {
     let own = HourSlot.new(source.held.history)
+    own.layers = move layers
     own.room = slot.room.clone()
     own.rooms = slot.rooms
     NextHour {
@@ -473,16 +502,18 @@ pub fn HourSlot.raids_shown(slot: HourSlot) -> Option<record.file.RunHour> {
 
 /// `HourSlot.turn` for a view whose next hours somebody works out. While time plays the picture goes to the hour that has come, or stays with the one before as a whole until it is there.
 pub fn HourSlot.turn_on(mut slot: HourSlot, mut lane: NextLane, source: Source, hour: i32, ask: HourAsk, part: map.layers.run.Part) needs { SlotWork } fails { map.hour.NoHour } {
+    if ask.is_led { return slot.turn_led(mut lane, source, hour, ask, part)? }
+    slot.layers.shows_its_own()
     let moment = try map.hour.Moment.of(source.line, hour)
     let .Ok(hand) = moment else { return slot.turn(source, hour, ask, part)? }
-    if ask.plays is .None || !ask.later || slot.shown is .None {
+    if ask.plays is .None || !ask.later || !slot.goes_on() {
         if part != .Beside { slot.look_near(mut lane, source, hand, ask) }
         lane.rest()
         slot.lacks_next = false
         return slot.turn(source, hour, ask, part)?
     }
     if part != .Beside {
-        slot.goal = .Some(slot.goal_for(mut lane, source, hand, ask, ask.world.basis().limits))
+        slot.goal = .Some(slot.goal_for(mut lane, source, hand, ask, limits_in(ask.world, source.held)))
         slot.look_near(mut lane, source, slot.goal ?? hand, ask)
     }
     let goal = slot.goal ?? hand
@@ -504,7 +535,7 @@ fn HourSlot.goal_for(mut slot: HourSlot, mut lane: NextLane, source: Source, ask
     // One that was begun for another country or mode, before a part of the still map came, or before the camera came near what is seen now is no hour of this picture: it waits for the next one.
     let come = std.mem.replace(mut lane.come, [])
     for own in move come {
-        if own.options == ask.options && own.slot.layers.are_made_with(source.held.history, ask.world) && !slot.layers.shows_more_than(own.slot.layers) { lane.come.push(own) } else { lane.idle.push(own) }
+        if own.options == ask.options && own.slot.layers.are_made_with(source.held.history, ask.world) && !slot.layers.shows_more_than(own.slot.layers) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
     }
     match lane.goal(if shown.line == source.line.id || plays.is_sought { .Some(before) } else { .None }, source.line.id, slot.rooms, asked, plays) {
         .Asked => asked
@@ -531,14 +562,14 @@ priv const MOST_MISSING: u32 = 12
 /// Whether an hour that more of the recording makes anew is left to the lane: while somebody is at it, or will be asked behind this picture. What was asked for already and brought nothing the picture makes itself.
 fn NextLane.renews(lane: NextLane, at: map.hour.Moment, recording: u64) -> bool { lane.is_near_away || !(lane.near_for is .Some(last) && last.at == at && last.recording == recording) }
 /// What the lane has for this picture of the hour that is shown, and what is left to it.
-priv fn HourSlot.look_near(mut slot: HourSlot, mut lane: NextLane, source: Source, at: map.hour.Moment, ask: HourAsk) needs { SlotWork } {
+fn HourSlot.look_near(mut slot: HourSlot, mut lane: NextLane, source: Source, at: map.hour.Moment, ask: HourAsk) needs { SlotWork } {
     slot.is_helped = false
     slot.is_renewed = false
-    if !ask.is_aided || !ask.later || slot.shown is .None { return }
+    if !ask.is_aided || !ask.later || !slot.goes_on() { return }
     // As in `goal_for`: first the room, and which layers wait.
-    slot.choose_under(source.held, ask, ask.world.basis().limits, true)
+    slot.choose_under(source.held, ask, limits_in(ask.world, source.held), true)
     slot.take_near(mut lane, source, at, ask)
-    slot.is_helped = lane.helps(slot, ask, ask.world.basis().limits)
+    slot.is_helped = lane.helps(slot, ask, limits_in(ask.world, source.held))
     slot.is_renewed = lane.renews(at, source.held.history.stamp)
 }
 /// Puts the shown hour into its place that somebody has made for more of the map. `at`: the hour of this picture. What was made for another one is left.
@@ -624,13 +655,9 @@ priv fn HourSlot.take_next(mut slot: HourSlot, mut lane: NextLane, source: Sourc
     // The history may have got others since: then the columns are read once more, as those of every picture then.
     let _ = slot.pair.go_held(source.on, source.held.history, at, slot.every)
     let had_waited = slot.layers.take_over(mut own.slot.layers, scene_of(slot.pair, source, ask, true))
-    for layer in had_waited {
-        let .Some(taken) = slot.layers.slot(layer) else { continue }
-        let chosen = taken.chosen.clone()
-        if layer.is_front() { slot.front.add(chosen) } else { slot.beside.add(chosen) }
-        slot.every.add(chosen)
-    }
+    for layer in had_waited { slot.adds_waited(layer) }
     // Whoever looks now sees nothing of what the one before saw.
     if slot.shown is .Some(last) && slot.viewer() != last.viewer { slot.is_at_once = true }
+    lane.led_out = std.mem.replace(mut own.led, [])
     lane.idle.push(move own)
 }

@@ -336,3 +336,62 @@ test "a chart over a load of an earlier save is the same out of steps as out of 
         assert told("stepped")? == bare && told("apart")? == bare
     }
 }
+
+/// Ask for every split on its own too. A whole chart can ask for a table that one of its lines alone has no reason to read.
+priv fn chart_parts(dataset: Dataset) -> Vec<Vec<u32>> {
+    let choices: Vec<Vec<u32>> = [[]]
+    match dataset {
+        .Army { .. } => {
+            for measure in facts.shared.EVERY_MEASURE { choices.push([measure]) }
+            choices.push([facts.shared.PARTS_ALONE])
+        }
+        .AirForceParts { .. } => choices.push([0])
+        .Factories => for at in 0..facts.shared.FACTORY_COUNTS { choices.push([at.to_u32() + 4]) }
+        .EquipmentProduced { .. } => for part in [0u32, facts.production.EVERY_TYPE, facts.production.MILITARY_TYPES, facts.production.DOCKYARD_TYPES, facts.production.ONE_DESIGN] {
+            choices.push([part])
+        }
+        _ => {}
+    }
+    choices
+}
+
+test "every chart draws two hours using only the tables it requests for that count, measure and split" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        let questions: Vec<LinesQuestion> = []
+        let fields: Vec<facts.kit.Field> = []
+        for dataset in every_dataset() {
+            for parts in move chart_parts(dataset) {
+                let question = LinesQuestion { dataset, parts: move parts, reach: facts.kit.Reach { across: 2 } }
+                match question.over_time() {
+                    .Never => continue
+                    .Columns(lines) => fields.append_copy(lines.view().reads())
+                    .Drawn(drawing) => fields.append_copy(facts.sweep.Drawing.looks_at(drawing))
+                    .Compared(drawing) => fields.append_copy(facts.sweep.Drawing.looks_at(drawing))
+                    .Found(_) => {}
+                }
+                questions.push(move question)
+            }
+        }
+        // Complete empty tables let the drawings run past the checks for missing data.
+        let first = 60_000i32
+        let last = first + 1
+        {
+            let writer = record.write.Writer.create(std.sys.Fs.open("two", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+            defer writer.close()
+            let at = writer.begin_run(0, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+            for wanted in facts.kit.wanted(fields) { let _ = declared_in(mut writer, at, wanted)? }
+            writer.end_hour(at, first)?
+            writer.end_hour(at, last)?
+            writer.finish_run(0, [])?
+            writer.commit()?
+        }
+        let on = opened("two")?
+        defer on.close()
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first, last, read_from: first, began: first }] }
+        for question in questions {
+            let out = Answers.nothing()
+            charts(on, record.hour.Kept.nothing(), [], [], LineFacts.none(""), line, [question.clone()], [[.None]], last, mut out)?
+            assert out.charts.len() == 1 && out.charts[0].lines.hour == last
+        }
+    }
+}

@@ -48,7 +48,7 @@ priv struct Looked { away: u64 = 0, withheld: u64 = 0, drawn: u64 = 0, dated: u6
 /// The sheets that this picture names and that pass for those of an hour to which they don't belong.
 priv fn passing(page: Page, right: Page, list: Vec<OnCard>, hour: i32, clicked: i32, mut looked: Looked) -> Vec<str> {
     let (steps, out): (Vec<draw.card.Step>, Vec<str>) = ([], [])
-    page.steps(99, mut steps)
+    page.steps(99, [], mut steps)
     for at in 0..page.leaves[page.at].tiles.len() {
         let (tile, then): (view Tile, view Tile) = (page.leaves[page.at].tiles[at], right.leaves[right.at].tiles[at])
         if tile.is_hidden || !tile.is_asking || !(tile.drawn.time is .Follow) { continue }

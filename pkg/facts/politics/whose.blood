@@ -18,7 +18,7 @@ priv fn FeedMoves.word(mut moves: FeedMoves, word: FeedWord) -> FeedWord {
         SAID | WEAPON_NAME | CATEGORY_NAME | OPTION_NOT_OFFERED => FeedWord { a: moves.texts.place(word.a), ..word }
         SAID_IN_PART | PROJECT_NAME => FeedWord { a: moves.texts.place(word.a), b: moves.texts.place(word.b), ..word }
         NOT_SAID | DOES_NOT_APPLY => FeedWord { b: moves.texts.place(word.b), ..word }
-        EVENT_TITLE => FeedWord { a: moves.texts.place(word.a), b: moves.scopes.place(word.b), ..word }
+        EVENT_TITLE => FeedWord { a: moves.texts.place(word.a), b: moves.scopes.place(word.b), c: moves.texts.place(word.c), ..word }
         DECISION_NAME => FeedWord { a: moves.texts.place(word.a), b: moves.looks.place(word.b), c: moves.aims.place(word.c), ..word }
         WINDOW_TITLE => FeedWord { a: moves.texts.place(word.a), b: moves.texts.place(word.b), c: moves.texts.place(word.c), ..word }
         FACTION_NAME => FeedWord { a: moves.factions.place(word.a), ..word }

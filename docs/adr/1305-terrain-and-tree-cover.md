@@ -32,11 +32,33 @@ For recurring draws, retain bindings against persistent buffers and update the c
 
 The retained sea-bed target can be reused only when the compiled program's read constant bytes, sampled texture contents, block cover and destination match the last submitted pass. A texture with no described writer leaves the key unformed and causes a draw on every frame with a named reason. Commit the key after submission so a lost frame cannot certify the target. A skipped draw still counts as using its bindings, preventing an idle period from evicting the resources needed by the first changed frame.
 
+### Keep land that stands
+
+Land is the dearest thing in a picture, and with a resting camera above the fog of war it is the same one from picture to picture while the water goes on. Then the land of the first map copy is drawn into a colour and a depth of its own, and the next pictures copy both instead of shading it again. The copies hold every bit, so nothing of the picture changes.
+
+It stands while everything that its compiled program reads is the same to the last bit: its squares and heights, the numbers of the frame, lamps and shadows. The hour of the day counts only while day and night show. Pulsing colours are never kept, and neither is land under shadows or the fog of war, which drifts everywhere. Land that is another one in every picture is drawn as ever, because keeping it costs a copy; where the last one has stood, the next one is kept from its first picture on. The two pictures take 60 MB at 3440 by 1440 and exist only once a camera has rested.
+
+Where only country colours, stripes, snow or mud changed, the kept land is drawn anew there alone. The scene's depth is free at that moment: it is cleared to the nearest, boxes over the changed ground are opened to the farthest, and the land is drawn once with its own pipeline, order and comparison. Outside the boxes no pixel passes the depth test. A free camera, which looks up a long way of the colours around a far pixel, draws all of it.
+
+Comparing each pixel's shadow and fog with those of the kept land was tried near the ground. To be exact it has to look at all nine texels around the pixel's own, and then it cost more than the land.
+
+A film never goes this way, so a film cannot prove it. `parity_m2 flight .. proves` holds the kept land against the same land drawn whole behind each played picture.
+
+What lies under a window is still shaded. The finish measures how bright the whole scene is, so leaving pixels out would change those that are seen.
+
+### Look into no list at a computed place
+
+The shadow on land is asked at five places, in a loop that looks into a list of its own, and the light from around lies in two lists of six colours that every pixel looks into six times. A graphics card reads a computed place in such a list from slow memory, or one place after another. Before a file is compiled, a loop of four to eight known rounds is therefore written out, and the day's colour becomes a choice between two, in every file and every mod, with the same numbers in the same order. The simple land and water also leave the lower layer of country colours out where it is empty.
+
+On an integrated AMD GPU at 3440x1440 a playing picture fell from 52.1 to 45.2 ms at a height of 60, from 63.1 to 53.5 at 300 and from 46.5 to 41.1 at 3000, and no texel changed.
+
+More was measured there and is not taken, because the AMD driver then rounds a few pixels otherwise, though NVIDIA's and the software driver don't: the night's colours chosen as well (up to 3 of 921,600 texels, by one step of 255), both layers left out of the simple shaders (up to 37 texels), and one instruction for each `min` and `max` in place of Direct3D's written rules (the last bits of models and rivers; another 5 ms).
+
 ### Skip country colours where their amount is zero
 
 The game's shaders work out both country-colour layers (nine texture reads each) for every pixel of land and water, then multiply them by an amount that is zero over much of the map. When the land and water programs are loaded, the viewer edits these functions to test the amount first. Both amounts are read before any branch, and every read inside one names its detail level, so no read needs derivatives where Vulkan leaves them undefined. The colour maps have one detail level, so naming it changes nothing.
 
-The edit belongs to one checked program and technique, not to a function. A program is recognised by the identity that covers its source, every include and the shader header. When a mod or a later game version changes any of them, even a constant or a sampler, the program runs as written. The log names it once, because a game update that turns the gain off is otherwise invisible. The repository holds only the edit, never the game's text. When a graphics card refuses the edited program, its pipeline or its bindings, the viewer goes back to the game's own program before any other fallback.
+The edit belongs to one checked program and technique, not to a function. A program is recognised by the identity that covers its source, every include and the shader header. When a mod or a later game version changes any of them, even a constant or a sampler, the program runs as written. The log names it once, because a game update that turns the gain off is otherwise invisible. Land that the sea hides is the exception: its last line is known by its words and replaced in any file that has them, a mod's too. The repository holds only the edit, never the game's text. When a graphics card refuses the edited program, its pipeline or its bindings, the viewer goes back to the game's own program before any other fallback.
 
 On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 in December 1941, the frame's GPU time fell from 32.0 to 29.5 ms over the front and from 51.7 to 44.7 ms with the whole world in view.
 

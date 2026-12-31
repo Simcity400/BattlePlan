@@ -275,14 +275,17 @@ fn World.in_home_area(world: World, facts: Facts, mut notes: Notes, state: u32) 
 }
 
 /// Whether the computer plays the country.
-fn World.is_ai(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } {
-    world.look_at(.SimulationFeatures)
+/// The organisation detail window asks for the controller alone.
+pub fn World.is_ai(world: World, mut notes: Notes, slot: u32, with_override: bool = true) -> bool fails { Failure } {
     world.look_at(.RaidCountryInputs)
     world.look_at(.HumanControllers)
     world.look_at(.Players)
-    world.whole(mut notes, .SimulationFeatures)?
-    if world.rows.simulation_features.len() != 1 { fail notes.input(.SimulationFeatures, "", .None, "simulation features lacks its singleton") }
-    if world.rows.simulation_features[0].human_ai != 0 { return true }
+    if with_override {
+        world.look_at(.SimulationFeatures)
+        world.whole(mut notes, .SimulationFeatures)?
+        if world.rows.simulation_features.len() != 1 { fail notes.input(.SimulationFeatures, "", .None, "simulation features lacks its singleton") }
+        if world.rows.simulation_features[0].human_ai != 0 { return true }
+    }
     world.whole(mut notes, .RaidCountryInputs)?
     let .Some(at) = at_number(world.rows.raid_country_inputs, slot) else { fail notes.refuse("raid country inputs lacks AI-control country") }
     if world.rows.raid_country_inputs[at].autonomous is .Some(flag) {

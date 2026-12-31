@@ -355,6 +355,12 @@ pub struct TreesView {
     pub notes: Vec<str> = []
 }
 
+/// The lists of what is in sight are made anew with the next picture.
+pub fn TreesView.restart(mut view_: TreesView) {
+    view_.seen.held = .None
+    view_.lit_up.held = .None
+}
+
 pub fn TreesView.open(trees: Trees, relief: map.world.Relief, opening: Opening) -> TreesView needs { map.world.Loading } {
     let view_ = TreesView {}
     for which in [TreePass.Lit, TreePass.Shadowed, TreePass.Casting] {

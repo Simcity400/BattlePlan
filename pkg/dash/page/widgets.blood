@@ -44,14 +44,25 @@ pub fn Page.under(page: Page, at: draw.marks.Point) -> Option<u64> {
     }
     .None
 }
-/// Where a control of its header stands in the window, for the menu that opens there. Nothing while it is folded away.
+/// Where a header control stands in window pixels. Nothing while it is folded away.
 pub fn Page.place_of(page: Page, at: u64, control: widget.core.Control) -> Option<draw.marks.Rect> {
+    page.control_rect(at, control, 1.0)
+}
+/// Anchor for a menu or tip, in window points.
+pub fn Page.place_in_points(page: Page, at: u64, control: widget.core.Control) -> Option<draw.marks.Rect> {
+    page.control_rect(at, control, page.scale)
+}
+priv fn Page.control_rect(page: Page, at: u64, control: widget.core.Control, scale: f32) -> Option<draw.marks.Rect> {
     if page.is_blank() || at >= page.listed.len() { return .None }
     let tile: view Tile = page.leaves[page.at].tiles[at]
     let own = tile.bodies.own()
     let .Some(layout) = lent(own.layout) else { return .None }
     let place: Option<draw.marks.Rect> = match control { .Icon => layout.icon, .Back => layout.back_place(), .Grip => layout.grip, _ => layout.place_of(control) }
-    if place is .Some(own) { .Some(own.moved(tile.spot.x0, tile.spot.y0)) } else { .None }
+    if place is .Some(own) { .Some(control_in_window(tile.spot, own, scale)) } else { .None }
+}
+// Convert both parts before adding them, as the header does. At 90% the order can move a menu label across a half pixel.
+fn control_in_window(spot: draw.marks.Rect, local: draw.marks.Rect, scale: f32) -> draw.marks.Rect {
+    in_points(local, scale).moved(spot.x0 / scale, spot.y0 / scale)
 }
 /// The full choice and the text visible on a header button. Neither is the button's accessible name.
 pub struct HeaderWords { pub changing: Option<str> = .None, pub value: Option<str> = .None, pub shown: Option<str> = .None }
@@ -324,6 +335,18 @@ pub fn Page.map_spot(page: Page) -> Option<MapSpot> {
     let body = tile.bodies.own().whole?
     let picture = body.moved(tile.spot.x0, tile.spot.y0).clipped(.Some(tile.clip ?? tile.spot)).clipped(.Some(page.area))
     if picture.is_empty() { .None } else { .Some(MapSpot { placement: tile.id, picture }) }
+}
+/// The same of any widget with a map.
+pub fn Page.map_spot_of(page: Page, id: settings.pages.PlacementId) -> Option<MapSpot> {
+    if page.is_blank() { return .None }
+    let leaf: view Leaf = page.leaves[page.at]
+    for tile in leaf.tiles {
+        if tile.id != id || !tile.is_map || tile.is_preview || tile.lone is .Some(_) || tile.is_hidden || leaf.is_left_out(tile) { continue }
+        let body = tile.bodies.own().whole?
+        let picture = body.moved(tile.spot.x0, tile.spot.y0).clipped(.Some(tile.clip ?? tile.spot)).clipped(.Some(page.area))
+        return if picture.is_empty() { .None } else { .Some(MapSpot { placement: id, picture }) }
+    }
+    .None
 }
 /// Whether this widget with the map lies where nobody sees its picture: scrolled away, or behind another one that has the whole page. No while the page `place` isn't laid out yet: nobody knows where it will lie.
 pub fn Page.is_map_unseen(page: Page, place: settings.pages.ShownPage, id: settings.pages.PlacementId) -> bool {

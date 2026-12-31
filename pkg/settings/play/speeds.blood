@@ -129,6 +129,8 @@ pub fn Scale.speed(scale: Scale, chosen: Chosen) -> Speed {
 pub fn Scale.level_of(scale: Scale, chosen: Chosen) -> Option<u8> { if chosen is .Level(n) { .Some(n) } else { .None } }
 /// A speed as the level that has it.
 pub fn Scale.choose(scale: Scale, speed: Speed) -> Chosen {
+    // A number entered before the map's levels arrive must not become a level of the temporary page scale.
+    if scale is .MapUnread { return .Speed(speed) }
     let levels = scale.levels()
     for i in 0..levels.len() { if levels[i].speed == speed { return .Level(i.to_u8() + 1) } }
     .Speed(speed)

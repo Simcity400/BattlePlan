@@ -16,6 +16,8 @@ pub linear struct Panel {
     shown: u64
     plain: map.gui.sprites.Batch
     lights: Vec<Lit>
+    /// Last entry, if the button under the pointer was painted on demand.
+    button: Option<u32> = .None
     lit: Option<Light>
     opacity: f32 = 1.0
     /// How large it is in pixels of the interface, and of the screen at the last `fill`.
@@ -47,6 +49,7 @@ pub fn Panel.show(mut panel: Panel, form: Form) {
     panel.plain.clear()
     panel.plain.append(form.batch)
     panel.lights = form.lit.clone()
+    panel.button = .None
     panel.lit = .None
     panel.put_light()
 }
@@ -57,6 +60,7 @@ pub fn Panel.show_tip(mut panel: Panel, tip: Tip, given: map.gui.files.Given<map
     panel.shown = 0
     panel.size = tip.size
     panel.lights.clear()
+    panel.button = .None
     panel.lit = .None
     panel.plain.clear()
     let drawn = try tip.sprites(given, mut panel.plain)
@@ -71,19 +75,43 @@ pub fn Tip.sprites(tip: Tip, given: map.gui.files.Given<map.gui.sprites.WindowAr
 /// Lights up a picture or a button, or none, by the clock of its sprites; no layout. The sprites are put together anew only when another light goes
 /// on; while one moves only its clock is set.
 pub fn Panel.light(mut panel: Panel, light: Option<Light>) { panel.light_at(light, 1.0) }
+/// Only a change of button or of window asks the form for its two states.
+/// A window waiting for new art still has the previous picture on the card.
+pub fn Panel.prepare_button(mut panel: Panel, form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, light: Option<Light>) needs { sys.maths.C } fails { Unshown } {
+    let .Some(now) = light else { return }
+    if panel.button == .Some(now.which) || now.which.to_u64() < form.lit.len() { return }
+    let .Some(shown) = form.composition() else { return }
+    if shown.version != panel.shown || form.shown != form.version { return }
+    let index = now.which.to_u64() - form.lit.len()
+    if index >= form.whole.buttons.len() { return }
+    let corner = [0i32.wrapping_sub(shown.origin[0]), 0i32.wrapping_sub(shown.origin[1])]
+    let lit = form.button_light(given, form.whole.buttons[index], corner)?
+    panel.lights.truncate(form.lit.len())
+    panel.lights.push(lit)
+    panel.button = .Some(now.which)
+    panel.lit = .None
+}
+priv fn Panel.light_index(panel: Panel, light: Light) -> Option<u64> {
+    let count = panel.lights.len()
+    if panel.button is .Some(which) {
+        count -= 1
+        if which == light.which { return .Some(count) }
+    }
+    if light.which.to_u64() < count { .Some(light.which.to_u64()) } else { .None }
+}
 pub fn Panel.light_at(mut panel: Panel, light: Option<Light>, opacity: f32) {
     if panel.lit == light && panel.opacity == opacity { return }
     let goes_on = panel.opacity == opacity && (if panel.lit is .Some(last) && light is .Some(now) { last.which == now.which && last.is_down == now.is_down } else { false })
     panel.opacity = opacity
     panel.lit = light
     if !goes_on { return panel.put_light() }
-    if light is .Some(now) && now.which.to_u64() < panel.lights.len() { set_clocks(mut panel.painter.batch, panel.lights[now.which.to_u64()], now.seconds) }
+    if light is .Some(now) && panel.light_index(now) is .Some(at) { set_clocks(mut panel.painter.batch, panel.lights[at], now.seconds) }
 }
 /// Hands the painter the sprites, those of the light in the place of those that it lights up.
 priv fn Panel.put_light(mut panel: Panel) {
     panel.painter.batch.clear()
     panel.painter.batch.append(panel.plain)
-    if panel.lit is .Some(light) && light.which.to_u64() < panel.lights.len() { light_up(mut panel.painter.batch, panel.lights[light.which.to_u64()], light) }
+    if panel.lit is .Some(light) && panel.light_index(light) is .Some(at) { light_up(mut panel.painter.batch, panel.lights[at], light) }
     panel.painter.batch.fade_panel(panel.opacity)
 }
 fn light_up(mut batch: map.gui.sprites.Batch, own: Lit, light: Light) {

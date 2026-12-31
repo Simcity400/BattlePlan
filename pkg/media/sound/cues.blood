@@ -152,7 +152,7 @@ priv fn read_if_there(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails {
 }
 
 /// What the layers ask, and what the player needs.
-priv fn halves_of(move catalog: content.sound.Catalog, move defines: Option<content.sound.Defines>, move battle: Option<content.sound.combat_sounds.BattleDefines>, move layers: content.sound.combat_sounds.Layers, songs: [content.sound.music.Song], move tracks: Vec<content.sound.music.Track>, stations: Option<Vec<str>>, recent: u64) -> (Cues, Book) {
+fn halves_of(move catalog: content.sound.Catalog, move defines: Option<content.sound.Defines>, move battle: Option<content.sound.combat_sounds.BattleDefines>, move layers: content.sound.combat_sounds.Layers, songs: [content.sound.music.Song], move tracks: Vec<content.sound.music.Track>, stations: Option<Vec<str>>, recent: u64) -> (Cues, Book) {
     let hearing: Option<f32> = .None
     if battle is .Some(battle) && catalog.effect(battle.effect) is .Some(at) {
         hearing = .Some(if catalog.effects[at].falloff is .Some(falloff) { catalog.falloffs[falloff].max_distance } else { battle.falloff_default })

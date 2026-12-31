@@ -246,6 +246,7 @@ priv fn Database.load_field(mut database: Database, words: content.script.Vocabu
                 }
             }
         }
+        "max_dockyard_factories" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].max_dockyard_factories = .Some(value) }
         "visual_level" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].visual_level = value }
         "air_map_icon_frame" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].air_map_icon_frame = value }
         "visual_tech_level_addition" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].visual_tech_level_addition = value }

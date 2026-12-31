@@ -10,6 +10,9 @@ struct Template {
     owner: u32
     /// The country whose own sub-units it may hold.
     locals_of: u32
+    /// Positive for a template that draws a different country's flag.
+    foreign_country: i32 = 0
+    country_locked: Option<bool> = .Some(false)
     /// What a player or the game called it, or the key of its name; an empty one when neither is there.
     name: Result<str, str>
     model: Option<str>
@@ -68,6 +71,7 @@ priv fn name_of(roster: record.tables.base.DivisionTemplateRow) -> Result<str, s
 }
 priv fn Template.take(mut template: Template, row: record.tables.domains.presentation.DivisionTemplateIconRow) {
     template.locals_of = row.country.to_u32()
+    template.foreign_country = row.foreign_country
     if row.model_unreadable == 0 { template.model = utf8_of(row.model_entity) }
     template.model_category = row.model_category
     template.symbol = row.custom_icon
@@ -86,6 +90,8 @@ fn Template.start_empty(mut template: Template) needs { facts.kit.Content } {
     if template.layout is .Ok(layout) { template.layout = .Ok((Edit { blank: true }).plain_layout(layout)) }
     template.subunits.clear()
     template.excluded.clear()
+    template.foreign_country = 0
+    template.locals_of = template.owner
     template.model = .Some("")
     template.model_category = .None
     template.symbol = -1
@@ -99,23 +105,76 @@ fn Template.start_empty(mut template: Template) needs { facts.kit.Content } {
         settings.names_group = .None
         settings.equipment_niche = 0
         settings.locked = 0
+        settings.division_cap = .None
         settings.allow_new_equipment = 1
         settings.allow_foreign_equipment = 1
+        settings.forbidden_equipment = .Some([])
         if has_definitions() && facts.kit.Content.define("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_DEFAULT") is .Ok(priority) { settings.priority = priority }
         template.settings = .Ok(settings)
     }
 }
 
 fn Template.is_hq(template: Template) -> bool { if template.settings is .Ok(own) { own.is_army_hq != 0 } else { false } }
-fn Template.is_locked(template: Template) -> bool { if template.settings is .Ok(own) { own.locked != 0 } else { false } }
+/// The lock alone decides the slot's explanation. The edit gate also checks a template cap.
+fn Template.is_locked(template: Template) -> bool {
+    template.country_locked == .Some(true) || (template.settings is .Ok(own) && own.locked != 0)
+}
+fn Template.can_modify(template: Template) -> bool {
+    !template.is_locked() && !(template.settings is .Ok(own) && own.division_cap is .Some(_))
+}
+fn country_lock(frame: record.derive.Frame, country: u32) -> Option<bool> {
+    if country == 0 || country.to_i32() < 0 { return .Some(false) }
+    let .Ok(locks) = try frame.column(.CountryTemplateState, "lock_all") else { return .None }
+    let place = locks.find(country.to_u64())?
+    .Some(locks.number(place) != 0)
+}
 fn Template.priority(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.priority) } else { .None } }
-fn Template.niche(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.equipment_niche.to_i8().to_i32()) } else { .None } }
+/// The template records a zero-based role. The button and saved edits use sprite frames.
+fn Template.niche(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.equipment_niche.to_i8().to_i32() + 1) } else { .None } }
 /// The list that its divisions take their names from.
 fn Template.names(template: Template) -> Option<str> {
     let .Ok(own) = template.settings else { return .None }
     let .Some(group) = own.names_group else { return .None }
     let name = utf8_of(group)?
     if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// RecalculateDerivedStats keeps the first strictly highest
+/// positive priority times count. GetPrioritySubUnit falls back to cell 0,0.
+fn priority_token(units: [record.tables.base.TemplateSubunit], priority: (u32) -> i32) -> Option<u32> {
+    if units.is_empty() { return .None }
+    let token = units[0].token
+    let highest = 0i32
+    for unit in units {
+        let score = priority(unit.token).wrapping_mul(unit.count)
+        if score > highest {
+            highest = score
+            token = unit.token
+        }
+    }
+    .Some(token)
+}
+fn priority_unit(given: DivisionGiven, template: Template, units: [record.tables.base.TemplateSubunit]) -> str {
+    if units == template.subunits { return template.unit.clone() }
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let top = priority_token(units) { token =>
+        if given.content.sheets is .Ok(sheets) && map.windows.host.word_of(frame, token) is .Some(key) && sheets.subunit(key) is .Some(unit) { unit.priority } else { 0 }
+    }
+    if top is .Some(token) { map.windows.host.word_of(frame, token) ?? "" } else { "" }
+}
+
+/// The unit whose figure stands for the template: the first of those with the highest 3D priority that the files give, else the one after which it
+/// is counted. How many there are of it doesn't matter. `instead`: that other one.
+fn figure_unit(given: DivisionGiven, units: [record.tables.base.TemplateSubunit], instead: str) -> str {
+    let .Ok(sheets) = given.content.sheets else { return instead.clone() }
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let top = figure_token(units) { token => if map.windows.host.word_of(frame, token) is .Some(key) && sheets.subunit(key) is .Some(unit) { unit.model_priority } else { .None } }
+    if top is .Some(token) { map.windows.host.word_of(frame, token) ?? instead.clone() } else { instead.clone() }
+}
+fn figure_token(units: [record.tables.base.TemplateSubunit], priority: (u32) -> Option<i32>) -> Option<u32> {
+    let (best, highest): (Option<u32>, i32) = (.None, -1)
+    for unit in units { if priority(unit.token) is .Some(own) && own > highest { best = .Some(unit.token); highest = own } }
+    best
 }
 
 /// The key of the template's symbol: its own, if the game has it, else that of its unit.
@@ -125,6 +184,44 @@ fn symbol_of(symbol: i32, unit: str, form: map.windows.host.Form, given: map.gui
     let own = symbol.to_i16()
     if own < 0 { return instead }
     form.first_sprite(given, ["GFX_div_templ_${own}_large"]) ?? instead
+}
+
+/// The game resolves an override on the state, then on its occupied country,
+/// then on the occupier, and finally uses the occupation manager's fallback.
+fn garrison_for(choices: [record.tables.domains.land.GarrisonTemplateSelection], fallback: record.rows.Recorded<Option<u64>>, occupied: u32, state: u32) -> Result<Option<u64>, str> {
+    let group: Option<u64> = .None
+    let nation: Option<u64> = .None
+    for choice in choices {
+        if choice.template is .None { continue }
+        if choice.occupied is .None { nation = choice.template; continue }
+        if choice.occupied != .Some(occupied) { continue }
+        if choice.state == .Some(state) { return .Ok(choice.template) }
+        if choice.state is .None { group = choice.template }
+    }
+    if group is .Some(_) { return .Ok(group) }
+    if nation is .Some(_) { return .Ok(nation) }
+    if fallback is .Value(own) { .Ok(own) } else { .Err("The fallback garrison template was not recorded for this hour.") }
+}
+
+@derive(Eq)
+struct GarrisonUse { states: i32 = 0, amount: i64 = 0 }
+
+fn garrisons_of(frame: record.derive.Frame, template: Template) -> Result<GarrisonUse, str> {
+    let states: Result<Vec<record.tables.domains.politics.StateGarrisonRow>, record.Invalid> = try frame.of_first(template.owner)
+    let .Ok(rows) = states else { return .Err("The states needing garrisons were not recorded for this hour.") }
+    let held_by = GarrisonUse {}
+    if !rows.any({ row => row.garrison_required > 0 }) { return .Ok(held_by) }
+    let held: Option<record.tables.domains.land.CountryTemplateStateRow> = told_row(frame, template.owner.to_u64())?
+    let .Some(country) = held else { return .Err("The country has no recorded template choices at this hour.") }
+    let .Value(.Some(choices)) = country.garrisons else { return .Err("The garrison templates were not recorded for this hour.") }
+    for row in rows {
+        if row.garrison_required <= 0 { continue }
+        if garrison_for(choices, country.garrison_fallback, row.occupied, row.state)? == .Some(template.id) {
+            held_by.amount = held_by.amount.wrapping_add(row.garrison_required)
+            held_by.states += 1
+        }
+    }
+    .Ok(held_by)
 }
 
 /// Only the country's own templates can clash with a name. Compare their displayed names exactly.
@@ -140,6 +237,15 @@ fn used_name(rows: [record.tables.base.DivisionTemplateRow], texts: content.text
         if copies.any({ own => own.name is .Some(held) && held == name && own.source == "template:${row.template}" }) { return true }
     }
     false
+}
+
+/// Two links to the same country suppress the flag just like two identical ids.
+fn colonial_slot(frame: record.derive.Frame, owner: u32, local: u32, foreign: i32) -> Result<Option<u32>, str> {
+    let country = if foreign > 0 { foreign.to_u32() } else { local }
+    if country == 0 || owner == country { return .Ok(.None) }
+    let .Some(own) = slot_of_country(frame, owner) else { return .Err("The recording lacks the link for template owner $owner.") }
+    let .Some(slot) = slot_of_country(frame, country) else { return .Err("The recording lacks the link for template country $country.") }
+    if slot == own { .Ok(.None) } else { .Ok(.Some(slot)) }
 }
 
 /// The country's tag and available command power at the same hour.

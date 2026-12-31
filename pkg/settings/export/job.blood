@@ -32,6 +32,8 @@ pub struct Framed {
     pub viewport: Option<[u32; 2]>
     @game.json.Serde(default: true) pub drill: Option<Drill>
     @game.json.Serde(default: true) pub map: settings.map.ViewerOptions
+    /// How the maps in widgets were left, each by its widget. One that is missing here looks at what `map` and `place` say.
+    @game.json.Serde(default: true, leave_out: true) pub tile_maps: Vec<TileMap> = []
     /// The dialog's graphics overrides at the time this picture was requested.
     @game.json.Serde(skip: true) pub graphics: Option<settings.choices.MapChoices> = .None
     @game.json.Serde(skip: true) pub span: Option<game.time.Extent>
@@ -52,9 +54,21 @@ pub fn Framed.new() -> Framed {
         board: Board.new(), preview: .None, pending: .None, opened: .None, opened_projection_scale: .None,
     }
 }
+/// The map of one widget in the picture.
+@derive(Eq, game.json.Serde)
+pub struct TileMap { pub tile: settings.pages.PlacementId, pub place: Option<settings.map.Place>, @game.json.Serde(default: true) pub projection_scale: Option<f32>, @game.json.Serde(default: true) pub map: settings.map.ViewerOptions }
+/// What the map of a tile shows, or with none the one that has the picture's own camera.
+pub fn Framed.map_of(framed: Framed, tile: Option<settings.pages.PlacementId>) -> TileMap {
+    if tile is .Some(id) { for own in framed.tile_maps { if own.tile == id {
+        // Who looks, and through which fog, is one for the whole picture.
+        let map = settings.map.ViewerOptions { country: framed.map.country.clone(), country_slot: framed.map.country_slot, country_pinned: framed.map.country_pinned, fog: framed.map.fog, observed: framed.map.observed, ..own.map.clone() }
+        return TileMap { map, ..own.clone() }
+    } } }
+    TileMap { tile: tile ?? MAP_TILE, place: framed.place, projection_scale: framed.projection_scale, map: framed.map.clone() }
+}
 /// The pop-out can change either the view or the graphics that draw it.
-pub fn Framed.shows_map_as(framed: Framed, options: settings.map.ViewerOptions, choices: settings.choices.MapChoices) -> bool {
-    framed.map == options && framed.graphics is .Some(own) && own == choices
+pub fn Framed.shows_map_as(framed: Framed, options: settings.map.ViewerOptions, tiles: [TileMap], choices: settings.choices.MapChoices) -> bool {
+    framed.map == options && framed.tile_maps == tiles && framed.graphics is .Some(own) && own == choices
 }
 
 @derive(Eq)

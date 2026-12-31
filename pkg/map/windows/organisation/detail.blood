@@ -24,32 +24,33 @@ fn OrganisationWindow.write_detail(mut window: OrganisationWindow, given: Organi
     let pictures = given.given
     let name = words.organisation_name(mut voice)
     window.form.text(pictures, "industrial_org_name", name)
-    window.form.frame("tabs/traits_tab", if tab == .Traits { 2 } else { 1 })
-    window.form.frame("tabs/history_tab", if tab == .History { 2 } else { 1 })
+    window.form.frame("tabs/traits_tab", if tab == .Traits { 1 } else { 2 })
+    window.form.frame("tabs/history_tab", if tab == .History { 1 } else { 2 })
     let tree_icon: Option<str> = if given.files.outline(own.token) is .Some(tree) && tree.icon is .Some(icon) { .Some(icon.clone()) } else { .None }
     let emblem = ready_one(pictures, emblem_of(own, tree_icon, { sprite => is_declared(pictures, sprite) }))
     if emblem is .Ok(sprite) {
         window.form.sprite(pictures, EMBLEM, sprite)
-        window.form.hover(EMBLEM, match own.token { .Ok(token) => map.windows.host.Hover { title: name.clone(), body: .Some(token.clone()) }, .Err(why) => map.windows.host.Hover { title: name.clone(), missing: [why.clone()] } })
     }
     let told = Told { policy_name: "", policy_icon: .Ok(""), queued: [] }
     match own.details {
         .Ok(details) => window.write_details(given, own, details, words, mut voice, mut told)
         .Err(why) => window.write_unknown_details(given, why, words, mut voice)
     }
-    for path in [QUEUE, "toggle_auto_designs"] { window.form.change(path) { mut control => control.enabled = .Some(false) } }
-    if tab == .Traits { window.form.hide("history_window") } else { for path in ["tree_scrollbar_window", "industrial_organisation_flavortext_background", "toggle_auto_designs", "auto_design_text"] { window.form.hide(path) } }
-    for (path, shows) in [("tabs/traits_tab", Tab.Traits), ("tabs/history_tab", .History), (POLICY_BUTTON, .Policy)] { window.form.press(path, map.windows.host.Press { act: .Show(shows.text()) }) }
+
+    if tab == .Traits { window.form.hide("history_window") } else { window.form.hide("tree_scrollbar_window") }
+    for (path, shows) in [("tabs/traits_tab", Tab.Traits), ("tabs/history_tab", .History), (POLICY_BUTTON, if tab == .History { .HistoryPolicy } else { .Policy }), (QUEUE, if tab == .History { .HistoryQueue } else { .Queue })] {
+        window.form.press(path, map.windows.host.Press { act: .Show(shows.text()) })
+    }
     window.form.lay(pictures)
 
     window.form.say("industrial_org_name", "Organisation", name_told(own, name))
     if emblem is .Err(lost) { window.no_picture_at("top_left_window", EMBLEM, name, lost) }
     match own.details {
-        .Ok(details) => window.say_details(given, tab, own, details, told)
+        .Ok(details) => window.say_details(own, details, told)
         .Err(why) => {
             let missing = no_details(why)
             for (path, label) in [(SIZE, "Size"), (POINTS, "Trait points"), (POLICY_NAME, "Attached policy"), (QUEUE, "Trait queue")] { window.form.say(path, label, .Err(missing.clone())) }
-            if tab == .Traits { window.form.say("toggle_auto_designs", "Auto-upgrade designs", .Err(missing)) }
+            window.form.say("toggle_auto_designs", "Auto-upgrade designs", .Err(missing))
         }
     }
 }
@@ -67,16 +68,24 @@ priv fn OrganisationWindow.no_picture_at(mut window: OrganisationWindow, around:
 /// `told` is filled and not answered: a build refuses this function when it hands the answer back (patterns.md, 16).
 priv fn OrganisationWindow.write_details(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, details: Details, words: Words, mut voice: Voice, mut told: Told) needs { sys.maths.C64 } {
     let pictures = given.given
-    let (size, points) = (details.row.state_size, words.points(mut voice, "${details.row.state_points}"))
+    let (size, points) = (details.row.state_size, words.points(mut voice, .Some(details.row.state_points)))
     window.form.text(pictures, SIZE, "$size")
     window.form.text(pictures, POINTS, points)
-    let size_tip = map.windows.host.Hover { title: "Size", body: .Some("Size: $size") }
-    match funds_of(details.row, given.files.funds) {
-        .Ok(funds) => size_tip.body = .Some("Size: $size (${funds.percent()}% of base requirement)")
+    let size_tip = map.windows.host.Hover {
+        title: "\u{11}Y${words.organisation_name(mut voice)}\u{11}!"
+        later: .Some(words.get(mut voice, "INDUSTRIAL_ORGANIZATION_TOOLTIP_SIZE_DELAYED"))
+    }
+    match funds_of(details.row, given.files.funds, own.modifiers.size_cost.total()) {
+        .Ok(funds) => {
+            size_tip.body = .Some(words.fill(mut voice, "INDUSTRIAL_ORGANIZATION_TOOLTIP_SIZE", [
+                ("SIZE", .Int32(size)), ("PERCENT", .Fixed5(details.row.state_funds_raw / funds.limit))
+            ]))
+        }
         .Err(why) => size_tip.missing.push(why.clone())
     }
+    window.form.hover(EMBLEM, size_tip.clone())
     window.form.hover(SIZE_ICON, size_tip)
-    if window.form.element(POINTS) is .Some(_) { window.form.hover(POINTS, map.windows.host.Hover { title: points, body: .Some(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS_DELAYED")) }) }
+    if window.form.element(POINTS) is .Some(_) { window.form.hover(POINTS, map.windows.host.Hover { title: points, later: .Some(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS_DELAYED")) }) }
 
     match details.policy {
         .Some(.Unspelled { token, why }) => {
@@ -89,39 +98,87 @@ priv fn OrganisationWindow.write_details(mut window: OrganisationWindow, given: 
             for path in POLICY_HINTS { window.form.hide(path) }
             let policy = given.files.policy(token)
             told.policy_name = words.policy_name(mut voice, token, policy)
-            told.policy_icon = policy_icon(pictures, token, policy)
+            told.policy_icon = words.policy_icon(pictures, token, policy)
             window.form.text(pictures, POLICY_NAME, told.policy_name)
             if told.policy_icon is .Ok(sprite) { window.form.sprite(pictures, POLICY_ICON, sprite) }
             if window.form.element(POLICY_BUTTON) is .Some(_) {
                 let (lines, missing): (Vec<str>, Vec<str>) = ([], [])
-                if days_left(details.row.state_cooldown_hour, own.hour) is .Some(days) { lines.push("Policy cooldown: $days days remaining") }
                 if policy is .Some(defined) {
                     let more = words.policy_lines(mut voice, defined, mut missing)
                     for line in more { lines.push(line.clone()) }
                 }
-                window.form.hover(POLICY_BUTTON, map.windows.host.Hover { title: told.policy_name.clone(), body: joined(lines), detail: .Some(token.clone()), missing })
+                if days_left(details.row.state_cooldown_hour, own.hour) is .Some(days) {
+                    if !lines.is_empty() { lines.push("") }
+                    lines.push(words.fill(mut voice, "INDUSTRIAL_ORG_POLICY_TOOLTIP_CANT_CHANGE", [("NUMBER", .Int32(days))]))
+                }
+                let title = words.fill(mut voice, "INDUSTRIAL_ORG_POLICY_TOOLTIP_POLICY_NAME", [("NAME", .Text(told.policy_name.clone()))])
+                let later = policy_later(given.files, words, mut voice, mut missing)
+                window.form.hover(POLICY_BUTTON, map.windows.host.Hover { title, body: joined(lines), later: .Some(later), missing })
             }
         }
         .None => {
             window.form.hide(POLICY_ICON)
             window.form.hide(POLICY_NAME)
-            if window.form.element(POLICY_BUTTON) is .Some(_) { window.form.hover(POLICY_BUTTON, map.windows.host.Hover { title: words.get(mut voice, "INDUSTRIAL_ORG_POLICY_BUTTON"), body: .Some("No policy attached at this hour.") }) }
+            if window.form.element(POLICY_BUTTON) is .Some(_) {
+                let missing: Vec<str> = []
+                let available = has_policy(given.files, details, words, mut missing)
+                if available != .Some(true) { window.form.hide(POLICY_HINTS[1]) }
+                let title = words.get(mut voice, "INDUSTRIAL_ORG_POLICY_TOOLTIP_HEADER")
+                let body: Option<str> = if available is .Some(yes) {
+                    .Some(words.get(mut voice, if yes { "INDUSTRIAL_ORG_POLICY_TOOLTIP_NO_POLICY_SELECTED" } else { "INDUSTRIAL_ORG_POLICY_TOOLTIP_NO_POLICY_AVAILABLE" }))
+                } else { .None }
+                let later = policy_later(given.files, words, mut voice, mut missing)
+                window.form.hover(POLICY_BUTTON, map.windows.host.Hover { title, body, later: .Some(later), missing })
+            }
         }
     }
 
     for one in details.queued { told.queued.push(queued_name(given.files, own, one, words, mut voice)) }
     if window.form.element(QUEUE) is .Some(_) {
-        let (lines, missing): (Vec<str>, Vec<str>) = ([], [])
-        for at in 0..told.queued.len() { match told.queued[at] {
-            .Ok(text) => lines.push("${at + 1}. $text")
-            .Err(why) => {
-                lines.push("${at + 1}. ")
-                missing.push(why.clone())
-            }
-        } }
-        window.form.hover(QUEUE, map.windows.host.Hover { title: words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON"), body: .Some(joined(lines) ?? "No traits queued at this hour."), missing })
+        let pending = pending_count(details.row)
+        if pending > 0 {
+            window.form.text(pictures, QUEUE, words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON_WITH_ITEMS", [("NUMBER_ITEMS", .Text("$pending"))]))
+        }
     }
-    window.form.frame("toggle_auto_designs", if details.row.state_upgrades != 0 { 2 } else { 1 })
+    let path = "toggle_auto_designs"
+    let label = "Auto-upgrade designs"
+    match (try shows_upgrade(given, own.row.owner)) {
+        .Ok(true) => {
+            window.form.frame(path, if details.row.state_upgrades != 0 { 2 } else { 1 })
+            window.form.press(path, map.windows.host.Press { act: .Order })
+            window.form.say(path, label, .Ok(if details.row.state_upgrades != 0 { "On" } else { "Off" }))
+        }
+        .Ok(false) => window.form.hide(path)
+        .Err(why) => {
+            window.form.hide(path)
+            window.form.say(path, label, .Err(why.why.clone()))
+        }
+    }
+}
+/// Only the checkbox is bound. The caption is static.
+priv fn shows_upgrade(given: OrganisationGiven, owner: u32) -> bool fails { content.Refused } {
+    match given.files.attributes {
+        .Err(why) => fail refused(why.clone())
+        .Ok(rules) => if rules.change != 0 { return false }
+    }
+    match given.texts {
+        .Err(why) => fail refused(why.to_owned())
+        .Ok(texts) => can_auto_upgrade(texts.given.world, owner)?
+    }
+}
+fn can_auto_upgrade(world: script.triggers.World, owner: u32) -> bool fails { content.Refused } {
+    let notes = script.triggers.Notes.new()
+    let .Some(slot) = world.slot(mut notes, owner) else { fail refused("No recorded country link for organisation owner $owner") }
+    let ai = world.is_ai(mut notes, slot, false) catch { why => fail refused(why.message.clone()) }
+    !ai
+}
+priv fn policy_later(files: Organisations, words: Words, mut voice: Voice, mut missing: Vec<str>) -> str {
+    let text = words.get(mut voice, "INDUSTRIAL_ORG_POLICY_DESCRIPTION_TT")
+    match files.policy_days {
+        .Ok(days) => text.push("\n${words.fill(mut voice, "INDUSTRIAL_ORG_POLICY_DESCRIPTION_COOLDOWN_TT", [("NUMBER", .Int32(days))])}")
+        .Err(why) => missing.push(why.clone())
+    }
+    text
 }
 /// What a trait in the queue is called, or why nobody knows.
 priv fn queued_name(files: Organisations, own: Reading, one: Spelled, words: Words, mut voice: Voice) -> Result<str, str> {
@@ -134,15 +191,15 @@ fn joined(lines: Vec<str>) -> Option<str> { if lines.is_empty() { .None } else {
 
 priv fn OrganisationWindow.write_unknown_details(mut window: OrganisationWindow, given: OrganisationGiven, why: str, words: Words, mut voice: Voice) {
     window.form.text(given.given, SIZE, "")
-    window.form.text(given.given, POINTS, words.points(mut voice, ""))
+    window.form.text(given.given, POINTS, words.points(mut voice, .None))
     window.form.hide(POLICY_ICON)
     window.form.hide(POLICY_NAME)
     window.form.text(given.given, POLICY_HINTS[1], "")
-    for path in [SIZE_ICON, POINTS, POLICY_BUTTON, QUEUE, "auto_design_text"] { window.form.hover(path, unknown(no_details(why))) }
+    for path in [EMBLEM, SIZE_ICON, POINTS, POLICY_BUTTON, QUEUE, "auto_design_text"] { window.form.hover(path, unknown(no_details(why))) }
     window.form.hide("toggle_auto_designs")
 }
 
-priv fn OrganisationWindow.say_details(mut window: OrganisationWindow, given: OrganisationGiven, tab: Tab, own: Reading, details: Details, told: Told) {
+priv fn OrganisationWindow.say_details(mut window: OrganisationWindow, own: Reading, details: Details, told: Told) {
     window.form.say(SIZE, "Size", .Ok("${details.row.state_size}"))
     window.form.say(POINTS, "Trait points", .Ok("${details.row.state_points}"))
     match details.policy {
@@ -155,13 +212,16 @@ priv fn OrganisationWindow.say_details(mut window: OrganisationWindow, given: Or
     }
     if told.queued.is_empty() { window.form.say(QUEUE, "Trait queue", .Ok("None")) }
     for at in 0..told.queued.len() { window.form.say("$QUEUE:$at", "Queued trait #${at + 1}", told.queued[at].clone()) }
-    if tab == .Traits { window.form.say("toggle_auto_designs", "Auto-upgrade designs", .Ok(if details.row.state_upgrades != 0 { "On" } else { "Off" })) }
+
 }
 
 /// The bar of its funds on the way to the next size.
 fn OrganisationWindow.write_funds(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, words: Words, mut voice: Voice) needs { sys.maths.C, sys.maths.C64 } {
-    let hover = map.windows.host.Hover { title: words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER") }
-    let percent: i32 = 0
+    let hover = map.windows.host.Hover {
+        title: words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER")
+        later: .Some(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_VALUES_DELAYED"))
+    }
+    let share: Option<f32> = .None
     match own.details {
         .Err(why) => {
             let missing = "Not recorded: funds are unavailable at this hour ($why)."
@@ -171,24 +231,45 @@ fn OrganisationWindow.write_funds(mut window: OrganisationWindow, given: Organis
         .Ok(details) => {
             let raw = details.row.state_funds_raw
             let shown = game.values.fixed5.fixed5_to_string(raw, 0)
-            match funds_of(details.row, given.files.funds) {
+            let parts: Vec<str> = []
+            let threshold = funds_of(details.row, given.files.funds, own.modifiers.size_cost.total())
+            let breakdown: Option<i64> = .None
+            match threshold {
                 .Ok(funds) => {
-                    percent = funds.percent()
-                    let text = "$shown / ${funds.base} ($percent%)"
-                    window.form.say("funds_progressbar", "Funds against base requirement", .Ok(text.clone()))
-                    let values = words.localisation.localise_with("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_VALUES", [
-                        ("VALUE", .Fixed5(raw)), ("LIMIT", .Fixed5(funds.base * game.number.SCALE)), ("PERCENT", .Fixed5(funds.share))
-                    ]) catch { why => if why.cause is .Withheld(_) { content.texts.localisation.WITHHELD_TEXT.clone() } else { text } }
-                    hover.body = .Some("Base requirement\n$values")
+                    share = .Some(funds.share.to_f32() / game.number.SCALE.to_f32())
+                    if funds.limit * game.number.SCALE != funds.base { breakdown = .Some(funds.base) }
+                    let text = "$shown / ${funds.limit} (${funds.percent()}%)"
+                    window.form.say("funds_progressbar", "Funds", .Ok(text))
+                    parts.push(words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_VALUES", [
+                        ("VALUE", .Fixed5(raw)), ("LIMIT", .Fixed5(funds.limit * game.number.SCALE)), ("PERCENT", .Fixed5(funds.share))
+                    ]))
                 }
                 .Err(why) => {
                     window.form.say("funds_progressbar", "Funds", .Ok(shown.clone()))
+                    parts.push("\u{11}H$shown\u{11}!")
+                    // A fractional base differs from every whole threshold.
+                    if given.files.funds is .Ok(rule) {
+                        let base = rule.requirement(details.row)
+                        if base % game.number.SCALE != 0 { breakdown = .Some(base) }
+                    }
                     window.form.say("funds_progressbar/threshold", "Size-up threshold", .Err(why.clone()))
-                    hover.body = .Some(shown)
                     hover.missing.push(why.clone())
                 }
             }
-            hover.missing.push("The recording lacks the combined country, trait and policy modifiers for size-up cost and funds gain.")
+            let gain = own.modifiers.gain.total()
+            if gain is .Err(why) {
+                let missing = "Not recorded: effective funds gain ($why)."
+                window.form.say("funds_progressbar/gain", "Funds gain", .Err(missing.clone()))
+                hover.missing.push(missing)
+            }
+            income(given, details, gain, words, mut voice, mut parts, mut hover.missing)
+            if breakdown is .Some(base) {
+                match (try size_breakdown(base, given.frame, own.modifiers.size_cost, words, mut voice, mut hover.missing)) {
+                    .Ok(lines) => parts.push(lines.clone())
+                    .Err(lost) => hover.missing.push(lost.why.clone())
+                }
+            }
+            if !parts.is_empty() { hover.body = .Some(std.text.join(parts, "\n\n")) }
         }
     }
     let place: [i32; 2] = [0, 0]
@@ -197,28 +278,28 @@ fn OrganisationWindow.write_funds(mut window: OrganisationWindow, given: Organis
     }
     if window.form.holder("top_left_window") is .None { window.form.fail_with(.Refused("Window '$DETAIL_WINDOW' is missing required 'top_left_window layout' for the funds bar.")) }
     window.form.row(given.given, "top_left_window", map.windows.host.RowAsk { name: "funds_progressbar", of: .Window("progressbar_widget"), place: .At(place) }) { mut row =>
-        row.change("bar_progress") { mut control => control.progress = .Some(std.num.max(0, std.num.min(percent, 100))) }
-        if percent <= 0 { row.hide("bar_begin") }
-        row.hide("bar_end")
-        row.hover("bar_background", hover.clone())
-        row.hover("bar_progress", hover.clone())
+        funds_bar(mut row, given.given, share)
+        row.hover_all(given.given, hover)
     }
 }
 
 @derive(Copy, Eq)
-priv enum Kind { Separator, Modifier, Bonus }
+enum Kind { Separator, Modifier, Equipment }
 /// Its window, the text in it, and what a screen reader calls it.
 priv fn Kind.names(kind: Kind) -> [str; 3] {
     match kind {
         .Separator => ["industrial_organisation_detail_separator", "separator_name", "Section"]
         .Modifier => ["industrial_organisation_detail_modifier_item", "modifier_text", "Modifier"]
-        .Bonus => ["industrial_organisation_detail_bonus_item", "bonus_text", "Bonus"]
+        .Equipment => [EQUIPMENT_WINDOW.clone(), "equipment_type_text", "Equipment"]
     }
 }
-/// A row of the list. `missing`: why nothing stands in it.
-priv struct Line { kind: Kind, text: str, missing: Option<str> }
-priv fn shown_line(kind: Kind, move text: str) -> Line { Line { kind, text, missing: .None } }
-priv fn lost_line(move why: str) -> Line { Line { kind: .Modifier, text: "", missing: .Some(why) } }
+struct Line {
+    kind: Kind
+    text: str
+    hover: Option<map.windows.host.Hover> = .None
+    equipment: Option<EquipmentCard> = .None
+}
+priv fn shown_line(kind: Kind, move text: str) -> Line { Line { kind, text } }
 
 /// The list of all that it changes.
 fn OrganisationWindow.write_bonuses(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, words: Words, mut voice: Voice) needs { sys.maths.C, sys.maths.C64 } {
@@ -228,74 +309,71 @@ fn OrganisationWindow.write_bonuses(mut window: OrganisationWindow, given: Organ
     for line in lines {
         let own = line.kind.names()
         let .Some(size) = window.row_size(given, own[0]) else { return }
+        // Such a row is as high as its text, also where that is less than the file's own height.
+        if line.kind == .Modifier && window.form.row_text_height(given.given, own[0], own[1], line.text) is .Some(height) && height > 0 { size[1] = height }
         sizes.push(size)
         names.push(own)
     }
     let _ = window.holder_of(BONUSES)
     let seen = window.form.list(given.given, BONUSES, .Each(sizes))
-    for (at, _) in seen { window.form.say("bonus:$at", names[at][2], if lines[at].missing is .Some(why) { .Err(why.clone()) } else { .Ok(lines[at].text.clone()) }) }
+    for (at, _) in seen { window.form.say("bonus:$at", names[at][2], .Ok(lines[at].text.clone())) }
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "bonus:${one.0}", of: .Window(names[one.0][0].clone()), place: .At(one.1) } for one in seen]
     window.form.rows(given.given, BONUSES, asks) { at, mut row =>
         let line: view Line = lines[seen[at].0]
+        if line.kind == .Modifier { row.resize(given.given, "", sizes[seen[at].0]) }
         row.text(given.given, names[seen[at].0][1], line.text.clone())
-        if line.missing is .Some(why) {
-            row.hover("", map.windows.host.Hover { missing: [why.clone()] })
-        } else if line.kind == .Bonus {
-            // The authored row can clip the value of a long translated bonus.
-            row.hover("", map.windows.host.Hover { body: .Some(line.text.clone()) })
+        if line.equipment is .Some(card) {
+            row.sprite(given.given, "equipment_type_icon", card.sprite)
+            if card.counts is .Some(counts) {
+                row.text(given.given, DESIGN_COUNT, "${counts[0]}")
+                row.text(given.given, PRODUCTION_COUNT, "${counts[1]}")
+            } else {
+                row.hide(DESIGN_COUNT)
+                row.hide(PRODUCTION_COUNT)
+            }
         }
+        if line.hover is .Some(hover) { row.hover("", hover.clone()) }
     }
 }
 priv fn bonus_lines(given: OrganisationGiven, own: Reading, words: Words, mut voice: Voice, mut out: Vec<Line>) {
     out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS")))
     let .Some(details) = own.known() else {
-        out.push(lost_line("Not recorded: organisation modifiers and unlocked traits are unavailable at this hour (${own.why_unknown()})."))
+        voice.fail_for("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS", own.why_unknown())
         return
     }
-    let row = details.row
-    out.push(shown_line(.Modifier, words.modifier(mut voice, "MODIFIER_MIO_RESEARCH_BONUS_MIO_CONTEXT", signed_percent(row.state_research_bonus_raw))))
-    // The game also applies modifier 0x26d. The row only gives the base factor.
-    let gain = row.state_funds_gain_factor_raw.wrapping_sub(game.number.SCALE)
-    if gain != 0 {
-        let value = words.localisation.localise_with("INDUSTRIAL_ORG_DETAIL_MIO_FUND_GAIN_MODIFIER_VALUE", [("VALUE", .Fixed5(gain))]) catch {
-            why => if why.cause is .Withheld(_) { content.texts.localisation.WITHHELD_TEXT.clone() } else { signed_percent(gain) }
+    if given.files.attributes is .Err(why) { voice.fail_for("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS", why) }
+    for amount in own.attributes {
+        let icons = ""
+        if amount.kind == .Change {
+            match (try change_icons(given.files, own, details, words)) {
+                .Ok(prefix) => { icons = prefix.clone() }
+                .Err(lost) => voice.fail_for("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS", lost.why)
+            }
         }
-        let base = words.modifier(mut voice, "MODIFIER_MIO_FUNDS_GAIN", value)
-        out.push(shown_line(.Modifier, "Base $base"))
+        match (try amount.line(given.frame, icons, words, mut voice)) {
+            .Ok(.Some(line)) => out.push(line.clone())
+            .Ok(.None) => ()
+            .Err(why) => voice.fail_for("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS", why.why)
+        }
     }
-    if row.state_task_capacity != 0 { out.push(shown_line(.Modifier, words.modifier(mut voice, "MODIFIER_MIO_TASK_CAPACITY", "${row.state_task_capacity}"))) }
+    out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES")))
 
-    if given.files.outline(own.token) is .Some(tree) && tree.initial is .Some(first) {
-        out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_INITIAL_TRAIT_BONUSES")))
-        let name = words.trait_name(mut voice, first, own.script_key(), own.owner_tag)
-        out.push(shown_line(.Modifier, words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", name)])))
-    }
-    let totals = sums_of(given.files, own, details) catch { content.Refused { why } => {
-        out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES")))
-        out.push(lost_line("Not shown: the initial trait and equipment bonuses ($why)."))
+    let .Some(tree) = given.files.tree(own.token) else {
+        voice.fail_for("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES", given.files.no_tree(own.token))
         return
-    } }
-    if !totals.is_empty() { out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES"))) }
-    for at in 0..totals.len() {
-        match totals[at].0 {
-            .Organisation => ()
-            .Equipment(types) => out.push(shown_line(.Separator, words.equipment(mut voice, types)))
-            .Group(group) => out.push(shown_line(.Separator, words.get(mut voice, std.text.from_utf8_lossy(group))))
-        }
-        let told = words.bonuses(mut voice, totals[at].1)
-        for line in told {
-            match line { .Ok(text) => out.push(shown_line(.Bonus, text.clone())), .Err(why) => out.push(lost_line("Not shown: this bonus cannot be described ($why).")) }
+    }
+    if tree.initial is .Some(first) {
+        let name = words.trait_name(mut voice, first, own.script_key(), own.owner_tag)
+        let parts: Vec<str> = [words.fill(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_NAME", [("NAME", .Text(name.clone()))])]
+        let missing: Vec<str> = []
+        let _ = words.trait_effects(mut voice, tree, first, mut parts, mut missing)
+        let text = words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", .Text(name))])
+        out.push(Line { kind: .Modifier, text, hover: .Some(map.windows.host.Hover { title: std.text.join(parts, "\n\n"), missing }) })
+    }
+    for name in tree.equipment_types {
+        match (try words.equipment_line(mut voice, own, tree, name)) {
+            .Ok(line) => out.push(line.clone())
+            .Err(lost) => voice.fail_for(std.text.from_utf8_lossy(name), lost.why)
         }
     }
-}
-priv fn sums_of(files: Organisations, own: Reading, details: Details) -> Vec<(Target, Vec<content.military.mio_traits.Bonus>)> fails { content.Refused } {
-    let .Some(tree) = files.tree(own.token) else { fail refused(files.no_tree(own.token)) }
-    let policy: Option<view content.military.industrial_organisations.policies.Policy> = .None
-    if details.policy is .Some(spelled) {
-        let .Some(token) = spelled.text() else { fail refused(spelled.missing("attached policy") ?? "") }
-        let .Some(all) = files.policies() else { fail refused("the attached policy '$token' is not readable because the organisation scripts could not be read (${files.no_policies()})") }
-        policy = .Some(all.policy(token) catch { lost => fail refused("the attached policy '$token' is not readable from the recorded mod stack (${lost.why})") })
-    }
-    if first_missing(details.unlocked, "unlocked trait") is .Some(why) { fail refused(why) }
-    summed_bonuses(details, tree, policy)
 }

@@ -3,11 +3,19 @@
 namespace map.windows.organisation
 
 test "a tab has a name, a window and tables, and any other name is refused" {
-    for tab in [Tab.Traits, .History, .Policy] { assert Tab.of(.Some(tab.text()))? == tab }
-    assert Tab.of(.None)? == .Traits && (Tab.Policy).window() == POLICY_WINDOW && (Tab.History).window() == DETAIL_WINDOW
+    for tab in [Tab.Traits, .History, .Policy, .Queue, .HistoryPolicy, .HistoryQueue] { assert Tab.of(.Some(tab.text()))? == tab }
+    assert Tab.of(.None)? == .Traits && (Tab.Policy).page() == .Traits && (Tab.HistoryQueue).page() == .History
     let refused_ = try Tab.of(.Some("nothing"))
     assert refused_ is .Err(why) && why.why() == "Unsupported military industrial organisation sub-view 'nothing'."
-    assert (Tab.Traits).reads().len() == 8 && (Tab.Policy).reads().len() == 9 && (Tab.History).reads().len() == 16
+    for page in [Tab.Traits, .History, .HistoryQueue, .HistoryPolicy, .Policy, .Queue] {
+        let reads = page.reads()
+        assert std.slice.any(reads, { read => read.table == .DesignCountryModifiers })
+        let history = page.page() == .History
+        assert reads.len() == (if history { 21u64 } else { 12u64 })
+        for table in [record.tables.Table.IndustrialOrganisationHistory, .DesignOrganisationLiveness, .CountryExperience] {
+            assert std.slice.any(reads, { read => read.table == table }) == history
+        }
+    }
 }
 
 fn made_row() -> record.tables.domains.economy.IndustrialOrganisationRow { record.tables.domains.economy.IndustrialOrganisationRow { organisation: 17, country: 1, ordinal: 0, owner: 1, token: 5, name: std.bytes.of_str(" Krupp "), icon: [] } }
@@ -59,27 +67,245 @@ test "a row that isn't there says nothing in a table that isn't whole" {
 }
 
 test "designs have a date, products a number, and without dates nobody can tell them apart" {
-    let history = History.of(made_frame()?, 17)?
+    let recorded = made_frame()?
+    let history = History.of(recorded, Reading.of(recorded, 17, 7)?)?
     assert [row.variant for row in history.designed] == [101u64] && [row.variant for row in history.produced] == [100u64, 102]
-    let mixed = try split_history([made_history(1, 1, .Value(.None)), made_history(2, 1, .NotRecorded)])
+    let shared = split_history([made_history(1, 48, .Value(.Some(24))), made_history(2, 1, .Value(.None)), made_history(3, 0, .Value(.Some(36)))], .Ok([]))?
+    assert [row.variant for row in shared.designed] == [1u64, 3] && [row.variant for row in shared.produced] == [1u64, 2]
+    let mixed = try split_history([made_history(1, 1, .Value(.None)), made_history(2, 1, .NotRecorded)], .Ok([]))
     assert mixed is .Err(why) && why.why == NO_DESIGN_DATES
     let frame = made_frame()?
     assert Design.of(frame, 100).name == .Ok("Rifle") && Design.of(frame, 101).name == .Ok("infantry_equipment") && Design.of(frame, 103).name is .Err(_) && Design.of(frame, 104).row is .None
     assert no_picture(made_design(1, 1, ""), "gun") == .Some(("gun icon", "no equipment icon candidate for 'gun' was found in the installed interface")) && no_picture(made_design(1, 1, ""), "") is .None
 }
 
+test "history lists current production before earlier models and newest research before obsolete designs" {
+    let frame = made_frame()?
+    let details = made_details()
+    details.tasks = [game.values.industrial_organisations.Task { technology: .None, line: .Some(id) } for id in [9u64, 7]]
+    frame.put(record.derive.Held.of_rows([details], .Complete, .None)?)
+    let first: record.tables.domains.economy.ProductionLineRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    first.variant = 103
+    let next: record.tables.domains.economy.ProductionLineRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    next.variant = 101
+    frame.put(record.derive.Held.of_rows([first, next], .Complete, .None)?)
+    let obsolete = made_design(100, 20, "Old")
+    obsolete.obsolete = 1
+    frame.put(record.derive.Held.of_rows([obsolete, made_design(101, 20, ""), made_design(103, 20, "")], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([made_history(100, 5, .Value(.Some(50))), made_history(101, 0, .Value(.Some(24))), made_history(103, 8, .Value(.Some(36)))], .Complete, .None)?)
+    let history = History.of(frame, Reading.of(frame, 17, 7)?)?
+    assert [row.variant for row in history.designed] == [103u64, 101, 100]
+    assert [row.variant for row in history.produced] == [101u64, 103, 100]
+    assert [row.outdated for row in history.produced] == [false, false, true]
+    assert history.produced[0].units == 0 && history.produced[1].date is .None
+    assert history.designed[2].outdated && history.designed[0].date == .Some(36)
+}
+
+test "a design upgrade compares stats without their order and charges the right kind of experience" {
+    let duplicate = [bonus("speed", 5), bonus("speed", 5)]
+    assert !same_bonuses(duplicate, [bonus("speed", 5), bonus("range", 1)])
+    assert same_bonuses(duplicate, [bonus("speed", 10)])
+    let held = [bonus("speed", 5), bonus("armor", -4), bonus("range", 2)]
+    assert same_bonuses(held, [held[1].clone(), held[0].clone(), held[2].clone()])
+    assert !same_bonuses(held, [held[1].clone(), held[0].clone(), held[2].clone(), bonus("weight", 0)])
+    let now: Vec<content.military.mio_traits.Bonus> = [bonus("speed", 3), bonus("range", 2), bonus("weight", 6)]
+    assert !same_bonuses(held, now)
+    assert difference(move now, held) == [bonus("speed", -2), bonus("weight", 6), bonus("armor", 4)]
+    let xp: record.tables.domains.politics.CountryExperienceRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    xp.army_raw = 32_767
+    xp.navy_raw = 32_768
+    xp.air_raw = 65_536
+    assert !price_for(0, 100_000, xp).affordable
+    let ships = game.values.native.equipment_type.SHIP_MASK
+    let planes = game.values.native.equipment_type.PLANE_MASK
+    assert price_for(ships, 100_000, xp).affordable && !price_for(ships, 200_000, xp).affordable
+    assert price_for(planes, 200_000, xp).affordable
+    assert price_for(planes | ships, 200_000, xp).key == "INDUSTRIAL_ORG_AIR_XP_COST"
+    assert experience_icons(0) == ""
+    let army = game.values.native.equipment_type.TANK_MASK
+    assert experience_icons(planes | army | ships) == "\u{13}GFX_army_experience \u{13}GFX_navy_experience \u{13}GFX_air_experience "
+}
+
+test "attribute captions compare with the default and the hover splits the actual contributions" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("test_assign", "Hire"),
+        ("INDUSTRIAL_ORG_PP_COST_KEEP_COLOR", "\u{a3}coin $$VALUE|H$$ per day"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIER_ITEM", "$$NAME$$: $$VALUE$$"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_TOTAL", "All $$VALUE$$"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_BASE", "Start $$VALUE$$"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_FROM_TRAITS", "Here $$VALUE$$"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_FROM_COUNTRY", "Owner $$VALUE$$")
+    ])?
+    let frame = made_frame()?
+    let definition: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(Attribute.Design.key().to_u64()))
+    definition.name_key = std.bytes.of_str("test_assign")
+    definition.flags = game.values.modifiers.PERCENT_TIMES_HUNDRED
+    frame.put(record.derive.Held.of_rows([definition], .Complete, .None)?)
+    let words = Words { texts: .Err("no script context"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let amount = Amount { kind: .Design, base: 10_000, normal: 10_000, local: .Ok(-30_000), country: .Ok(0) }
+    let .Some(line) = amount.line(frame, "", words, mut voice)? else { assert false }
+    assert line.text.contains("Hire: ") && line.text.contains("\u{11}G0.07\u{11}!") && line.text.contains(" per day")
+    let .Some(hover) = line.hover else { assert false }
+    let .Some(shown) = hover.line() else { assert false }
+    assert shown.starts_with("\u{11}YHire\u{11}!\n\nAll ") && shown.contains("Start ") && shown.ends_with("Here \u{11}G-30%\u{11}!")
+    amount.country = .Ok(10_000)
+    let .Some(other) = amount.line(frame, "", words, mut voice)? else { assert false }
+    assert other.text.contains("0.08") && other.hover is .Some(second) && second.line() is .Some(body) && body.ends_with("Owner \u{11}R+10%\u{11}!")
+    amount.country = .Err("missing")
+    let .Some(older) = amount.line(frame, "", words, mut voice)? else { assert false }
+    assert older.text == "Hire" && older.hover is .Some(part) && part.missing == ["missing"] && part.line() is .Some(known) && !known.contains("All ") && known.contains("Start ")
+}
+
+test "attribute totals distinguish flat research, daily assignments, capacity and rounded experience" {
+    assert Attribute.Research.total(5_000, 5_000, 0) == 10_000
+    assert Attribute.Design.total(10_000, -30_000, 0) == 7_000
+    assert Attribute.Production.total(25_000, -5_000, 15_000) == 27_500
+    assert Attribute.Capacity.total(200_000, -25_000, 0) == 100_000
+    assert Attribute.Capacity.total(100_000, -200_000, 0) == 0
+    assert Attribute.Change.total(500_000, -10_000, 0) == 500_000
+    assert Attribute.Price.total(100_000, 0, -15_000) == 85_000
+    assert attribute_number(.Research, 10_000, 5_000, true) == "\u{11}G10%\u{11}!"
+    assert attribute_number(.Design, 7_000, 10_000, false) == "\u{11}G0.07\u{11}!"
+    assert attribute_number(.Design, 10_000, 10_000, false) == "\u{11}Y0.10\u{11}!"
+}
+
+test "an unrecorded country bonus differs from a recorded zero" {
+    let frame = made_frame()?
+    let key = Attribute.Research.key()
+    let row = record.tables.domains.economy.DesignCountryModifierRow { country: 2, modifier: key, value: .Some(0), failure: 0 }
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    let roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow = record.rows.Row.blank(uint.U128.from_u64(2))
+    assert Attribute.Research.country(frame, 17, roster)? == 0
+    assert (try country_part(frame, 1, key)) is .Err(_)
+    row.value = .None
+    row.failure = 1
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    assert (try country_part(frame, 2, key)) is .Err(_)
+}
+
+test "the history traversal breaks assignment ties and orders former lines" {
+    let frame = made_frame()?
+    let earlier = made_history(100, 10, .Value(.Some(48)))
+    let later = made_history(101, 20, .Value(.Some(48)))
+    earlier.traversal_ordinal = .Value(1)
+    later.traversal_ordinal = .Value(0)
+    frame.put(record.derive.Held.of_rows([earlier, later], .Complete, .None)?)
+    let history = History.of(frame, Reading.of(frame, 17, 7)?)?
+    assert [row.variant for row in history.designed] == [101u64, 100]
+    assert [row.variant for row in history.produced] == [101u64, 100]
+}
+
+test "research and design dates follow the variant version when one was recorded" {
+    let row = made_design(101, 20, "")
+    assert history_date_key(.None) is .None && history_date_key(.Some(row.clone())) is .None
+    row.version = .Value(0)
+    assert history_date_key(.Some(row.clone())) == .Some("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_RESEARCH_DATE")
+    row.version = .Value(1)
+    assert history_date_key(.Some(row)) == .Some("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_DESIGN_DATE")
+}
+
+test "the owner's modifiers can change the funds bar on either detail tab" {
+    for tab in [Tab.History, .Traits] {
+        assert std.slice.any(tab.reads(), { read => read.table == .IndustrialOrganisationPolicies })
+        assert std.slice.any(tab.reads(), { read => read.table == .ProductionLines && read.columns == "variant speed_raw" })
+        assert std.slice.any(tab.reads(), { read => read.table == .VariantDefinitions })
+    }
+}
+
+test "daily funds convert each line to binary units and cap before the gain" {
+    let rule = ProductionFunds { rate: production_rate(0.1f32), maximum: 0 }
+    assert rule.rate == 3277 && production_rate(-0.1f32) == 0
+    assert rule.daily(1_200_000, 100_000) == 120_007
+    rule.maximum = 1
+    assert rule.daily(1_200_000, 150_000) == 150_000
+}
+
+test "the income hover names the actual variant and keeps known lines when one is missing" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("infantry_equipment", "Rifle"),
+        ("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_FROM_PRODUCING", "Output"),
+        ("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_PER_PROD_LINE", "$$EQUIPMENT_NAME$$ adds $$FUNDS|2$$")
+    ])?
+    let frame = made_frame()?
+    let product = made_design(101, 20, "")
+    product.creator_link = 0
+    product.origin_link = 0
+    let line: record.tables.domains.economy.ProductionLineRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    line.variant = 101
+    line.speed_raw = 1_200_000
+    frame.put(record.derive.Held.of_rows([line], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([product], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows<record.tables.domains.world.CountryRow>([], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows<record.tables.domains.world.CountryLinkRow>([], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows<record.tables.domains.presentation.CountryAppearanceRow>([], .Complete, .None)?)
+    let bench = map.windows.host.Bench.of(MADE)?
+    let art = map.windows.host.art_of(bench.art)
+    let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no threshold"), production: .Ok(ProductionFunds { rate: 3277, maximum: 1 }) }
+    let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, texts, art), files, frame, texts: .Err("no scripts"), hour: 7 }
+    let words = Words { texts: .Err("no scripts"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let details = Details { row: made_details(), policy: .None, unlocked: [], queued: [], allowed: [] }
+    for handle in [4u64, 5] { details.row.tasks.push(game.values.industrial_organisations.Task { technology: .None, line: .Some(handle) }) }
+    let (parts, missing): (Vec<str>, Vec<str>) = ([], [])
+    income(given, details, .Ok(50_000), words, mut voice, mut parts, mut missing)
+    assert parts == ["Output\nRifle adds 1.50"]
+    assert missing.len() == 1 && missing[0].contains("line 4") && voice.failures.is_empty()
+    parts.clear()
+    missing.clear()
+    income(given, details, .Err("no owner gain"), words, mut voice, mut parts, mut missing)
+    assert parts == ["Output\n\u{11}YRifle\u{11}!"] && missing[0].contains("line 4")
+}
+
+test "the bar takes all sprite steps and the end follows the background" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("
+            containerWindowType = { name = Bar size = { width = 60 height = 20 }
+                iconType = { name = bar_background spriteType = GFX_plain position = { x = 4 y = 1 } }
+                iconType = { name = bar_progress spriteType = GFX_late }
+                iconType = { name = bar_begin spriteType = GFX_plain }
+                iconType = { name = bar_end spriteType = GFX_plain }
+            }")?
+        let fill = map.windows.host.shown_sprite([20, 10], 1, 4)
+        fill.info.kind = .Progress { size: [20, 10], steps: 500, colors: [[1.0f32; 4]; 2], horizontal: true, textured: false }
+        bench.art.take(map.windows.host.delivery_of([(2, fill)], false))
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let row = map.windows.host.Form.new()
+        row.begin(given, "Bar", map.windows.host.WindowView {})
+        funds_bar(mut row, given, .Some(0.36538f32))
+        row.lay(given)
+        assert row.states[0].1.progress_float == .Some(183)
+        assert row.rect("bar_end") == .Some([11.0, 1.0, 20.0, 10.0])
+        row.begin(given, "Bar", map.windows.host.WindowView {})
+        funds_bar(mut row, given, .None)
+        row.lay(given)
+        assert row.rect("bar_background") is .Some(_)
+        for part in ["bar_begin", "bar_progress", "bar_end"] { assert row.rect(part) is .None }
+    }
+}
+
 test "funds count towards the next size, and shares are written with their sign" {
     let rule = FundsRule { base: 100, level_factor: 1_000_000, level_power: 200_000 }
     let row = made_details()
-    let .Ok(funds) = funds_of(row, .Ok(rule)) else { assert false }
-    assert funds.base == 260 && funds.share == 36_538 && funds.percent() == 36
+    assert funds_of(row, .Ok(rule), .Err("older file")) is .Err(lost) && lost.contains("older file")
+    let .Ok(funds) = funds_of(row, .Ok(rule), .Ok(0)) else { assert false }
+    assert funds.limit == 260 && funds.share == 36_538 && funds.percent() == 36
+    let .Ok(reduced) = funds_of(row, .Ok(rule), .Ok(-25_000)) else { assert false }
+    assert reduced.limit == 195 && reduced.percent() == 48
+    let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Ok(rule) }
+    assert files.funds_share(row, .Ok(-25_000)) == .Ok(reduced.share)
+    assert files.funds_share(row, .Err("older file")) is .Err(reason) && reason.contains("older file")
+    assert adjusted(125_000, 10_000) == 137_500 && adjusted(125_000, -20_000) == 100_000
     row.state_size = 0
-    row.state_size_cost_factor_raw = 50_000
-    let .Ok(first) = funds_of(row, .Ok(rule)) else { assert false }
-    assert first.base == 60 && first.percent() == 100
-    let .Ok(minimum) = funds_of(row, .Ok(FundsRule { base: 0, level_factor: 0, level_power: 200_000 })) else { assert false }
-    assert minimum.base == 1
-    assert funds_of(row, .Err("why")) is .Err(why) && why == "Not recorded: funds threshold defines are unavailable (why)."
+    row.state_size_cost_factor_raw = 50_900
+    let .Ok(first) = funds_of(row, .Ok(rule), .Ok(0)) else { assert false }
+    assert first.limit == 60 && first.base == 6_090_000 && first.percent() == 100
+    let .Ok(fraction) = funds_of(row, .Ok(rule), .Ok(50_000)) else { assert false }
+    assert fraction.limit == 91
+    let .Ok(minimum) = funds_of(row, .Ok(rule), .Ok(-100_000)) else { assert false }
+    assert minimum.limit == 1
+    assert funds_of(row, .Err("why"), .Ok(0)) is .Err(why) && why == "Not recorded: funds threshold defines are unavailable (why)."
     let told: Vec<str> = [signed_percent(raw) for raw in [10_000i64, 12_500, -5_000, 0, -1_250]]
     assert told == ["+10%", "+12.5%", "-5%", "+0%", "-1.3%"]
     assert days_left(.Some(72), 7) == .Some(3) && days_left(.Some(30), 7) == .Some(1) && days_left(.Some(5), 7) is .None && days_left(.None, 7) is .None && days_left(.Some(1), -1) == .Some(1)
@@ -97,17 +323,50 @@ fn Bare.tree(bare: Bare, traits: Vec<content.military.mio_traits.TraitName>, ini
     content.military.mio_traits.Tree { available: bare.items.clone(), visible: bare.items.clone(), equipment_types: bare.names.clone(), research_categories: bare.names.clone(), background: .None, icon: .None, tree_header_texts: bare.headers.clone(), initial: initial.clone(), traits: traits.clone() }
 }
 
-test "bonuses of the first trait, the unlocked ones and nothing else are added up for each kind of equipment" {
-    let (first, open, closed) = (made_trait("first"), made_trait("Steel"), made_trait("closed"))
-    first.bonuses = [bonus("speed", 5), bonus("armor", 0)]
-    open.bonuses = [bonus("speed", 7), bonus("range", -1)]
-    open.equipment_types = [b"Tank", b"tank", b"Gun"]
-    closed.bonuses = [bonus("speed", 100)]
-    let bare = Bare { items: [], names: [], headers: [] }
-    let traits: Vec<content.military.mio_traits.TraitName> = [open, closed]
-    let details = Details { row: made_details(), policy: .None, unlocked: [.Text("steel")], queued: [], allowed: [] }
-    let summed = summed_bonuses(details, bare.tree(traits, .Some(first)), .None)
-    assert summed.len() == 2 && summed[0].0 == .Organisation && summed[0].1 == [bonus("speed", 5)] && summed[1].0 == .Equipment([b"gun", b"tank"]) && summed[1].1 == [bonus("speed", 7), bonus("range", -1)]
+test "equipment rows count contributors before summing each stat in a matching group" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-mio")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [("common/equipment_groups/made.txt", "pair = { icon = GFX_test description = BOTH equipment_type = { Tank Gun } }")])?
+        defer content.script.close_sample(move mount)
+        let groups = content.names.equipment.groups.Groups.load(mount.layers())?
+        let (first, open, closed) = (made_trait("first"), made_trait("Steel"), made_trait("closed"))
+        first.bonuses = [bonus("speed", 5), bonus("armor", 0)]
+        open.bonuses = [bonus("speed", 7), bonus("range", -1), bonus("production_cost_factor", 2)]
+        open.equipment_types = [b"Tank", b"tank", b"Gun"]
+        closed.bonuses = [bonus("speed", 100)]
+        let bare = Bare { items: [], names: [b"Tank", b"pair"], headers: [] }
+        let traits: Vec<content.military.mio_traits.TraitName> = [open, closed]
+        let details = Details { row: made_details(), policy: .None, unlocked: [.Text("steel")], queued: [], allowed: [] }
+        let tree = bare.tree(traits, .Some(first.clone()))
+        let absent: Vec<content.military.mio_traits.TraitName> = []
+        let other = bare.tree(absent, .Some(first.clone()))
+        let stale = Details { unlocked: [.Text("steel"), .Text("first")], ..details.clone() }
+        let initial = awards(stale, other, .None, .Ok(true))?
+        assert initial.len() == 1 && initial[0].bonuses == first.bonuses
+        let held = awards(details, tree, .None, .Ok(true))?
+        let tank = totals_for(held, bare.names, groups, b"Tank")?
+        assert tank.counts == [2, 1] && tank.design_count == 2 && tank.by_type.len() == 2
+        assert tank.by_type[0].1 == [bonus("speed", 12), bonus("range", -1), bonus("production_cost_factor", 2), bonus("armor", 0)]
+        let both = totals_for(held, bare.names, groups, b"pair")?
+        assert both.counts == [2, 1] && both.by_type.len() == 3
+        assert equipment_sprite(groups, b"pair")? == "GFX_test"
+        assert groups.called(b"pair")? == .Some(b"BOTH")
+        assert totals_for(awards(details, tree, .None, .Ok(false))?, bare.names, groups, b"Tank")?.counts == [1, 0]
+        let texts = content.texts.localisation.Localisation.from_pairs("english", [
+            ("Tank", "T"),
+            ("INDUSTRIAL_ORG_EQUIPMENT_HEADER_DESIGN_TEAM_BONUSES", "D"),
+            ("INDUSTRIAL_ORG_EQUIPMENT_HEADER_MANUFACTURER_BONUSES", "P"),
+            ("INDUSTRIAL_ORG_EQUIPMENT_HEADER_LIMIT_TYPE", "For $$TYPE$$"),
+            ("INDUSTRIAL_ORG_EQUIPMENT_HEADER_LIMIT_TYPE_ALSO", "Also $$TYPE$$"),
+            ("INDUSTRIAL_ORG_EQUIPMENT_HEADER_AFFECTED_EQUIPMENT", "Applies")
+        ])?
+        let words = Words { texts: .Err("no script context"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+        let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+        let hover = words.equipment_hover(mut voice, "T", tank, groups, b"Tank", .None)?
+        assert hover.line() == .Some("\u{11}YT\u{11}!\n\nD\nFor T\n  speed=12\n  range=-1\nAlso T\n  speed=5\n\nP\nFor T\n  production_cost_factor=2\n\nApplies\nT")
+        assert voice.failures.is_empty()
+    }
 }
 
 test "lines run down from a trait to those behind it, and across between those that exclude each other" {
@@ -117,26 +376,101 @@ test "lines run down from a trait to those behind it, and across between those t
     three.mutually_exclusive = ["two"]
     let bare = Bare { items: [], names: [], headers: [] }
     let traits: Vec<content.military.mio_traits.TraitName> = [one, two, three]
-    let places: Vec<(u64, [i32; 2])> = [(0u64, [0, 0]), (1, [0, 112]), (2, [88, 112])]
-    let lines = lines_of(bare.tree(traits, .None), places, { token => has_word(token, "one") })
-    // From 86 to 126 in pieces of 14, two above the middle and two below it; then from 68 to 90, and a mark in the middle.
-    let down: Vec<[i32; 2]> = [own.1 for own in lines if own.0 == DOWN]
-    assert down == [[35, 86], [35, 100], [35, 106], [35, 120]] && lines.len() == 7
-    let across: Vec<[i32; 2]> = [own.1 for own in lines if own.0 == EXCLUSIVE]
-    assert across == [[68, 162], [82, 162]] && lines[6] == (EXCLUSIVE_MARK, [71, 154])
-    let lit = lines_of(bare.tree(traits, .None), places, { _ => true })
-    assert std.slice.any(lit, { own => own.0 == DOWN + 1 }) && !std.slice.any(lit, { own => own.0 == DOWN })
-    let visible = lines_of(bare.tree(traits, .None), places, { _ => true }, .Some([70, 160, 85, 170]))
-    assert visible == [(EXCLUSIVE, [82, 162])]
-    let apart: Vec<(u64, [i32; 2])> = [(0u64, [0, 0]), (1, [8_800, 11_200]), (2, [17_600, 11_200])]
-    let whole = lines_of(bare.tree(traits, .None), apart, { _ => false })
-    let expected = [part for part in whole if part.1[0] >= 500 && part.1[0] <= 700 && part.1[1] >= 5000 && part.1[1] <= 6000]
-    assert !expected.is_empty() && lines_of(bare.tree(traits, .None), apart, { _ => false }, .Some([500, 5000, 700, 6000])) == expected
-    let distant: Vec<(u64, [i32; 2])> = [(0u64, [0, 0]), (1, [88_000_000, 112_000_000])]
-    let near = lines_of(bare.tree(traits, .None), distant, { _ => true }, .Some([0, 0, 800, 600]))
-    assert near.len() == 37 && near[0] == (DOWN + 1, [35, 86]) && near[36] == (DOWN + 1, [35, 590])
+    let traits_at: Vec<Standing> = [
+        Standing { which: 0, grid: [1, 0], at: [0, 0] },
+        Standing { which: 1, grid: [3, 2], at: [0, 0] },
+        Standing { which: 2, grid: [5, 2], at: [0, 0] }
+    ]
+    let step: [i32; 2] = [87, 117]
+    let _ = place_traits(mut traits_at, step)?
+    let clip: [[i32; 4]; 2] = [[0, 0, 800, 600]; 2]
+    let lines = connections(bare.tree(traits, .None), traits_at, step, clip, .None, { token => .Some(has_word(token, "one")) })?
+    assert lines.exclusions == [([174, 234], 87)]
+    let .Some(bend) = lines.nodes.get_cloned((0, 174, 0)) else { assert false }
+    assert bend.middle() == (1, 0) && bend.arms[0] == .Some(Arm { tint: 0, solid: false }) && bend.arms[3] == bend.arms[0]
+    let lit = connections(bare.tree(traits, .None), traits_at, step, clip, .None, { _ => .Some(true) })?
+    let unknown = connections(bare.tree(traits, .None), traits_at, step, clip, .None, { _ => .None })?
+    assert unknown.nodes.is_empty() && unknown.exclusions == lines.exclusions
+    assert lit.nodes.get_cloned((0, 174, 117)) is .Some(down) && down.middle() == (1, 1)
+    traits[1].parents[0].required = 2
+    let over = connections(bare.tree(traits, .None), traits_at, step, clip, .Some(1), { _ => .Some(false) })?
+    assert over.nodes.get_cloned((0, 174, 0)) is .Some(turn) && turn.middle() == (10, 2)
+    assert over.nodes.get_cloned((0, 87, 0)) is .Some(across) && across.middle() == (4, 2)
+    let far = [traits_at[0], Standing { which: 1, grid: [0, 0], at: [87_000_000, 117_000_000] }]
+    let near = connections(bare.tree(traits, .None), far, step, clip, .None, { _ => .Some(true) })?
+    assert near.nodes.len() == 10 && near.nodes.get_cloned((0, 783, 0)) is .Some(_)
+    let bottom = connections(bare.tree(traits, .None), far, step, [[86_999_900, 116_999_880, 87_000_000, 117_000_000]; 2], .None, { _ => .Some(true) })?
+    assert bottom.nodes.len() == 1 && bottom.nodes.get_cloned((0, 87_000_000, 116_999_883)) is .Some(_)
+    assert Tab.of(.Some("traits/over/3"))? == .Traits && pointed_trait("traits/over/3") == .Some(3)
     let alone: Vec<content.military.mio_traits.TraitName> = [made_trait("one")]
     assert has_lines(bare.tree(traits, .None)) && !has_lines(bare.tree(alone, .None))
+}
+
+test "a mixed junction joins the dotted arm to the same centre as the solid arms" {
+    let bend = Junction {}
+    bend.add(1, Arm { solid: false, tint: 1 })
+    assert bend.middle() == (1, 1)
+    bend.add(2, Arm { solid: true, tint: 1 })
+    bend.add(3, Arm { solid: true, tint: 1 })
+    assert bend.middle() == (15, 1)
+    let end = Junction {}
+    end.add(0, Arm { solid: false, tint: 1 })
+    end.add(1, Arm { solid: true, tint: 1 })
+    end.add(3, Arm { solid: true, tint: 0 })
+    assert end.middle() == (12, 1)
+}
+
+test "upward and horizontal trait links keep their junctions when scrolled" {
+    let two = made_trait("two")
+    two.parents = [content.military.mio_traits.ParentGroup { traits: ["one"], required: 1 }]
+    let tree = Bare { items: [], names: [], headers: [] }.tree([made_trait("one"), two], .None)
+    let traits = [Standing { which: 0, grid: [0, 4], at: [0, 468] }, Standing { which: 1, grid: [2, 0], at: [174, 0] }]
+    let step: [i32; 2] = [87, 117]
+    for start in [0i32, 117] {
+        let lines = connections(tree, traits, step, [[0, start, 800, 600]; 2], .None, { _ => .Some(true) })?
+        assert lines.nodes.get_cloned((0, 0, 351)) is .Some(source) && source.middle() == (11, 1)
+        assert lines.nodes.get_cloned((0, 174, 351)) is .Some(bend) && bend.middle() == (6, 1)
+        assert lines.nodes.get_cloned((0, 174, 468)) is .None
+        for y in [0i32, 117, 234] {
+            let node = lines.nodes.get_cloned((0, 174, y))
+            if y < start { assert node is .None }
+            else { assert node is .Some(straight) && straight.middle() == (13, 1) }
+        }
+    }
+    traits[0].at = [348, 0]
+    let clip: [[i32; 4]; 2] = [[0, 0, 0, 0], [0, 0, 800, 600]]
+    let lines = connections(tree, traits, step, clip, .None, { _ => .Some(true) })?
+    assert lines.nodes.len() == 2
+    for x in [174i32, 261] { assert lines.nodes.get_cloned((1, x, 0)) is .Some(link) && link.middle() == (4, 1) }
+    traits[0].at = traits[1].at
+    assert (try connections(tree, traits, step, clip, .None, { _ => .Some(true) })) is .Err(_)
+}
+
+test "exclusive arrows use the template offset, right edge and centre" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("
+            containerWindowType = { name = Panel size = { width = 300 height = 100 } }
+            containerWindowType = { name = $EXCLUSIVE_WINDOW position = { x = 74 y = 30 } size = { width = 1 height = 12 }
+                iconType = { name = line_grey spriteType = GFX_plain }
+                iconType = { name = arrow_left spriteType = GFX_plain }
+                iconType = { name = arrow_right spriteType = GFX_plain }
+                iconType = { name = mid_icon spriteType = GFX_plain }
+            }")?
+        let art = map.windows.host.art_of(bench.art)
+        let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no rules") }
+        let frame = made_frame()?
+        let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("no scripts"), hour: 7 }
+        let window = OrganisationWindow.new()
+        window.form.begin(given.given, "Panel", map.windows.host.WindowView {})
+        window.form.lay(given.given)
+        let .Some(holder) = window.form.holder("") else { assert false }
+        let lines = Connections { nodes: std.BTreeMap.new(), exclusions: [([87, 0], 87)], step: [87, 117], visible: [[0, 0, 300, 100]; 2] }
+        window.write_exclusions(given, lines, holder)
+        assert window.form.finish(given.given)? == .New
+        assert window.form.rows[0].stands.place == .Some([161, 30])
+        assert window.form.row_rect(0, "arrow_right") == .Some([87.0, 0.0, 20.0, 10.0])
+        assert window.form.row_rect(0, "mid_icon") == .Some([43.0, 0.0, 20.0, 10.0])
+    }
 }
 
 test "connector clips include the first and last visible pixels after a long scroll" {
@@ -177,11 +511,29 @@ test "traits stand where their script says, and one that puts them too far apart
     assert lost is .Err(_)
 }
 
+test "the tree backdrop uses equipment categories in priority order" {
+    let ship = game.values.native.equipment_type.SHIP_MASK
+    let plane = game.values.native.equipment_type.PLANE_MASK
+    assert category_background(4 | ship | plane) == "GFX_MIO_details_background_tank"
+    assert category_background(ship | plane | 8) == "GFX_MIO_details_background_ship"
+    assert category_background(plane | 8) == "GFX_MIO_details_background_plane"
+    for bit in [8u64, 16, 32, 0x1000_0000] { assert category_background(bit) == "GFX_MIO_details_background_materiel" }
+    assert category_background(0) == "GFX_MIO_details_background"
+}
+
+test "tree headers have their own column origin and keep fractional positions" {
+    assert header_x(300_000, 87) == 263
+    assert header_x(800_000, 87) == 700
+    assert header_x(11_000, 87) == 10
+    assert header_x(-100_000, 87) == -88
+}
+
 test "marks below a trait say what it changes" {
     let own = made_trait("one")
-    assert marks_of(own).is_empty()
+    assert marks_of(own, false).is_empty()
     own.bonuses = [bonus("production_cost_factor", -1), bonus("speed", 1)]
-    assert marks_of(own) == [DESIGN_MARK, PRODUCTION_MARK]
+    assert marks_of(own, false) == [DESIGN_MARK, PRODUCTION_MARK]
+    assert marks_of(own, true) == [DESIGN_MARK, PRODUCTION_MARK, ORGANISATION_MARK]
 }
 
 test "pictures are chosen by what is recorded, what is declared, and what is called alike" {
@@ -198,10 +550,197 @@ test "pictures are chosen by what is recorded, what is declared, and what is cal
     assert trait_icon_name(one, "krupp", .None, { _ => false }) == .Ok("GFX_own")
 }
 
-test "values go into the places that a text has for them" {
-    assert filled_in("a $$NAME$$ b $$VALUE|+$$ c $$OTHER$$ d $$", [("NAME", "x"), ("VALUE", "7")]) == "a x b 7 c $$OTHER$$ d $$" && filled_in("plain", []) == "plain"
+test "a missing line keeps its place and reports why" {
     let missing: Vec<str> = []
     assert shown_lines([.Ok("a"), .Err("why"), .Ok("b")], mut missing) == ["a", "", "b"] && missing == ["why"]
+}
+
+test "an organisation keeps the colour on substituted names and points" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", "Points $$VALUE|H$$"),
+        ("INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", "$$NAME|Y$$"),
+        ("INDUSTRIAL_ORG_POLICY_TOOLTIP_HEADER", "$$slot$$"),
+        ("slot", "Slot"),
+        ("INDUSTRIAL_ORG_POLICY_PP_COST", "\u{a3}coin $$VALUE|H$$")
+    ])?
+    let words = Words { texts: .Err("no script context"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    assert words.points(mut voice, .Some(7)) == "Points \u{11}H7\u{11}!"
+    assert words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", .Text("Foundry"))]) == "\u{11}YFoundry\u{11}!"
+    assert words.get(mut voice, "INDUSTRIAL_ORG_POLICY_TOOLTIP_HEADER") == "Slot"
+    assert words.fill(mut voice, "INDUSTRIAL_ORG_POLICY_PP_COST", [("VALUE", .Int32(13))]) == "\u{13}coin \u{11}H13\u{11}!"
+}
+
+test "a policy retains its owner wording and both sets of effects" {
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [
+        ("plan", "Plan"), ("AAA_plan", "First plan"), ("AAA_alias", "Own name")
+        ("GER_alias", "Plan of [Root.GetTag]")
+        ("INDUSTRIAL_ORG_POLICY_ON_ATTACH", "Attach"), ("INDUSTRIAL_ORG_POLICY_ON_REMOVE", "Remove")
+        ("gain", "Gain"), ("lose", "Lose")
+    ])?
+    let registry = exe.registries.RegistryTables.empty()
+    registry.effects.push((900, "custom_effect_tooltip"))
+    registry.effect_classes.push((900, content.script.effect_keys.READ_VALUE, 0))
+    registry.effect_identities.push((900, "custom_effect_tooltip", exe.effects.WRITTEN_TOOLTIP))
+    let base = script.triggers.sample_words()
+    let vocabulary = content.script.Vocabulary.new(base.keywords.clone(), .Ok(registry), .Err(exe.Withheld { part: "the rest", reason: "made up" }), base.variables.clone())
+    let world = script.triggers.World.of(script.triggers.sample_rows())
+    let facts = script.triggers.sample_facts()
+    let code = script.triggers.Code.new(.Caller)
+    let names = script.texts.Names.nothing()
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .None, equipment: content.names.equipment.Database.new() }
+    let given = script.triggers.Given { world, facts, words: vocabulary, battle: .None, code }
+    let content_ = script.texts.Content.minimal("english", 10)
+    let texts = script.texts.Texts { given, content: content_, names, key_names: products.names, localisation, country: 1, viewer: .None }
+    let sources = script.effects.Content.nothing()
+    let operands = script.effects.Operands.nothing()
+    let telling = script.effects.Telling.of(texts, script.effects.Lent { content: sources, operands, products }, "made", 1)
+    let words = Words { texts: .Ok(texts), effects: .Told(telling), localisation, graph: script.triggers.EventScopes.organisation(17, .Some(1)), organisation: 17, owner_tag: .Some("AAA"), name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let policy = content.military.industrial_organisations.policies.Policy {
+        token: b"plan", name: [], icon: [], visible: [], available: [], groups: []
+        on_add: script.triggers.sample_items("custom_effect_tooltip = gain")
+        on_remove: script.triggers.sample_items("custom_effect_tooltip = lose")
+        organisation_modifiers: content.script.modifiers.Modifiers.default()
+    }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let missing: Vec<str> = []
+    assert words.policy_lines(mut voice, policy, mut missing) == ["Attach\nGain", "", "Remove\nLose"]
+    assert words.policy_name(mut voice, "plan", .Some(policy)) == "First plan"
+    policy.name = b"alias"
+    assert words.policy_name(mut voice, "plan", .Some(policy)) == "Own name"
+    assert policy_icon_name("plan", policy, words.owner_tag, { _ => true }) == "GFX_AAA_plan"
+    assert policy_icon_name("plan", policy, words.owner_tag, { s => s == "GFX_plan" }) == "GFX_plan"
+    assert policy_icon_name("plan", policy, words.owner_tag, { _ => false }) == "GFX_idea_unknown"
+    policy.icon = b"made_icon"
+    assert policy_icon_name("plan", policy, words.owner_tag, { _ => true }) == "made_icon"
+    let own = Reading.of(made_frame()?, 17, 7)?
+    own.row.owner = 11
+    let (name, graph) = called(.Ok(texts), own, mut voice)
+    assert name is .Err(_)
+    words.graph = move graph
+    words.owner_tag = .Some("GER")
+    assert words.policy_name(mut voice, "plan", .Some(policy)) == "Plan of GER"
+    assert voice.failures.is_empty() && missing.is_empty()
+}
+
+test "the policy hover indents bonuses under a coloured group heading" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("one", "First"), ("two", "Second")])?
+    let words = Words { texts: .Err("no script context"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let policy = content.military.industrial_organisations.policies.Policy {
+        token: b"plan", name: [], icon: [], visible: [], available: []
+        groups: [(b"one", [bonus("x", 5)]), (b"two", [bonus("y", 3), bonus("z", 2)])]
+        organisation_modifiers: content.script.modifiers.Modifiers.default()
+    }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let missing: Vec<str> = []
+    assert words.policy_lines(mut voice, policy, mut missing) == ["\u{11}YFirst\u{11}!:", "    x=5", "\u{11}YSecond\u{11}!:", "    y=3", "    z=2"]
+    assert missing.is_empty()
+}
+
+test "a missing policy is different from no policy" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let words = Words { texts: .Err("no script context"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no defines") }
+    let details = Details { row: made_details(), policy: .None, unlocked: [], queued: [], allowed: [] }
+    let missing: Vec<str> = []
+    assert has_policy(files, details, words, mut missing) == .Some(false) && missing.is_empty()
+    details.allowed.push(.Text("missing"))
+    assert has_policy(files, details, words, mut missing) is .None && !missing.is_empty()
+}
+
+test "an unreadable completed parent is not a failed prerequisite in the queue or tree" {
+    let frame = made_frame()?
+    let row = made_details()
+    row.queued = [7]
+    row.unlocked = [99]
+    frame.put(record.derive.Held.of_rows([row.clone()], .Complete, .None)?)
+    let own = Reading.of(frame, 17, 7)?
+    assert own.status("guns") == .Queued(1) && own.status("steel") is .Unknown(_)
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("TRAIT_PARENT_PRECONDITION_ALL_OF_TITLE", "Needs"),
+        ("TRAIT_PARENT_PRECONDITION_PARENT", "$$NAME$$"),
+        ("steel", "Metal")
+    ])?
+    let words = Words { texts: .Err("no scripts"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let child = made_trait("guns")
+    child.parents = [content.military.mio_traits.ParentGroup { traits: ["steel"], required: 1 }]
+    let bare = Bare { items: [], names: [], headers: [] }
+    let traits: Vec<content.military.mio_traits.TraitName> = [child.clone()]
+    let tree = bare.tree(traits, .None)
+    let (parts, missing): (Vec<str>, Vec<str>) = ([], [])
+    words.trait_requirements(mut voice, own, tree, child, mut parts, mut missing)
+    assert parts.is_empty() && missing.len() == 1 && missing[0].contains("unlocked trait with token 99")
+    // A gap solely in the queue cannot affect the answer about completed traits.
+    row.unlocked = []
+    row.queued = [7, 99]
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    missing.clear()
+    words.trait_requirements(mut voice, Reading.of(frame, 17, 7)?, tree, child, mut parts, mut missing)
+    assert parts == ["Needs\n  \u{11}RMetal\u{11}!"] && missing.is_empty()
+}
+
+test "a shortage and missing parents form one paragraph before the trait effects" {
+    let frame = made_frame()?
+    let row = made_details()
+    row.unlocked = []
+    row.queued = []
+    row.state_points = 0
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    let own = Reading.of(frame, 17, 7)?
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("INDUSTRIAL_ORG_TRAIT_TOOLTIP_NAME", "$$NAME$$")
+        ("INDUSTRIAL_ORG_TRAIT_TOOLTIP_NOT_ENOUGH_FUNDS", "Short")
+        ("TRAIT_PARENT_PRECONDITION_ALL_OF_TITLE", "Needs")
+        ("TRAIT_PARENT_PRECONDITION_PARENT", "$$NAME$$")
+        ("steel", "Metal")
+        ("INDUSTRIAL_ORG_TRAIT_TOOLTIP_COST", "One")
+        ("INDUSTRIAL_ORG_TRAIT_TOOLTIP_ADD_TO_QUEUE_UNLOCK", "Add")
+    ])?
+    let words = Words { texts: .Err("no scripts"), effects: .Named, localisation: texts, graph: script.triggers.EventScopes.organisation(17, .None), organisation: 17, name: .Ok("Steel"), fallback: "", is_withheld: false }
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let child = made_trait("guns")
+    child.parents = [content.military.mio_traits.ParentGroup { traits: ["steel"], required: 1 }]
+    let tree = Bare { items: [], names: [], headers: [] }.tree([child.clone()], .None)
+    let (hover, _) = words.trait_hover(mut voice, own, tree, child, "Rifle", .Locked, .Ok(true), .Ok(false), .Some(1), false)
+    assert hover.title == "Rifle\n\nShort\nNeeds\n  \u{11}RMetal\u{11}!\n\nOne\nAdd" && hover.missing.is_empty()
+}
+
+test "the queue button counts unfinished entries independently of the active queue index" {
+    let row = made_details()
+    row.queued = [6, 7, 99]
+    row.state_queue_index = 2
+    assert pending_count(row) == 2
+    row.unlocked = [7, 6, 99]
+    assert pending_count(row) == 0
+    row.queued = []
+    assert pending_count(row) == 0
+}
+
+test "the trait frame follows points and prerequisites even when the trait is queued" {
+    assert trait_frame(.Unlocked, .Ok(false), 0, .Ok(false)) == .Some(1)
+    for status in [Status.Locked, .Queued(2)] {
+        assert trait_frame(status, .Ok(true), 1, .Ok(true)) == .Some(2)
+        assert trait_frame(status, .Ok(true), 0, .Ok(true)) == .Some(3)
+        assert trait_frame(status, .Ok(true), 1, .Ok(false)) == .Some(3)
+        assert trait_frame(status, .Ok(false), 1, .Ok(true)) == .Some(3)
+        assert trait_frame(status, .Ok(true), 1, .Err("unknown")) is .None
+    }
+}
+
+test "a queue numbers only unfinished traits and marks the first eligible one without waiting for a point" {
+    let row = made_details()
+    row.state_points = 0
+    row.queued = [6, 7, 8, 9, 10]
+    row.unlocked = [6, 8]
+    let marks = queue_marks(row, [.Ok(false), .Ok(false), .Ok(false), .Ok(true), .Ok(false)])
+    assert marks == [QueueMark.Done, .Pending(1, 2), .Done, .Pending(2, 4), .Pending(3, 5)]
+    row.state_queue_index = 2
+    let moved = queue_marks(row, [.Ok(false), .Ok(true), .Ok(false), .Ok(true), .Ok(false)])
+    assert moved[3] == .Pending(1, 4) && moved[4] == .Pending(2, 5)
+    assert queue_marks(row, [.Ok(false), .Err("lost"), .Ok(false), .Ok(true), .Ok(false)]) == moved
+    row.state_queue_index = 0
+    assert queue_marks(row, [.Ok(false), .Err("lost"), .Ok(false), .Ok(true), .Ok(false)])[3] is .Missing(_)
 }
 
 test "a clip leaves a part of a rectangle or nothing" {
@@ -220,7 +759,11 @@ const MADE: str = "
 			buttonType = { name = traits_tab quadTextureSprite = GFX_button }
 			buttonType = { name = history_tab quadTextureSprite = GFX_button position = { x = 30 y = 0 } }
 		}
-		containerWindowType = { name = aggregated_bonuses_window position = { x = 0 y = 60 } size = { width = 80 height = 100 } clipping = no smoothListboxType = { name = aggregated_bonus_list size = { x = 60 y = 40 } } }
+        buttonType = { name = toggle_auto_designs position = { x = 100 y = 170 } quadTextureSprite = GFX_button }
+		containerWindowType = { name = aggregated_bonuses_window position = { x = 0 y = 60 } size = { width = 80 height = 100 } clipping = no
+            buttonType = { name = open_queue_button position = { x = 0 y = 60 } quadTextureSprite = GFX_button }
+            smoothListboxType = { name = aggregated_bonus_list size = { x = 60 y = 40 } }
+        }
 		containerWindowType = { name = history_window position = { x = 100 y = 60 } size = { width = 180 height = 100 } clipping = no
 			containerWindowType = { name = variants_window size = { width = 80 height = 80 } clipping = no smoothListboxType = { name = variant_history_list size = { x = 60 y = 40 } } }
 			containerWindowType = { name = prod_lines_window position = { x = 90 y = 0 } size = { width = 80 height = 80 } clipping = no smoothListboxType = { name = prod_line_history_list size = { x = 60 y = 40 } } }
@@ -228,15 +771,103 @@ const MADE: str = "
 	}
 	containerWindowType = { name = industrial_organisation_policy_window size = { width = 300 height = 200 } clipping = no containerWindowType = { name = policy_list_window size = { width = 80 height = 80 } smoothListboxType = { name = policy_list size = { x = 60 y = 40 } } } }
 	containerWindowType = { name = policy_item size = { width = 60 height = 20 } }
+    containerWindowType = { name = industrial_organisation_queue_to_unlock_window position = { x = 32 y = 21 } size = { width = 140 height = 120 }
+        buttonType = { name = close_button quadTextureSprite = GFX_button position = { x = 100 y = 0 } }
+        containerWindowType = { name = session_persistence size = { width = 80 height = 30 }
+            buttonType = { name = save_to_file_button quadTextureSprite = GFX_button }
+            buttonType = { name = delete_queue_button position = { x = 35 y = 0 } quadTextureSprite = GFX_button }
+        }
+        containerWindowType = { name = queue_list_window position = { x = 0 y = 30 } size = { width = 140 height = 85 }
+            gridBoxType = { name = queue_list size = { width = 120 height = 1 } slotsize = { width = 120 height = 30 } max_slots_horizontal = 1 }
+        }
+    }
+    containerWindowType = { name = queue_to_unlock_item size = { width = 120 height = 30 }
+        buttonType = { name = remove_from_queue_button quadTextureSprite = GFX_button position = { x = 80 y = 0 } }
+    }
 	containerWindowType = { name = progressbar_widget size = { width = 60 height = 10 } iconType = { name = bar_background spriteType = GFX_plain } }
 	containerWindowType = { name = industrial_organisation_detail_separator size = { width = 60 height = 10 } iconType = { name = line spriteType = GFX_plain } }
 	containerWindowType = { name = industrial_organisation_detail_modifier_item size = { width = 60 height = 10 } iconType = { name = line spriteType = GFX_plain } }
-	containerWindowType = { name = industrial_organisation_detail_bonus_item size = { width = 60 height = 10 } iconType = { name = line spriteType = GFX_plain } }
+	containerWindowType = { name = industrial_organisation_equipment_type_window size = { width = 60 height = 10 } iconType = { name = line spriteType = GFX_plain } }
 	containerWindowType = { name = industrial_organisation_history_item size = { width = 60 height = 20 } iconType = { name = equipment_icon spriteType = GFX_plain } buttonType = { name = upgrade_variant_button quadTextureSprite = GFX_button position = { x = 30 y = 0 } } }"
 
 fn said_at(own: map.windows.host.Composition, path: str) -> Option<Result<str, str>> {
     for said in own.texts { if said.path == path { return .Some(said.value.clone()) } }
     .None
+}
+
+test "open the recorded queue over history and return to the same tab" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MADE)?
+        let art = map.windows.host.art_of(bench.art)
+        let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no defines") }
+        let frame = made_frame()?
+        let company = made_row()
+        company.icon = b"GFX_plain"
+        frame.put(record.derive.Held.of_rows([company], .Complete, .None)?)
+        let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
+        let window = OrganisationWindow.new()
+        let seen = map.windows.host.WindowView { sub_view: .Some("history") }
+        assert window.show(given, 17, seen, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        {
+            let .Some(own) = window.form.composition() else { assert false }
+            assert std.slice.any(own.regions, { r => !r.is_disabled && r.press == .Some(map.windows.host.Press { act: .Show("history/queue") }) })
+            assert std.slice.any(own.regions, { r => r.path.ends_with("top_left_window.icon") && r.hover is .Some(hover) && hover.title.contains("Krupp") && hover.later is .Some(_) })
+        }
+        seen.sub_view = .Some("history/queue")
+        assert window.show(given, 17, seen, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        let .Some(own) = window.form.composition() else { assert false }
+        assert own.told.back == .Some(.Show("history")) && said_at(own, "history:0") is .Some(_)
+        assert std.slice.any(window.form.rows, { row => row.name == "queue" && row.stands.place == .Some([32, 21]) })
+        assert std.slice.any(own.regions, { r => r.path.starts_with("queue/") && r.press == .Some(map.windows.host.Press { act: .Show("history") }) })
+        for n in 0..2 {
+            assert std.slice.any(own.regions, { r => r.path.starts_with("queue/item:$n/") && r.press == .Some(map.windows.host.Press { act: .Order }) })
+            let .Some(index) = std.slice.find_index(own.lights, { path => path.starts_with("queue/item:$n/") && path.ends_with("remove_from_queue_button") }) else { assert false }
+            let light = window.form.button_light(given.given, window.form.whole.buttons[index], [0, 0])?
+            assert light.at.len() == 1 && light.over.now.quads.len() == 1 && light.down.now.quads.len() == 1
+            let .Some(plain) = window.form.batch.now.quads[light.at[0]].exact else { assert false }
+            let .Some(over) = light.over.now.quads[0].exact else { assert false }
+            assert plain.corners == over.corners && plain.scissor == over.scissor
+        }
+        assert std.slice.any(own.regions, { r => r.path.ends_with("save_to_file_button") && !r.is_disabled })
+    }
+}
+
+test "an empty trait queue has a grey save button and the delete button stays active" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MADE)?
+        let art = map.windows.host.art_of(bench.art)
+        let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no defines") }
+        let frame = made_frame()?
+        let row = made_details()
+        row.queued = []
+        frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+        let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
+        let window = OrganisationWindow.new()
+        let seen = map.windows.host.WindowView { sub_view: .Some("history/queue") }
+        assert window.show(given, 17, seen, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        let .Some(own) = window.form.composition() else { assert false }
+        assert std.slice.any(own.regions, { r => r.path.ends_with("delete_queue_button") && !r.is_disabled })
+        assert std.slice.any(own.regions, { r => r.path.ends_with("save_to_file_button") && r.is_disabled })
+        assert !std.slice.any(own.lights, { path => path.ends_with("save_to_file_button") })
+        assert std.slice.any(own.lights, { path => path.ends_with("delete_queue_button") })
+    }
+}
+
+test "the upgrade checkbox follows the owner's controller, even when the simulation lets AI play for people" {
+    for count in [0i8, 1] {
+        let rows = script.triggers.Rows.empty(7)
+        rows.country_links = [record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 4 }, record.tables.domains.world.CountryLinkRow { id: 3, canonical_slot: 4 }]
+        let country: record.tables.domains.projects.RaidCountryInputRow = record.rows.Row.blank(uint.U128.from_u64(4))
+        country.autonomous = .Some(1)
+        rows.raid_country_inputs = [country]
+        rows.human_controllers = [record.tables.domains.world.HumanControllerRow { country: 3, count }]
+        let simulation: record.tables.domains.presentation.SimulationFeatureRow = record.rows.Row.blank(uint.U128.from_u64(0))
+        simulation.human_ai = 1
+        rows.simulation_features = [simulation]
+        let world = script.triggers.World.of(move rows)
+        assert can_auto_upgrade(world, 1)? == (count != 0)
+        assert (try can_auto_upgrade(world, 2)) is .Err(_)
+    }
 }
 
 test "the history shows designs and products with their pictures, and says where one is missing" {
@@ -254,11 +885,18 @@ test "the history shows designs and products with their pictures, and says where
             let .Some(own) = window.form.composition() else { assert false }
             first = own.version
             // Without its scripts it has the name that the player gave it.
-            assert own.told.title == .Some("Krupp") && own.told.read_hour == .Some(7) && said_at(own, "funds_progressbar") == .Some(.Ok("95 / 260 (36%)"))
+            assert own.told.title == .Some("Krupp") && own.told.read_hour == .Some(7) && said_at(own, "funds_progressbar") == .Some(.Ok("95"))
+            assert said_at(own, "funds_progressbar/threshold") is .Some(.Err(why)) && why.contains("Not recorded")
+            assert said_at(own, "funds_progressbar/gain") is .Some(.Err(lost)) && lost.contains("Not recorded")
             assert said_at(own, "history:0") is .Some(_) && said_at(own, "production:0") is .Some(_) && said_at(own, "production:1") is .Some(.Err(_)) && said_at(own, "production:2") is .None
             // Of the third the recording has no design, so it can have no picture; and there is no emblem.
             assert own.placeholders.len() == 2 && std.slice.any(own.placeholders, { one => one.path == "production:1/equipment_icon" })
             assert std.slice.any(own.regions, { one => one.press == .Some(map.windows.host.Press { act: .Show("traits") }) })
+            // Without the controller and XP rule the checkbox cannot be placed.
+            assert said_at(own, "toggle_auto_designs") is .Some(.Err(_))
+            assert !std.slice.any(own.regions, { one => one.path.ends_with("toggle_auto_designs") })
+            assert !std.slice.any(own.regions, { one => one.path.starts_with("production:") && one.path.ends_with("upgrade_variant_button") })
+            assert std.slice.any(own.regions, { one => one.path.starts_with("history:") && one.path.ends_with("upgrade_variant_button") && one.is_disabled })
         }
         assert window.show(given, 17, view_, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .Same
         assert window.show(given, 17, view_, .Named) { _, _ => .Err(("GFX_gun", "not there")) }? == .New

@@ -49,6 +49,12 @@ test "the smallest resources go until the game's most is left, and parts of one 
     assert settled_resources([("steel", 99_999)], 3).is_empty() && settled_resources([("steel", 100_000)], 0).is_empty()
 }
 
+test "what the levels cost is added to the design's own resources, in the order of the resource files" {
+    let own = [ResourceNeed { key: .Some("steel"), token: 0, amount: 300_000 }, ResourceNeed { key: .Some("made_up"), token: 0, amount: 100_000 }, ResourceNeed { key: .Some("tungsten"), token: 0, amount: 100_000 }]
+    let shown = needs_in_order(own, [("Steel", 100_000), ("oil", 200_000)], ["oil", "rubber", "tungsten", "steel"])
+    assert [(need.key.clone() ?? "", need.amount) for need in shown] == [("oil", 200_000), ("tungsten", 100_000), ("steel", 400_000), ("made_up", 100_000)]
+}
+
 /// Made up answers. Without `is_known` nobody may ask.
 priv struct Facts { is_known: bool, asked_family: str }
 priv fn Facts.answer(own: Facts, value: i64) -> i64 fails { content.Refused } { if own.is_known { value } else { fail refused("nobody may ask") } }
@@ -159,8 +165,29 @@ test "a drawing shows what is fitted, and the slot's own part where nothing is c
     let parts = ["guns", "guns@highlight", "Big_Gun", "gun", "gun@highlight"]
     let gun: Fitted = .Module { name: "big_gun", category: "guns", gui_category: "" }
     let radio: Fitted = .Module { name: "radio", category: "radios", gui_category: "" }
-    assert parts_of_drawing(parts, "gun", .Some(gun)) == ["guns", "Big_Gun"] && parts_of_drawing(parts, "gun", .Some(radio)) == ["gun"] && parts_of_drawing(parts, "gun", .None).is_empty() && parts_of_drawing(parts, "gun", .Some(.Unknown("why"))).is_empty()
+    let silo: Fitted = .Module { name: "silo", category: "guns", gui_category: "GUN" }
+    assert part_of_drawing(parts, "gun", .Some(gun.clone()), "") == .Some("Big_Gun") && part_of_drawing(parts, "gun", .Some(gun), "@highlight") == .Some("guns@highlight")
+    assert part_of_drawing(parts, "gun", .Some(silo), "") == .Some("gun") && part_of_drawing(parts, "gun", .Some(radio), "@highlight") == .Some("gun@highlight")
+    assert part_of_drawing(parts, "gun", .None, "@highlight") is .None && part_of_drawing(parts, "gun", .Some(.Unknown("why")), "") is .None
     assert number_of("equipment_upgrade_12", "equipment_upgrade_") == .Some(12) && number_of("equipment_upgrade_", "equipment_upgrade_") is .None && number_of("other_1", "equipment_upgrade_") is .None && without_last_colons("Cost::") == "Cost" && without_last_colons("a:b") == "a:b"
+}
+
+test "the cost list merges identical modules after ordering their individual contributions" {
+    // As in Wichita's belt, catapult and two AA mounts: the three names
+    // share a bucket at mask 7 but split at mask 15.
+    let sources: Vec<(str, content.names.equipment.design.StatContribution)> = []
+    for (name, value) in [("A", 80i64), ("I", 150), ("Q", 770), ("A", 80)] {
+        sources.push((name.clone(), content.names.equipment.design.StatContribution { additive: value, ..content.names.equipment.design.StatContribution.default() }))
+    }
+    let lines = content.names.equipment.design.ranked_lines(content.script.equipment_stats.BUILD_COST_IC_STAT, false, sources, [])
+    assert lines == [("Q", 770i64), ("I", 150), ("A", 160)]
+}
+
+test "ship hit chances use the squared profile ratio and the defined minimum" {
+    assert hit_chance(6_000_000, 12_000_000, 10_000, 0) == 2_500
+    assert hit_chance(12_000_000, 6_000_000, 10_000, 0) == 10_000
+    assert hit_chance(6_000_000, 0, 10_000, 5_000) == 500
+    assert hit_chance(10_000, 1_000_000, 11_000, 0) == 1
 }
 
 test "classic upgrade hover matches the game tooltip" {
@@ -201,4 +228,29 @@ test "classic upgrade buttons carry a tooltip and title on the form" {
         assert shown.regions[down].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", false, .None))
         assert !shown.regions[up].is_disabled && shown.regions[down].is_disabled
     }
+}
+
+test "refits charge for the changed modules or the hull minimum then keep the largest whole amounts in target order" {
+    let needs = [
+        ResourceNeed { key: .Some("metal"), token: 0, amount: 980_000 }
+        ResourceNeed { key: .Some("fibre"), token: 0, amount: 300_000 }
+        ResourceNeed { key: .Some("fuel"), token: 0, amount: 300_000 }
+    ]
+    let materials: Vec<(str, i64)> = [("fuel", 245_000), ("new", 193_000), ("metal", 48_000)]
+    assert refit_minimum(materials.clone(), needs, 20_000, 2)? == [("metal", 100_000), ("fuel", 200_000)]
+    assert refit_minimum(move materials, needs, 0, 3)? == [("fuel", 200_000), ("new", 100_000)]
+}
+
+test "the refit tooltip takes the dockyards for this classification and rounds only after dividing by adjusted output" {
+    assert dockyard_limit_key(1 | 512 | 64) == "CONVOY_MAX_NAV_FACTORIES_PER_LINE"
+    assert dockyard_limit_key(512 | 64) == "FLOATING_HARBOR_MAX_NAV_FACTORIES_PER_LINE"
+    assert dockyard_limit_key(64) == "CAPITAL_SHIP_MAX_NAV_FACTORIES_PER_LINE"
+    assert dockyard_limit_key(128) == "DEFAULT_MAX_NAV_FACTORIES_PER_LINE"
+    assert refit_days(66_700_000, 412_500, 5, 0) == 33
+    assert refit_days(5_000_001, 200_000, 10, 25_000) == 2
+    assert refit_days(5_000_025, 200_000, 10, 25_000) == 3
+    assert refit_days(1_000_000, 0, 5, 0) == 10
+    // A factory at the highest efficiency, never below one a day.
+    assert peak_output(900_000, 9_000_000) == 810_000 && peak_output(150_000, 5_000_000) == SCALE && peak_output(900_000, -1) == SCALE
+    assert [unit_rate(rate) for rate in [361_000i64, 100_000, 20_000, 5_000, 1_000]] == [("PRODUCTION_UNITS_PER_DAY", 361_000), ("PRODUCTION_UNITS_PER_DAY", 100_000), ("PRODUCTION_UNITS_PER_WEEK", 140_000), ("PRODUCTION_UNITS_PER_MONTH", 152_083), ("PRODUCTION_UNITS_PER_YEAR", 365_000)]
 }

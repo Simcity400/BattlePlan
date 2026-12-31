@@ -133,6 +133,38 @@ priv fn sum_up(units: NamedUnits, names: [str], of: (str, u64) -> Result<[i64; 3
     .Ok(all)
 }
 
+/// Tooltips put night, fort, river, amphibious and snow before the terrain list.
+/// The template stores those five after the terrain, in that same order.
+fn Contribution.terrain(mut change: Contribution, texts: content.texts.localisation.Localisation, before: Adjusters, after: Adjusters) {
+    let .Ok(was) = before.all else {
+        if before.all is .Err(why) { change.missing.push(why.clone()) }
+        return
+    }
+    let .Ok(now) = after.all else {
+        if after.all is .Err(why) { change.missing.push(why.clone()) }
+        return
+    }
+    let first = now.len().saturating_sub(FIXED_ADJUSTERS.len())
+    let lines: Vec<str> = []
+    for step in 0..now.len() {
+        let at = (first + step) % now.len()
+        let own: view Adjusted = now[at]
+        if at >= was.len() || was[at].name != own.name || was[at].total == own.total { continue }
+        lines.push(header(texts, map.windows.equipment.text_or_key(texts, own.name)))
+        for k in 0..3u64 {
+            let by = own.total[k].wrapping_sub(was[at].total[k])
+            if by == 0 { continue }
+            let key = "STAT_ADJUSTER_${ADJUSTED[k].0}"
+            let label = filled_text(texts, key, [])
+            lines.push("   $label${amount_text(texts, "${key}_DIFF", by)}")
+        }
+    }
+    if !lines.is_empty() {
+        if !change.later.is_empty() { change.later.push("") }
+        change.later.push(std.text.join(lines, "\n"))
+    }
+}
+
 /// What the picture of an adjuster says, and what each of its three icons says.
 fn adjuster_hovers(texts: content.texts.localisation.Localisation, tag: str, adjusted: Adjusted) -> (map.windows.host.Hover, [map.windows.host.Hover; 3]) {
     let lines: Vec<str> = []
@@ -143,6 +175,7 @@ fn adjuster_hovers(texts: content.texts.localisation.Localisation, tag: str, adj
         let total = adjusted.total[at]
         icons[at] = map.windows.host.Hover { title: "$called${amount_text(texts, "${key}_DIFF", total)}" }
         if total == 0 { continue }
+        if !lines.is_empty() { lines.push("") }
         lines.push("$called${amount_text(texts, "${key}_VALUE", total.wrapping_add(100_000))}")
         let .Some(base) = adjusted.base else { continue }
         lines.push(filled_text(texts, "STAT_ADJUSTER_BASE", [("VALUE", .Text(amount_text(texts, "${key}_VALUE", base[at].wrapping_add(100_000))))]))
@@ -151,7 +184,7 @@ fn adjuster_hovers(texts: content.texts.localisation.Localisation, tag: str, adj
             lines.push(filled_text(texts, "STAT_ADJUSTER_BATALION", [("BATALION", .Text(country_name(texts, tag, company))), ("VALUE", .Text(amount_text(texts, "${key}_DIFF", own[at])))]))
         }
     }
-    (map.windows.host.Hover { title: map.windows.equipment.coloured("H", map.windows.equipment.text_or_key(texts, adjusted.name)), body: body_of(lines) }, icons)
+    (map.windows.host.Hover { title: map.windows.equipment.coloured("H", map.windows.equipment.text_or_key(texts, adjusted.name)), later: body_of(lines) }, icons)
 }
 priv fn amount_text(texts: content.texts.localisation.Localisation, key: str, amount: i64) -> str { filled_text(texts, key, [("VALUE", .Fixed5(amount))]) }
 
@@ -179,23 +212,15 @@ fn write_adjusters(mut form: map.windows.host.Form, given: DivisionGiven, adjust
         form.warn(map.windows.host.no_window(ADJUSTER_ENTRY).why())
         return
     }
-    let (columns, height) = slots_of(form, ADJUSTER_GRID)
-    // As long as the window's own pictures are missing, every one tells what it needs, so that all of it comes at once.
-    let (first, page): (u64, u64) = (0, if form.element("") is .None { shown.len() } else { 1 })
-    if form.rect(ADJUSTER_PANEL) is .Some(rect) {
-        page = std.num.max((rect[3] / height.to_f32()).to_u64(), 1)
-        let rows = (shown.len() + columns - 1) / columns
-        first = form.steps(ADJUSTER_PANEL, rect, rows - std.num.min(page, rows), page)
-    }
-    let r#from = std.num.min(first * columns, shown.len())
-    let seen = std.num.min(r#from + page * columns, shown.len())
+    let .Some(page) = division_page(mut form, given, ADJUSTER_GRID, ADJUSTER_ENTRY, shown.len()) else { return }
+    let (r#from, seen) = (page.first, page.end)
     let hovers: Vec<(map.windows.host.Hover, [map.windows.host.Hover; 3])> = [adjuster_hovers(given.given.texts, tag, shown[at]) for at in r#from..seen]
     for at in r#from..seen {
         let hover = hovers[at - r#from].0
         if form.first_sprite(given.given, [adjuster_sprite(shown[at].name)]) is .None { form.warn("$ADJUSTER_PANEL:$at: ${adjuster_sprite(shown[at].name)} is not in the installed interface or the recorded mods.") }
-        form.say("$ADJUSTER_PANEL:$at", hover.title, .Ok(if hover.body is .Some(words) { words.clone() } else { "" }))
+        form.say("$ADJUSTER_PANEL:$at", hover.title, .Ok(if hover.later is .Some(words) { words.clone() } else { "" }))
     }
-    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$ADJUSTER_PANEL:$at", of: .Window(ADJUSTER_ENTRY), place: .Slot([(at % columns).to_i32(), (at / columns - first).to_i32()]) } for at in r#from..seen]
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$ADJUSTER_PANEL:$at", of: .Window(ADJUSTER_ENTRY), place: page.slot(at) } for at in r#from..seen]
     form.rows(given.given, ADJUSTER_GRID, asks) { at, mut row =>
         let own: view Adjusted = shown[r#from + at]
         if row.first_sprite(given.given, [adjuster_sprite(own.name)]) is .Some(sprite) { row.sprite(given.given, "background", sprite) } else { row.hide("background") }

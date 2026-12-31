@@ -18,6 +18,59 @@ impl Drawing for OneLine {
     fn wake(_one: OneLine) -> i32 { std.i32.MAX }
 }
 
+/// Fail both the combined and the single-column pass of record.hour.steps to reach the recovery path.
+priv layer GoesDuringRetry(reads: view std.sync.Atomic<u64>, first_ok: u64, until: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, offset: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let at = reads.fetch_add(1, .AcqRel)
+        if at < first_ok || at >= until { fail std.sys.io_of(std.os.EIO, "") }
+        std.sys.Fs.read_at(fd, offset, count, mut into)?
+    }
+    ..
+}
+
+test "a drive lost between locating a readable stretch and drawing it still gives the reason to retry" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let found = facts.all.Found.nothing(1)
+        let entry = facts.all.Entry { brought: .Nothing, lost: false }
+        let lines = facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: facts.kit.Field { table: 200, column: 0, letter: 'n' }, missing: "stock" }] }
+        let told = [facts.kit.Hours { first: 6_500, last: 6_550, by: .Run(1) }]
+        // Count the reads of a failed request, including retries and checks for a replacement recording.
+        let failed = std.sync.Atomic.new(0u64)
+        let request = record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }
+        provide { GoesDuringRetry(failed, 0, 0) } {
+            let steps = record.hour.steps(on, record.hour.Kept.nothing(), [request], 1, 6_500, 6_550)
+            assert steps[0].start.standing is .Unreadable(_)
+        }
+        let first_ok = failed.load(.Acquire)
+        assert first_ok > 0
+        for by_column in [false, true] {
+            let until = first_ok
+            loop {
+                let reads = std.sync.Atomic.new(0u64)
+                let out = facts.kit.Points.new(6_500, 6_550, .None)
+                let kept = record.hour.Kept.nothing()
+                provide { GoesDuringRetry(reads, first_ok, until) } {
+                    if by_column { facts.kit.draw_columns(on, kept, told, lines, mut out)? } else {
+                        let drawing = OneLine {}
+                        draw_run(on, kept, 1, 6_500, 6_550, found, entry, mut drawing, mut out)?
+                    }
+                }
+                let done = reads.load(.Acquire) <= until
+                assert !out.is_damaged
+                if done { assert !out.lost && out.unread.is_none(); break }
+                if out.lost { assert out.unread is .Some(why) && why.starts_with("The recording could not be read: ") }
+                until += 1
+            }
+        }
+    }
+}
+
 test "hours that a vanished drive holds say that they could not be read" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {

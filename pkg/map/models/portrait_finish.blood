@@ -1,0 +1,80 @@
+/// Post-processing for the off-screen entity target.
+/// The scene, including the sky, is linear until the last pass.
+namespace map.models
+
+/// Linear interpolation between texel centres, clamped to the edge.
+priv fn weights(at: u64, total: u64, source: u64) -> (u64, u64, f32) {
+    let location = ((at.to_f32() + 0.5f32) * source.to_f32() / total.to_f32() - 0.5f32).clamp(0.0f32, (source - 1).to_f32())
+    let lower = location.to_u64()
+    (lower, std.num.min(lower + 1, source - 1), location - lower.to_f32())
+}
+
+priv fn interpolated(source: [[f32; 4]], size: [u64; 2], x: u64, y: u64, target: [u64; 2]) -> [f32; 4] {
+    let (left, right, across) = weights(x, target[0], size[0])
+    let (top, bottom, down) = weights(y, target[1], size[1])
+    let (a, b) = (top * size[0], bottom * size[0])
+    let result: [f32; 4] = [0.0f32; 4]
+    for channel in 0u64..4 {
+        let upper = source[a + left][channel] * (1.0f32 - across) + source[a + right][channel] * across
+        let lower = source[b + left][channel] * (1.0f32 - across) + source[b + right][channel] * across
+        result[channel] = upper * (1.0f32 - down) + lower * down
+    }
+    result
+}
+
+/// The map combines each pair of taps in a hardware linear sample.
+/// Walk the same texels directly on the CPU, first across, then down.
+priv fn blur(source: [[f32; 4]], stride: u64, count: u64, taps: [f32; 9]) -> Vec<[f32; 4]> {
+    let result: Vec<[f32; 4]> = Vec.with_capacity(source.len())
+    for at in 0..source.len() {
+        let position = at / stride % count
+        let value: [f32; 4] = [0.0f32; 4]
+        for channel in 0u64..3 { value[channel] = source[at][channel] * taps[0] }
+        for radius in 1u64..9 {
+            let before = at - std.num.min(radius, position) * stride
+            let after = at + std.num.min(radius, count - position - 1) * stride
+            for channel in 0u64..3 {
+                value[channel] += (source[before][channel] + source[after][channel]) * taps[radius]
+            }
+        }
+        result.push(value)
+    }
+    result
+}
+
+fn PortraitLight.finish(light: PortraitLight, scene: [[f32; 4]], size: [u64; 2]) -> Vec<u8> needs { sys.maths.C } {
+    let half = [std.num.max(1u64, size[0] / 2), std.num.max(1u64, size[1] / 2)]
+    let bright: Vec<[f32; 4]> = Vec.with_capacity(half[0] * half[1])
+    let logarithms = 0.0f32
+    for y in 0..half[1] {
+        for x in 0..half[0] {
+            let pixel = interpolated(scene, size, x, y, half)
+            let luminance = pixel[0] * 0.2125f32 + pixel[1] * 0.7154f32 + pixel[2] * 0.0721f32
+            logarithms += sys.maths.C.log2(luminance.max(0.0f32) + 0.0001f32)
+            let excess = (pixel[0].max(pixel[1]).max(pixel[2]) - light.threshold).max(0.0f32)
+            let factor = excess / (0.5f32 + excess) + pixel[3] * light.emissive
+            bright.push([pixel[0] * factor, pixel[1] * factor, pixel[2] * factor, 0.0f32])
+        }
+    }
+    let average = sys.maths.C.exp2(logarithms / bright.len().to_f32()).clamp(light.range[0], light.range[1])
+    let exposure = light.middle / average
+    let across = blur(bright, 1, half[0], light.taps)
+    let glow = blur(across, half[0], half[1], light.taps)
+    let white = filmic(11.2f32)
+    let pixels: Vec<u8> = Vec.with_capacity(scene.len() * 4)
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let base = scene[y * size[0] + x]
+            let added = interpolated(glow, half, x, y, size)
+            for channel in 0u64..3 {
+                let energy = (base[channel] + added[channel]) * exposure
+                let mapped = sys.maths.C.pow((filmic(energy) / white).max(0.0f32), 1.0f32 / 2.2f32)
+                // Identity LUT, unit saturation, value and colour balance.
+                let graded = ((mapped - 0.04f32) / (0.8f32 - 0.04f32)).clamp(0.0f32, 1.0f32)
+                pixels.push((graded * 255.0f32).round().to_u8())
+            }
+            pixels.push(255)
+        }
+    }
+    pixels
+}

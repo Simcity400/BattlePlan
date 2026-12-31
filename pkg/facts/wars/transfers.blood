@@ -82,7 +82,7 @@ pub struct PeaceRows {
 pub fn PeaceRows.nothing() -> PeaceRows { PeaceRows { conferences: [], outcomes: [], settlements: [], torn: [], holders: [], links: [], short: [], texts: [] } }
 impl facts.sweep.Lasting for PeaceRows {
     fn name() -> str { "peace-rows" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: PeaceRows, first: i32, through: i32) -> bool {
         let (listed, changed, settled, torn): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([row.hour for row in found.conferences], [row.hour for row in found.outcomes], [row.hour for row in found.settlements], [row.hour for row in found.torn])
         let short_starts: Vec<i32> = [stretch.first for stretch in found.short]
@@ -228,18 +228,12 @@ priv fn PeaceSweep.take_settlement(mut sweep: PeaceSweep, table: facts.kit.Table
 /// Every part of a settlement has to be there and readable: one that is not says so and does not count.
 priv fn settlement_in(table: facts.kit.TableAt, row: u32, hour: i32) -> Option<FoundSettlement> {
     for field in SETTLEMENT_FIELDS { if !table.recorded(field, row) { return .None } }
-    let winners = numbers_of(table.bytes(SETTLEMENT_FIELDS[2], row) ?? [])?
-    let losers = numbers_of(table.bytes(SETTLEMENT_FIELDS[3], row) ?? [])?
-    let actions = list_in<record.tables.domains.wars.SettledPeaceAction>(table.bytes(SETTLEMENT_FIELDS[4], row))?
-    let transfers = list_in<record.tables.domains.wars.SettledPeaceTransfer>(table.bytes(SETTLEMENT_FIELDS[5], row))?
-    let subjects = list_in<record.tables.domains.wars.SettledPeaceSubject>(table.bytes(SETTLEMENT_FIELDS[8], row))?
-    let failure: Option<Vec<u8>> = .None
-    if table.bytes(SETTLEMENT_FIELDS[6], row) is .Some(bytes) {
-        let at: u64 = 0
-        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        let .Ok(why) = read else { return .None }
-        failure = why
-    }
+    let winners = numbers_of(table.bytes(SETTLEMENT_FIELDS[2], row)?)?
+    let losers = numbers_of(table.bytes(SETTLEMENT_FIELDS[3], row)?)?
+    let actions = table.nested<Vec<record.tables.domains.wars.SettledPeaceAction>>(SETTLEMENT_FIELDS[4], row)?
+    let transfers = table.nested<Vec<record.tables.domains.wars.SettledPeaceTransfer>>(SETTLEMENT_FIELDS[5], row)?
+    let subjects = table.nested<Vec<record.tables.domains.wars.SettledPeaceSubject>>(SETTLEMENT_FIELDS[8], row)?
+    let failure = table.nested<Option<Vec<u8>>>(SETTLEMENT_FIELDS[6], row)?
     let conference: Option<u64> = if table.number(SETTLEMENT_FIELDS[0], row) is .Some(number) { .Some(number.to_u64()) } else { .None }
     .Some(FoundSettlement {
         hour, sequence: table.key(row).low, conference, settled: hour_in(table, SETTLEMENT_FIELDS[1], row), winners, losers
@@ -248,13 +242,6 @@ priv fn settlement_in(table: facts.kit.TableAt, row: u32, hour: i32) -> Option<F
         subjects: [FoundPeaceSubject { overlord: one.overlord, subject: one.subject } for one in subjects]
         failure, omitted: table.number(SETTLEMENT_FIELDS[7], row)?.to_u64()
     })
-}
-/// A list as the recorder writes one of records, empty where it wrote none, or nothing when it cannot be read.
-priv fn list_in<T: record.rows.Value>(bytes: Option<[u8]>) -> Option<Vec<T>> {
-    let .Some(own) = bytes else { return .Some([]) }
-    let at: u64 = 0
-    let read: Result<Vec<T>, record.Invalid> = try record.rows.Value.take(own, mut at)
-    match move read { .Ok(list) => .Some(move list), .Err(_) => .None }
 }
 
 /// Who stood where, for the hours of a line, as peace deals ask for it.

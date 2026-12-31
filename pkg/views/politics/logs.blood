@@ -447,19 +447,36 @@ priv fn after_line(label: str, fired: i32, at: i32) -> widget.table.TipLine {
     let days = day_of(at.to_i64()) - day_of(fired.to_i64())
     widget.table.TipLine.words(label, own_words(if days > 0 { "${days_text(days)} after it fired" } else { "The day it fired" }))
 }
-/// The event's own window: what it says, and the option that was chosen. Nothing for something else than an event. `receiver`: the country that has to choose, by name, if there is one.
+/// The event's own window, including all offered options when the recording has them.
+/// `receiver`: the country that has to choose, by name, if there is one.
 priv fn shown_event(names: facts.kit.Names, page: facts.kit.Page, own: facts.kit.PageRow, stand: ChoiceStand, receiver: Vec<str>) -> Option<facts.politics.EventShown> {
     let row = own.first.to_u64()
     let kind = words_of(text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING))
     let is_news = kind == EVENT_SWITCHES[1].words[0]
     if !is_news && kind != EVENT_SWITCHES[0].words[0] { return .None }
-    let options: Vec<facts.politics.EventOption> = if stand is .Chosen(_) { [facts.politics.EventOption { text: shown_text(text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)), is_chosen: true }] } else { [] }
+    let options: Vec<facts.politics.EventOption> = if stand is .Chosen(_) { [facts.politics.EventOption { text: choice_caption(names, row, facts.politics.CHOICE_OPTION, facts.politics.CHOICE_OPTION_GAP), is_chosen: true }] } else { [] }
     let waits = is_picture_awaited(names.arts[0][row]) || std.slice.any([facts.politics.CHOICE_EVENT, facts.politics.CHOICE_OPTION, facts.politics.CHOICE_DESCRIPTION], { text => is_awaited(text_or(names, text, row, NOT_A_READING)) })
     let source: Option<facts.politics.EventSource> = if waits { .Some(facts.politics.EventSource { log: .Choices, whose: whose_page(page), rows: [own.named()] }) } else { .None }
-    .Some(facts.politics.EventShown {
-        is_news, is_offered: false, title: shown_text(text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING)), description: shown_text(text_or(names, facts.politics.CHOICE_DESCRIPTION, row, NOT_A_READING))
+    let event = facts.politics.EventShown {
+        is_news, is_offered: false, title: choice_caption(names, row, facts.politics.CHOICE_EVENT, facts.politics.CHOICE_TITLE_GAP)
+        description: choice_caption(names, row, facts.politics.CHOICE_DESCRIPTION, facts.politics.CHOICE_DESCRIPTION_GAP)
         picture: shown_picture(names.arts[0][row]), options, note: .None, seen: if is_news { receiver.clone() } else { [] }, source
-    })
+    }
+    if facts.politics.choice_window(page.answer, row) is .Some(shown) && shown.is_news == is_news {
+        if shown.title is .Ok(_) { event.title = shown.title.clone() }
+        if shown.description is .Ok(_) { event.description = shown.description.clone() }
+        if shown.picture is .Ok(_) { event.picture = shown.picture.clone() }
+        if !(stand is .Chosen(_)) || shown.options.any({ option => option.is_chosen }) {
+            event.is_offered = shown.is_offered
+            event.options = shown.options.clone()
+            event.offer = shown.offer.clone()
+        }
+    }
+    if event.offer is .None && !event.is_offered && names.texts.len() > facts.politics.CHOICE_SCRIPT {
+        let chosen: Option<u32> = if facts.politics.chosen_option(page.answer, row) is .Some((.Some(number), _)) && number <= std.u32.MAX.to_u64() { .Some(number.to_u32()) } else { .None }
+        event.from_script(names, facts.politics.CHOICE_SCRIPT, row, slot_at(page.answer, CHOICE_RECEIVER, row), chosen)
+    }
+    .Some(event)
 }
 /// The event of a window that asks for its texts itself, as `event_of_feed`.
 fn event_of_choices(event: facts.politics.EventShown, page: facts.kit.Page, names: facts.kit.Names) -> Option<facts.politics.EventShown> {
@@ -485,10 +502,21 @@ priv const EVENT_GONE: str = "The recording has no such event at this hour"
 /// What the window of an event says that was opened before all of its texts were told, by the rows that `EventShown.source` names and their names. It still has a source as long as one of them waits.
 pub fn event_told(event: facts.politics.EventShown, page: facts.kit.Page, move names: facts.kit.Names) -> facts.politics.EventShown {
     let .Some(source) = event.source else { return event.clone() }
+    // pick_named returns matches in request order and skips missing rows. A neighbour cannot stand in for the event.
+    if source.rows.len() != page.rows.len() { return event.given_up(EVENT_GONE) }
     let told = match source.log { .Feed { side } => event_of_feed(event, side, page, move names), .Choices => event_of_choices(event, page, names) }
     told ?? event.given_up(EVENT_GONE)
 }
 /// A text for the window of an event, or why there is none.
+fn caption_gap(names: facts.kit.Names, column: u64, row: u64) -> Option<str> {
+    if column >= names.texts.len() || row >= names.texts[column].len() { return .None }
+    if names.texts[column][row] is .Some(.Absent { reason, .. }) { return .Some(reason.text().to_owned()) }
+    .None
+}
+priv fn choice_caption(names: facts.kit.Names, row: u64, column: u64, gap: u64) -> Result<str, str> {
+    if caption_gap(names, gap, row) is .Some(why) { return .Err(why) }
+    shown_text(text_or(names, column, row, NOT_A_READING))
+}
 fn shown_text(text: value.Value<value.Text>) -> Result<str, str> {
     match text {
         .Absent { reason, .. } => .Err(reason.text().to_owned())

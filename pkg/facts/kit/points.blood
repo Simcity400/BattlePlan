@@ -58,6 +58,14 @@ fn Points.note_read(mut out: Points, lost: bool, unread: Option<str>, damaged: b
     out.is_damaged = out.is_damaged || damaged
 }
 
+/// The first failed pass is retried on the readable stretches. A refusal during that retry
+/// belongs to the chart, even if the drive was still there when those stretches were found.
+fn Points.read_failed(mut out: Points, why: record.file.Refused, retrying: bool) fails { record.file.Refused } {
+    if why is .Superseded { .. } { fail why.clone() }
+    if !retrying { return }
+    if why.is_damage() { out.is_damaged = true } else { out.note_read(true, .Some(why.text()), false) }
+}
+
 /// The number of a reason. An hour has few different ones.
 pub fn Points.why(mut points: Points, text: str) -> u32 { place_of(mut points.reasons, text) }
 /// A line holds this from the hour on. While nothing is known no line holds anything.

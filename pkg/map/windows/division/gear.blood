@@ -8,16 +8,49 @@ priv const TYPE_ENTRY: str = "division_equipment_archetype_entry"
 priv const KIND_ENTRY: str = "division_equipment_type_entry"
 priv const DESIGN_ENTRY: str = "division_equipment_entry"
 
-/// A line of the list. Texts named `expand`, `toggle` and `forbid` are the states that clicks lead to.
+/// The whole type has its own permission as well as the count of enabled designs.
 enum GearLine {
     Type(str)
-    Kind { key: str, allowed: u64, total: u64, expand: str, toggle: str }
+    Kind { key: str, permission: Option<(bool, str)>, allowed: u64, total: u64, expand: str }
     /// `at`: the place in `Around.designs`.
-    Design { at: u64, key: str, is_allowed: bool, toggle: str, forbid: str }
+    Design { at: u64, key: str, is_allowed: bool, toggle: str, toggle_type: map.windows.host.Act }
 }
 @derive(Copy, Eq)
 enum GearState { Unavailable, Closed, Open }
-struct Gear { state: GearState, takes_new: bool, takes_foreign: bool, lines: Vec<GearLine> }
+struct Gear {
+    state: GearState = .Unavailable
+    button: Option<str> = .None
+    takes_new: bool = false
+    takes_foreign: bool = false
+    lines: Vec<GearLine> = []
+    lacking: Vec<str> = []
+    gaps: Vec<str> = []
+}
+
+/// The alternate button means at least one source, type or design is restricted.
+/// An old recording can prove a restriction even when it lacks the type list.
+fn equipment_button(takes_new: bool, takes_foreign: bool, excluded: [u64], forbidden: Option<Vec<u32>>) -> Option<str> {
+    if takes_new && takes_foreign && excluded.is_empty() {
+        let .Some(types) = forbidden else { return .None }
+        if types.is_empty() { return .Some("GFX_button_123x34") }
+    }
+    .Some("GFX_button_123x34_alt")
+}
+
+fn forbidden_now(edit: Edit, template: Template) -> Option<Vec<u32>> {
+    if edit.forbidden is .Some(_) { return edit.forbidden.clone() }
+    if template.settings is .Ok(own) { return own.forbidden_equipment.clone() }
+    .None
+}
+/// The type switch changes the standing permission and updates today's designs.
+/// Allowing it again leaves excluded foreign designs alone while foreign supply is off.
+fn type_switch(edit: Edit, forbidden: Vec<u32>, kind: u32, excluded: Vec<u64>, recorded: Vec<u64>, variants: [(u64, bool)], takes_foreign: bool) -> str {
+    let allows = forbidden.contains(kind)
+    let next = [own for own in forbidden if own != kind]
+    if !allows { next.push(kind) }
+    let ids = [id for (id, foreign) in variants if !allows || !foreign || takes_foreign]
+    toggled(Edit { forbidden: .Some(next), ..edit.clone() }, excluded, recorded, ids, allows)
+}
 
 /// The state with some designs allowed or forbidden. A list like the recorded one is none.
 fn toggled(edit: Edit, excluded: Vec<u64>, recorded: Vec<u64>, ids: [u64], allows: bool) -> str {
@@ -27,75 +60,100 @@ fn toggled(edit: Edit, excluded: Vec<u64>, recorded: Vec<u64>, ids: [u64], allow
 }
 
 /// The designs of a type and a kind of equipment, by their places.
-priv struct KindOf { archetype: u32, kind: u32, designs: Vec<u64> }
-priv fn kinds_of(designs: Vec<record.tables.domains.economy.VariantDefinitionRow>) -> Vec<KindOf> {
+priv struct KindOf { kind: u32, designs: Vec<u64> }
+priv fn kinds_of(designs: Vec<record.tables.domains.economy.VariantDefinitionRow>, choices: Vec<u64>) -> Vec<KindOf> {
     let kinds: Vec<KindOf> = []
-    for at in 0..designs.len() {
-        let own: view record.tables.domains.economy.VariantDefinitionRow = designs[at]
-        let place = std.slice.find_index(kinds, { held => held.archetype == own.archetype_token && held.kind == own.equipment_token }) ?? kinds.len()
-        if place == kinds.len() { kinds.push(KindOf { archetype: own.archetype_token, kind: own.equipment_token, designs: [] }) }
-        // A design may stand in several of the country's lists.
-        if !kinds[place].designs.any({ other => designs[other].id == own.id }) { kinds[place].designs.push(at) }
+    for id in choices {
+        let .Some(at) = std.slice.find_index(designs, { own => own.id == id }) else { continue }
+        let kind = designs[at].equipment_token
+        let place = std.slice.find_index(kinds, { held => held.kind == kind }) ?? kinds.len()
+        if place == kinds.len() { kinds.push(KindOf { kind, designs: [] }) }
+        kinds[place].designs.push(at)
     }
-    kinds.sort_by { a, b => a.archetype.cmp(b.archetype).then(a.kind.cmp(b.kind)) }
     kinds
 }
-/// Without `editing` nothing of it can be told. The designs have to be known when the list is open.
-fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<view Editing>, designer: facts.land.Designer, layout: Option<view record.tables.base.TemplateLayout>) -> Gear {
-    let gear = Gear { state: .Unavailable, takes_new: false, takes_foreign: false, lines: [] }
+/// The warning and picker count the same valid designs. Only the open picker
+/// needs to decode the design records and build actions for individual checkboxes.
+fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<view Editing>, mut designer: facts.land.Designer, needs_: Result<Vec<Need>, str>, layout: record.tables.base.TemplateLayout) -> Gear needs { facts.kit.Content } {
+    let gear = Gear {}
     let .Some(own) = editing else { return gear }
-    let .Some(shown) = layout else { return gear }
+    let .Ok(all) = needs_ else { return gear }
     let .Ok(settings) = around.template.settings else { return gear }
     gear.takes_new = edit.allow_new ?? (settings.allow_new_equipment != 0)
     gear.takes_foreign = edit.allow_foreign ?? (settings.allow_foreign_equipment != 0)
-    let open: Vec<u32> = []
-    match edit.menu {
-        .Some(.Equipment(kinds)) => { open = kinds.clone() }
-        _ => {
-            gear.state = .Closed
-            return gear
+    let forbidden = forbidden_now(edit, around.template)
+    gear.button = equipment_button(gear.takes_new, gear.takes_foreign, own.excluded, forbidden)
+    if !layout.regiments.cells.any({ cell => cell.occupied }) { return gear }
+    gear.state = if edit.menu is .Some(.Equipment(_)) { .Open } else { .Closed }
+    if gear.state == .Open && forbidden is .None { gear.gaps.push("The recording lacks the template's equipment type permissions.") }
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    // The panel totals follow the equipment database. In the picker the first
+    // unit to need each type determines its position, as for the resource icons.
+    let order = [at for at in 0..all.len()]
+    if gear.state == .Open && given.content.sheets is .Ok(sheets) {
+        match needed_kinds(frame, around, sheets, layout) {
+            .Err(why) => gear.gaps.push(why.clone())
+            .Ok(kinds) => order.sort_by { a, b => gear_position(kinds, all[a].key).cmp(gear_position(kinds, all[b].key)) }
         }
     }
-    let wanted = needed(given.hour, designer, around.template.locals_of, facts.land.grouped(shown))
-    let .Ok(all) = wanted else { return gear }
-    gear.state = .Open
-    let kinds = kinds_of(around.designs)
-    for need in all {
-        if need.amount_raw <= 0 { continue }
-        let .Some(name) = map.windows.host.word_of(given.hour.now.tables.frame, need.archetype) else { continue }
-        gear.lines.push(.Type(name))
-        for (_, at, key) in newest_first(given, kinds, need.archetype) { gear.add_kind(around, edit, own.excluded, kinds[at], key, open) }
+    for at in order {
+        let need: view Need = all[at]
+        let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, need.archetype)
+        let ids = match move designs {
+            .Err(why) => { gear.gaps.push(why.clone()); continue }
+            .Ok(found) => found
+        }
+        if !ids.any({ id => !own.excluded.contains(id) }) { gear.lacking.push(need.key.clone()) }
+        let .Some(.Equipment(open)) = edit.menu else { continue }
+        gear.lines.push(.Type(need.key.clone()))
+        let kinds = kinds_of(around.designs, ids)
+        for kind in kinds {
+            let .Some(key) = map.windows.host.word_of(frame, kind.kind) else {
+                gear.gaps.push("The recording lacks the name of equipment type ${kind.kind}.")
+                continue
+            }
+            gear.add_kind(frame, around, edit, own.excluded, forbidden, kind, key, open)
+        }
     }
     gear
 }
-/// The kinds of a type of equipment with their names, those furthest in its line first. One that the files don't know comes last.
-priv fn newest_first(given: DivisionGiven, kinds: Vec<KindOf>, archetype: u32) -> Vec<(i64, u64, str)> {
-    let found: Vec<(i64, u64, str)> = []
-    for at in 0..kinds.len() {
-        if kinds[at].archetype != archetype { continue }
-        let .Some(key) = map.windows.host.word_of(given.hour.now.tables.frame, kinds[at].kind) else { continue }
-        let depth: i64 = std.i64.MIN
-        if given.content.equipment is .Ok(database) && database.named(key) is .Some(known) { depth = known.depth.to_i64() }
-        found.push((depth, at, key))
-    }
-    found.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
-    found
+priv fn gear_position(kinds: [str], key: str) -> u64 {
+    std.slice.find_index(kinds, { kind => std.text.eq_ignore_ascii_case(kind, key) }) ?? kinds.len()
 }
-priv fn Gear.add_kind(mut gear: Gear, around: Around, edit: Edit, excluded: Vec<u64>, own: KindOf, key: str, open: Vec<u32>) {
-    let ids: Vec<u64> = [around.designs[at].id for at in own.designs]
+fn same_country(frame: record.derive.Frame, owner: u32, creator: u32) -> bool {
+    if owner == creator { return true }
+    let .Some(slot) = slot_of_country(frame, owner) else { return false }
+    slot_of_country(frame, creator) == .Some(slot)
+}
+priv fn Gear.add_kind(mut gear: Gear, frame: record.derive.Frame, around: Around, edit: Edit, excluded: Vec<u64>, forbidden: Option<Vec<u32>>, own: KindOf, key: str, open: Vec<u32>) {
+    let variants: Vec<(u64, bool)> = []
     let allowed: u64 = 0
-    for id in ids { if !excluded.contains(id) { allowed += 1 } }
+    for at in own.designs {
+        let variant: view record.tables.domains.economy.VariantDefinitionRow = around.designs[at]
+        let foreign = !same_country(frame, around.template.locals_of, variant.creator_link)
+        variants.push((variant.id, foreign))
+        if !excluded.contains(variant.id) { allowed += 1 }
+    }
     let is_open = open.contains(own.kind)
     let next: Vec<u32> = if is_open { [kind for kind in open if kind != own.kind] } else { open.clone() }
     if !is_open { next.push(own.kind) }
+    let permission: Option<(bool, str)> = .None
+    let toggle_type: map.windows.host.Act = .Order
+    if forbidden is .Some(types) {
+        let next_edit = type_switch(edit, types, own.kind, excluded, around.template.excluded, variants, gear.takes_foreign)
+        permission = .Some((!types.contains(own.kind), next_edit.clone()))
+        toggle_type = .Show(next_edit)
+    }
     gear.lines.push(.Kind {
-        key: key.clone(), allowed, total: ids.len(), expand: (Edit { menu: .Some(.Equipment(next)), ..edit.clone() }).text(), toggle: toggled(edit, excluded, around.template.excluded, ids, allowed < ids.len())
+        key: key.clone(), permission, allowed, total: variants.len()
+        expand: (Edit { menu: .Some(.Equipment(next)), ..edit.clone() }).text()
     })
     if !is_open { return }
-    let forbid = toggled(edit, excluded, around.template.excluded, ids, false)
     for at in own.designs {
-        let is_allowed = !excluded.contains(around.designs[at].id)
-        gear.lines.push(.Design { at, key: key.clone(), is_allowed, toggle: toggled(edit, excluded, around.template.excluded, [around.designs[at].id], !is_allowed), forbid: forbid.clone() })
+        let id = around.designs[at].id
+        let is_allowed = !excluded.contains(id)
+        let toggle = toggled(edit, excluded, around.template.excluded, [id], !is_allowed)
+        gear.lines.push(.Design { at, key: key.clone(), is_allowed, toggle, toggle_type: toggle_type.clone() })
     }
 }
 
@@ -105,13 +163,30 @@ fn permission_hover(texts: content.texts.localisation.Localisation, label: str, 
         let extra = map.windows.equipment.text_or_key(texts, disabled)
         if !title.ends_with("\n") { title.push("\n") }
         if !title.ends_with("\n\n") { title.push("\n") }
-        title.push(extra)
+        title.push(game.text.trim_end(extra))
     }
     map.windows.host.Hover { title }
 }
 
+fn missing_equipment(texts: content.texts.localisation.Localisation, lacking: [str]) -> str {
+    let title = map.windows.equipment.text_or_key(texts, "EQUIPMENT_ARCHETYPE_DESELECTED")
+    for key in lacking {
+        let name = map.windows.equipment.text_or_key(texts, key)
+        title.push(filled_text(texts, "EQUIPMENT_TYPE_ALL_FORBIDDEN", [("EQUIPMENT_TYPE", .Text(name))]))
+    }
+    game.text.trim(title).to_owned()
+}
+
 /// Before `lay`. `holder`: the part of the window for a division or a headquarters.
-fn Gear.write(gear: Gear, mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, holder: str) {
+fn Gear.write(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven, holder: str) {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    if gear.button is .Some(sprite) { form.sprite(given.given, "$holder/division_equipment_btn", sprite) }
+    for why in gear.gaps { form.warn(why) }
+    if gear.lacking.is_empty() { form.hide("$holder/equipment_warning") }
+    else {
+        let hover = map.windows.host.Hover { title: missing_equipment(texts, gear.lacking) }
+        form.hover("$holder/division_equipment_btn", hover)
+    }
     if gear.state == .Open {
         form.frame("$PANEL/is_allowed_button", if gear.takes_new { 2 } else { 1 })
         form.frame("$PANEL/foreign_equipment_allowed_button", if gear.takes_foreign { 2 } else { 1 })
@@ -124,22 +199,35 @@ fn Gear.write(gear: Gear, mut form: map.windows.host.Form, texts: content.texts.
 }
 
 priv fn GearLine.entry(line: GearLine) -> str { match line { .Type(_) => TYPE_ENTRY, .Kind { .. } => KIND_ENTRY, .Design { .. } => DESIGN_ENTRY } }
-priv fn GearLine.label(line: GearLine, texts: content.texts.localisation.Localisation, tag: str, around: Around) -> str {
+priv fn GearLine.label(line: GearLine, texts: content.texts.localisation.Localisation, frame: record.derive.Frame, around: Around) -> str {
     match line {
-        .Type(key) => short_name(texts, tag, key)
+        .Type(key) => short_name(texts, around.tag, key)
         .Kind { key, .. } => map.windows.equipment.text_or_key(texts, key)
-        .Design { at, key, .. } => {
-            let own: view record.tables.domains.economy.VariantDefinitionRow = around.designs[at]
-            let name = std.text.from_utf8_lossy(own.display_name)
-            let label = if name.is_empty() { country_name(texts, tag, key) } else { map.windows.equipment.text_or_key(texts, name) }
-            let suffix: str = if own.append_variant_name != 0 { std.text.from_utf8_lossy(own.variant_name) } else { "" }
-            if !suffix.is_empty() {
-                label.push(" ")
-                label.push(map.windows.equipment.text_or_key(texts, suffix))
-            }
-            label
-        }
+        .Design { at, key, .. } => equipment_label(texts, around.maker_tag(frame, around.designs[at]), key, around.designs[at])
     }
+}
+fn equipment_label(texts: content.texts.localisation.Localisation, tag: str, key: str, own: record.tables.domains.economy.VariantDefinitionRow) -> str {
+    let name = std.text.from_utf8_lossy(own.display_name)
+    let label = if name.is_empty() { country_name(texts, tag, key) } else { map.windows.equipment.text_or_key(texts, name) }
+    if own.append_variant_name != 0 && !own.variant_name.is_empty() {
+        label.push(" ")
+        label.push(map.windows.equipment.text_or_key(texts, std.text.from_utf8_lossy(own.variant_name)))
+    }
+    label
+}
+
+fn equipment_hover(texts: content.texts.localisation.Localisation, name: str, metadata: [(str, str, bool)], values: [i64]) -> map.windows.host.Hover {
+    let hover = map.windows.host.Hover { title: name.clone() }
+    for at in 0..values.len() {
+        if values[at] == 0 { continue }
+        if at >= metadata.len() { hover.missing.push("The recorded mod stack lacks equipment stat $at."); continue }
+        let key = metadata[at].1
+        let label = map.windows.equipment.text_or_key(texts, key)
+        let value = filled_text(texts, "${key}_VALUE", [("VALUE", .Fixed5(values[at]))])
+        if hover.title.len() == name.len() { hover.title.push("\n") }
+        hover.title.push("\n$label$value")
+    }
+    hover
 }
 
 fn allowed_count(texts: content.texts.localisation.Localisation, allowed: u64, total: u64) -> str {
@@ -147,7 +235,7 @@ fn allowed_count(texts: content.texts.localisation.Localisation, allowed: u64, t
 }
 
 /// Behind `lay`. `source` has the pictures of the designs.
-fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, source: S, tag: str, holder: str) needs { sys.maths.C, sys.maths.C64 } {
+fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, source: S, mut designer: facts.land.Designer, holder: str) needs { sys.maths.C, sys.maths.C64 } {
     if gear.state != .Open {
         if gear.state == .Closed && edit.menu is .None && edit.open is .None { form.press("$holder/division_equipment_btn", map.windows.host.Press { act: .Show((Edit { menu: .Some(.Equipment([])), ..edit.clone() }).text()) }) }
         return
@@ -157,71 +245,59 @@ fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.wi
     form.press("$PANEL/foreign_equipment_allowed_button", map.windows.host.Press { act: .Show((Edit { allow_foreign: .Some(!gear.takes_foreign), ..edit.clone() }).text()) })
     form.cover(PANEL)
     let places = gear.places(mut form, given)
-    let labels: Vec<str> = [gear.lines[own.0].label(given.given.texts, tag, around) for own in places]
+    let labels: Vec<str> = [gear.lines[own.0].label(given.given.texts, given.hour.now.tables.frame, around) for own in places]
     for at in 0..places.len() { form.say("$LIST:${places[at].0}", "Equipment", .Ok(labels[at].clone())) }
     let has_pictures = source.refusal() is .None
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$LIST:${own.0}", of: .Window(gear.lines[own.0].entry()), place: .At(own.1) } for own in places]
     form.rows(given.given, LIST_GRID, asks) { at, mut row =>
         match gear.lines[places[at].0] {
             .Type(_) => row.text(given.given, "archetype_name", labels[at])
-            .Kind { allowed, total, expand, toggle, .. } => {
+            .Kind { permission, allowed, total, expand, .. } => {
                 row.text(given.given, "type_name", labels[at])
                 row.text(given.given, "equipment_counter", allowed_count(given.given.texts, allowed, total))
-                row.frame("is_type_allowed_button", if allowed == 0 { 1 } else if allowed == total { 2 } else { 3 })
-                row.press("is_type_allowed_button", map.windows.host.Press { act: .Show(toggle.clone()) })
+                if permission is .Some((is_allowed, toggle)) {
+                    row.frame("is_type_allowed_button", if is_allowed { 2 } else { 1 })
+                    row.press("is_type_allowed_button", map.windows.host.Press { act: .Show(toggle.clone()) })
+                } else { row.hide("is_type_allowed_button") }
                 row.press("toggle_collapse_button", map.windows.host.Press { act: .Show(expand.clone()) })
             }
-            .Design { at: which, key, is_allowed, toggle, forbid } => {
+            .Design { at: which, key, is_allowed, toggle, toggle_type } => {
                 row.text(given.given, "name", labels[at])
                 row.frame("is_allowed_button", if is_allowed { 2 } else { 1 })
                 let picture: Option<map.windows.host.Icon> = .None
                 if has_pictures && source.picture(around.designs[which], key) is .Ok(own) { picture = own.clone() }
                 row.icon(given.given, "equipment_icon", picture)
-                row.hide("equipment_niche_icon")
-                row.press("is_allowed_button", map.windows.host.Press { act: .Show(toggle.clone()), modified: [(map.windows.host.Modifiers { shift: true }, .Show(forbid.clone()))] })
+                let variant: view record.tables.domains.economy.VariantDefinitionRow = around.designs[which]
+                let hover = match (try content.script.equipment_stats.stat_metadata(given.content.words), designer.equipment_stats(given.hour.tables, variant.id)) {
+                    (.Ok(metadata), .Ok(values)) => equipment_hover(given.given.texts, labels[at], metadata, values)
+                    (.Err(refused), _) => map.windows.host.Hover { title: labels[at].clone(), missing: [refused.why.clone()] }
+                    (_, .Err(why)) => map.windows.host.Hover { title: labels[at].clone(), missing: [why.clone()] }
+                }
+                row.hover("equipment_icon", hover.clone())
+                if variant.design is .Value(design) && design.role_icon_index > 0 && same_country(given.hour.now.tables.frame, around.template.locals_of, variant.creator_link) {
+                    row.frame("equipment_niche_icon", design.role_icon_index.saturating_add(1))
+                    row.hover("equipment_niche_icon", hover)
+                } else { row.hide("equipment_niche_icon") }
+                row.press("is_allowed_button", map.windows.host.Press { act: .Show(toggle.clone()), modified: [(map.windows.host.Modifiers { shift: true }, toggle_type.clone())] })
             }
         }
     }
 }
 /// The lines that can be seen, each with its place in the grid. The entries of the three kinds have their own heights.
-priv fn Gear.places(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven) -> Vec<(u64, [i32; 2])> {
-    // As long as the window's own pictures are missing, every line tells what it needs.
+priv fn Gear.places(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven) -> Vec<(u64, [i32; 2])> needs { sys.maths.C } {
     if form.element("") is .None { return [(at, [0i32, 0]) for at in 0..gear.lines.len()] }
-    let .Some(holder) = form.holder(LIST_GRID) else { return [] }
-    let laid: Option<map.gui.files.GridGeometry> = .None
-    let why: Option<str> = .None
-    if form.element(LIST_GRID) is .Some(element) && element.grid() is .Some(grid) {
-        match (try map.gui.files.grid_geometry(grid, holder.content, element.path)) { .Ok(own) => { laid = .Some(own) }, .Err(refused) => { why = .Some(refused.why.clone()) } }
-    }
-    if why is .Some(own) { form.fail_with(.Failed(own.clone())) }
-    let .Some(geometry) = laid else { return [] }
-    let heights: Vec<i32> = []
+    let items: Vec<([i32; 2], [i32; 2])> = []
+    let y: i32 = 0
     for line in gear.lines {
         let name = line.entry()
-        let size = form.size_of(given.given, name)
-        if given.given.interface.number(name) is .None { form.fail_with(map.windows.host.no_window(name)) }
-        heights.push(if size is .Some(own) { std.num.max(own[1], 1) } else { 1 })
+        let .Some(size) = form.size_of(given.given, name) else {
+            form.fail_with(map.windows.host.no_window(name))
+            return []
+        }
+        items.push(([left_of(given, name), y], size))
+        y = y.saturating_add(size[1])
     }
-    let count = gear.lines.len()
-    // How many of the last lines fill the list: so far it can be scrolled.
-    let (left, tail): (i64, u64) = (geometry.size[1].to_i64(), 0)
-    while tail < count {
-        left -= heights[count - 1 - tail].to_i64()
-        if left < 0 { break }
-        tail += 1
-    }
-    tail = std.num.max(tail, 1)
-    let first: u64 = 0
-    if form.rect(LIST) is .Some(rect) { first = form.steps(LIST, rect, count - std.num.min(tail, count), tail) }
-    let places: Vec<(u64, [i32; 2])> = []
-    let y: i32 = 0
-    for at in first..count {
-        if y > 0 && y.saturating_add(heights[at]) > geometry.size[1] { break }
-        let indent = left_of(given, gear.lines[at].entry())
-        places.push((at, [geometry.position[0].saturating_add(indent), geometry.position[1].saturating_add(y)]))
-        y = y.saturating_add(heights[at])
-    }
-    places
+    form.resolved_grid(given.given, LIST_GRID, items)
 }
 /// How far the files move an entry to the right.
 priv fn left_of(given: DivisionGiven, name: str) -> i32 {

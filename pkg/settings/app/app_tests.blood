@@ -148,6 +148,38 @@ priv fn beside_game() -> App fails { settings.machine.Undone } {
     app
 }
 
+test "reading the game's map speeds changes a chosen level but keeps a rate entered while opening" {
+    let role = settings.campaigns.Role { number: 0 }
+    let levels = settings.play.MapLevels.from_define([1.0, 0.5, 0.25, 0.1, 0.0])
+    let .Campaign(_, .Opened(opened)) = event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}") else { assert false; return }
+    let long = opened.clone()
+    long.recording.branches[0].extent.last = 20_000
+    let ready = AppEvent.Campaign(role, .Opened(move long))
+    for hours in [24.0f64, 60.0, 168.0, 720.0, 1440.0] {
+        let app = started()
+        let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
+        let _ = app.step(ready)?
+        assert app.speed_scale() is .MapUnread
+        let speed = settings.play.Speed.custom(hours)?
+        let _ = try app.step(.Playback(.Speed(speed)))
+        let _ = app.step(.Playback(.Seek(0)))?
+        let _ = app.step(.Playback(.Play))?
+        // On a cold map the fourth level arrived eight seconds into playback and took 720 h/s down to 10.
+        for second in 0..12u64 {
+            if second == 8 {
+                let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
+            }
+            let _ = app.step(.Tick(1.0))?
+            assert app.playback().speed() == speed
+            assert app.sample() is .Some(sample) && sample.position == (second + 1).to_f64() * hours
+        }
+    }
+    let app = beside_game()?
+    let _ = app.step(.Speeds(.Level(4)))?
+    let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels }))?
+    assert app.playback().speed().hours_per_second() == 10.0
+}
+
 test "changing fog and the map mode behind an export replaces the picture already requested" {
     let app = beside_game()?
     let _ = app.step(.ExportOf(.Map))?
@@ -960,4 +992,50 @@ test "whoever flies in the map's own window looks around with the pointer, whate
     let stays = app.input().grab() == .Some(.Map(1))
     let _ = app.step(.PopOut(.Close))?
     assert on_page is .Err(_) && !effects.is_empty() && app_holds && stays && app.input().grab() is .None
+}
+
+priv fn map_at(x: f32) -> settings.map.Place { settings.map.Place { x, z: 0.0f32, height: 9.0f32 } }
+priv fn App.on_page(mut app: App, page: str) fails { settings.machine.Undone } { let _ = app.step(.Pages(.Show(settings.pages.PageId { text: page.clone() })))? }
+/// Somebody moves the app's own map.
+priv fn App.moves_own(mut app: App, id: settings.pages.PlacementId, x: f32) fails { settings.machine.Undone } {
+    let .Some(token) = app.map().awaited() else { fail .NotNow }
+    if !app.map().is_ready() { let _ = app.step(.Map(.Widget(id), .Created(settings.map.Answer { token })))? }
+    let _ = app.step(.Map(.Widget(id), .Changed(settings.map.Changed { token, generation: app.map().generation(), change: .Place(map_at(x)) })))?
+}
+test "every map keeps its own view: beside another one, on a page with the same numbers, and when it leads" {
+    let view = settings.pages.ViewRef { kind: "map", view: "default" }
+    let entry = settings.pages.ViewEntry { view: view.clone(), title: "map", category: "", least_rows: 4, size: settings.pages.Size { w: settings.pages.Share.new(1, 2), h: 10 }, options: [], times: [.Follow], totals: .None, is_map: true }
+    let catalogue = settings.pages.Catalogue { views: [entry], ..settings.pages.Catalogue.new() }
+    let (first, second) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
+    for name in ["one", "other"] {
+        let placements: Vec<settings.pages.Placement> = []
+        for id in [first, second] { if catalogue.placement(view, id, .Some(settings.pages.Cell { x: settings.pages.Share.new(id.number - 1, 2), y: 0, w: settings.pages.Share.new(1, 2), h: 10 })) is .Some(own) { placements.push(own) } }
+        catalogue.pages.push(settings.pages.DefaultPage { id: settings.pages.PageId { text: name.clone() }, label: name.clone(), placements })
+    }
+    let (app, _) = App.new(Start {
+        catalogue, pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
+    app.is_there(RECORDING)?
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    assert app.map_place() == .Some(.Widget(first)) && app.maps_beside() == [second]
+    let _ = app.step(.MapBeside(second, .Place(map_at(5.0f32))))?
+    assert app.map_beside(second).kept().place == .Some(map_at(5.0f32)) && app.map().kept().place != .Some(map_at(5.0f32))
+    app.moves_own(first, 3.0f32)?
+    // The other page's maps have the same numbers and are other maps.
+    app.on_page("other")?
+    assert app.map_beside(second).kept().place != .Some(map_at(5.0f32))
+    let _ = app.step(.MapBeside(second, .Place(map_at(7.0f32))))?
+    app.moves_own(first, 6.0f32)?
+    app.on_page("one")?
+    assert app.map().kept().place == .Some(map_at(3.0f32)) && app.map_beside(second).kept().place == .Some(map_at(5.0f32))
+    // The second map leads: it stands where it stood, and so does the first.
+    let before = app.map().kept().place
+    let _ = app.step(.MapLeads(second))?
+    assert app.map_place() == .Some(.Widget(second)) && app.maps_beside() == [first]
+    assert app.map().kept().place == .Some(map_at(5.0f32)) && app.map_beside(first).kept().place == before
+    // All of it is in what is saved.
+    let kept = app.pages().document().maps
+    assert [(own.at.page.text.clone(), own.at.widget.number) for own in kept] == [("one", 2u32), ("one", 1u32), ("other", 2u32), ("other", 1u32)] && [own.look.place for own in kept] == [.Some(map_at(5.0f32)), .Some(map_at(3.0f32)), .Some(map_at(7.0f32)), .Some(map_at(6.0f32))]
 }

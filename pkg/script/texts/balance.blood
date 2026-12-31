@@ -256,7 +256,7 @@ priv fn Texts.effects_described(texts: Texts, mut x: Expander, word: str, effect
     x.miss(d.missing)
     told?
 }
-priv fn Expander.miss(mut x: Expander, missing: script.effects.Missing) {
+fn Expander.miss(mut x: Expander, missing: script.effects.Missing) {
     for source in missing.sources { if !x.missing.sources.contains(source) { x.missing.sources.push(source) } }
     for event in missing.events { if !x.missing.events.contains(event) { x.missing.events.push(event.clone()) } }
     for table in missing.tables { if !x.missing.tables.contains(table) { x.missing.tables.push(table) } }

@@ -23,6 +23,10 @@ pub struct BuildingType {
     pub detecting_intel_type: u64
     pub tooltip_refused: Option<str>
     pub supply_node: bool
+    /// It can be built in the land of allies.
+    pub allied_build: bool
+    /// Its hover tells what it changes in the country.
+    pub show_modifier: bool
     pub is_port: bool
     pub naval_headquarter: bool
     pub only_costal: bool
@@ -42,6 +46,8 @@ pub struct BuildingType {
     pub special_icon: str
     pub dlc_allowed: Vec<content.parser.Item>
     pub state_modifiers: Vec<content.parser.Item>
+    /// What each level changes in the country.
+    pub country_modifiers: Vec<content.parser.Item>
 }
 
 @derive(Eq, content.kept.Keep)
@@ -300,6 +306,8 @@ priv fn read_building(item: content.parser.Item, resources: [content.names.resou
             "disable_grow_animation" => read_flag(field, mut building.disable_grow_animation)
             "need_detection" => read_flag(field, mut building.need_detection)
             "supply_node" => read_flag(field, mut building.supply_node)
+            "allied_build" => read_flag(field, mut building.allied_build)
+            "show_modifier" => read_flag(field, mut building.show_modifier)
             "is_port" => read_flag(field, mut building.is_port)
             "naval_headquarter" => read_flag(field, mut building.naval_headquarter)
             "only_costal" => read_flag(field, mut building.only_costal)
@@ -307,6 +315,7 @@ priv fn read_building(item: content.parser.Item, resources: [content.names.resou
             "special_icon" => { building.special_icon = read_text(field, what)? }
             "dlc_allowed" => add_items(mut building.dlc_allowed, field)
             "state_modifiers" => add_items(mut building.state_modifiers, field)
+            "country_modifiers" => for part in field.value.items() ?? [] { if part.keyword_is("modifiers") { add_items(mut building.country_modifiers, part) } }
             "has_destroyed_mesh" => read_flag(field, mut building.has_destroyed_mesh)
             "spawn_point" => { building.spawn_point = .Some(read_text(field, what)?) }
             "level_cap" => read_cap(mut building, field)

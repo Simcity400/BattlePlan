@@ -186,11 +186,8 @@ enum FocusChange { Completed, Unlocked, Reset }
 fn Telling.focus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, change: FocusChange) -> str fails { content.Refused } {
     let operand = match change { .Completed => scalar_or(item, "focus"), .Unlocked => item.value.scalar(), .Reset => scalar_in(item, "focus") }
     let id = utf8(content.parser.c_string(operand ?? b""), "national-focus ID is not UTF-8")?
-    let all = telling.need_for(mut w, .Focuses, telling.lent.content.focuses, id)?
-    let found = all.get_in(.National, id) catch { gap => fail refused("national focus $id: ${gap.text()}") }
-    let .Some(definition) = found else { fail refused("national focus $id is absent from recorded content") }
     let country = telling.focus_country(mut w, scopes)?
-    let name = telling.focus_name(mut w, id, definition.localisation, country)?
+    let name = telling.national_focus(mut w, id, country)?
     let who = telling.country_name(mut w, country, false)?
     if change == .Completed && field_in(item, "originator_name") is .Some(own) {
         let .Some(key) = own.value.scalar() else { fail refused("originator_name bound localisation block requires core formatter") }
@@ -205,6 +202,19 @@ priv fn Telling.focus_country(telling: Telling, mut w: Work, scopes: script.trig
     let .State(state) = scopes.this else { fail refused("focus description scope has no country/state owner") }
     if telling.texts.given.world.state_row(mut w.e.notes, state) is .Some(row) && telling.slot(mut w, row.0) is .Some(slot) { return slot }
     fail refused("States/country links lacks focus-name owner for $state")
+}
+/// The name of a national focus as a country reads it, for texts that are no effect.
+pub fn Telling.focus_called(telling: Telling, mut d: Describer, mut x: script.texts.Expander, id: str, country: u32) -> str fails { content.Refused } {
+    let w = telling.open(mut d, mut x, script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))]))
+    let told = try telling.national_focus(mut w, id, country)
+    let _ = w.close(mut d, mut x)
+    told?
+}
+priv fn Telling.national_focus(telling: Telling, mut w: Work, id: str, country: u32) -> str fails { content.Refused } {
+    let all = telling.need_for(mut w, .Focuses, telling.lent.content.focuses, id)?
+    let found = all.get_in(.National, id) catch { gap => fail refused("national focus $id: ${gap.text()}") }
+    let .Some(definition) = found else { fail refused("national focus $id is absent from recorded content") }
+    telling.focus_name(mut w, id, definition.localisation, country)?
 }
 /// The name of a focus can hold random words, which the game draws from the campaign's seed and the focus's own name.
 priv fn Telling.focus_name(telling: Telling, mut w: Work, id: str, key: str, country: u32) -> str fails { content.Refused } {

@@ -201,6 +201,9 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     if campaign.joins != old.joins { let _ = try campaign.choose_joins(old.joins) }
     let previous = old.recording.container.revision()
     if campaign.recording.container.revision() == previous || campaign.coming.any({ own => own.from == previous }) {
+        if !campaign.told.is_empty() && !old.told.is_empty() && campaign.told[0].checked is .None {
+            campaign.told[0].checked = old.told[0].checked.clone()
+        }
         let ids: Vec<u64> = [line.id for line in old.lines]
         let (before, now) = (seen_runs(old.recording), seen_runs(campaign.recording))
         let same = alike(before, ids, now, campaign.lines)

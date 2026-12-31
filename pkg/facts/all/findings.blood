@@ -129,6 +129,8 @@ pub struct Found {
     pub newest: Vec<NewestLog> = []
     /// Parts of findings of a line that ends in this run, for the widgets that show one country or one division, while the whole findings are being made.
     pub parts: Vec<PartHeld> = []
+    // Row and name indices are local to a particular part, even when another covers the same countries.
+    next_part: u64 = 0
     pub agencies: Option<facts.intelligence.AgencyWork> = .None
     pub ciphers: Option<facts.intelligence.CipherWork> = .None
     pub operations: Option<facts.intelligence.OperationEvents> = .None
@@ -628,7 +630,8 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     }
     for own in move parts {
         found.parts.retain { held => !own.replaces(held) }
-        found.parts.push(move own)
+        found.next_part += 1
+        found.parts.push(PartHeld { number: found.next_part, ..move own })
     }
     if deals is .Some(_) { found.deals = move deals }
     if trade_rates is .Some(_) { found.trade_rates = move trade_rates }

@@ -21,8 +21,8 @@ enum Pressed {
     /// The window of the organisation with this number.
     Organisation(u64)
 }
-/// A thumb that is being pulled: of which list, from where, and how far that was scrolled then.
-priv struct Pulled { list: str, from: f32, position: f32 }
+/// The pointer and the drawn thumb at the start of a drag.
+priv struct Pulled { list: str, from: f32, thumb: i32, position: f32 }
 
 struct State {
     kind: app.details.Kind
@@ -110,7 +110,7 @@ priv fn State.list_copies(mut s: State, recording: str, branch: u64, designs: [s
     s.listed = [own.clone() for own in designs if own.recording == recording && own.branch == branch && own.source.starts_with(prefix)]
     s.seen.copies = [map.windows.host.SavedDesign {
         key: design_key(own), source: own.source.clone(), name: own.name.clone()
-        symbol: if s.kind is .Division { map.windows.division.saved_symbol(own.edit) } else { .None }
+        division_edit: if s.kind is .Division { .Some(own.edit.clone()) } else { .None }
     } for own in s.listed]
     s.change()
 }
@@ -120,9 +120,11 @@ fn State.version(s: State) -> Option<(u64, u64)> { if s.versions.is_empty() { .N
 /// Back to the shown copy, or to the recorded design, as it was saved.
 priv fn State.restore(mut s: State) {
     let (edit, name): (Option<str>, Option<str>) = (.None, .None)
+    let key: Option<u64> = .None
     if s.kept() is .Some(own) {
         edit = .Some(own.edit.clone())
         name = own.name.clone()
+        key = .Some(design_key(own))
     }
     s.seen.presets = game.presets.Panel {}
     s.folders.clear()
@@ -130,6 +132,7 @@ priv fn State.restore(mut s: State) {
     s.pending_import = .None
     s.seen.sub_view = edit.clone()
     s.seen.saved_edit = edit
+    s.seen.saved_key = key
     s.seen.saved_name = name.clone()
     s.seen.design_name = name
     s.clear_editor()
@@ -173,14 +176,17 @@ priv fn State.design(mut s: State, act: map.windows.host.Act, is_current: bool, 
             if s.seen.is_draft { return .Nothing }
             if act is .BeginDesign { name, edit } {
                 // Reset still restores the selection from Versions. A new design has no paid units.
-                if s.kind is .Division && edit == map.windows.division.empty_design() { s.seen.saved_edit = .None }
+                if s.kind is .Division && edit == map.windows.division.empty_design() {
+                    s.seen.saved_edit = .None
+                    s.seen.saved_key = .None
+                }
                 s.seen.design_name = .Some(name.clone())
                 s.seen.sub_view = .Some(edit.clone())
                 s.seen.name_caret = .None
                 s.name_before = .None
                 s.seen.scroll.clear()
                 s.is_committing = true
-            }
+            } else { s.seen.sub_view = s.versions[0].duplicate(s.seen, shown_hour) }
             s.seen.is_draft = true
             s.preview = .None
             s.change()
@@ -243,10 +249,12 @@ fn State.back(mut s: State, told: map.windows.host.Told) -> bool {
 
 // Lists
 
-fn State.position(s: State, list: str) -> f32 { if s.seen.scroll.find_index({ own => own.0 == list }) is .Some(at) { s.seen.scroll[at].1 } else { 0.0 } }
-priv fn State.scroll_to(mut s: State, list: str, position: f32) -> bool {
-    if (s.position(list) - position).abs() < std.f32.EPSILON { return false }
+priv fn State.scroll_to(mut s: State, scroll: map.windows.host.Scroll, position: f32) -> bool {
+    let list = scroll.list
     let at = s.seen.scroll.find_index({ own => own.0 == list }) ?? s.seen.scroll.len()
+    // A bottom-up grid can start away from its lowest scroll position.
+    let current = if at == s.seen.scroll.len() { scroll.at } else { s.seen.scroll[at].1 }
+    if (current - position).abs() < std.f32.EPSILON { return false }
     if at == s.seen.scroll.len() { s.seen.scroll.push((list.clone(), position)) } else { s.seen.scroll[at] = (list.clone(), position) }
     s.change()
     true
@@ -254,15 +262,15 @@ priv fn State.scroll_to(mut s: State, list: str, position: f32) -> bool {
 priv fn State.press_scroll(mut s: State, regions: [map.windows.host.Region], place: u64, at: Option<[f32; 2]>) -> bool {
     let .Some(scroll) = regions[place].scroll else { return false }
     match scroll.part {
-        .Step(direction) => s.scroll_to(scroll.list, scrolled(scroll, direction.to_f32() * step_of(scroll)))
+        .Step(direction) => s.scroll_to(scroll, scrolled(scroll, direction.to_f32() * step_of(scroll)))
         .Track => {
             // Towards the pointer by a page.
             let toward: f32 = 1.0
             if at is .Some(point) && thumb_of(regions, scroll.list) is .Some(thumb) { if along(scroll, point) < along(scroll, [regions[thumb].rect[0], regions[thumb].rect[1]]) { toward = -1.0 } }
-            s.scroll_to(scroll.list, scrolled(scroll, toward * page_of(scroll)))
+            s.scroll_to(scroll, scrolled(scroll, toward * page_of(scroll)))
         }
-        .Thumb { .. } => {
-            if at is .Some(point) { s.pulled = .Some(Pulled { list: scroll.list.clone(), from: along(scroll, point), position: scroll.at }) }
+        .Thumb { thumb, .. } => {
+            if at is .Some(point) { s.pulled = .Some(Pulled { list: scroll.list.clone(), from: along(scroll, point), thumb, position: scroll.at }) }
             false
         }
         .List => false
@@ -277,21 +285,30 @@ fn State.pull(mut s: State, at: [f32; 2], regions: [map.windows.host.Region]) ->
     let own: Pulled = pulled.clone()
     let .Some(thumb) = thumb_of(regions, own.list) else { return false }
     let .Some(scroll) = regions[thumb].scroll else { return false }
-    let .Thumb { travel, thumb: size } = scroll.part else { return false }
-    let room = std.num.max(travel.saturating_sub(size), 1).to_f32()
-    let range = scroll.range.max(0.0)
-    s.scroll_to(own.list, (own.position + (along(scroll, at) - own.from) * range / room).max(0.0).min(range))
+    let .Thumb { travel, .. } = scroll.part else { return false }
+    if travel <= 0 { return false }
+    // Several list positions can share a pixel. A drag to the first pixel
+    // must reach the first item from any of those positions.
+    let slide = map.gui.files.Slide { vertical: scroll.is_vertical, travel, thumb: own.thumb }
+    let moved = content.parser.truncate_f32(along(scroll, at) - own.from)
+    // A sideways move or a return to the pressed pixel preserves the exact position.
+    if moved == 0 { return s.scroll_to(scroll, own.position.min(scroll.range).max(0.0)) }
+    let position = slide.dragged(moved, [0, scroll.range.max(0.0).round().to_i32()])
+    s.scroll_to(scroll, position.to_f32())
 }
 fn State.let_go(mut s: State) { s.pulled = .None }
 /// A notch of the wheel over a list, by its place; up is positive.
 fn State.wheel(mut s: State, regions: [map.windows.host.Region], place: Option<u64>, notches: f32) -> bool {
     let .Some(at) = place else { return false }
-    if at >= regions.len() || !is_list(regions[at]) || notches == 0.0 { return false }
+    if at >= regions.len() || !is_list(regions[at]) || !notches.is_finite() || notches == 0.0 { return false }
+    if regions[at].scroll is .Some(scroll) && scroll.wheel is .Some(pixels) {
+        return s.scroll_to(scroll, scrolled(scroll, -notches * pixels).round())
+    }
     s.scroll_by(regions, at, if notches > 0.0 { -1.0 } else { 1.0 })
 }
 priv fn State.scroll_by(mut s: State, regions: [map.windows.host.Region], place: u64, steps: f32) -> bool {
     let .Some(scroll) = regions[place].scroll else { return false }
-    s.scroll_to(scroll.list, scrolled(scroll, steps * step_of(scroll)))
+    s.scroll_to(scroll, scrolled(scroll, steps * step_of(scroll)))
 }
 /// Keys on a list that has the keyboard.
 fn State.key(mut s: State, regions: [map.windows.host.Region], place: Option<u64>, key: window.input.Key) -> bool {
@@ -301,10 +318,10 @@ fn State.key(mut s: State, regions: [map.windows.host.Region], place: Option<u64
     match key {
         .Up | .Left => s.scroll_by(regions, at, -1.0)
         .Down | .Right => s.scroll_by(regions, at, 1.0)
-        .PageUp => s.scroll_to(scroll.list, scrolled(scroll, -page_of(scroll)))
-        .PageDown => s.scroll_to(scroll.list, scrolled(scroll, page_of(scroll)))
-        .Home => s.scroll_to(scroll.list, 0.0)
-        .End => s.scroll_to(scroll.list, scroll.range.max(0.0))
+        .PageUp => s.scroll_to(scroll, scrolled(scroll, -page_of(scroll)))
+        .PageDown => s.scroll_to(scroll, scrolled(scroll, page_of(scroll)))
+        .Home => s.scroll_to(scroll, 0.0)
+        .End => s.scroll_to(scroll, scroll.range.max(0.0))
         _ => false
     }
 }

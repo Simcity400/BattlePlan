@@ -148,6 +148,8 @@ pub struct Region {
     /// Charts are painted separately, with their container’s opacity.
     pub opacity: f32 = 1.0
     pub disabled: bool
+    /// A text box that had to cut its words offers the whole text on hover.
+    pub truncated: bool = false
     hit: Option<HitShape>
 }
 
