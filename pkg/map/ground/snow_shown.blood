@@ -132,7 +132,7 @@ pub fn SnowShown.release(shown: SnowShown) needs { wgpu.Gpu } {
 priv fn SnowHour.same_as(hour: SnowHour, other: SnowHour) -> bool { hour.provinces == other.provinces && hour.edges == other.edges && hour.knows_as(other) }
 
 /// What nobody knew has no look to fade from: an hour that knows other provinces is shown at once, or land would stay hatched for as long as the game keeps a picture.
-priv fn SnowHour.fades_from(hour: SnowHour, before: SnowHour) -> bool { before.unknown.is_empty() || hour.knows_as(before) }
+fn SnowHour.fades_from(hour: SnowHour, before: SnowHour) -> bool { before.unknown.is_empty() || hour.knows_as(before) }
 
 /// Whether other cells are unknown now.
 fn SnowHour.copy_from(mut hour: SnowHour, other: SnowHour) -> bool {
