@@ -8,6 +8,8 @@ pub const NONE: u64 = std.u64.MAX
 pub struct Flags { words: Vec<u64> }
 
 pub fn Flags.none() -> Flags { Flags { words: [] } }
+/// Whether no bit was ever set.
+fn Flags.is_empty(flags: Flags) -> bool { flags.words.is_empty() }
 
 @inline
 pub fn Flags.get(flags: Flags, slot: u64) -> bool {
