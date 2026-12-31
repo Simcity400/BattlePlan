@@ -829,6 +829,8 @@ pub fn View.finish_ahead(mut view_: View, given: MapGiven, card: wgpu.Card) -> b
     if !view_.is_drawn || view_.targets.is_empty() || view_.shown is .None || !view_.work.is_empty() || given.world.parts.relief.is_empty() { return false }
     let is_done = false
     for key in keys_ahead(view_.key, view_.first_key) {
+        // A view that got another size between the two halves of a picture has the first half's key still, and new pictures.
+        if key.ground.land == .Kept && !(view_.targets[0].has(.KeptLand) && view_.targets[0].has(.KeptDepth)) { continue }
         if view_.has_ahead(key) { continue }
         if is_done { return true }
         let commands = view_.drawing(given.world, key).record(card, false)?
