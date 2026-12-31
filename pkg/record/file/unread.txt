@@ -110,9 +110,9 @@ pkg/campaign/navies/ *: NotTaken, or a sentence among the gaps that the window s
 pkg/campaign/content/windows.blood design_rows designs_in recorded_designs words_at: content.Refused with the words, and nothing is kept of it
 
 # The picture of the map for one hour. A table that wasn't read says so, and is read again with the next hour.
-pkg/map/hour/chapters.blood lives_in name_alive plans_of some_lives: the table is held whole and not in chapters, which costs memory and changes no answer
+pkg/map/hour/chapters.blood LivesRead.go_on LivesRead.of name_alive some_lives: the table is held whole and not in chapters, which costs memory and changes no answer
 pkg/map/hour/check.blood HourColumns.check_fill HourColumns.differences: tells the maintainers how two hours differ
-pkg/map/hour/follow.blood Followed.plan Followed.take_looks History.fill_beside History.follow History.follow_if History.read_early History.read_early_all History.read_lanes History.renew epochs_of find_lane_epochs notes_of: the column is given up and read from the file at each hour, right all the same
+pkg/map/hour/follow.blood FollowBegun.name_runs Followed.take_looks History.fill_beside History.follow History.follow_if History.lanes_to_read History.read_early History.read_lanes History.renew epochs_of find_lane_epochs notes_of: the column is given up and read from the file at each hour, right all the same
 pkg/map/hour/history.blood History.beside History.fill: the column is given up and read from the file at each hour, right all the same
 pkg/map/hour/near.blood Near.at Near.fill: the column is read from the file at each hour, right all the same
 pkg/map/hour/read_columns.blood read_columns read_log read_piece read_pieces: Standing.Unreadable of the table, for this hour alone
@@ -154,7 +154,7 @@ pkg/map/view/view_drawn.blood View.prepare_figures View.prepare_flat_over View.w
 
 # Kept by the map for a whole history.
 pkg/map/view/held.blood Held.at_first Held.at_first_with: read_still asks the file behind them and gives the load up with the words
-pkg/map/view/held.blood Held.read Held.read_if: HeldNews.unread, with which Held.take changes nothing, so the step is read again
+pkg/map/view/held.blood Held.read Held.read_if Held.read_on Held.read_on_if: HeldNews.unread, with which Held.take changes nothing, so the step is read again
 pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids_of: read_past checks Container.answered after all stretches finish. Held.take drops the whole unread step and lacks_past asks again
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
 pkg/map/view/held.blood Held.step_read near_of: Held.read_if asks the file behind them
@@ -411,7 +411,7 @@ pkg/record/hour/log.blood read_parts: a Result for each block
 pkg/record/derive/frame/read.blood keys_or_why: NoKeys.unread has the refusal itself
 pkg/facts/kit/read.blood make_tables: TableMade.put has the refusal of each table
 pkg/map/hour/read_columns.blood read_states: the standing of each plane (HourColumns.take_tables)
-pkg/map/hour/rows.blood RowsOfTable.follow_with: TableInRun.refused, and the run is read again the next time
+pkg/map/hour/rows.blood RowsOfTable.follow_with RowsOfTable.go_on: TableInRun.refused, and the run is read again the next time
 pkg/dash/page/side_by_side.blood run_all Bench.run: Bench.done, with which make_round fails
 pkg/campaign/content/content.blood pack_of: content.Refused with its words
 pkg/campaign/content/windows.blood aircraft_of read_aircraft: content.Refused with its words
