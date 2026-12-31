@@ -118,7 +118,7 @@ impl game.json.Serde for TwoPaths {
 }
 
 @derive(Copy, Eq, game.json.Serde)
-enum Press { @game.json.Serde(rename: "primary") Primary, @game.json.Serde(rename: "secondary") Secondary }
+enum Press { @game.json.Serde(rename: "primary") Primary, @game.json.Serde(rename: "secondary") Secondary, @game.json.Serde(rename: "middle") Middle }
 @derive(Copy, Eq, game.json.Serde)
 enum WheelUnit { @game.json.Serde(rename: "point") Point, @game.json.Serde(rename: "line") Line, @game.json.Serde(rename: "page") Page }
 /// What of the map a script can hold back, and what it can wait for.

@@ -62,6 +62,9 @@ pub fn Footing.slant(footing: Footing) -> f32 {
     most
 }
 
+/// How wide the ground is at the edge of the picture where it is nearest, at the lower of the two heights.
+pub fn Footing.nearest(footing: Footing) -> f32 { std.f32.hypot(footing.points[1][0] - footing.points[0][0], footing.points[1][1] - footing.points[0][1]).min(std.f32.hypot(footing.points[3][0] - footing.points[2][0], footing.points[3][1] - footing.points[2][1])) }
+
 /// West, south, east and north end.
 pub fn Footing.ends(footing: Footing) -> [f32; 4] {
     let out: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]

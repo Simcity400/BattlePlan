@@ -209,19 +209,28 @@ pub fn Store.why_undrawn(store: Store, effect: Effect, technique: str) -> Option
 
 /// The same with other words in the pixel stage's own text: each `from_` stands as `to` there. None when it has none of them, or stands in no entry of the file.
 pub fn Store.compiled_with(store: Store, effect: Effect, technique: str, from_: str, to: str) -> Option<Compiled> needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    store.compiled_as(effect, technique, [], "", { text => if std.text.contains(text, from_) { .Some(std.text.replace(text, from_, to)) } else { .None } })?
+}
+/// The same with the pixel stage's own text as `made` puts it together, and with more blocks of constants for it: the register of each, and what stands in it. `ahead` stands before all code of the pixel stage. None where that says so for every one there is.
+pub fn Store.compiled_as(store: Store, effect: Effect, technique: str, blocks: [(u32, str)], ahead: str, made: |str| -> Option<str>) -> Option<Compiled> needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let .Some(place) = effect.place(technique) else { return .None }
     let source: content.gui.pdxshader.program.Program = effect.source(place).to_owned()
     let name = source.techniques[place].pixel.clone()
     let is_changed = false
-    for entry in mut source.common.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && std.text.contains(entry.source.text, from_) {
-        entry.source.text = std.text.replace(entry.source.text, from_, to)
+    for entry in mut source.common.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && made(entry.source.text) is .Some(text) {
+        entry.source.text = text.clone()
         is_changed = true
     } }
-    for entry in mut source.pixel.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && std.text.contains(entry.source.text, from_) {
-        entry.source.text = std.text.replace(entry.source.text, from_, to)
+    for entry in mut source.pixel.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && made(entry.source.text) is .Some(text) {
+        entry.source.text = text.clone()
         is_changed = true
     } }
     if !is_changed { return .None }
+    for own in blocks { source.pixel.buffers.push(content.gui.pdxshader.program.ConstantBuffer { index: own.0, legacy_register: 0, body: own.1.clone() }) }
+    if !ahead.is_empty() {
+        let code = std.mem.replace(mut source.pixel.code, [content.gui.pdxshader.program.Source { path: "ahead", text: ahead.clone() }])
+        for own in move code { source.pixel.code.push(own) }
+    }
     .Some(store.both(source, source.techniques[place], effect.defines(), .None, .None, effect.is_own)?.0)
 }
 

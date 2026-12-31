@@ -195,8 +195,37 @@ priv fn View.lay_lamps(mut view_: View, camera: map.base.Camera) needs { sys.mat
 /// The mode of the picture before the options are noted.
 priv fn View.asked_mode(view_: View) -> view map.modes.MapMode from { view_ } { view_.own.asked[0].mode }
 
+/// Which ground has other colours or another snow in the picture that is being made, for the colours that lie there by place (`map.ground.ColouredGround`).
+struct ColourNews {
+    changes: map.ground.Changes = map.ground.Changes {}
+    weather: Vec<u32> = []
+    marks: Vec<map.modes.GroundMarks> = []
+    /// How often all snow and mud had become another one when this was told last (`map.ground.LandSeen`).
+    leaps: u64 = 0
+}
+/// Tells the ground, behind everything that decides about colours and before the ground works out what it shades: so no picture shows an old colour.
+priv fn ColourNews.tell(mut news: ColourNews, parts: map.world.Parts, mut passes: PassSet) {
+    let (leaps, has_edges) = (news.leaps, false)
+    news.weather.clear()
+    for own in passes.snow {
+        leaps = own.leaps
+        has_edges = own.put_changes(mut news.weather)
+    }
+    let is_other = leaps != news.leaps || !passes.fills.is_empty() && passes.fills[0].pulses()
+    news.leaps = leaps
+    if passes.ground.is_empty() || !passes.ground[0].holds_colours() { return }
+    if is_other || parts.fills.is_empty() {
+        if is_other || has_edges || !news.weather.is_empty() { passes.ground[0].lose_colours() }
+        return
+    }
+    news.changes.clear()
+    map.modes.put_changes(parts.fills[0], passes.fills, passes.stripes, mut news.changes)
+    map.modes.put_weather_changes(parts.fills[0], news.weather, has_edges, mut news.marks, mut news.changes)
+    passes.ground[0].recolour(news.changes)
+}
+
 /// Works out and writes what the ground is drawn with. Whether commands that were finished ahead no longer fit.
-priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card, mut laps: sys.marks.Laps) -> bool needs { ViewWork } fails { wgpu.CardFault } {
+priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, mut news: ColourNews, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card, mut laps: sys.marks.Laps) -> bool needs { ViewWork } fails { wgpu.CardFault } {
     let graphics = now.shows.graphics
     let changed = false
     let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
@@ -208,9 +237,10 @@ priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting:
     }
     if !given.world.parts.snow.is_empty() { for own in mut passes.snow { own.prepare(given.world.parts.snow[0], mut writes) } }
     if !given.world.parts.intel.is_empty() { for own in mut passes.fog { own.prepare(given.world.parts.intel[0], mut writes) } }
+    news.tell(given.world.parts, mut passes)
     laps.lap(.Colours)
     if !given.world.parts.ground.is_empty() {
-        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water }
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water, plays_fast: now.plays_fast }
         for own in mut passes.ground {
             if own.prepare(ground, card, mut constants, mut writes)? { changed = true }
             if passes.snow.is_empty() || given.world.parts.snow.is_empty() { continue }
@@ -274,7 +304,8 @@ priv fn View.prepare_ground(mut view_: View, seen: SeenHour, given: MapGiven, ca
     let .Some(now) = view_.now else { return }
     let mode = view_.own.asked[0].mode.clone()
     let painting = painting_of(seen.slot, view_.hour, mode, now.shows.has_gradient)
-    let changed = prepare_ground(given, now, seen.sight[0], painting, view_.hour, view_.hour.laid(mode), now.rail_alpha, mut view_.passes, mut view_.constants, mut view_.writes, card, mut view_.laps)?
+    if view_.passes.hand_colours() { view_.drop_ahead() }
+    let changed = prepare_ground(given, now, seen.sight[0], painting, view_.hour, view_.hour.laid(mode), now.rail_alpha, mut view_.colour_news, mut view_.passes, mut view_.constants, mut view_.writes, card, mut view_.laps)?
     if changed { view_.drop_ahead() }
 }
 
@@ -322,8 +353,14 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     }
     let seen = map.ground.LandSeen { lights: view_.lamps[0].version, shadows: view_.shadows_drawn, snow, ties: view_.ties, pulses: !view_.passes.fills.is_empty() && view_.passes.fills[0].pulses() }
     let stands = view_.passes.ground[0].land_stands(view_.constants, seen)
+    let is_moving = view_.land_rest.camera != .Some((sight.camera, sight.size))
     key.land = view_.land_rest.step(sight.camera, sight.size, stands)
-    if key.land == .Drawn { return }
+    key.colour_pieces = view_.passes.ground[0].colour_pieces()
+    if !is_moving { key.lies_over = view_.passes.ground[0].lies_over().to_bits() }
+    if key.land == .Drawn {
+        if is_moving && view_.passes.ground[0].has_colours() { key.land = .LookedUp }
+        return
+    }
     // A card without room for it draws the land as ever.
     if (try view_.targets[0].keep_land(card)) is .Err(_) {
         view_.land_rest = LandRest {}
@@ -347,7 +384,13 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     key.land = if is_known { .Mended } else { .Renewed }
     if is_known { key.land_pieces = view_.land_changes.count() }
 }
-
+/// For measures by turns (`map.ground.GroundView.pause_colours`).
+pub fn View.pause_colours(mut view_: View, pauses: bool) { for own in mut view_.passes.ground { own.pause_colours(pauses) } }
+/// How the land of the last picture was drawn, and what lies there of its colours. For measures.
+pub fn View.colours_told(view_: View) -> str {
+    let land = match view_.key.ground.land { .Drawn => "drawn", .Renewed => "renewed", .Kept => "kept", .Mended => "mended", .LookedUp => "looked up" }
+    if view_.passes.ground.is_empty() { land.clone() } else { "$land: ${view_.passes.ground[0].colours_told()}" }
+}
 /// Writes the first half of a far picture down and sends it.
 fn View.send_ground(mut view_: View, given: MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> wgpu.Sent needs { ViewWork } fails { wgpu.CardFault } {
     view_.fit_stripes(given.world, view_.own.asked[0].mode.clone(), card)?

@@ -1,9 +1,9 @@
 /// Land, water and sky as one view draws them.
 namespace map.ground
 
-/// The ways to draw the land. `Hidden` is the lit one without its colours, for what the sea covers (`SeaFloor`).
+/// The ways to draw the land. `Hidden` is the lit one without its colours, for what the sea covers (`SeaFloor`); then what puts its colours by their place, what looks them up there, and the same laid over other land (`ColouredGround`).
 @derive(Copy, Eq)
-enum LandPass { SeaBed, Lit, Shadowed, Hidden }
+enum LandPass { SeaBed, Lit, Shadowed, Hidden, Colouring, LookingUp, LookingOver }
 
 fn LandPass.refused(which: LandPass, fault: shade.ShaderFault) -> map.base.Refusal {
     let pass = if which == .SeaBed { "underwater" } else { "terrain" }
@@ -15,7 +15,7 @@ priv const WATER_SNOW: u32 = 9
 priv const WATER_SEA_BED: u32 = 5
 
 /// One way to draw the land: its pass and the squares it draws.
-priv struct LandShown {
+struct LandShown {
     tied: map.base.Tied
     laid: Laid = Laid {}
     /// The bytes from one row to the next for each stage.
@@ -34,6 +34,8 @@ priv struct LandShown {
     takes: Takes = .All
     /// Whether its shader knows that the light sees only a part of the land (`knowing_area`).
     knows_area: bool = false
+    /// Where a block of its own at register 3 stands for the first copy of the map, with those of the others behind it.
+    own_block: u32 = 0
 }
 
 pub struct GroundView {
@@ -44,6 +46,8 @@ pub struct GroundView {
     sea_bed: Vec<LandShown> = []
     shadowed: Vec<LandShown> = []
     hidden: Vec<LandShown> = []
+    /// One, or none while nobody asked for it or the shader is another one.
+    coloured: Vec<ColouredGround> = []
     water: Vec<map.base.Tied> = []
     water_moves: map.base.Moves = map.base.NEVER_MOVES
     sky: Vec<map.base.Tied> = []
@@ -128,7 +132,7 @@ const LAND_PASSES: u64 = 4
 /// The one for land that the sea covers, which nobody needs without water.
 const HIDDEN_LAND: u64 = 3
 priv fn land_pass(at: u64) -> LandPass { if at == 0 { .SeaBed } else if at == 1 { .Lit } else if at == 2 { .Shadowed } else { .Hidden } }
-fn land_pass_technique(at: u64, high: bool) -> str { match land_pass(at) { .SeaBed => "underwater", .Lit | .Hidden => land_technique(high), .Shadowed => "terrainunlit" } }
+fn land_pass_technique(at: u64, high: bool) -> str { match land_pass(at) { .SeaBed => "underwater", .Lit | .Hidden | .Colouring | .LookingUp | .LookingOver => land_technique(high), .Shadowed => "terrainunlit" } }
 priv fn warm_land_with(relief: map.world.Relief, opening: Making, land: shade.Effect, at: u64) -> bool needs { map.world.Loading } {
     let .Ok(opened) = move (try made_land(relief, opening, land, land_pass(at))) else { return false }
     opened.shown.tied.release()
@@ -164,7 +168,7 @@ priv fn GroundView.open_land(mut view_: GroundView, ground: Ground, relief: map.
                     if opened.by_texel is .Some(why) && !notes.contains(why) { notes.push(why.clone()) }
                     match which {
                         .SeaBed => view_.sea_bed.push(opened.shown)
-                        .Lit => view_.lit.push(opened.shown)
+                        .Lit | .Colouring | .LookingUp | .LookingOver => view_.lit.push(opened.shown)
                         .Shadowed | .Hidden => view_.shadowed.push(opened.shown)
                     }
                 }
@@ -203,6 +207,7 @@ pub fn GroundView.release(mut view_: GroundView) needs { wgpu.Gpu } {
         shown.tied.release()
         shown.laid.release()
     }
+    for own in mut view_.coloured { own.release() }
     for tied in mut view_.water { tied.release() }
     for tied in mut view_.sky { tied.release() }
     for shown in mut view_.hidden {
@@ -214,7 +219,7 @@ pub fn GroundView.release(mut view_: GroundView) needs { wgpu.Gpu } {
     view_.land.release()
 }
 
-priv struct OpenedLand {
+struct OpenedLand {
     shown: LandShown
     by_texel: Option<str>
 }
@@ -261,22 +266,30 @@ fn shadow_by_texel(compiled: shade.Compiled, register: u32, technique: str, shad
     .Some("Map shader $shader: half-size shadow buffer not used: the $technique technique $why")
 }
 
-priv fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effect, which: LandPass) -> OpenedLand needs { map.world.Loading } fails { shade.ShaderFault } {
-    let technique = land_pass_technique(match which { .SeaBed => 0, .Lit => 1, .Shadowed => 2, .Hidden => 3 }, opening.quality.high_shaders)
+/// So much of what is drawn as the pass is told, and the rest of what lies there.
+priv const BY_SHARE: wgpu.Blend = wgpu.Blend { color: wgpu.BlendPart { source: .Constant, destination: .OneMinusConstant }, alpha: wgpu.BlendPart { source: .Constant, destination: .OneMinusConstant } }
+fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effect, which: LandPass) -> OpenedLand needs { map.world.Loading } fails { shade.ShaderFault } {
+    let technique = land_pass_technique(match which { .SeaBed => 0, .Lit => 1, .Shadowed => 2, .Hidden => 3, .Colouring | .LookingUp | .LookingOver => 1 }, opening.quality.high_shaders)
     let slots = match which {
         .SeaBed => SEA_BED
-        .Lit | .Hidden => LIT_LAND
+        .Lit | .Hidden | .Colouring => LIT_LAND
+        .LookingUp | .LookingOver => COLOURED_LAND
         .Shadowed => SHADOWED_LAND
     }
     let (format, depth, samples) = match which {
         .SeaBed => (map.base.SEA_BED_FORMAT, map.base.DEPTH_FORMAT, 1u32)
-        .Lit | .Hidden => (map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT, opening.quality.samples)
+        .Lit | .Hidden | .LookingUp | .LookingOver => (map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT, opening.quality.samples)
+        .Colouring => (map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT, 1u32)
         .Shadowed => (map.base.SHADOW_FORMAT, map.base.SHADOW_DEPTH_FORMAT, 1u32)
     }
     let (compiled, state) = technique_of(opening, effect, technique)?
     if which == .Hidden {
         let .Some(black) = opening.shaders.compiled_with(effect, technique, LAND_ENDS, LAND_ENDS_BLACK)? else { fail shade.ShaderFault { why: "the land's shader ends otherwise than the game's own" } }
         compiled = black
+    }
+    if which is .Colouring | .LookingUp | .LookingOver {
+        let .Some(own) = (if which == .Colouring { opening.shaders.compiled_as(effect, technique, [FINER_BLOCK], FINER_LOOKS, colouring_by_place)? } else { opening.shaders.compiled_as(effect, technique, [PLACE_BLOCK], "", { _ => .Some(LOOKS_UP.clone()) })? }) else { fail shade.ShaderFault { why: "the land's shader is put together otherwise than the game's own" } }
+        compiled = own
     }
     let knows_area = false
     if which == .Shadowed && knowing_area(opening, effect, technique, "Input")? is .Some(own) {
@@ -293,13 +306,15 @@ priv fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effec
     let raster = content.gui.pdxshader.RasterizerState { front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
     let (front_face, cull) = shade.faces_of(raster)?
     let ask = shade.PassAsk {
-        streams, front_face, cull, depth: .Some(shade.depth_of(content.gui.pdxshader.DepthStencilState.new(), raster, depth).0), samples, targets: [map.base.target_of(state, format)]
+        streams, front_face, cull, depth: if which == .Colouring { .None } else { .Some(shade.depth_of(content.gui.pdxshader.DepthStencilState.new(), raster, depth).0) }, samples, targets: [if which == .LookingOver { wgpu.ColorTarget { blend: .Some(BY_SHARE), ..map.base.target_of(state, format) } } else { map.base.target_of(state, format) }]
         rows: 1u32 << map.base.vertex_slot(1) | 1u32 << map.base.pixel_slot(1), stream_by_rows: true
     }
     let blocks = [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 112, ranges: [] }].to_vec()
     // The pass for shadows has no light grid.
     if which != .Shadowed { blocks.push(map.base.Known { register: 2, held: 16, ranges: [] }) }
-    let by_texel: Option<str> = if which == .Shadowed || which == .Hidden { .None } else { shadow_by_texel(compiled, 12, technique, "terrain") }
+    if which is .LookingUp | .LookingOver { blocks.push(map.base.Known { register: 3, held: 32, ranges: [] }) }
+    if which == .Colouring { blocks.push(map.base.Known { register: 3, held: 16, ranges: [] }) }
+    let by_texel: Option<str> = if which != .Lit && which != .SeaBed { .None } else { shadow_by_texel(compiled, 12, technique, "terrain") }
     let moves: [map.base.Moves; 2] = [map.base.moves_of(compiled, .None, .Some(15)), map.base.moves_of(compiled, .None, .None)]
     let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, map.base.ALL_FILLED, cubes_in(slots, relief), blocks, formats_of(slots, relief, []))?
     if !tied.pass.has_rows || !tied.pass.has_stream { fail shade.ShaderFault { why: "this terrain program cannot read its patches per instance" } }
@@ -364,6 +379,8 @@ pub struct GroundGiven {
     pub water_clock: f32
     /// Whether water is drawn over the land.
     pub has_water: bool = false
+    /// Whether so many hours go by meanwhile that something on the ground changes in every few pictures.
+    pub plays_fast: bool = false
 }
 
 /// Works out what the camera and the light changed, adds the blocks of the ground to the constants, and writes what the card lacks. Call
@@ -383,6 +400,12 @@ pub fn GroundView.prepare(mut view_: GroundView, given: GroundGiven, card: wgpu.
     let height = view_.floor.level
     // Only a sea bed that somebody looks at needs the answer.
     if view_.samples_bed() { view_.shows_water = if map.base.Footing.of(sight, height, height) is .Some(piece) { view_.floor.shows_water(piece, given.seen.copies) } else { true } }
+    for own in mut view_.coloured {
+        if own.prepare(given, if view_.covers { height } else { 0.0f32 }, card, mut constants, mut writes)? { changed = true }
+        let takes: Takes = if hides { .Open } else { .All }
+        if own.out.fit(view_.land, given.ground, takes, view_.floor, nothing, card, mut writes)? { changed = true }
+        if own.over.fit(view_.land, given.ground, takes, view_.floor, nothing, card, mut writes)? { changed = true }
+    }
     for shown in mut view_.sea_bed { if shown.fit(view_.land, given.ground, .Wet, view_.floor, nothing, card, mut writes)? { changed = true } }
     if given.seen.shadows is .Some(shadows) { for shown in mut view_.shadowed { if shown.fit(view_.land, given.ground, .All, view_.floor, if shown.knows_area && given.seen.camera.is_free() { shadows.of_area() } else { shadows.received }, card, mut writes)? { changed = true } } }
     let (empty, own) = (view_.empty_block, view_.water_block)
@@ -396,7 +419,7 @@ pub fn GroundView.prepare(mut view_: GroundView, given: GroundGiven, card: wgpu.
 
 priv const EMPTY_BLOCK: [u32; 28] = [0; 28]
 
-priv fn LandShown.fit(mut shown: LandShown, land: Land, ground: Ground, takes: Takes, floor: SeaFloor, matrix: [[f32; 4]; 4], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn LandShown.fit(mut shown: LandShown, land: Land, ground: Ground, takes: Takes, floor: SeaFloor, matrix: [[f32; 4]; 4], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if shown.laid_for == land.version && shown.takes == takes && !shown.laid.twice {
         shown.laid.turn(land, matrix, if shown.strides[0] != 0 { shown.strides[0] } else { shown.strides[1] }, mut writes)
         return false
@@ -414,6 +437,7 @@ pub fn GroundView.bind(mut view_: GroundView, given: GroundGiven, passes: shade.
     let no_cube = passes.empty_cube(card)?
     let changed = false
     for shown in mut view_.lit { if shown.bind(view_.land, buffer, views_of(LIT_LAND, given.relief, pictures, own), no_cube, card)? { changed = true } }
+    for own in mut view_.coloured { if own.bind(view_.land, given.relief, pictures, buffer, no_cube, card)? { changed = true } }
     for shown in mut view_.sea_bed { if shown.bind(view_.land, buffer, views_of(SEA_BED, given.relief, pictures, own), no_cube, card)? { changed = true } }
     if given.seen.shadows is .Some(_) { for shown in mut view_.shadowed { if shown.bind(view_.land, buffer, views_of(SHADOWED_LAND, given.relief, pictures, own), no_cube, card)? { changed = true } } }
     if view_.hides { for shown in mut view_.hidden { if shown.bind(view_.land, buffer, views_of(LIT_LAND, given.relief, pictures, own), no_cube, card)? { changed = true } } }
@@ -428,16 +452,17 @@ pub fn GroundView.bind(mut view_: GroundView, given: GroundGiven, passes: shade.
     changed
 }
 
-priv fn LandShown.bind(mut shown: LandShown, land: Land, constants: wgpu.Buffer, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn LandShown.bind(mut shown: LandShown, land: Land, constants: wgpu.Buffer, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let first = shown.tied.bind_constants(card, constants, .Some(shown.laid.by_rows(land)))?
     let second = shown.tied.bind_pictures(card, 0, views, no_cube)?
     first || second
 }
 
-/// Draws the squares of one copy of the map, or of all.
-priv fn LandShown.draw(shown: LandShown, ground: Ground, constants: map.base.Constants, copy: Option<u32>, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+/// Draws the squares of one copy of the map, or of all. `through`: with the numbers of another camera, which stand there. `share`: how much of it counts where it is laid over other land.
+fn LandShown.draw(shown: LandShown, ground: Ground, constants: map.base.Constants, copy: Option<u32>, mut pass: wgpu.RenderPass, through: Option<u32> = .None, share: f32 = 1.0) needs { wgpu.Gpu } {
     if shown.laid.draws.is_empty() { return }
     shown.tied.begin(mut pass)
+    if share != 1.0f32 { pass.set_blend(wgpu.Color { r: share.to_f64(), g: share.to_f64(), b: share.to_f64(), a: share.to_f64() }) }
     shown.tied.set_pictures(mut pass, 0)
     pass.set_vertex(0, ground.positions.whole())
     pass.set_index(ground.indices.whole(), .Uint16)
@@ -445,8 +470,32 @@ priv fn LandShown.draw(shown: LandShown, ground: Ground, constants: map.base.Con
         let draw = shown.laid.draws[at]
         if copy is .Some(own) && own != draw.copy { continue }
         let shape = ground.shapes[draw.shape.to_u64()]
-        shown.tied.set_constants(mut pass, [constants.frame(draw.copy), 0, constants.light_grid, 0], at.to_u32() * map.base.CONSTANTS_STEP)
+        shown.tied.set_constants(mut pass, [through ?? constants.frame(draw.copy), 0, constants.light_grid, shown.own_block + draw.copy * map.base.CONSTANTS_STEP], at.to_u32() * map.base.CONSTANTS_STEP)
         pass.draw_indexed(shape.count, draw.count, shape.first, 0, 0)
+    }
+}
+
+/// Draws those squares of a copy that touch a piece of the ground, from its west and south end to its east and north end in pixels of that copy, with the numbers of a camera that stand at `frame`. A block of its own is the same one for all copies.
+fn LandShown.draw_under(shown: LandShown, ground: Ground, constants: map.base.Constants, copy: u32, piece: [f32; 4], frame: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if shown.laid.draws.is_empty() { return }
+    shown.tied.begin(mut pass)
+    shown.tied.set_pictures(mut pass, 0)
+    pass.set_vertex(0, ground.positions.whole())
+    pass.set_index(ground.indices.whole(), .Uint16)
+    for at in 0..shown.laid.draws.len() {
+        let draw = shown.laid.draws[at]
+        if draw.copy != copy { continue }
+        let shape = ground.shapes[draw.shape.to_u64()]
+        let is_set = false
+        for row in 0u32..draw.count {
+            let square = shown.laid.square_at((draw.first + row).to_u64())
+            if square[0] >= piece[2] || square[1] >= piece[3] || square[0] + square[2] <= piece[0] || square[1] + square[2] <= piece[1] { continue }
+            if !is_set {
+                shown.tied.set_constants(mut pass, [frame, 0, constants.light_grid, shown.own_block], at.to_u32() * map.base.CONSTANTS_STEP)
+                is_set = true
+            }
+            pass.draw_indexed(shape.count, 1, shape.first, 0, row)
+        }
     }
 }
 
@@ -541,10 +590,11 @@ pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Cons
 }
 
 /// The numbers of the picture that a pass reads on each of the first `copies` of the map, but for those at the places in `unseen`.
-priv fn put_reads(shown: LandShown, constants: map.base.Constants, copies: u32, unseen: [u32], mut out: Vec<u32>) {
+fn put_reads(shown: LandShown, constants: map.base.Constants, copies: u32, unseen: [u32], mut out: Vec<u32>) {
     for block in shown.tied.pass.blocks {
         let register = block.binding / 2
-        if register == 1 { continue }
+        // The squares, and what a pass has for itself.
+        if register is 1 | 3 { continue }
         for copy in 0u32..(if register == 0 { copies } else { 1 }) {
             let at = if register == 0 { constants.frame(copy) } else { constants.light_grid }
             for read in block.reads {
@@ -621,6 +671,10 @@ pub fn GroundView.lost(mut view_: GroundView) {
     view_.hatch.lost()
     view_.bed_held.clear()
     view_.land_held.clear()
+    for own in mut view_.coloured {
+        own.lose("nothing was sent")
+        own.land.lost()
+    }
 }
 
 /// Lets go of the pictures that the view is drawn into, when it gets others and before the old ones are released: the card keeps a picture
@@ -628,6 +682,11 @@ pub fn GroundView.lost(mut view_: GroundView) {
 /// apart. The sea bed is drawn again, for its picture is a new one.
 pub fn GroundView.untie(mut view_: GroundView) needs { wgpu.Gpu } {
     for shown in mut view_.lit { shown.tied.untie() }
+    for own in mut view_.coloured {
+        own.into.tied.untie()
+        own.out.tied.untie()
+        own.over.tied.untie()
+    }
     for shown in mut view_.sea_bed { shown.tied.untie() }
     for shown in mut view_.shadowed { shown.tied.untie() }
     for shown in mut view_.hidden { shown.tied.untie() }
