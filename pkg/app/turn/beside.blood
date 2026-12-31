@@ -254,6 +254,7 @@ fn Maps.lead_maps(mut maps: Maps) {
 }
 /// Behind the app's own map in the same turn: each of them goes to its hour.
 fn App.maps_beside_first(mut a: App, still: MapStill) needs { Drawing } {
+    if a.lacks_room_beside() { a.own.maps.lacks_room = true }
     a.drop_maps_beside()
     for at in 0..a.own.maps.beside.len() {
         // Between two states of its hours it stays as it is.
@@ -268,7 +269,7 @@ priv fn App.drop_maps_beside(mut a: App) needs { Drawing } {
     if a.own.maps.beside.is_empty() || a.own.screen.is_empty() { return }
     let gone = gone_from(a.own.maps, a.state)
     // A widget that was given to another campaign, and one whose campaign shows another history.
-    for at in 0..a.own.maps.beside.len() { if lies_here(a.own.maps, a.state, at) && a.key_for(a.own.maps.beside[at].id) != a.own.maps.beside[at].key || a.own.maps.beside[at].key is .Some(key) && a.other_key(key.role) != .Some(key.clone()) { if !gone.contains(a.own.maps.beside[at].seat) { gone.push(a.own.maps.beside[at].seat) } } }
+    for at in 0..a.own.maps.beside.len() { if lies_here(a.own.maps, a.state, at) && a.key_for(a.own.maps.beside[at].id) != a.own.maps.beside[at].key || a.own.maps.beside[at].key is .Some(key) && (a.other_key(key.role) != .Some(key.clone()) || a.own.maps.is_without_room(key)) { if !gone.contains(a.own.maps.beside[at].seat) { gone.push(a.own.maps.beside[at].seat) } } }
     if gone.is_empty() { return }
     drop_beside(mut a.own.maps, gone, mut a.own.screen[0].ring)
 }
