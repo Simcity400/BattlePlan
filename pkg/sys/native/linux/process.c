@@ -118,7 +118,19 @@ int32_t sys_memory_fits(uint64_t bytes) {
 
 static _Atomic int32_t refuses;
 void sys_memory_refuse(void) { refuses = 1; }
-int32_t sys_memory_has_room(uint64_t bytes) { return !refuses || sys_memory_fits(4 * bytes + (64 << 20)); }
+int32_t sys_memory_has_room(uint64_t bytes) {
+    enum { SMALL = 1 << 20 };
+    static _Atomic uint64_t had_room;
+    if (!refuses) return 1;
+    if (bytes > SMALL) return sys_memory_fits(4 * bytes + (64 << 20));
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC_COARSE, &time)) return 1;
+    uint64_t now = (uint64_t)time.tv_sec * 64 + (uint64_t)time.tv_nsec / 15625000;
+    if (had_room == now) return 1;
+    if (!sys_memory_fits(4 * SMALL + (64 << 20))) return 0;
+    had_room = now;
+    return 1;
+}
 
 static uint64_t clock_ns(clockid_t clock) {
     struct timespec time;

@@ -95,7 +95,17 @@ int32_t sys_memory_fits(uint64_t bytes) {
 enum { NEXT = 96 << 20 };
 static _Atomic int32_t refuses;
 void sys_memory_refuse(void) { refuses = 1; }
-int32_t sys_memory_has_room(uint64_t bytes) { return !refuses || sys_memory_fits(4 * bytes + (64 << 20)); }
+int32_t sys_memory_has_room(uint64_t bytes) {
+    enum { SMALL = 1 << 20 };
+    static _Atomic uint64_t had_room;
+    if (!refuses) return 1;
+    if (bytes > SMALL) return sys_memory_fits(4 * bytes + (64 << 20));
+    uint64_t now = GetTickCount64();
+    if (had_room == now) return 1;
+    if (!sys_memory_fits(4 * SMALL + (64 << 20))) return 0;
+    had_room = now;
+    return 1;
+}
 int32_t sys_memory_is_short(void) {
     if (!sys_memory_fits(NEXT)) return 1;
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
