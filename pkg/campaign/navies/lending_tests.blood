@@ -136,7 +136,7 @@ priv layer OneSea(own: view campaign.content.Content, countries: view campaign.c
     }
     fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> {
         let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.strategic_area(id) }
-        .Ok(.Some(facts.rules.Area { name_key: .Ok("ZZ_SEA"), sea: .Ok(true), naval_terrain: .None }))
+        .Ok(.Some(facts.rules.Area { name_key: .Ok("ZZ_SEA"), sea: .Ok(true), naval_terrain: .Ok(.None) }))
     }
     fn province_area(province: u32) -> Result<Option<u32>, str> {
         let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.province_area(province) }

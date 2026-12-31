@@ -3,7 +3,7 @@ namespace facts.naval
 /// Four regions: 1, 2 and 4 are seas, 3 is land. A sea asks for a score of 1, and three quarters of all count as control.
 priv layer Seas: facts.kit.Content {
     fn text(key: str) -> facts.kit.Looked { .Text("The $key") }
-    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> { if id == 0 || id > 4 { .Ok(.None) } else { .Ok(.Some(facts.rules.Area { name_key: .Ok("AREA_$id"), sea: .Ok(id != 3), naval_terrain: .None })) } }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> { if id == 0 || id > 4 { .Ok(.None) } else { .Ok(.Some(facts.rules.Area { name_key: .Ok("AREA_$id"), sea: .Ok(id != 3), naval_terrain: .Ok(.None) })) } }
     fn strategic_areas() -> Result<Vec<u32>, str> { .Ok([1, 2, 3, 4]) }
     fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Ok(.Some(100_000)) }
     fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Ok(75_000) }
@@ -226,7 +226,7 @@ test "sea regions are all but those that the game's files call land" {
 
 priv layer GappedSeas: facts.kit.Content {
     fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> {
-        if id == 1 || id == 10 { .Ok(.Some(facts.rules.Area { name_key: .Ok("AREA_$id"), sea: .Ok(true), naval_terrain: .None })) } else { .Ok(.None) }
+        if id == 1 || id == 10 { .Ok(.Some(facts.rules.Area { name_key: .Ok("AREA_$id"), sea: .Ok(true), naval_terrain: .Ok(.None) })) } else { .Ok(.None) }
     }
     fn strategic_areas() -> Result<Vec<u32>, str> { .Ok([1, 10]) }
     fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Ok(.Some(100_000)) }

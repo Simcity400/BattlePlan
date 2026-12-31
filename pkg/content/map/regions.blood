@@ -31,7 +31,7 @@ pub struct Climate {
 @derive(Eq, content.kept.Keep)
 pub struct StrategicRegion {
     pub id: u32
-    /// Or why today's definition can't say what the campaign called it (`hold_names`).
+    /// Or why today's definition can't say what the campaign called it (`hold_back`).
     pub name_key: Result<str, str>
     pub provinces: Vec<u32>
     pub naval_terrain: Option<str>
@@ -41,6 +41,8 @@ pub struct StrategicRegion {
     pub climate: Vec<Climate> = []
     /// Why the weather is not known, if a period cannot be read.
     pub periods_refused: Option<str>
+    /// Why everything but the name may have been otherwise in the campaign (`hold_back`).
+    pub doubt: Option<str> = .None
 }
 
 @derive(Eq, Default, content.kept.Keep)
@@ -174,13 +176,13 @@ pub fn StrategicRegion.named(strategic_region: StrategicRegion) -> view str from
 }
 /// The kind of sea that the region is, none where its file names none. For what the kind does; a picture of it stays today's.
 pub fn StrategicRegion.waters(strategic_region: StrategicRegion) -> Option<str> fails { content.Refused } {
-    let _ = strategic_region.named()?
+    if strategic_region.doubt is .Some(why) { fail content.Refused { why: why.clone() } }
     strategic_region.naval_terrain.clone()
 }
 /// The region's own static modifiers that are on, by the recorded switches, one for each name in its file. The switches carry no names, so a file that changed since says nothing about them.
 pub fn StrategicRegion.switched_on(strategic_region: StrategicRegion, switches: [i16]) -> Vec<str> fails { content.Refused } {
     let names: view Vec<str> = strategic_region.static_modifier_names
-    if strategic_region.name_key is .Err(why) {
+    if strategic_region.doubt is .Some(why) {
         if switches.any({ own => own != 0 }) { fail content.Refused { why: why.clone() } }
         return []
     }
@@ -189,13 +191,14 @@ pub fn StrategicRegion.switched_on(strategic_region: StrategicRegion, switches: 
     [names[at].clone() for at in 0..names.len() if switches[at] != 0]
 }
 /// Whether the region has, or may have had, static modifiers of its own.
-pub fn StrategicRegion.may_have_modifiers(strategic_region: StrategicRegion) -> bool { strategic_region.name_key.is_err() || !strategic_region.static_modifier_names.is_empty() }
-/// Lets go of the names of regions whose definitions may be others than the campaign's. Behind a kept piece, never in it.
-pub fn StrategicRegions.hold_names(mut own: StrategicRegions, unsure: content.layers.reach.Catalogue) {
+pub fn StrategicRegion.may_have_modifiers(strategic_region: StrategicRegion) -> bool { strategic_region.doubt is .Some(_) || !strategic_region.static_modifier_names.is_empty() }
+/// Marks the regions whose definitions may be others than the campaign's, and lets go of the names that are in doubt themselves: `called` may have fewer (`content.layers.Layers.unsure_names`). Behind a kept piece, never in it.
+pub fn StrategicRegions.hold_back(mut own: StrategicRegions, unsure: content.layers.reach.Catalogue, called: content.layers.reach.Catalogue) {
     if unsure.is_clear() { return }
     for (id, area) in move own.regions.entries_cloned() {
         if (try unsure.key("$id")) is .Err(refused) {
-            area.name_key = .Err(refused.why.clone())
+            area.doubt = .Some(refused.why.clone())
+            if (try called.key("$id")) is .Err(unnamed) { area.name_key = .Err(unnamed.why.clone()) }
             own.regions.insert(id, area)
         }
     }

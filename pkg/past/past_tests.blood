@@ -34,7 +34,7 @@ priv fn write_two_runs(path: str) needs { record.write.Writing } fails { record.
 /// One sea region that so many units hold.
 priv layer OneSea(units: i64): facts.kit.Content {
     fn strategic_areas() -> Result<Vec<u32>, str> { .Ok([7]) }
-    fn strategic_area(_id: u32) -> Result<Option<facts.rules.Area>, str> { .Ok(.Some(facts.rules.Area { name_key: .Ok("SEA"), sea: .Ok(true), naval_terrain: .None })) }
+    fn strategic_area(_id: u32) -> Result<Option<facts.rules.Area>, str> { .Ok(.Some(facts.rules.Area { name_key: .Ok("SEA"), sea: .Ok(true), naval_terrain: .Ok(.None) })) }
     fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Ok(.Some(units)) }
     fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Ok(50_000) }
 }

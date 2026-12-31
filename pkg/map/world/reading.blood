@@ -113,8 +113,9 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.ground.push(ground)
         }
         .Regions => {
-            let regions = facts.kept("regions", "4", { stack => try content.map.regions.read(stack) })?
-            regions.hold_names(facts.unsure(["map/strategicregions"]))
+            let regions = facts.kept("regions", "5", { stack => try content.map.regions.read(stack) })?
+            let unsure = facts.unsure(["map/strategicregions"])
+            regions.hold_back(unsure, unsure)
             out.regions.push(regions)
         }
         .Land => {

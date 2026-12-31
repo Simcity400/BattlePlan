@@ -38,7 +38,7 @@ pub struct Operation { pub name_key: Result<str, str>, pub icon: Option<str> }
 
 /// A strategic region. `sea`: whether ships move in it.
 @derive(Eq)
-pub struct Area { pub name_key: Result<str, str>, pub sea: Result<bool, str>, pub naval_terrain: Option<str> }
+pub struct Area { pub name_key: Result<str, str>, pub sea: Result<bool, str>, pub naval_terrain: Result<Option<str>, str> }
 @derive(Eq)
 pub struct Building { pub name_key: str, pub icon_frame: Option<u32>, pub special_icon: Option<str> }
 /// Which of a country's factories a building is: military factories, dockyards, or those that build everything else.

@@ -158,8 +158,8 @@ test "a day of a battle has the weather of most of its hours, and the worse of t
 priv layer GappedRegions: facts.kit.Content {
     fn strategic_area(area: u32) -> Result<Option<facts.rules.Area>, str> {
         match area {
-            1 => .Ok(.Some(facts.rules.Area { name_key: .Ok("region_one"), sea: .Ok(false), naval_terrain: .None }))
-            10 => .Ok(.Some(facts.rules.Area { name_key: .Ok("region_empty"), sea: .Ok(false), naval_terrain: .None }))
+            1 => .Ok(.Some(facts.rules.Area { name_key: .Ok("region_one"), sea: .Ok(false), naval_terrain: .Ok(.None) }))
+            10 => .Ok(.Some(facts.rules.Area { name_key: .Ok("region_empty"), sea: .Ok(false), naval_terrain: .Ok(.None) }))
             _ => .Ok(.None)
         }
     }
