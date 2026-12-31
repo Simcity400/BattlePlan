@@ -53,6 +53,8 @@ test "a table's own work is counted beside the clock, joined over the threads, a
         assert own[at] > 0 && other.take_cycles()[at] == 0
         other.working(.States) { mut _t => while clock.elapsed_ns() < 9_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } }
         times.add(other)
+        // Within another table's time both go to that one.
+        times.timed(.Fleets) { mut times => times.working(.Politics) { mut _t => while clock.elapsed_ns() < 11_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } } }
         let both = times.take_cycles()
         assert both[at] > 0 && times.take()[at] >= 1_000_000
         for i in 0..both.len() { assert i == at || both[i] == 0 }

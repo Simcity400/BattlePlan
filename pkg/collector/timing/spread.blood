@@ -21,6 +21,7 @@ priv fn TableTimes.note(mut times: TableTimes, table: record.tables.Table, took:
 }
 /// `timed`, and over the very same stretch what the processor has worked for this thread. What the clock says more was standing: the thread waited for its helpers, or had no processor. What the helpers do isn't in it. It asks the system twice, so it is for the tables that are dear at midnight and not for each.
 pub fn TableTimes.working<T>(mut times: TableTimes, table: record.tables.Table, work: (mut TableTimes) -> T from { work }) -> T needs { collector.slots.Native, std.sys.Clock } {
+    if times.is_running { return work(mut times) }
     let before = collector.slots.Native.thread_cycles()
     let answer = times.timed(table, work)
     times.cycles[std.arena.Ordinal.index(table)] += collector.slots.Native.thread_cycles().saturating_sub(before)
