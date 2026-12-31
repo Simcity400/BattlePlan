@@ -22,6 +22,8 @@ pub struct Desk {
     pub at_sea: view map.windows.naval_combat.SeaRows
     /// The modifiers of the recording. Where it has none, each question about them is refused with the reason.
     pub definitions: view map.windows.land_combat.texts.Definitions
+    /// The effective values used by a division's attrition and modifier sources.
+    pub registry: view Result<record.derive.modifiers.Registry, str>
     /// The words of the recording that tactics are found by.
     tactic_words: view map.windows.land_combat.TacticWords
     pub asked: view WindowAsk
@@ -51,6 +53,7 @@ pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk 
 /// What stays in the room while the tables that it comes from stay the same.
 struct Known {
     definitions: map.windows.land_combat.texts.Definitions
+    registry: Result<record.derive.modifiers.Registry, str>
     commanders: Result<map.windows.land_combat.texts.Commanders, str>
     /// Whether nobody has settled them with the modifiers of the hour, or the still map did not have them yet.
     awaits_commanders: bool = false

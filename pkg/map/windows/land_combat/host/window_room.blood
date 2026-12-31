@@ -155,7 +155,7 @@ priv fn WindowRoom.note(mut room: WindowRoom, what: str, mut began: u64) {
 
 pub fn WindowRoom.new() -> WindowRoom {
     WindowRoom {
-        rows: map.cards.HourRows.new(), found: map.cards.FoundRows.new(), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()), tactic_words: map.windows.land_combat.TacticWords.nothing() }
+        rows: map.cards.HourRows.new(), found: map.cards.FoundRows.new(), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), registry: .Err(NOT_READ.clone()), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()), tactic_words: map.windows.land_combat.TacticWords.nothing() }
         flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, at_sea: map.windows.naval_combat.SeaRows.nothing(), at_sea_in: record.hour.Held.NEVER, trees_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new(), cards: map.cards.CardRoom.new(), lacks: std.sync.Atomic.new(0u32), designers: .Err(NOT_READ.clone())
     }
 }
@@ -188,6 +188,7 @@ priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven, wants_commande
     if !room.known_in.holds(hour) {
         room.known.definitions = map.windows.land_combat.texts.Definitions.read(room.rows.frame)
         room.known_in = room.rows.span_of(MODIFIER_TABLES)
+        room.known.registry = .Err(NOT_READ.clone())
         room.known.has_medals = false
         room.known.has_tactic_words = false
         room.known.awaits_commanders = true
@@ -515,6 +516,7 @@ priv fn WindowRoom.desk_over(room: WindowRoom, rows: map.cards.HourRows, given: 
     let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let basis = given.world.basis()
     Desk {
+        registry: room.known.registry
         at: given.moment.at, world: given.world, frame: rows.frame, links: rows.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
         words: map.windows.land_combat.texts.Wording { coming: given.coming, ..map.windows.land_combat.texts.Wording.of_later(basis.texts, sprites.art, asked.is_unseen) }, flags: room.flags, at_sea: room.at_sea, definitions: room.known.definitions, tactic_words: room.known.tactic_words, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
         scripts: room.scripts.texts(has_scripts, given, scripts, given.world.basis()), effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program, lacks: room.lacks, designers: room.designers, pictures: given.pictures
@@ -652,6 +654,14 @@ priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, scripts: Re
         if room.card_over(given, scripts, .Some(asks), nato, write) is .Some(tip) { return BattleCard { tip, held } }
     }
     let _ = room.fill(given, asked)
+    // Attrition and the breakdown share the same definitions. Read them after all
+    // columns are in, as the panel did. A refusal can name the hour, so retry it.
+    if wants_medals && !given.gives_way() {
+        room.known_in = room.known_in.and(room.rows.span_of(MODIFIER_TABLES))
+        if room.known.registry is .Err(_) || !room.known_in.holds(given.moment.at.hour) || !room.rows.frame.is_complete(.SimulationFeatures) {
+            room.known.registry = (try record.derive.modifiers.Registry.read(room.rows.frame)).map_err({ move invalid => invalid.why })
+        }
+    }
     BattleCard { tip: room.card_over(given, scripts, .None, nato, write) ?? map.base.Tooltip.default(), held }
 }
 /// As `CardRoom.went_through`.
