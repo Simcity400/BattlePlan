@@ -536,14 +536,14 @@ priv fn not_brought_up(why: publish.live.NotUpgraded) -> str {
         .Stopped => "bringing it up to date was stopped"
     }
 }
-/// For whoever saves or discards what waits: a recording of November is written anew first, as before new hours. Before the names are locked, for that needs them itself.
-fn bring_up(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
-    let .Some(path) = locate(recordings, campaign)? else { return }
+/// For whoever saves or discards what waits: a recording of November is written anew first, as before new hours. Before the names are locked, for that needs them itself. How the old file is called then.
+fn bring_up(recordings: str, campaign: str, stop: Option<view record.write.Stop>) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    let .Some(path) = locate(recordings, campaign)? else { return .None }
     let stands = record.file.standing_or_why(path) catch { refused => fail failure(path, "${refused.text()}; nothing was saved or discarded") }
-    if stands != .Some(.November) { return }
+    if stands != .Some(.November) { return .None }
     let (told, never) = (record.write.Progress.new(), record.write.Stop.new())
-    let done = try publish.live.upgrade(path, told, never, { => false })
-    if done is .Err(why) { fail failure(path, "${not_brought_up(why)}; nothing was saved or discarded") }
+    let done = try publish.live.upgrade(path, told, stop ?? never, { => false })
+    match done { .Ok(own) => own.kept.clone(), .Err(why) => fail failure(path, "${not_brought_up(why)}; nothing was saved or discarded") }
 }
 priv fn Campaign.open_named(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
     let folder = places.campaign(campaign.name)

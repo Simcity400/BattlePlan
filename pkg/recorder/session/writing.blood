@@ -306,9 +306,9 @@ fn latest_choices(requests: [Choice]) -> Vec<Choice> {
     latest
 }
 priv const RECORDED_AGAIN: str = "it is being recorded again; save or discard it once the game leaves it"
-priv fn not_settled(campaign: str, why: str) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: .None, failed: .Some(why.clone()) } }
-priv fn was_saved(campaign: str, recording: Option<str>) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: recording.clone(), failed: .None } }
-priv fn was_discarded(campaign: str) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: true, recording: .None, failed: .None } }
+priv fn not_settled(campaign: str, why: str) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: .None, original: .None, failed: .Some(why.clone()) } }
+priv fn was_saved(campaign: str, recording: Option<str>, original: Option<str> = .None) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: recording.clone(), original: original.clone(), failed: .None } }
+priv fn was_discarded(campaign: str, original: Option<str>) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: true, recording: .None, original: original.clone(), failed: .None } }
 
 priv fn Writing.waiting_list(writing: Writing) -> Vec<WaitingNews> {
     let list: Vec<WaitingNews> = []
@@ -352,8 +352,11 @@ priv fn Writing.give_back(mut writing: Writing, campaign: str, inbox: Inbox) nee
     }
 }
 
-fn discard_unsaved(mut live: publish.session.Live, root: str, places: publish.session.Places, campaign: str) needs { System } fails { publish.Failed } {
-    if live.discard(places, campaign, .Unsaved)? { unlist_waiting_sessions(root, places.recordings, campaign, .None)? } else { discard_recording(root, places.recordings, campaign)? }
+/// Gives the name of the original, where there is one (`publish.session.discard_waiting`).
+fn discard_unsaved(mut live: publish.session.Live, root: str, places: publish.session.Places, campaign: str, stop: Option<view record.write.Stop> = .None) -> Option<str> needs { System } fails { publish.Failed } {
+    if !live.discard(places, campaign, .Unsaved)? { return discard_recording(root, places.recordings, campaign, stop)? }
+    unlist_waiting_sessions(root, places.recordings, campaign, .None)?
+    .None
 }
 priv fn Writing.save(writing: Writing, mut live: publish.session.Live, campaign: str, naming: publish.session.Naming, lent: publish.live.Lent) -> Option<str> needs { Helping } fails { publish.Failed } {
     let saved = live.save(writing.places, campaign, naming, lent)?
@@ -398,10 +401,10 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
                 writing.requeue(Choice { campaign: campaign.clone(), discard: true })
                 continue
             }
-            let discarded = try discard_unsaved(mut live, writing.root, writing.places, campaign)
+            let discarded = try discard_unsaved(mut live, writing.root, writing.places, campaign, .Some(inbox.renewing))
             writing.give_back(campaign, inbox)
             writing.settled.retain { own => own.campaign != campaign }
-            done.push(if discarded is .Err(refused) { not_settled(campaign, refused.why) } else { was_discarded(campaign) })
+            done.push(match discarded { .Ok(original) => was_discarded(campaign, original), .Err(refused) => not_settled(campaign, refused.why) })
             continue
         }
         let is_saving = (asked == .Some(false) || saves) && !unsaved.is_undecided
@@ -444,10 +447,10 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
                 writing.left.push(campaign.clone())
                 continue
             }
-            let saved = try save_if_present(writing.root, writing.places.recordings, campaign, naming)
+            let saved = try save_if_present(writing.root, writing.places.recordings, campaign, naming, .Some(inbox.renewing))
             writing.give_back(campaign, inbox)
             match saved {
-                .Ok(.Some(found)) => done.push(was_saved(campaign, .Some(found.path.clone())))
+                .Ok(.Some(found)) => done.push(was_saved(campaign, .Some(found.path.clone()), found.original))
                 .Ok(.None) => ()
                 .Err(refused) => done.push(not_settled(campaign, refused.why))
             }
@@ -463,13 +466,13 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
             continue
         }
         if own.discard {
-            let discarded = try discard_unsaved(mut live, writing.root, writing.places, own.campaign)
+            let discarded = try discard_unsaved(mut live, writing.root, writing.places, own.campaign, .Some(inbox.renewing))
             writing.give_back(own.campaign, inbox)
-            done.push(if discarded is .Err(refused) { not_settled(own.campaign, refused.why) } else { was_discarded(own.campaign) })
+            done.push(match discarded { .Ok(original) => was_discarded(own.campaign, original), .Err(refused) => not_settled(own.campaign, refused.why) })
         } else {
-            let saved = try save_recording(writing.root, writing.places.recordings, own.campaign, naming)
+            let saved = try save_recording(writing.root, writing.places.recordings, own.campaign, naming, .Some(inbox.renewing))
             writing.give_back(own.campaign, inbox)
-            done.push(match saved { .Ok(found) => was_saved(own.campaign, .Some(found.path.clone())), .Err(refused) => not_settled(own.campaign, refused.why) })
+            done.push(match saved { .Ok(found) => was_saved(own.campaign, .Some(found.path.clone()), found.original), .Err(refused) => not_settled(own.campaign, refused.why) })
         }
     }
     if changed || !done.is_empty() { tell(.SetAside(SetAsideNews { waiting: if changed { .Some(writing.waiting_list()) } else { .None }, done })) }

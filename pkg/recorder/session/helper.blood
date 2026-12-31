@@ -201,7 +201,7 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead, tells: (TellAsk) -> ()) needs {
                 write_session(asked, move gathered, missing, inbox, ahead)
             }
             .Save(asked) => tell(match (try stacks.save(asked, exit)) { .Ok(saved) => News.Saved(saved.clone()), .Err(refused) => .Failed(refused.why.clone()) })
-            .Discard(asked) => tell(match (try discard_recording(asked.root, asked.recordings, asked.campaign)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
+            .Discard(asked) => tell(match (try discard_recording(asked.root, asked.recordings, asked.campaign)) { .Ok(original) => News.Discarded(original.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .End(asked) => tell(match (try end_session(asked, exit, .Now { stop: .Some(inbox.stop) })) { .Ok(ended) => News.Ended(ended.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Names(asked) => {
                 stacks.keep(asked.waiting, asked.installation)

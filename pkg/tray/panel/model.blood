@@ -150,7 +150,7 @@ pub enum Reply {
     Saved { result: Result<Option<tray.state.SettingsView>, tray.state.Fault>, save: Save }
     Listed(Result<tray.state.Recordings, tray.state.Fault>)
     Opened { result: Result<(), tray.state.Fault>, what: tray.state.Opens }
-    Waiting { result: Result<Option<str>, tray.state.Fault>, session: str, campaign: str, discard: bool }
+    Waiting { result: Result<tray.state.Finished, tray.state.Fault>, session: str, campaign: str, discard: bool }
     Updated { result: Result<Option<update.State>, tray.state.Fault>, action: update.Action, from: View }
     Launched(Result<(), tray.state.Fault>)
 }
@@ -597,8 +597,7 @@ pub fn Model.reply(mut model: Model, move reply: Reply) -> Vec<Effect> {
         }
         .Opened { result, what } => { if result is .Err(fault) { model.fail_with(not_opened(what, fault), .Some(.Open(what.clone()))) } }
         .Waiting { result, session, campaign, discard } => match move result {
-            .Ok(.Some(why)) => model.fail_with(tray.state.Notice { reason: .Some("Saved. Countries show by tag."), details: tray.state.worth_showing(why), fix: .Some(.Dismiss), ..tray.state.Notice.new(.Warning, "Country Names Unavailable") }, .None)
-            .Ok(.None) => ()
+            .Ok(own) => if finished_notice(own, discard) is .Some(notice) { model.fail_with(notice, .None) }
             .Err(fault) => model.fail_with(failed_notice(if discard { "Recording Not Discarded" } else { tray.state.NOT_SAVED }, fault, if is_lost(fault) { .Refresh } else { .Again }), .Some(.Waiting { session, campaign, discard }))
         }
         .Updated { result, action, from } => {
@@ -617,6 +616,14 @@ pub fn Model.reply(mut model: Model, move reply: Reply) -> Vec<Effect> {
         .Launched(result) => { if result is .Err(fault) { model.fail_with(failed_notice(tray.state.NOT_LAUNCHED, fault, .Again), .Some(.Launch)) } }
     }
     []
+}
+/// What is to be said behind a Save or a Discard that went well.
+fn finished_notice(own: tray.state.Finished, discard: bool) -> Option<tray.state.Notice> {
+    let kept: Option<tray.state.Notice> = if own.original is .Some(path) { .Some(tray.state.Notice.original_kept(path, discard)) } else { .None }
+    let .Some(why) = own.by_tag else { return kept }
+    let details = tray.state.worth_showing(why)
+    if kept is .Some(held) && held.details is .Some(words) { details = .Some(if details is .Some(first) { "$first\n$words" } else { words.clone() }) }
+    .Some(tray.state.Notice { reason: .Some("Saved. Countries show by tag."), details, fix: .Some(.Dismiss), ..tray.state.Notice.new(.Warning, "Country Names Unavailable") })
 }
 priv fn Model.saved(mut model: Model, move result: Result<Option<tray.state.SettingsView>, tray.state.Fault>, move save: Save) -> Vec<Effect> {
     let shown: Option<tray.state.SettingsView> = .None

@@ -148,7 +148,7 @@ struct OfCampaign { campaign: str, text: str }
 struct WaitingNews { campaign: str, hours: u64, first_hour: Option<i32>, last_hour: Option<i32>, is_saving: bool }
 /// What became of a campaign that was set aside: `failed` says why nothing did, `discarded` that its hours are gone, and else it is saved.
 @derive(Eq, std.Json)
-struct SettledNews { campaign: str, discarded: bool, recording: Option<str>, failed: Option<str> }
+struct SettledNews { campaign: str, discarded: bool, recording: Option<str>, original: Option<str>, failed: Option<str> }
 @derive(Eq, std.Json)
 struct SetAsideNews { waiting: Option<Vec<WaitingNews>>, done: Vec<SettledNews> }
 @derive(Eq, std.Json)
@@ -218,13 +218,15 @@ enum News {
     Finished(FinishedNews)
     Done
     Saved(SavedNews)
+    /// How the original is called that stayed, if one did.
+    Discarded(Option<str>)
     Ended(EndNews)
     Named(Vec<NameNews>)
     Flag(Option<FlagNews>)
     Treated(recorder.after.Outcome)
 }
 @derive(Eq, std.Json)
-struct SavedNews { path: str, by_tag: Option<str> }
+struct SavedNews { path: str, by_tag: Option<str>, original: Option<str> }
 
 fn order_line(order: Order) -> str { "${std.json.encode(order)}\n" }
 fn order_in(line: str) -> Option<Order> { (try std.json.decode<Order>(line)).ok() }

@@ -332,6 +332,10 @@ pub fn Course.set_aside(mut course: Course, waiting: Option<Vec<recorder.session
             course.shown.problem = course.sticky.clone()
             break
         }
+        if one is .Saved { original: .Some(path), .. } | .Discarded { original: .Some(path), .. } {
+            course.sticky = .Some(Notice.original_kept(path, one is .Discarded { .. }))
+            course.shown.problem = course.sticky.clone()
+        }
     }
     course.publish(before)
 }

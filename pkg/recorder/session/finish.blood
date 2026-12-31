@@ -236,14 +236,21 @@ priv fn Decisions.destination(decisions: Decisions, campaign: str) -> publish.se
     if decisions.is_discarding && decisions.current == .Some(campaign.clone()) { .Neither } else { .Unsaved }
 }
 
+priv fn original_stays(campaign: str, path: str) -> str { "Campaign $campaign was recorded in November 2026 and had to be prepared before it was discarded. Its original stays as $path" }
 /// A choice about a campaign of which this session wrote nothing.
 priv fn settle_decision(root: str, places: publish.session.Places, choice: Choice, naming: publish.session.Naming, asks: bool, mut issues: Vec<str>) needs { Helping } {
-    let news = SettledNews { campaign: choice.campaign.clone(), discarded: choice.discard, recording: .None, failed: .None }
+    let news = SettledNews { campaign: choice.campaign.clone(), discarded: choice.discard, recording: .None, original: .None, failed: .None }
     if choice.discard {
-        if (try discard_recording(root, places.recordings, choice.campaign)) is .Err(refused) { news.failed = .Some(refused.why.clone()) }
+        match (try discard_recording(root, places.recordings, choice.campaign)) {
+            .Ok(original) => news.original = original.clone()
+            .Err(refused) => news.failed = .Some(refused.why.clone())
+        }
     } else {
         match (try save_recording(root, places.recordings, choice.campaign, naming)) {
-            .Ok(saved) => news.recording = .Some(saved.path.clone())
+            .Ok(saved) => {
+                news.recording = .Some(saved.path.clone())
+                news.original = saved.original.clone()
+            }
             .Err(refused) => news.failed = .Some(refused.why.clone())
         }
     }
@@ -275,7 +282,10 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
             live.forget_save(choice.campaign)
             discarded_here.push(choice.campaign.clone())
             // With its journal, so that nothing of it is brought into the recording first. What can't go now is tried once more at the end.
-            if terminal.recovery_allowed && (try discard_unsaved(mut live, root, places, choice.campaign)) is .Ok(_) { continue }
+            if terminal.recovery_allowed && (try discard_unsaved(mut live, root, places, choice.campaign)) is .Ok(original) {
+                if original is .Some(path) { terminal.warnings.push(original_stays(choice.campaign, path)) }
+                continue
+            }
         }
         choices.push(choice.clone())
     }
@@ -412,7 +422,10 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     for path in recordings { saved.push(path.clone()) }
     for choice in decisions.choices {
         if !choice.discard { continue }
-        if (try discard_recording(root, places.recordings, choice.campaign)) is .Err(refused) { terminal.issues.push("campaign ${choice.campaign} wasn\u{2019}t discarded: ${refused.why}") }
+        match (try discard_recording(root, places.recordings, choice.campaign)) {
+            .Ok(original) => if original is .Some(path) { terminal.warnings.push(original_stays(choice.campaign, path)) }
+            .Err(refused) => terminal.issues.push("campaign ${choice.campaign} wasn\u{2019}t discarded: ${refused.why}")
+        }
     }
     let (waiting, entries): (Vec<str>, Vec<std.json.Value>) = ([], [])
     for campaign in spooled {

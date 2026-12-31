@@ -98,5 +98,5 @@ fn Stacks.save(mut stacks: Stacks, order: CampaignOrder, exit: record.settings.E
     let texts = if found is .Ok(at) { stacks.texts(at) } else { Option<view content.texts.localisation.Localisation>.None }
     let naming = publish.session.Naming { texts, settings: order.settings.clone(), exit }
     let saved = save_recording(order.root, order.recordings, order.campaign, naming)?
-    SavedNews { path: saved.path.clone(), by_tag: if why.is_some() { why } else { saved.by_tag.clone() } }
+    SavedNews { path: saved.path.clone(), by_tag: if why.is_some() { why } else { saved.by_tag.clone() }, original: saved.original.clone() }
 }

@@ -211,8 +211,8 @@ test "what waits in a recording of November can be saved and discarded before an
             std.sys.Fs.write(path, old)?
             let session = sys.files.join(root.path(), "session")
             std.sys.Fs.make_dir_all(session)?
-            let saved: str = if saves { with_recorder(session, { naming, _ => match (try save_waiting(recordings, publish.made.CAMPAIGN, naming)) { .Ok(.Some(own)) => .Ok(own.path.clone()), .Ok(.None) => .Ok(""), .Err(why) => .Err(why.clone()) } })? } else {
-                discard_waiting(recordings, publish.made.CAMPAIGN)?
+            let saved: str = if saves { with_recorder(session, { naming, _ => match (try save_waiting(recordings, publish.made.CAMPAIGN, naming)) { .Ok(.Some(own)) => if own.original == .Some("$path.november-2026") { .Ok(own.path.clone()) } else { .Ok("") }, .Ok(.None) => .Ok(""), .Err(why) => .Err(why.clone()) } })? } else {
+                assert discard_waiting(recordings, publish.made.CAMPAIGN)? == .Some("$path.november-2026")
                 path.clone()
             }
             let newest = record.session.Newest.of(saved)?
