@@ -1006,7 +1006,7 @@ priv fn Held.past_found(held: Held, on: record.file.Recording, ask: PastAsk, lac
             let .Ok(rules) = (try world.unit_rules()) else { return .Nothing }
             let .Ok(moves) = (try rules.moves()) else { return .Nothing }
             if lack.straits is .None && !lack.rules_of_hour { return .Nothing }
-            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .Straits(own) }
+            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .Straits(held.past.straits.taking(own, lack.run, ask.countries)) }
             let straits = if held.past.straits.covers(ask.countries) { held.past.straits.clone() } else { map.reads.moves.StraitVerdicts.of(moves, ask.countries) }
             let straits_of: Vec<map.reads.moves.StraitVerdicts> = [move straits]
             look_at(ask.state, on, lack.at, false) { kept => held.straits_with(on, kept, world, facts, moves, ask, lack, until, mut straits_of[0]) }

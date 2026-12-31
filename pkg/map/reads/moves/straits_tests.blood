@@ -56,3 +56,20 @@ test "damaged bytes of straits are refused or tell other standings, and never en
         }
     }
 }
+
+/// One rule through a run, for these countries.
+priv fn told_run(run: u32, countries: Vec<u32>, tracks: Vec<Vec<Since>>, refusals: Vec<str>) -> StraitVerdicts { StraitVerdicts.of_run(countries.clone(), 1, refusals.clone(), RunVerdicts { run, first: 10, last: 40, is_whole: true, tracks: tracks.clone() }) }
+test "what a recording tells of one run leaves what is known of the others, for the countries that both have" {
+    let known = told_run(1, [4], [[Since { hour: 10, told: FIRST_REFUSAL }]], ["no table"])
+    let told = told_run(2, [4, 9], [[Since { hour: 10, told: FIRST_REFUSAL + 1 }], [Since { hour: 10, told: 2 }]], ["another", "a third"])
+    let both = known.taking(told, 2, [4])
+    assert both.countries == [4u32] && both.runs.len() == 2 && both.covers([4]) && !both.covers([9])
+    assert both.lacks(record.file.RunHour { run: 1, hour: 10 }, 40) is .None && both.lacks(record.file.RunHour { run: 2, hour: 10 }, 40) is .None
+    let words = [both.refusals[(own.tracks[0][0].told - FIRST_REFUSAL).to_u64()].clone() for own in both.runs]
+    assert words == ["no table", "a third"]
+    // The first run once more: it stands once, and the second stays.
+    let again = both.taking(known, 1, [4])
+    assert again.runs.len() == 2 && again.lacks(record.file.RunHour { run: 2, hour: 10 }, 40) is .None
+    // For a country that nobody has looked through yet nothing of the old is of use.
+    assert known.taking(told, 2, [9]).countries == [4u32, 9]
+}
