@@ -196,7 +196,7 @@ priv const STATE_READS: [record.derive.Reads; 34] = [
     record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population manpower_available manpower_locked category marked_owners controller_weights building_limits province_limits slot_queues" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
     record.derive.Reads { table: .CountryIntel, columns: "civilian" }
     record.derive.Reads { table: .StateBuildings, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .StateBuildingInputs, columns: "*" }
-    record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
+    record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state country amount" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
     record.derive.Reads { table: .RailCooldowns, columns: "building_bound cooldown_ticks selection selection_hour" }, record.derive.Reads { table: .RailEdges, columns: "level" }
     record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
     record.derive.Reads { table: .StateResistance, columns: "country level compliance active" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }

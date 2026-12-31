@@ -23,6 +23,10 @@ pub struct BuildingType {
     pub detecting_intel_type: u64
     pub tooltip_refused: Option<str>
     pub supply_node: bool
+    /// It can be built in the land of allies.
+    pub allied_build: bool
+    /// Its hover tells what it changes in the country.
+    pub show_modifier: bool
     pub is_port: bool
     pub naval_headquarter: bool
     pub only_costal: bool
@@ -300,6 +304,8 @@ priv fn read_building(item: content.parser.Item, resources: [content.names.resou
             "disable_grow_animation" => read_flag(field, mut building.disable_grow_animation)
             "need_detection" => read_flag(field, mut building.need_detection)
             "supply_node" => read_flag(field, mut building.supply_node)
+            "allied_build" => read_flag(field, mut building.allied_build)
+            "show_modifier" => read_flag(field, mut building.show_modifier)
             "is_port" => read_flag(field, mut building.is_port)
             "naval_headquarter" => read_flag(field, mut building.naval_headquarter)
             "only_costal" => read_flag(field, mut building.only_costal)

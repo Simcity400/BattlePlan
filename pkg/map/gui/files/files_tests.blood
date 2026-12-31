@@ -598,3 +598,9 @@ test "an edit box draws the native cursor and selection at separate font and int
         assert third.rect(third.parts[third.parts.len() - 1]) == .Some([29.0, 19.0, 15.0, 10.0])
     }
 }
+
+test "the pointer finds an upright bar where it stands" {
+    let flat = Geometry { rect: [7.0, 37.0, 38.0, 5.0], rotation: 1.5708, pivot: [7.0, 41.0], local: [0.0, 0.0, 0.0, 0.0] }
+    assert turned(flat.rect, flat) == [3.0f32, 3.0, 5.0, 38.0]
+    assert turned(flat.rect, Geometry { rotation: 0.0, ..flat }) == flat.rect && turned(flat.rect, Geometry { rotation: -1.5708f32, ..flat }) == [6.0f32, 41.0, 5.0, 38.0]
+}

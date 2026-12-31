@@ -593,3 +593,16 @@ test "the owner's flag is drawn by its key, and a text without one stays" {
     assert with_flag("Owner: \u{12}GER\u{11}HGermany\u{11}!", "GER", "GER_fascism") == "Owner: \u{1f}GER_fascism\u{11}HGermany\u{11}!"
     assert with_flag("Owner: GER", "GER", "GER_fascism") == "Owner: GER"
 }
+
+test "a building waits for the technology of the next level behind those that are finished" {
+    let steps: Vec<(str, i32)> = [("first", 1), ("second", 3), ("third", 5), ("other_second", 3)]
+    assert level_limit(steps, 6) { _ => false } == .Some((0i32, Option<str>.Some("first")))
+    assert level_limit(steps, 6) { name => name == "first" } == .Some((1i32, Option<str>.Some("other_second")))
+    assert level_limit(steps, 6) { _ => true } == .Some((5i32, Option<str>.None)) && level_limit(steps, 4) { name => name == "second" } == .Some((3i32, Option<str>.None))
+    assert level_limit([], 6) { _ => true } is .None
+}
+test "a building's hover tells its limit and its construction below the title, and allies below what it is" {
+    let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
+    assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1", later: "Sees far.\n\nAlso for allies." }
+    assert BuildingText { title: "2 Works", convert: "Click to convert", about: "Makes goods.", ..BuildingText.default() }.told() == Told { main: "2 Works", later: "Click to convert\nMakes goods." }
+}

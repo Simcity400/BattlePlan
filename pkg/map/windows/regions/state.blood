@@ -82,6 +82,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
         facts.show_stakeholders(mut out, mut speech)
         facts.show_resources(mut out, mut speech.names)
         facts.show_occupation(mut out, mut speech)
+        ask_technologies(desk, mut speech)
         facts.show_buildings(mut out)
         facts.show_state_hovers(mut out, mut speech)
         facts.show_rule(mut out, mut speech)

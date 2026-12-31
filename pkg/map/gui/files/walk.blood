@@ -482,9 +482,21 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
             let alpha = AlphaHit { mask: if control.texture is .None && info.hit == .Alpha { .Some(sprite) } else { .None }, scale: own.scale, offset: if measured.vertical { [0, index * whole[1]] } else { [index * whole[0], 0] } }
             hit = .Some(HitShape { form: info.hit, position: corner, viewport, shape: .Sprite { size: extent, frame: shown, physical }, clip: own.clip, alpha: .Some(alpha), within: walk.within })
         }
-        walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect, clip: own.clip, disabled: state is .Disable, hit })
+        // The pointer finds a bar where it stands, turned as it is drawn (1423e50b0).
+        let place = if walk.out.parts[part.to_u64()].kind is .Progress { geometry, .. } { turned(rect, geometry) } else { rect }
+        walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect: place, clip: own.clip, disabled: state is .Disable, hit })
     }
     .Some((part, info.hit))
+}
+priv const QUARTER: f32 = 1.5708
+/// A rectangle turned a quarter about the pivot of its part. Other angles leave it: the game's files turn no bar by another one.
+fn turned(rect: [f32; 4], geometry: Geometry) -> [f32; 4] {
+    let is_up = (geometry.rotation - QUARTER).abs() < 0.001f32
+    if !is_up && (geometry.rotation + QUARTER).abs() >= 0.001f32 { return rect }
+    let (left, top) = (rect[0] - geometry.pivot[0], rect[1] - geometry.pivot[1])
+    // Upright the lower edge becomes the right one and the right edge the upper one; the other way round it is the reverse.
+    let (x, y) = if is_up { (geometry.pivot[0] + top, geometry.pivot[1] - left - rect[2]) } else { (geometry.pivot[0] - top - rect[3], geometry.pivot[1] + left) }
+    [x, y, rect[3], rect[2]]
 }
 fn Walk.push_part(mut walk: Walk, path: Spot, kind: PartKind, clip: Option<[i32; 4]>, color: [f32; 4], shading: Shading) {
     walk.out.parts.push(Part { path, child: walk.top, background: walk.background, kind, clip, color, shading, moved: NOTHING })

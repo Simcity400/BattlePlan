@@ -12,7 +12,7 @@ const NO_BUILDING: str = "GFX_no_building"
 const NO_INTEL: str = "GFX_building_intel_icon"
 priv const DAMAGED_OVERLAY: i64 = 3
 priv const WHOLE_HEALTH: i64 = 10_000_000
-priv const MAX_LEVEL: str = "the building's current maximum level is not recorded"
+const MAX_LEVEL: str = "the building's current maximum level is not recorded"
 priv const ENABLED: str = "state view building pictures' enabled state: the observed country's construction permissions are not recorded"
 priv const BUILDING_TOOLTIP: str = "state view building tooltip: its full construction conditions are not recorded"
 const SHARED_GRID: str = "state_shared_slot_building_entries"
@@ -274,7 +274,7 @@ priv fn railway_level(frame: record.derive.Frame, province: u32) -> i32 fails { 
 
 /// What all rows of buildings are written from.
 @derive(Copy)
-priv struct Yard { facts: Facts, types: view content.names.buildings.Buildings, features: u32 }
+struct Yard { facts: Facts, types: view content.names.buildings.Buildings, features: u32 }
 
 /// Whether the game hides a kind here. The world of the scripts is asked only for a kind that has a condition.
 priv fn Yard.is_hidden(yard: Yard, kind: content.names.buildings.BuildingType) -> bool fails { content.Refused } {
@@ -369,8 +369,8 @@ fn shown_maximum(limit: record.tables.domains.world.StateBuildingLimit, provinci
     if provincial && !ours { limit.current } else { limit.maximum }
 }
 
-/// How many levels can stand there, and whether the land is ours.
-priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingType) -> (i32, bool) fails { content.Refused } {
+/// The highest level that the window names, up to which level we can build there, and whether the land is ours.
+priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingType) -> (i32, i32, bool) fails { content.Refused } {
     let facts = yard.facts
     let provincial = kind.provincial()
     let limits = if provincial { province_limits_of(facts.state.province_limits, facts.province.id)? } else { limits_of(facts.state.building_limits)? }
@@ -383,8 +383,11 @@ priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingTyp
         }
     }
     let .Some(limit) = found else { fail map.cards.refused("the maximum for ${kind.name} was unavailable when read") }
-    (shown_maximum(limit, provincial, ours), ours)
+    let is_friendly = ours || facts.desk.viewer.ties.shared(facts.ours(), facts.slot(limits.country)?)
+    (shown_maximum(limit, provincial, ours), buildable_up_to(limit.maximum, is_friendly), ours)
 }
+/// Nobody builds in the land of a country that is neither in his faction nor his subject (140726540).
+fn buildable_up_to(maximum: i32, is_friendly: bool) -> i32 { if is_friendly { maximum } else { 0 } }
 
 /// A picture with its bar of damage.
 priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: Option<record.tables.domains.economy.BuildingRow>) -> map.windows.land_combat.host.Values {
@@ -392,16 +395,17 @@ priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bind
     values.set_frame("building_picture", frame_of(kind.icon_frame.to_i64()))
     let (level, healthy) = levels_of(row)
     let room = try yard.building_room(kind)
-    let text: Result<str, content.Refused> = match room { .Ok(own) => try yard.facts.capacity(level.to_i32(), own.0, own.1), .Err(refusal) => .Err(refusal.clone()) }
+    let text: Result<str, content.Refused> = match room { .Ok(own) => try yard.facts.capacity(level.to_i32(), own.0, own.2), .Err(refusal) => .Err(refusal.clone()) }
     match text {
         .Ok(own) => values.set_text("level", own.clone())
         .Err(refusal) => out.withhold_in(mut values, ["level"], "state view building level: ${refusal.why}")
     }
     // The picture is grey where nothing more can be built (141203a10). Of what forbids that only this is recorded for sure.
-    if room is .Ok(own) && level.to_i32() >= own.0 { values.change("building_picture", { mut shown => shown.enabled = .Some(false) }) }
+    if room is .Ok(own) && level.to_i32() >= own.1 { values.change("building_picture", { mut shown => shown.enabled = .Some(false) }) }
     values.set_frame("damage_bar", frame_of(damage_share(level, healthy)))
     yard.damage_hover(mut out, mut values, level, healthy)
-    untold(mut out, mut values, ["building_picture", "level_bg"])
+    let most: Option<i32> = if room is .Ok(own) { .Some(own.0) } else { .None }
+    yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], kind, if kind.provincial() { .Province } else { .State }, level.to_i32(), most)
     values
 }
 priv fn levels_of(row: Option<record.tables.domains.economy.BuildingRow>) -> (i16, i16) { if row is .Some(own) { (own.level, own.healthy_level) } else { (0i16, 0i16) } }
@@ -445,7 +449,8 @@ priv fn Yard.state_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindin
 priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, icon: i64, damage: Result<Railway, content.Refused>) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
     values.set_frame("building_picture", frame_of(icon))
-    let capacity_text = try yard.facts.railway_capacity()
+    let capacity = try yard.facts.railway_capacity()
+    let capacity_text: Result<str, content.Refused> = match capacity { .Ok(own) => try yard.facts.capacity(own.0, own.1, own.2), .Err(refusal) => .Err(refusal.clone()) }
     match capacity_text {
         .Ok(text) => values.set_text("level", text.clone())
         .Err(refusal) => out.withhold_in(mut values, ["level"], "state view railway level: ${refusal.why}")
@@ -461,7 +466,8 @@ priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         }
         .Err(refusal) => out.withhold_in(mut values, ["damage_bar"], "state view railway damage bar: ${refusal.why}")
     }
-    untold(mut out, mut values, ["building_picture", "level_bg"])
+    let kind = try yard.kind(RAILWAY)
+    if capacity is .Ok(own) && kind is .Ok(rail) { yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], rail, .Province, own.0, .Some(own.1)) } else { untold(mut out, mut values, ["building_picture", "level_bg"]) }
     values
 }
 
@@ -477,7 +483,8 @@ fn railway_peak(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> i
     peak
 }
 
-priv fn Facts.railway_capacity(facts: Facts) -> str fails { content.Refused } {
+/// The level, the highest one, and whether the land is ours.
+priv fn Facts.railway_capacity(facts: Facts) -> (i32, i32, bool) fails { content.Refused } {
     let frame = facts.frame()
     map.cards.told(try frame.check_complete(.RailCooldowns))?
     let peak = 0i32
@@ -494,7 +501,7 @@ priv fn Facts.railway_capacity(facts: Facts) -> str fails { content.Refused } {
     if peak == 0 { peak = levels_of(standing.of(RAILWAY)).0.to_i32() }
     // The game clamps the define before the window reads it.
     let maximum = map.cards.lent(part_of(facts.desk.world)?.railway_maximum)?.to_owned()
-    facts.capacity(peak, std.num.max(maximum, 1), facts.slot(country)? == facts.ours())?
+    (peak, std.num.max(maximum, 1), facts.slot(country)? == facts.ours())
 }
 
 // Shared slots
@@ -626,7 +633,7 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
         values.hide("damage_bar")
         let overlay = if index.to_i32() <= row.level.to_i32() + converting.to_i32() { 2 } else { 1 }
         values.set_frame("building_status_overlay", frame_of(overlay))
-        untold(mut out, mut values, ["building_picture"])
+        yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), .None)
         values.hide("remove")
         return values
     }
@@ -641,7 +648,7 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
         }
         .Err(refusal) => told_in(mut out, mut values, "damage_bar", .Err(refusal.clone()), "state view shared slot damage hover")
     }
-    untold(mut out, mut values, ["building_picture"])
+    yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), .None)
     values.hide("remove")
     values
 }

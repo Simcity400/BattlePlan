@@ -1,0 +1,129 @@
+/// The hovers of the buildings in the window of a state: 141205ec0 for those of the state and the province, 141e45e80 for those in the slots.
+namespace map.windows.regions
+
+/// Where a building stands in the window. `index`: which level of it the slot holds.
+@derive(Copy, Eq)
+enum Seat { State, Province, Slot { index: i16 } }
+
+/// The words of the hover, each line without its line end. `later` is told below them.
+@derive(Eq, Default)
+struct BuildingText { title: str, limit: str, building: str, convert: str, about: str, allied: str }
+fn BuildingText.told(own: BuildingText) -> Told {
+    let main = own.title.clone()
+    if !own.limit.is_empty() { main = "$main\n${own.limit}" }
+    if !own.building.is_empty() { main = "$main\n${own.building}" }
+    let later = own.convert.clone()
+    if !later.is_empty() { later.push("\n") }
+    later.push(own.about)
+    // The game's text of allies begins with a line end of its own.
+    if !own.allied.is_empty() { later = if later.is_empty() { own.allied.clone() } else { "$later\n${own.allied}" } }
+    Told { main, later }
+}
+
+/// Up to which level finished technologies let a country build, and the technology of the next level. None: no technology speaks of the building.
+/// Of several for one level the last counts (141558250).
+fn level_limit<E>(steps: [(str, i32)], most: i32, is_known: str -> bool fails E) -> Option<(i32, Option<str>)> fails E {
+    if steps.is_empty() { return .None }
+    let reached = 0i32
+    for (name, level) in steps { if level > reached && is_known(name)? { reached = level } }
+    let (next, lowest): (Option<str>, i32) = (.None, most)
+    for (name, level) in steps { if level > reached && level <= lowest { next = .Some(name.clone()); lowest = level } }
+    .Some((reached, next))
+}
+
+/// Has the technologies read, if nobody needed them yet, and the window written once more.
+fn ask_technologies(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech) {
+    if desk.effects.content.has(.Doctrines) { return }
+    speech.want_scripts()
+    if !speech.teller.missing.sources.contains(.Doctrines) { speech.teller.missing.sources.push(.Doctrines) }
+}
+
+/// Puts the hover on these parts of a row. What it lacks is said outside the window.
+fn Yard.tell_building(yard: Yard, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str], kind: content.names.buildings.BuildingType, seat: Seat, level: i32, most: Option<i32>) {
+    let read = try yard.building_text(mut out, kind, seat, level, most)
+    match read {
+        .Ok(text) => {
+            let told = text.told()
+            for path in paths { values.set_hover(path, .Some(told.main.clone()), .Some(told.later.clone())) }
+        }
+        .Err(refusal) => {
+            values.refuse_hovers(paths)
+            out.refuse("state view building tooltip: ${refusal.why}")
+        }
+    }
+}
+fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, seat: Seat, level: i32, most: Option<i32>) -> BuildingText fails { content.Refused } {
+    let facts = yard.facts
+    let texts = facts.desk.words.texts
+    let text = BuildingText.default()
+    let plural = "${kind.name}_plural"
+    let name = facts.say(if seat is .Slot { .. } && level > 1 && texts.defines(plural) { plural } else { kind.name }, [])?
+    text.title = match seat {
+        .State => facts.say("STATE_BUILDING_LEVEL", [("BUILDING", .Text(name)), ("LEVEL", .Text("$level"))])?
+        .Slot { .. } => facts.say("STATE_BUILDING_LEVEL_SHARED_SLOTS", [("BUILDING", .Text(name)), ("LEVEL", .Int32(level))])?
+        .Province => {
+            let .Some(highest) = most else { fail map.cards.refused(MAX_LEVEL) }
+            facts.say("PROVINCE_BUILDING_LEVEL", [("BUILDING", .Text(name)), ("LEVEL", .Int32(level)), ("MAX_LEVEL", .Int32(highest))])?
+        }
+    }
+    let is_ours = facts.slot(facts.state.controller)? == facts.ours()
+    if seat is .Province {
+        if !std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { out.refuse("state view building tooltip: what makes up the highest level of ${kind.name} in the province is not told") }
+    } else {
+        if is_ours {
+            let limit = try yard.limit_text(kind)
+            match limit { .Ok(own) => { text.limit = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what limits ${kind.name}: ${refusal.why}") }
+        }
+        let queued = yard.queued(kind)?
+        if queued > 0 { text.building = facts.say("STATE_BUILDING_INCONSTRUCTION", [("LEVEL", .Int32(queued))])? }
+    }
+    if seat is .Slot { index } && is_ours && index.to_i32() <= level {
+        let other = if kind.name == "industrial_complex" { "arms_factory" } else if kind.name == "arms_factory" { "industrial_complex" } else { "" }
+        if !other.is_empty() { text.convert = facts.say("CLICK_TO_CONVERT", [("BUILDING", .Text(facts.say(other, [])?))])? }
+    }
+    if kind.land_fort > 0 || kind.naval_fort > 0 { out.refuse("state view building tooltip: how much the forts of ${kind.name} weaken an attack here is not recorded") }
+    else if !kind.local_resources.is_empty() || !kind.specialization.is_empty() { out.refuse("state view building tooltip: what ${kind.name} gives is not told") }
+    else {
+        let about = "${kind.name}_desc"
+        if texts.defines(about) { text.about = facts.say(about, [])? }
+    }
+    if kind.anti_air { out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told") }
+    if kind.show_modifier { out.refuse("state view building tooltip: what ${kind.name} changes in the country is not told") }
+    if kind.allied_build { text.allied = facts.say("CAN_BE_BUILT_IN_ALLIED_TERRITORY", [])? }
+    text
+}
+/// The technology that the next level waits for, where technologies are what limits the building (141203620).
+fn Yard.limit_text(yard: Yard, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
+    let facts = yard.facts
+    let desk = facts.desk
+    let steps: Vec<(str, i32)> = []
+    for own in desk.effects.content.technologies()?.definitions {
+        for (building, level) in own.buildings {
+            if content.parser.same_word(content.parser.c_string(building), kind.name) { steps.push((std.text.from_utf8_lossy(own.id), level)) }
+        }
+    }
+    let most = kind.base_maximum(desk.world.basis().rules) catch { failure => fail map.cards.refused(failure.why) }
+    let given = desk.texts()?.given
+    let country = facts.ours()
+    let limit = level_limit(steps, most) { name => knows_technology(given, country, name)? }?
+    let .Some((reached, next)) = limit else { return "" }
+    if reached >= most { return "" }
+    let head = if reached > 0 { facts.say("BUILDING_CURRENT_MAX_LEVEL_CAPPED", [])? } else { "" }
+    let .Some(technology) = next else { return head }
+    let needed = facts.say("RESEARCH_REQUIREMENTS_SINGLE", [("TECH", .Text(facts.say(technology, [])?))])?
+    if head.is_empty() { needed } else { "$head\n$needed" }
+}
+priv fn knows_technology(given: script.triggers.Given, country: u32, name: str) -> bool fails { content.Refused } {
+    let document = content.parser.parse(std.bytes.of_str("has_tech = $name")) catch { failure => fail map.cards.refused(failure.why) }
+    let e = script.triggers.Evaluator.new()
+    e.evaluate(given, document.items, script.triggers.Scopes.of(.Country(country))).decided() catch { failure => fail map.cards.refused(failure.message) }
+}
+/// How many levels of it the observed country has under construction in the state.
+fn Yard.queued(yard: Yard, kind: content.names.buildings.BuildingType) -> i32 fails { content.Refused } {
+    let (facts, frame) = (yard.facts, yard.facts.frame())
+    for row in map.cards.told(try frame.complete<record.tables.domains.economy.BuildingConstructionRow>())? {
+        if row.target_state != facts.state.id || !facts.is_slot(row.country, facts.ours()) { continue }
+        if std.text.eq_ignore_ascii_case(map.cards.token_word(frame, row.building_type)?, kind.name) { return row.amount }
+    }
+    0
+}
