@@ -1,0 +1,63 @@
+/// How long a campaign was played, where the first hours behind a load were missed: the time on the line is that of the branch that shows it, and never that of the hours that were left.
+namespace app.data
+
+const MINUTE: u64 = 600_000_000
+/// A minute of play for each hour from `first` to `last`, on the computer's clock from `from` on. From the hour `faster` on the game runs at another speed.
+priv fn minutes(branch: u64, from: u64, first: i32, last: i32, faster: i32) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid } {
+    let count = (last - first + 1).to_u64()
+    let spans = [record.records.Span {
+        from_qpc: from + at * MINUTE, to_qpc: from + (at + 1) * MINUTE, complete: true, hour: first + at.to_i32(), paused: false, speed: .Some(if first + at.to_i32() >= faster { 4 } else { 3 })
+    } for at in 0..count]
+    let kind = record.records.CommandKind { id: 1, token: 1, name: "CMoveUnitCommand", category: .Army }
+    let batch = record.records.Batch { kinds: [kind], actors: [], departures: [], events: [], spans, clock: [] }
+    let head = record.records.PacketHead { branch, capture: 1, world: branch, ordinal: 0, from_qpc: from, to_qpc: from + count * MINUTE, lost: 0 }
+    record.spool.SpoolRecord.Control(.PlayerCommands { session: 1, packet: record.records.Packet.pack(head, batch)? }).encode()?
+}
+
+/// What was recorded of the hours before the load and those that were left. `Holed`: the picture of the save's hour was missed. `Ended`: it was, and the game was left in that hour.
+@derive(Copy, Eq)
+priv enum Left { Whole, Holed, Ended }
+/// `seconds played, changes of speed` at the last hour, or what was answered in place of them. The game was played for ten hours, the save of the third was loaded, and of the hours from that on the recorder missed `missed`. `is_told`: the orders of the missed
+/// hours came nevertheless. `apart`: so many hours later than that the save was made, in a game that nobody recorded.
+priv fn played(path: str, missed: i32, is_told: bool, before: Left, apart: i32) -> str needs { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken } fails { record.Invalid, record.frame.Refused, publish.Failed } {
+    let first = publish.made.FIRST
+    let left = publish.made.Stretch { branch: 1, first, count: if before == .Whole { 10 } else { 2 }, load: 0, players: 1 }
+    let stretches: Vec<publish.made.Stretch> = [left]
+    if before == .Holed { stretches.push(publish.made.Stretch { first: first + 3, count: 7, goes_on: true, ..left }) }
+    stretches.push(publish.made.Stretch { branch: 2, first: first + apart + 2 + missed, count: 8 - missed, load: 5, players: 1, began: .Some(first + apart + 2), clock: .Some(10_000) })
+    let segment = publish.made.a_segment(1, stretches)?
+    segment.push_bytes(minutes(1, 1_000_000, first, if before == .Ended { first + 2 } else { first + 9 }, first + 3)?)
+    let from = first + apart + if is_told { 2 } else { 2 + missed }
+    segment.push_bytes(minutes(2, 10_000_000_000, from, first + apart + 9, std.i32.MAX)?)
+    publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+    let readings = OpenRecordings.new()
+    defer readings.close()
+    let .Some(command) = agent.registry.find("data read") else { return "no command" }
+    let args: Vec<(str, std.json.Value)> = [("recording", game.json.of_text(path)), ("dataset", game.json.of_text("players.clock")), ("hour", game.json.of_text("${first + apart + 9}"))]
+    let reply = run(agent.request.Request.new(command, game.json.object(move args)), app.agent.Asker { readings: .Some(readings) })
+    match reply.result { .Ok(value) => {
+            // The row: its first hour in two forms, then seconds recorded, playing and paused, pauses, changes of speed, and why something is not known.
+            let text = std.json.encode(value)
+            let row = std.text.split(text, "\"rows\":[[")
+            if row.len() < 2 { return text }
+            let cells = std.text.split(std.text.split(row[1], "]]")[0], ",")
+            "${cells[3]} ${cells[6]} ${cells[7]}"
+        }, .Err(why) => "${why.message}" }
+}
+
+test "the time of hours that were left counts for nothing, however many hours behind the load were missed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("missed-load")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // Three minutes before the load, then one for each hour behind it whose orders came: ten in all when none is missing. The game ran faster only in the hours that were left.
+        for (missed, untold) in [(0i32, "600 0 null"), (1, "600 0 null"), (2, "540 0 null"), (5, "360 0 null")] {
+            for (name, before) in [("whole", Left.Whole), ("holed", .Holed), ("ended", .Ended)] {
+                assert played(std.path.join(folder.path(), "$missed-$name.battleplan"), missed, false, before, 0)? == untold
+                assert played(std.path.join(folder.path(), "$missed-$name-told.battleplan"), missed, true, before, 0)? == "600 0 null"
+            }
+        }
+        // Two years that nobody recorded lie between: the branch before ends where the last was told of it, and the new one has all of its own hours.
+        assert played(std.path.join(folder.path(), "years.battleplan"), 1, true, .Ended, 17_520)? == "660 0 null"
+        assert played(std.path.join(folder.path(), "years-untold.battleplan"), 1, false, .Ended, 17_520)? == "600 0 null"
+    }
+}

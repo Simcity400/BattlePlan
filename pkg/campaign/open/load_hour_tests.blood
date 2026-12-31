@@ -292,8 +292,9 @@ test "a load without a break takes over the hour of the save, whichever way a da
 }
 
 /// One unit an hour, except in the hour of the save. An older save can then take over the
-/// parent's count through that hour even though the chart shows the new run there.
-priv fn production_pair(path: str, last: i32, carried: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+/// parent's count through that hour even though the chart shows the new run there. `evidence`: how sure the recorder was of the join, by its number.
+/// `back`: how far behind the first run's counters the second one's are.
+priv fn production_pair(path: str, last: i32, carried: bool, evidence: u8 = 0, back: i64 = 0) needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
@@ -301,7 +302,9 @@ priv fn production_pair(path: str, last: i32, carried: bool) needs { record.writ
     for (run, first, through) in [(0u32, SAVED - 30, last), (1, SAVED, SAVED + 70)] {
         let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
         if run == 1 {
-            start.join = .Some(record.file.Parent { run: 0, hour: SAVED, evidence: 0 })
+            let parent = record.file.Parent { run: 0, hour: SAVED, evidence }
+            start.join = .Some(parent)
+            if evidence > 2 { start.candidates.push(parent) }
             start.carried = carried
             start.loaded = .Some(SAVED)
         }
@@ -314,7 +317,7 @@ priv fn production_pair(path: str, last: i32, carried: bool) needs { record.writ
             let _ = declared(mut writer, at, table, table.every_field())?
         }
         for hour in first..=through {
-            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64())])?
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() - (if run == 1 { back } else { 0 }))])?
             let row = writer.runs[at].states[holders].born(facts.kit.holder(1, 5, 11))?
             writer.runs[at].states[holders].set(row, facts.kit.HOLDING_READS[0].column, .Bytes(b"GER"))?
             for source in 0..2u64 {
@@ -383,6 +386,26 @@ test "a full day of production returns on both chart and table after reloading a
                 let .Some(at) = steps.find_index({ one => one.0 == hour }) else { assert false; continue }
                 assert "$name $hour chart ${steps[at].1}" == "$name $hour chart $wanted"
             }
+        }
+    }
+}
+
+test "totals go on over a join that the recorder was not sure of, and begin anew only where the counters contradict it" {
+    let total = facts.all.Dataset.EquipmentProduced { count: .Units, refits: true, measure: .Total }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        // The first run had made 29 by the hour before the save and 25 four hours earlier, the second one makes 40 more.
+        for (name, last, evidence, back, units) in [("sure", SAVED + 3, 0u8, 0i64, 6_900_000i64), ("unconfirmed", SAVED + 3, 4, 0, 6_900_000), ("unrecorded", SAVED - 5, 3, 0, 6_500_000), ("contradicted", SAVED + 3, 4, 2_000, 4_000_000)] {
+            assert (try production_pair(name, last, evidence == 0, evidence, back)) is .Ok(_)
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let opened = Campaign.of(record.file.Recording.open_runs(name, .Today, mut unpacker)?, mut unpacker)?
+            defer opened.close()
+            opened.prepare([total])?
+            let .Some(line) = opened.lines.find_index({ held => held.stretches.len() == 2 }) else { assert false; continue }
+            let given = facts.all.Answers.nothing()
+            opened.answers(line, SAVED + 40, facts.all.Questions.of([total]), mut given)?
+            let answer: view facts.kit.Answer = given.of[0].answer
+            assert "$name ${answer.figures[0].units[0]}" == "$name $units" && answer.figures[0].said[0] == 0
         }
     }
 }

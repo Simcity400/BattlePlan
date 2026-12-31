@@ -25,7 +25,7 @@ enum Question {
     Undoubted(Vec<str>)
     /// What one layer's own file of this path holds, whoever lies above it (`Layers.read_of`).
     Copy { layer: str, path: Vec<u8> }
-    /// The names of the DLC, those that come with the game included.
+    /// The names of the DLC, those that come with the game included, and which of them are not installed.
     DlcNames
 }
 @derive(Eq, Ord, content.kept.Keep)
@@ -381,6 +381,7 @@ fn Answering.state(own: Answering, asked: Asked, words: [u32], live: Live) -> St
             .Ok(names) => {
                 let all = std.bytes.Bytes.new()
                 names.for_each { name => push_framed(mut all, name) }
+                for own in layers.mount.missing_dlc { push_framed(mut all, "without ${own.id}") }
                 told_state("dlc", all)
             }
             .Err(_) => NOBODY_KNOWS

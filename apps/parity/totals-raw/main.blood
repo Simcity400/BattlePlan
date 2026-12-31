@@ -1,0 +1,46 @@
+/// `parity_totals_raw RECORDING RUN:HOUR ..`: the rows of the plain counters as they stand in the file, a line for each: table, run, hour, both halves
+/// of the key, and the number. It knows nothing of lines, loads or totals: whoever asks adds the rows up himself and holds the app's totals against that.
+namespace parity_totals_raw
+
+const COUNTERS: [(facts.kit.Table, str); 8] = [
+    (facts.kit.PRODUCTION_LINE_OUTPUT, "units"), (facts.kit.PRODUCED_VALUES, "units"), (facts.kit.EQUIPMENT_LOSS_TOTALS, "total"), (facts.kit.CONSTRUCTION_SPEND, "total")
+    (facts.kit.AIR_LOSS_TOTALS, "dealt_known"), (facts.kit.AIR_LOSS_TOTALS, "taken_known"), (facts.kit.NAVAL_LOSS_TOTALS, "total"), (facts.kit.PRODUCTION_COUNTRY_TOTALS, "spent")
+]
+
+struct Failed { message: str }
+priv fn failed(message: str) -> Failed { Failed { message: message.clone() } }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try { provide { std.tasks.PoolTasks, codec.zstd.Library } { told(args)? } }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+
+priv fn told(args: [str]) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    if args.len() < 2 { fail failed("RECORDING RUN:HOUR ..") }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[0], .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let out = std.bytes.Bytes.new()
+    for asked in args[1..] {
+        let parts = asked.split(":")
+        if parts.len() != 2 { fail failed("$asked is no RUN:HOUR") }
+        let (run, hour) = (std.num.parse_u64(parts[0]) catch { _ => fail failed(asked) }, std.num.parse_u64(parts[1]) catch { _ => fail failed(asked) })
+        let at = record.file.RunHour { run: run.to_u32(), hour: hour.to_i32() }
+        for (table, name) in COUNTERS {
+            let field = table.field(name)
+            let (tables, _) = facts.kit.read_tables(on, record.hour.Kept.nothing(), facts.kit.wanted([field]), at) catch { why => fail failed(why.text()) }
+            let read: view facts.kit.TableAt = tables.at(table)
+            for row in read.rows() {
+                let key = read.key(row)
+                if read.number(field, row) is .Some(number) { out.push_str("${table.name}.$name $run $hour ${key.high} ${key.low} $number\n") }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { _ => fail failed("nobody reads what is said") }
+}

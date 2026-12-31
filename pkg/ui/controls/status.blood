@@ -4,7 +4,7 @@ namespace ui.controls
 pub enum Tone { Quiet, Busy, Warning, Error }
 /// What is being done, what is missing or what went wrong. `quantity`: how far it is. `details`: what the program knows of it, which
 /// is shown only when somebody asks.
-pub struct Status { pub tone: Tone, pub title: str, pub quantity: Option<str> = .None, pub action: Option<str> = .None, pub reason: Option<str> = .None, pub details: Option<str> = .None }
+pub struct Status { pub tone: Tone, pub title: str, pub quantity: Option<str> = .None, pub action: Option<str> = .None, pub reason: Option<str> = .None, pub details: Option<str> = .None, pub says_reason: bool = false }
 /// `Plate`: in the middle of its room. `Card`: from its upper edge on. `Line`: from the upper left on, small.
 @derive(Copy, Eq)
 pub enum Form { Plate, Card, Line }
@@ -35,7 +35,7 @@ pub fn Status.node(status: Status) -> window.access.Node {
 /// The reason where it does not stand below the title. It has to be shown as the tip of the title, since when `Tips.reason_since` says, or
 /// nobody can read it. `warns` as in `Shown`.
 pub fn Status.tip(status: Status, warns: bool) -> Option<str> { if status.shows_reason(warns) { .None } else { status.reason.clone() } }
-fn Status.shows_reason(status: Status, warns: bool) -> bool { status.reason is .Some(_) && (status.tone is .Error || warns && status.tone is .Warning) }
+fn Status.shows_reason(status: Status, warns: bool) -> bool { status.reason is .Some(_) && (status.says_reason || status.tone is .Error || warns && status.tone is .Warning) }
 priv fn toggle_label(is_open: bool) -> str { if is_open { "Hide Details" } else { "Details" } }
 
 /// Draws it into `room` and lists its buttons.

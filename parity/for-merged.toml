@@ -6,6 +6,12 @@ build = "python tools/blood.py build parity_for_merged.main --final -o OURS"
 places = "INPUTS holds the reference recordings, HOURS are parity/hours"
 inputs = "Rust draws the branches of `links` and writes each before its answer; ours reads them there. `for_merged made-logs FILE` writes pkg/record/vectors/logs.recording with the Rust app's own writer"
 
+[[allowed]]
+where = "`links`: the parent of a branch that nobody is sure of, and only its parent; where no branch recorded the hour and only a gap names it, its evidence and its candidates too"
+why = "links.rs found_link takes the candidate with the highest number. Whoever once loaded an early save and later one that nobody recorded goes on from the early branch, and the years between are shown nowhere. Ours takes the one whose last hour lies nearest before the save, the highest number among equals, and chooses so on reading too, for the recordings that hold the other one already. A gap over the hour of the save hides nobody: links.rs then asks only the branches with such a gap, ours all that recorded something before it."
+approved = true
+agreed = "2026-12-31"
+
 [[case]]
 kind = "vectors"
 entry = 2

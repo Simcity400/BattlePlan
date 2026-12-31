@@ -17,8 +17,8 @@
     {"press": "Expand Ship Designs"}, 1, {"snapshot": "x0_first"}, 30, "settle", 3, {"snapshot": "x0_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"press": "Expand Ship Designs"}, 1, {"snapshot": "x0_again"}, 30, "settle", 3, {"snapshot": "x0_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"app": {"Pages": {"Show": "s1"}}}, 2, "settle", 2,
-    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x1_first"}, 30, "settle", 3, {"snapshot": "x1_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
-    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x1_again"}, 30, "settle", 3, {"snapshot": "x1_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Military Output"}, 1, {"snapshot": "x1_first"}, 30, "settle", 3, {"snapshot": "x1_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Military Output"}, 1, {"snapshot": "x1_again"}, 30, "settle", 3, {"snapshot": "x1_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"app": {"Pages": {"Show": "s2"}}}, 2, "settle", 2,
     {"press": "Expand Production Lines"}, 1, {"snapshot": "x2_first"}, 30, "settle", 3, {"snapshot": "x2_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"press": "Expand Production Lines"}, 1, {"snapshot": "x2_again"}, 30, "settle", 3, {"snapshot": "x2_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
@@ -26,8 +26,8 @@
     {"press": "Expand Equipment Designs"}, 1, {"snapshot": "x3_first"}, 30, "settle", 3, {"snapshot": "x3_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"press": "Expand Equipment Designs"}, 1, {"snapshot": "x3_again"}, 30, "settle", 3, {"snapshot": "x3_again_rest"}, {"key": "Escape"}, 30, "settle", 2,
     {"app": {"Pages": {"Show": "s4"}}}, 2, "settle", 2,
-    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x4_first"}, 30, "settle", 3, {"snapshot": "x4_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
-    {"press": "Expand Equipment Produced"}, 1, {"snapshot": "x4_again"}, 30, "settle", 3, {"snapshot": "x4_again_rest"}, {"key": "Escape"}, 30, "settle", 2
+    {"press": "Expand Military Output"}, 1, {"snapshot": "x4_first"}, 30, "settle", 3, {"snapshot": "x4_first_rest"}, {"key": "Escape"}, 30, "settle", 2,
+    {"press": "Expand Military Output"}, 1, {"snapshot": "x4_again"}, 30, "settle", 3, {"snapshot": "x4_again_rest"}, {"key": "Escape"}, 30, "settle", 2
    ],
    "so": [
     "rows = lambda seen: [(p.role, p.name, p['value'], p.hour) for p in parts(seen, 1) if p.role in ('Row', 'Cell') and p['value'] is not None]",

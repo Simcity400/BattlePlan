@@ -33,10 +33,11 @@ fn Given.read_pictures(given: Given) -> Piece needs { Reading } {
 priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } fails { content.Failure } {
     let layers = given.layers
     let default_map = content.map.terrain.read_default_map(layers)?
-    let dlc: std.BTreeSet<str> = layers.dlc_names()?.clone()
+    // What the campaign could build is asked of the DLC that it had, and what it looks like of those that are here.
+    let (had, dlc): (std.BTreeSet<str>, std.BTreeSet<str>) = (layers.dlc_names()?, layers.dlc_here()?)
     // The pools and the technologies side by side.
     let steps: Vec<u64> = [0, 1]
-    let read = std.tasks.par_map_dynamic(steps, 1) { step => if step == 0 { GraphicsPart.Pools(try given.read_pools(default_map)) } else { GraphicsPart.Enablers(given.read_enablers(dlc)) } }
+    let read = std.tasks.par_map_dynamic(steps, 1) { step => if step == 0 { GraphicsPart.Pools(try given.read_pools(default_map)) } else { GraphicsPart.Enablers(given.read_enablers(had)) } }
     let made = DesignPictures { enablers: .Err(NOT_YET.clone()), pools: content.graphics.equipment_graphics.Content.empty(), dlc, warnings: [], geography: .None, files: [], is_listed: given.lists_pictures(), asked: std.BTreeMap.new() }
     if made.is_listed { made.files = given.picture_files() }
     for one in move read {

@@ -305,3 +305,23 @@ test "what several datasets go by is looked at once for a load, and what stands 
         assert looks_for_all("halted", halted)? == (7, MADE_COUNTS)
     }
 }
+
+test "the orders of players are counted from the beginning of the line over a load, as its clock is" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_load("orders", unbroken())) is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("orders", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let line = opened.lines.find_index({ held => held.stretches.len() == 2 }) ?? 0
+        let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .PlayersApm { paused: .LeftOut, axis: .Real }, .PlayerApm { paused: .Counted }]
+        opened.prepare(datasets)?
+        for dataset in datasets {
+            for stretch in 0u64..2 {
+                let since: Option<i32> = .None
+                if opened.entry(opened.lines[line].id, stretch, dataset) is .Some(place) && opened.entries[place].brought is .Since(first) { since = .Some(first) }
+                assert since == .Some(SAVE - 4)
+            }
+        }
+    }
+}

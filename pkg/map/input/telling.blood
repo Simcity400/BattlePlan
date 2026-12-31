@@ -18,6 +18,8 @@ struct ListOfLimits {
     scale_note: Option<str> = .None
     /// The window that has no room, the tooltip that is shown and in how many nanoseconds it changes.
     cut: Option<str> = .None
+    /// Which window that was. While it is read anew, as for the smaller picture above the words that say so, it still has no room.
+    cut_of: Option<map.reads.combat.Selection> = .None
     tip: Option<str> = .None
     tip_due: Option<u64> = .None
     tip_changed: bool = false

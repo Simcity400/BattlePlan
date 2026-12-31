@@ -22,7 +22,10 @@ four threads. For each end: how long it rested after the last hour, when it said
 collector let go, writes the session's record) is not in it. Exit 1 when an end takes a second or longer, fails finalization, or saves nothing."""
 import json, os, pathlib, shutil, struct, subprocess, sys, threading, time
 
-helper, room, out = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
+
+helper, room = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
 options = dict(word.split("=", 1) for word in sys.argv[4:])
 leaves = float(options.get("leaves", 0))
 most = int(options.get("most", 1_000_000))
@@ -53,7 +56,7 @@ def records(path):
 source = next(one for one in room.iterdir() if one.name.startswith("session-"))
 campaign = next(one.name for one in source.iterdir() if one.is_dir() and one.name != "bin")
 number = json.loads((source / "bin" / "collector.json").read_text(encoding="utf-8"))["session_id"]
-shutil.rmtree(out, ignore_errors=True)
+out = own_folder.emptied(sys.argv[3], __file__)
 all_hours = sum(kind == HOUR for path in (source / campaign).glob("columnar.0.*.h4j") for kind, _ in records(path)[1])
 measure = [pathlib.Path(options["than"]).resolve()] if "than" in options else []
 

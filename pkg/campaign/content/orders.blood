@@ -31,7 +31,7 @@ pub fn packets_of(on: record.file.Recording, line: record.hour.Line, packets: st
 /// `records`: read from the file for this (`record.session.RecordedCampaign.of`), for an open campaign keeps no single order. After `stop` was asked it says so in place of the orders. Refused when the places of
 /// the countries can't be read just now.
 pub fn commands_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, records: record.session.RecordedCampaign, stop: record.write.Stop) -> facts.shared.Commands needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let pieces = pieces_of(on, line, records.records.branches)
+    let pieces = pieces_of(on, line, records.records)
     let index = record.spool.commands.index_line(records.records.sessions, records.records.controls, pieces, fallback_of(on, line), { => if stop.is_asked() { fail refusal(STOPPED.clone()) } }) catch {
         record.Invalid { why } => return unread_commands(on, line, why)
         content.Refused { why } => return unread_commands(on, line, why)
@@ -48,7 +48,7 @@ pub fn commands_of(on: record.file.Recording, kept: record.hour.Kept, line: reco
 /// The same as far as the Campaign Clock goes: when it was seen and what changed it, and nothing of the players. Many threads unpack the packets.
 /// Nothing after `stop` was asked.
 pub fn clock_of(on: record.file.Recording, line: record.hour.Line, records: record.session.RecordedCampaign, stop: record.write.Stop) -> Option<facts.players.Played> needs { record.file.Reading, std.tasks.Tasks } {
-    let index = record.spool.commands.index_line_clock(records.records.sessions, records.records.controls, pieces_of(on, line, records.records.branches), fallback_of(on, line), stop) catch {
+    let index = record.spool.commands.index_line_clock(records.records.sessions, records.records.controls, pieces_of(on, line, records.records), fallback_of(on, line), stop) catch {
         record.Invalid { why } => return .Some(facts.players.Played.of(unread_commands(on, line, why)))
     }
     if move index is .Some(own) { .Some(facts.players.Played.of_clock(own, open_hours(on, line))) } else { .None }
@@ -60,35 +60,51 @@ pub fn clock_of(on: record.file.Recording, line: record.hour.Line, records: reco
 priv fn branch_of(on: record.file.Recording, run: u32) -> Option<u64> { if on.run(run) is .Some(own) { own.directory.start.branch } else { .None } }
 /// The branch that counts where no piece can be told.
 priv fn fallback_of(on: record.file.Recording, line: record.hour.Line) -> u64 { if line.stretches.is_empty() { 0 } else { branch_of(on, line.stretches[line.stretches.len() - 1].run) ?? 0 } }
-/// The hours that the line takes from each of the recorder's branches.
-fn pieces_of(on: record.file.Recording, line: record.hour.Line, starts: [record.records.BranchStart]) -> Vec<record.spool.commands.LinePiece> {
-    let branches: Vec<u64> = []
+/// The last hour that is known of a branch, on this line or beside it, as far as `until`: that of a picture, or one whose orders came though its picture was missed. A branch may have ended years before: of these nothing is known.
+priv fn through_of(on: record.file.Recording, controls: [record.records.Control], branch: u64, until: i32) -> i32 needs { codec.zstd.Library } {
+    let last = std.i32.MIN
+    for run in on.runs { if run.directory.start.branch == .Some(branch) { last = std.num.max(last, run.directory.through) } }
+    if last >= until { return until }
+    let unpacker = codec.zstd.Unpacker.new()
+    let scratch: Vec<u8> = []
+    for back in 0..controls.len() {
+        let .PlayerCommands { packet, .. } = controls[controls.len() - 1 - back] else { continue }
+        if packet.head.branch != branch { continue }
+        let spans: Vec<record.records.Span> = []
+        // What can't be read tells nothing here; whoever counts the orders says so.
+        let read = try packet.unpack_clock(mut unpacker, mut scratch, mut spans)
+        if read is .Err(_) || spans.is_empty() { continue }
+        return std.num.min(until, std.num.max(last, spans[spans.len() - 1].hour))
+    }
+    last
+}
+/// The hours that the line takes from each of the recorder's branches: those that it shows, for a branch may have recorded more.
+fn pieces_of(on: record.file.Recording, line: record.hour.Line, records: record.records.CampaignRecords) -> Vec<record.spool.commands.LinePiece> needs { codec.zstd.Library } {
+    let starts = records.branches.view_of()
+    let pieces: Vec<record.spool.commands.LinePiece> = []
+    let last_run: u32 = 0
     for stretch in line.stretches {
         let .Some(branch) = branch_of(on, stretch.run) else { continue }
-        if branches.is_empty() || branches[branches.len() - 1] != branch { branches.push(branch) }
-    }
-    let pieces: Vec<record.spool.commands.LinePiece> = Vec.with_capacity(branches.len())
-    for branch in branches {
-        let extent: Option<(i32, i32)> = .None
-        for run in on.runs {
-            if run.directory.start.branch != .Some(branch) || run.directory.first > run.directory.through { continue }
-            let (first, last) = extent ?? (run.directory.first, run.directory.through)
-            extent = .Some((std.num.min(first, run.directory.first), std.num.max(last, run.directory.through)))
+        let count = pieces.len()
+        let before = last_run
+        last_run = stretch.run
+        if count > 0 && pieces[count - 1].branch == branch {
+            pieces[count - 1].last_hour = stretch.last
+            continue
         }
-        let .Some((first, last)) = extent else { continue }
+        // A branch that was left counts up to the save that was loaded, whichever hours beside it were missed.
+        if count > 0 && line.joins.find_index({ join => join.parent == before }) is .Some(at) {
+            let left: view record.hour.Join = line.joins[at]
+            let until = through_of(on, records.controls, pieces[count - 1].branch, if left.rereads { left.hour } else { left.hour - 1 })
+            pieces[count - 1].last_hour = std.num.max(pieces[count - 1].last_hour, until)
+        }
+        let (first, shares_first) = (stretch.read_from, count > 0 && stretch.read_from < stretch.first)
         let (declared, load_session): (i32, Option<u64>) = (first, .None)
         if starts.find_index({ start => start.id == branch }) is .Some(at) {
             declared = std.num.min(starts[at].first_hour, first)
             if starts[at].reason == .LoadSignal { load_session = .Some(starts[at].session) }
         }
-        let count = pieces.len()
-        let shares_first = false
-        if count > 0 {
-            let before = pieces[count - 1].branch
-            shares_first = line.joins.any({ join => join.rereads && join.hour == first && branch_of(on, join.child) == .Some(branch) && branch_of(on, join.parent) == .Some(before) })
-            pieces[count - 1].last_hour = std.num.min(pieces[count - 1].last_hour, if shares_first { first } else { first - 1 })
-        }
-        pieces.push(record.spool.commands.LinePiece { branch, first_hour: first, last_hour: last, declared, shares_first, load_session })
+        pieces.push(record.spool.commands.LinePiece { branch, first_hour: first, last_hour: stretch.last, declared, shares_first, load_session })
     }
     pieces
 }

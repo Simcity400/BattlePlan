@@ -1,0 +1,18 @@
+{
+ "about": "Actions per minute go on over a load as the campaign clock does: over three loads in a real campaign the orders never get fewer, the time is the clock's own, and the rate is one of the other. The Rust program begins at nothing at each",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "steps": [
+  {"check": ["before = {}"]},
+  {"for": "hour", "in": [60788114, 60788116, 60788139, 60790275, 60790277, 60794449, 60794451], "do": [
+    [["data", "read", "$(campaign)", "players.clock", "--hour", "$(str(hour))"], "running = it.readings[0].rows[0][3]"],
+    [["data", "read", "$(campaign)", "players.apm", "--limit", "0", "--hour", "$(str(hour))"],
+      "now = {row[0]: row[4:8] for row in it.readings[0].rows}",
+      "abs(now['GER#1'][3] - running) < 0.001",
+      "all(abs(rate - orders * 60 / seconds) < 0.001 for rate, orders, paused, seconds in now.values())",
+      "all(key in now and now[key][1] >= was[1] and now[key][2] >= was[2] and now[key][3] >= was[3] for key, was in before.items())",
+      "before = now"],
+    [["data", "read", "$(campaign)", "players.player-apm", "--limit", "0", "--hour", "$(str(hour))"],
+      "sum(row[6] for row in it.readings[0].rows if row[0].startswith('GER#1:')) == now['GER#1'][1]"]]}
+ ]
+}

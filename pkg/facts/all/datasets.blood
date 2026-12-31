@@ -931,8 +931,8 @@ pub fn Dataset.tables(dataset: Dataset) -> Vec<u16> {
 /// `ways.blood`; what the Rust app calls it is said here.
 @derive(Copy, Eq)
 pub enum Carry {
-    /// Nothing: the hour tells everything, alone or with what was found in its run. `Seed::Hour` and `HourBefore`, forms of
-    /// `Carry::Local`, and what is `walked` from the start of a run.
+    /// Nothing: the hour tells everything, alone or with what was found in its run. `Seed::Hour` and `HourBefore`, and forms of
+    /// `Carry::Local`.
     Nothing
     /// What the runs before had counted, as it was in the hour that this run took over. It passes only into a run that says it
     /// goes on from the one before. A run that does not say so begins a count of its own, and later runs go on from that one.
@@ -943,8 +943,7 @@ pub enum Carry {
     /// `takes_up_load_hour`. If not, an hour that the run read again counts as this run read it, and not as its parent did.
     Carried { takes_load_hour: bool }
     /// What was shown when the line left the run before. It passes into every run, and only hours that nobody read lie between.
-    /// The three datasets of `monthly.rs`, forms of `Carry::Union` whatever their seed is, and what is `walked` from the start
-    /// of a branch.
+    /// The three datasets of `monthly.rs`, forms of `Carry::Union` whatever their seed is, and what is `walked`.
     Shown
     /// The rows of a log, each of which lies in the run that wrote it. Nothing is handed over: a page goes through every run of
     /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`.
@@ -1176,10 +1175,10 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let .Some(priced) = licence_priced_of(found, over.at.run) else { return .None }
             .Some(.Licences(Box.new(entry.view().handed_on(own, priced, over))))
         }
-        .CampaignClock | .ClockChanges => if before is .Since(first) { .Some(.Since(first)) } else { .None }
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => if before is .Since(first) { .Some(.Since(first)) } else { .None }
         .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => .Some(.Nothing)
         .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade => .None
-        .PlayersApm { .. } | .PlayerApm { .. } | .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => .None
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => .None
         .ProductionLines => {
             let .Lines(totals) = before else { return .None }
             .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))

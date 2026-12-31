@@ -169,7 +169,7 @@ priv fn long_war(path: str, last: i32, countries: u64) needs { record.write.Writ
     }
     writer.finish_run(1, [])?
 }
-/// The save was loaded but this run did not inherit the counters at the join.
+/// The save was loaded, and the recorder only took the branch before it for the likeliest.
 /// It has the session and the identity of the saved vector, so that the command's own reader opens it.
 priv fn after_load(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
     let (records, runs) = records_of_saved()?
@@ -197,7 +197,7 @@ priv fn after_load(path: str) needs { record.write.Writing } fails { record.writ
     }
 }
 
-test "a real load without carried totals reports just the new run's measured damage in both formats" {
+test "totals go on over a load whose recorder was not sure of the branch before it, in both formats" {
     provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
         let folder = std.r#test.TempDir.with_prefix("agent-load")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -214,12 +214,12 @@ test "a real load without carried totals reports just the new run's measured dam
             std.sys.Stdio.eprintln(text)
             if format == "json" {
                 assert text.contains("\"branch\":7") && text.contains("\"hour\":2") && text.contains("\"shows\":2")
-                assert text.contains("\"rows\":[[\"GER#3\",") && text.contains("\"quality\":\"exact\"") && text.contains(",1.25]]")
+                assert text.contains("\"rows\":[[\"GER#3\",") && text.contains("\"quality\":\"exact\"") && text.contains(",10.25]]")
                 assert text.contains("\"reasons\":[]") && !text.contains("\"missing\"")
             } else {
                 let csv = game.json.text_at(result, "csv") ?? ""
-                assert csv.contains(",2,GER#3,") && csv.contains(",dealt,1.25,recorded\n") && !csv.contains(",*,*,missing")
-                assert !csv.contains(",dealt,9,") && !csv.contains("partial:")
+                assert csv.contains(",2,GER#3,") && csv.contains(",dealt,10.25,recorded\n") && !csv.contains(",*,*,missing")
+                assert !csv.contains(",dealt,1.25,") && !csv.contains("partial:")
             }
         }
     }

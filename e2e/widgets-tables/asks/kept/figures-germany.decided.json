@@ -1,3 +1,5 @@
 {
- "command-power-spending/default": {"is": "3236c8164dd432f365365a5e1926fa323f283bfc1635ec2958b49a1fd6a3cec4", "allowed": "W4.toml: plain readings and empty cells"}
+ "command-power-spending/default": {"is": "3236c8164dd432f365365a5e1926fa323f283bfc1635ec2958b49a1fd6a3cec4", "allowed": "W4.toml: plain readings and empty cells"},
+ "eapm/players": {"is": "98f1ec8d592556054cbe6eed54e2eca5cb6936b1b5e2c27ecfff05accceda5da", "allowed": "datasets.toml: players.apm, players.player-apm and their lines, in every hour behind a load"},
+ "eapm/table": {"is": "5d397a0fc234c9617d440ff34aa8eb42b71b5610db4ff6380f042d1abe1b1967", "allowed": "datasets.toml: players.apm, players.player-apm and their lines, in every hour behind a load"}
 }

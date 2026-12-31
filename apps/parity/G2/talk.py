@@ -13,9 +13,10 @@ import threading
 import time
 
 import native
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "blood"))
+import own_folder
 
-rust, blood, work = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-work.mkdir(parents=True, exist_ok=True)
+rust, blood, work = Path(sys.argv[1]), Path(sys.argv[2]), own_folder.emptied(sys.argv[3], __file__)
 sides = {"rust": rust, "blood": blood}
 own = work / "home"
 env = {**os.environ, "LOCALAPPDATA": str(own), "APPDATA": str(own), "BATTLEPLAN_CACHE": str(own / "cache"), "BATTLEPLAN_AGENT_DIR": ""}
@@ -259,6 +260,6 @@ for holder in sides:
 for given in ({}, {"BATTLEPLAN_AGENT_DIR": "relative"}, {"BATTLEPLAN_AGENT_DIR": str(work), "BATTLEPLAN_AGENT": " "}, {"BATTLEPLAN_AGENT": "Bob"}, {"LOCALAPPDATA": "x"}, {"XDG_DATA_HOME": "x", "HOME": "y"}):
     places = {side: subprocess.run([program, "place"], capture_output=True, text=True, env={**env, **given}).stdout.split("\n") for side, program in sides.items()}
     differ(f"place {given}", places["rust"], places["blood"])
-shutil.rmtree(work, ignore_errors=True)
+own_folder.emptied(sys.argv[3], __file__)
 print(f"talk: {compared} lines compared, {bad} differences")
 sys.exit(bool(bad))

@@ -1,4 +1,4 @@
-/// Equipment Produced and Ships Produced by country: as a race, as a mix, as a table and over time. All of them can be entered: a category, a
+/// Military Output and Ships Produced by country: as a race, as a mix, as a table and over time. All of them can be entered: a category, a
 /// type, what was made new or out of something else, and there the designs of each country.
 namespace views.production
 
@@ -23,7 +23,7 @@ priv const IC_UNIT: str = "IC"
 /// words; `nothing_reworks` when nothing here can be.
 struct Maker { kind: str, title: str, is_naval: bool, unit: str, reworks: str, reworks_label: str, nothing_reworks: str, one_type: str, new_only: str, series_only: str, choose: str, find: str }
 const EQUIPMENT_MAKER: Maker = Maker {
-    kind: "equipment-produced", title: "Equipment Produced", is_naval: false, unit: "Units", reworks: COUNT_CONVERSIONS, reworks_label: "Count Conversions", nothing_reworks: NOTHING_CONVERTS
+    kind: "equipment-produced", title: "Military Output", is_naval: false, unit: "Units", reworks: COUNT_CONVERSIONS, reworks_label: "Count Conversions", nothing_reworks: NOTHING_CONVERTS
     one_type: "One Equipment Type At A Time", new_only: "New Production Only", series_only: "IC With Conversions Only", choose: "Choose An Equipment Type", find: "Find An Equipment Type"
 }
 const SHIP_MAKER: Maker = Maker {

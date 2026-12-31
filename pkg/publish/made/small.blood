@@ -22,6 +22,13 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     pub clock: Option<u64> = .None
     /// The frames have only what the collector's spool keeps of these tables.
     pub is_spooled: bool = false
+    /// Whose country the player has, or none for a recording that doesn't say it.
+    pub country: Option<u32> = .None
+    /// He only looks at it and plays none.
+    pub looks_on: bool = false
+    /// The country of all but the first player, if not his. And the number in the first one's name, from which the others' go on.
+    pub others_in: Option<u32> = .None
+    pub named_from: u32 = 0
 }
 
 /// The first hour reads both. LexicalTokens is read once more against its rule, 30 hours later, and PreferredTactics is left out on its second day.
@@ -57,7 +64,8 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     let players: Vec<record.tables.domains.world.PlayerRow> = []
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
-        player.name = std.bytes.of_str("player $id")
+        player.name = std.bytes.of_str("player ${stretch.named_from + id}")
+        if stretch.country is .Some(country) && !stretch.looks_on { player.country = if id == 0 { country } else { stretch.others_in ?? country } }
         players.push(player)
     }
     let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
@@ -73,6 +81,14 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     given.tables[place_of(.Players)] = .Whole(.Players(players))
     given.tables[place_of(.Provinces)] = .Whole(.Provinces(provinces))
     for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Players, record.tables.Table.Provinces] { given.metrics.table_ns[place_of(table)] = 5 }
+    if stretch.country is .Some(country) {
+        let player: record.tables.domains.presentation.LocalPlayerRow = record.rows.blank_row(uint.U128.ZERO)?
+        if stretch.looks_on { player.observer_country = country } else { player.country = country }
+        let link: record.tables.domains.world.CountryLinkRow = record.rows.blank_row(uint.U128.from_u32(country))?
+        link.canonical_slot = country
+        given.tables[place_of(.LocalPlayer)] = .Whole(.LocalPlayer([player]))
+        given.tables[place_of(.CountryLinks)] = .Whole(.CountryLinks([link]))
+    }
     if stretch.reads_rarely {
         let token: record.tables.domains.politics.LexicalTokenRow = record.rows.blank_row(uint.U128.from_u32(1))?
         let tactic: record.tables.domains.land.PreferredTacticRow = record.rows.blank_row(uint.U128.from_u32(1))?

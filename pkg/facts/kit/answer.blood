@@ -53,8 +53,6 @@ pub struct Answer {
     pub parts: Vec<PartColumn>
     /// Cells of rows below another one that are of another kind than their column, by row.
     pub loose: Vec<LooseCell>
-    /// What is said about the whole answer: that a count is only this run's own (`facts.all.answers` sees to it).
-    pub note: Option<str>
     /// The recording could not be read just now, in its words. Nothing else of the answer counts then, and it is not that nothing was recorded.
     pub unread: Option<str> = .None
     /// Of a log whose rows go on changing within a run: one for each row, so that a page an hour later takes over the rows that stay (`copy_row`). Empty for every other.
@@ -104,13 +102,13 @@ pub fn Answer.new(at: record.file.RunHour, decimals: [u8]) -> Answer {
 pub fn Answer.with_scales(at: record.file.RunHour, scales: [value.number.Scale]) -> Answer {
     Answer {
         at, held: record.hour.Held.EVER, version: 1, missing: .None, population: value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
-        keys: [], figures: [Figures.nothing(scale) for scale in scales], sayings: [], ids: [], words: [], parts: [], loose: [], note: .None
+        keys: [], figures: [Figures.nothing(scale) for scale in scales], sayings: [], ids: [], words: [], parts: [], loose: []
     }
 }
 /// Whether two answers show the same rows with the same figures.
 pub fn Answer.shows_the_same(answer: Answer, other: Answer) -> bool {
     answer.keys == other.keys && answer.figures == other.figures && answer.ids == other.ids && answer.words == other.words
-        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population && answer.parts == other.parts && answer.loose == other.loose && answer.note == other.note && answer.unread == other.unread
+        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population && answer.parts == other.parts && answer.loose == other.loose && answer.unread == other.unread
 }
 /// An answer that only says why there is none.
 pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: value.missing.Missing) -> Answer {

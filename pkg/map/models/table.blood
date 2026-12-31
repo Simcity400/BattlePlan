@@ -129,7 +129,7 @@ priv fn conditions_of(types: Vec<content.map.ambient.AmbientObjectType>, basis: 
     let out: Vec<Result<bool, str>> = [Result<bool, str>.Ok(true) for _ in types]
     if !std.slice.any(types, { kind => kind.dlc is .Some(_) }) { return out }
     let facts = script.triggers.Facts.none()
-    facts.dlcs = basis.layers().dlc_names()?
+    facts.dlcs = basis.layers().dlc_here()?
     let rows = script.triggers.Rows.empty(0)
     for table in script.triggers.TABLES { rows.set_state(table, .Unavailable { reason: "no recording is supplied for this content-only check" }) }
     let world = script.triggers.World.of(move rows)

@@ -337,7 +337,7 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
     let fix: Option<tray.state.Fix> = .None
     if notice.fix is .Some(own) { if is_ready && at.model.can.does(own) && (own != .Again || again.is_some()) { fix = .Some(own) } }
     if fix == .Some(.CheckForUpdates) && (at.model.is_updating || update_action(at.model.updates) != .Some(.Check)) { fix = .Some(.OpenSettings) }
-    let status = ui.controls.Status { tone: notice.tone, title: notice.title.clone(), quantity: notice.quantity.clone(), action: if fix is .Some(own) { .Some(own.label()) } else { .None }, reason: notice.reason.clone(), details: notice.details.clone() }
+    let status = ui.controls.Status { tone: notice.tone, title: notice.title.clone(), quantity: notice.quantity.clone(), action: if fix is .Some(own) { .Some(own.label()) } else { .None }, reason: notice.reason.clone(), details: notice.details.clone(), says_reason: notice.problem is .Some(.NewFile) }
     let kept = ui.controls.Details.new(false)
     for i in 0..at.boxes.len() { if at.boxes[i].key == key { kept = at.boxes[i].details } }
     let shown = ui.controls.Shown { details: kept, wraps: true, warns: true, is_plain: true, now: at.now.seconds }
@@ -371,7 +371,7 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
         p.places.push(place)
         if at.router.has_ring(key) { p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: parts.title.x0, y0: parts.title.y1, x1: parts.title.x1, y1: parts.title.y1 + 1.0 }, corners: draw.shapes.Corners {}, fill: at.look.ink(c.overlay_ink) })) }
         // A reason that isn't written there is its tip.
-        if !(notice.tone is .Error | .Warning) { p.tip(key, reason) }
+        if status.tip(true) is .Some(tip) { p.tip(key, tip) }
     }
     for place in own {
         let label = if place.key == ui.controls.action_key(key) { if fix is .Some(own) { own.label() } else { "" } } else if place.key == ui.controls.toggle_key(key) { if kept.is_open { "Hide Details" } else { "Details" } } else if place.key == ui.controls.copy_key(key) { "Copy" } else { "" }

@@ -4,7 +4,7 @@
 namespace facts.all
 
 /// Every dataset for which the runs before matter. All others take nothing along.
-const WAYS: [(str, Carry); 68] = [
+const WAYS: [(str, Carry); 70] = [
     // What the runs before had counted, by `run_carry.rs`.
     ("production.lines", Carry.Counted)
     ("production.losses", Carry.Counted)
@@ -65,6 +65,9 @@ const WAYS: [(str, Carry); 68] = [
     ("land.equipment-losses-months", Carry.Shown)
     ("land.leader-command-names", Carry.Shown)
     ("land.losses-month-totals", Carry.Shown)
+    // The Rust app begins these two anew at every load.
+    ("players.apm", Carry.Shown)
+    ("players.player-apm", Carry.Shown)
     ("players.clock", Carry.Shown)
     ("players.clock-changes", Carry.Shown)
     ("politics.idea-names", Carry.Shown)
@@ -81,7 +84,7 @@ const WAYS: [(str, Carry); 68] = [
     ("politics.feed", Carry.Listed)
 ]
 /// The datasets of the app that take nothing along.
-const ALONE: [str; 115] = [
+const ALONE: [str; 113] = [
     "air.force-parts", "air.force-size", "air.loss-causes", "air.loss-regions", "air.missions", "air.region-wings"
     "air.statistic-channels", "air.statistics", "air.strategic-regions", "air.superiority", "air.superiority-sides"
     "air.theatre-regions", "air.theatres", "diplomacy.autonomy", "diplomacy.autonomy-levels", "diplomacy.autonomy-tiers"
@@ -94,7 +97,7 @@ const ALONE: [str; 115] = [
     "land.decorated-divisions", "land.division-equipment", "land.experience"
     "land.leader-skill-values", "land.leader-trait-values", "land.leaders", "land.supply", "land.template-equipment"
     "land.templates", "land.training", "naval.convoys", "naval.mines", "naval.navy-classes", "naval.navy-size"
-    "naval.refits", "naval.repairs", "naval.sea-regions", "naval.supremacy", "players.apm", "players.player-apm"
+    "naval.refits", "naval.repairs", "naval.sea-regions", "naval.supremacy"
     "politics.advisor-modifiers", "politics.command-power", "politics.country-leaders", "politics.elections"
     "politics.exiles", "politics.government-changes", "politics.idea-categories", "politics.ideas", "politics.parties"
     "politics.political-power", "politics.power-balance", "politics.ruling-party", "politics.stability"

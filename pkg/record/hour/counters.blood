@@ -60,6 +60,15 @@ pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, be
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
+/// Whether the counters of `run` say that it does not go on from the one that `parent` names: one of them is lower in its first hour than in the
+/// last that the other has before the join. False when nobody can say.
+fn record.file.Recording.contradicts(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(before) = recording.run(parent.run) else { return false }
+    let then = known_counters(recording.container, before, std.num.min(before.directory.through, parent.hour.saturating_sub(1)), mut walker, mut unpacker)?
+    let now = known_counters(recording.container, run, run.directory.first, mut walker, mut unpacker)?
+    then is .Some(from) && now is .Some(to) && verdict(from, to) == .Contradicts
+}
+
 /// What the counters of two runs say about one going on from the other.
 @derive(Copy, Eq)
 enum Verdict {
@@ -82,7 +91,7 @@ fn verdict(then: Counters, now: Counters) -> Verdict {
 }
 
 /// Without a counter that both hold nobody can say.
-fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
+pub fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
 
 /// None also when they are damaged.
 priv fn known_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {

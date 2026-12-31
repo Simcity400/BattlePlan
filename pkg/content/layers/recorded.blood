@@ -51,6 +51,7 @@ pub fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
     .None
 }
 
+priv const NOT_INSTALLED: str = "not installed"
 /// A layer as the recording names it. `at` is its place in the pack.
 priv struct Wanted { role: LayerRole, id: str, replace_paths: Vec<Vec<u8>>, dlc_name: Option<str>, withheld: Option<str>, at: Option<u64>, recorded: RecordedLayer }
 
@@ -120,15 +121,15 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
                 let own: Vec<str> = if wanted.role == .Builtin { sorted_descriptors(path, mut seen, mut shelf, stop) ?? [] } else { [] }
                 return (.Folder(path), if own.len() > 0 { .Some(own[0].clone()) } else { .None })
             }
-            if !is_file(path) { fail content.Refused { why: "not installed" } }
+            if !is_file(path) { fail content.Refused { why: NOT_INSTALLED.clone() } }
             (LayerSource.Archive(path), Option<str>.None)
         }
         .Dlc => {
             let own: Vec<str> = []
             for path in descriptors { if last_name(folder_of(path)) == wanted.id { own.push(path.clone()) } }
-            if own.len() == 0 { fail content.Refused { why: "not installed" } }
+            if own.len() == 0 { fail content.Refused { why: NOT_INSTALLED.clone() } }
             if own.len() > 1 { fail content.Refused { why: "several installed descriptors have its id" } }
-            let found = described(wanted.id.clone(), own[0], game_dir, false, .None) catch { content.Failure { cause, why } => fail content.Refused { why: if cause == .NotFound { "not installed" } else { why } } }
+            let found = described(wanted.id.clone(), own[0], game_dir, false, .None) catch { content.Failure { cause, why } => fail content.Refused { why: if cause == .NotFound { NOT_INSTALLED.clone() } else { why } } }
             seen.join(found.rests)
             (found.layer.source.clone(), found.layer.descriptor.clone())
         }
@@ -182,6 +183,7 @@ priv fn check_pack(move pack: Option<Pack>, identity: Identity, missing: str) ->
 }
 priv linear struct ProbedMount {
     layers: Vec<Layer>
+    missing_dlc: Vec<MissingDlc>
     recorded: Stack
     changed: Vec<ChangedLayer>
     names_withheld: Option<str>
@@ -214,7 +216,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     }
 }
 priv fn finish_mount(move done: ProbedMount, move checked: CheckedPack, beside: Option<view Pack>, compares: bool) -> Mount {
-    let ProbedMount { layers, recorded, changed, names_withheld, names_of_today, name_caches, lines, base_uncompared, recording, pieces, standing } = move done
+    let ProbedMount { layers, missing_dlc, recorded, changed, names_withheld, names_of_today, name_caches, lines, base_uncompared, recording, pieces, standing } = move done
     let packs: Vec<Pack> = Vec.new_linear()
     let words = content.script.Vocabulary.none()
     let withheld: Option<str> = .None
@@ -230,7 +232,7 @@ priv fn finish_mount(move done: ProbedMount, move checked: CheckedPack, beside: 
         }
     }
     if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, names_withheld, names_of_today, name_caches, lines, packs: move packs, base_uncompared, recording, pieces: move pieces, standing: move standing }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, names_withheld, names_of_today, name_caches, lines, missing_dlc, packs: move packs, base_uncompared, recording, pieces: move pieces, standing: move standing }
 }
 priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats, beside: Option<view Pack>, compares: bool, walks: Option<view Walks>) -> ProbedMount needs { content.Reading } fails { content.Failure } {
     let seen = Seen.doubting(memory.doubted)
@@ -269,11 +271,11 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let dlc_read = std.tasks.par_map_dynamic(dlc_want, 1) { at =>
         let own: Vec<str> = []
         for path in descriptors { if last_name(folder_of(path)) == wanted[at].id { own.push(path.clone()) } }
-        if own.len() == 0 { return Result<Described, content.Refused>.Err(content.Refused { why: "not installed" }) }
+        if own.len() == 0 { return Result<Described, content.Refused>.Err(content.Refused { why: NOT_INSTALLED.clone() }) }
         if own.len() > 1 { return Result<Described, content.Refused>.Err(content.Refused { why: "several installed descriptors have its id" }) }
         match (try described(wanted[at].id.clone(), own[0], game_dir, false, .None)) {
             .Ok(found) => Result<Described, content.Refused>.Ok(found)
-            .Err(content.Failure { cause, why }) => Result<Described, content.Refused>.Err(content.Refused { why: if cause == .NotFound { "not installed" } else { why } })
+            .Err(content.Failure { cause, why }) => Result<Described, content.Refused>.Err(content.Refused { why: if cause == .NotFound { NOT_INSTALLED.clone() } else { why } })
         }
     }
     let dlc_at: u64 = 0
@@ -313,6 +315,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let layers: Vec<Layer> = []
     let unshown: Vec<str> = []
     let absent: Vec<str> = []
+    let missing_dlc: Vec<MissingDlc> = []
     let turn: u64 = 0
     for one in wanted {
         let place: view Result<(LayerSource, Option<str>), content.Refused> = places[turn]
@@ -330,6 +333,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
             continue
         }
         let problem: Option<str> = .None
+        let is_gone = false
         if stop is .Some(asked) { asked.check()? }
         match place {
             .Ok((source, descriptor)) => {
@@ -338,15 +342,25 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                 if taken is .Err(failure) {
                     if failure.cause == .Stopped { fail failure.clone() }
                     problem = .Some(failure.why.clone())
+                    is_gone = failure.cause == .NotFound
                 } else if install_backed && one.role == .Vanilla && layer.inventory.covers == 0 {
                     problem = .Some("the game folder contains no game data")
                 } else {
                     layer.descriptor = descriptor.clone()
+                    layer.is_only_looks = layer.holds_only_looks()
                     // Before what the recording carries comes into it, unless it was kept when it was looked through.
                     if !install_backed || is_put_off { shelf.keep_one(layer, stop) }
                 }
             }
-            .Err(refused) => problem = .Some(refused.why.clone())
+            .Err(refused) => {
+                problem = .Some(refused.why.clone())
+                is_gone = refused.why == NOT_INSTALLED
+            }
+        }
+        // One that the recording itself knows to hold more than looks goes on being asked for its facts.
+        if problem is .Some(reason) && one.role == .Dlc && game_dir != "" && !(kept is .Some(held) && one.at is .Some(at) && carried_files(held, at).any({ own => !is_look(content.parser.lower(own.path)) })) {
+            missing_dlc.push(MissingDlc { id: one.id.clone(), name: one.dlc_name.clone(), why: if is_gone { .None } else { .Some(reason.clone()) } })
+            continue
         }
         if problem is .Some(reason) {
             unshown.push("${told_name(one, identity)} ($reason)")
@@ -363,6 +377,9 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
         layers.push(layer)
     }
     for line in absent { lines.push(line.clone()) }
+    let gone = [own.name.clone() ?? own.id.clone() for own in missing_dlc if own.why is .None]
+    if !gone.is_empty() { lines.push("Not installed here: ${std.text.join(gone, ", ")}. What only they have is shown as the game shows it without them.") }
+    for own in missing_dlc { if own.why is .Some(reason) { lines.push("${own.name.clone() ?? own.id.clone()} can't be read just now ($reason). What only it has is shown as the game shows it without it.") } }
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
@@ -408,7 +425,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let standing = Standing.new(seen)
     if waits { standing.put_off() }
     if move unsaved is .Some(book) { standing.held.with { mut held => held.unsaved = .Some((book.clone(), game_dir.clone(), user_dir.clone())) } }
-    ProbedMount { layers, recorded, changed, names_withheld, names_of_today, name_caches: [options.cache_dir.clone(), options.recorder_dir.clone()], lines, base_uncompared: uncompared, recording: .Some(Recording { identity: identity.clone(), options: options.clone() }), pieces: Pieces.new(untidy), standing }
+    ProbedMount { layers, missing_dlc, recorded, changed, names_withheld, names_of_today, name_caches: [options.cache_dir.clone(), options.recorder_dir.clone()], lines, base_uncompared: uncompared, recording: .Some(Recording { identity: identity.clone(), options: options.clone() }), pieces: Pieces.new(untidy), standing }
 }
 /// `withheld`: why there are none.
 priv fn words_in(pack: Pack, mut withheld: Option<str>) -> content.script.Vocabulary {
@@ -559,6 +576,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
     let builtin: Vec<(str, u64)> = []
     let own_descriptors: Vec<(Vec<u8>, [u8; 32])> = []
     let broken = false
+    let others: Vec<str> = []
     for index in 0..layers.len() {
         let of_game = layers[index].role is .Vanilla | .Builtin | .AboveMods
         if layers[index].art_unmounted is .Some(_) {
@@ -576,17 +594,21 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
                     if descriptor is .Some((name, digest)) { own_descriptors.push((below_name(prefix, name), digest)) }
                     builtin.push((prefix, index))
                 }
-                .Dlc => for dlc in identity.dlc { if dlc.id == layers[index].id { check_hash(mut changed, "DLC", layers[index].id, digest, dlc.hash) } }
+                .Dlc => for dlc in identity.dlc {
+                    if dlc.id != layers[index].id || digest == dlc.hash { continue }
+                    if layers[index].is_only_looks { others.push(layers[index].name()) } else { check_hash(mut changed, "DLC", layers[index].id, digest, dlc.hash) }
+                }
                 .Mod => for one in identity.mods { if same_mod_id(one.id, layers[index].id) { check_hash(mut changed, "Mod", layers[index].id, digest, one.hash) } }
                 _ => ()
             }
             .Err(failure) => {
                 broken = broken || of_game
                 lines.push("Content verification of ${layers[index].name()} failed: ${failure.why}")
-                if layers[index].unproven is .None { layers[index].unproven = .Some("content verification failed: ${failure.why}") }
+                if layers[index].unproven is .None && !layers[index].is_only_looks { layers[index].unproven = .Some("content verification failed: ${failure.why}") }
             }
         }
     }
+    if !others.is_empty() { lines.push("Another version is installed here: ${std.text.join(others, ", ")}. What they look and sound like is the installed version's.") }
     if home is .Some(at) && !broken { check_hash(mut changed, "Game", "vanilla", game_hash(mut layers, at, builtin, own_descriptors), identity.vanilla_hash) } else { compared = false }
     compared
 }
@@ -728,7 +750,7 @@ priv fn follow(mut layers: Vec<Layer>, loaded: Loaded, mut lines: Vec<str>) fail
 /// Marks layers whose game facts were not proven loaded as expected. Called after `unmatched_names` so pre-follow comparisons match `mounted`.
 priv fn mark_loaded_unproven(mut layers: Vec<Layer>, loaded: Loaded, tells: bool, mut lines: Vec<str>) {
     for layer in mut layers {
-        if !loaded.unproven.names(layer) || layer.withheld is .Some(_) { continue }
+        if !loaded.unproven.names(layer) || layer.withheld is .Some(_) || layer.is_only_looks { continue }
         let why = if loaded.shadowed.names(layer) { "a later session of this recording loaded it differently, after its game facts were packed as proven" } else { "the game did not prove it loaded this layer as the recording expected" }
         layer.unproven = .Some(why.clone())
         if tells { lines.push("Game facts that ${if layer.role == .Dlc { "DLC" } else { "mod" }} ${layer.name()} carries are withheld: $why") }

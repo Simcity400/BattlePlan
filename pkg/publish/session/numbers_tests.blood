@@ -400,6 +400,10 @@ test "a session ended out of order cannot inherit hours played by a later proces
         let next = on.runs[4].directory.start
         assert !next.carried && !next.candidates.any({ link => link.run == 1 || link.run == 2 })
         if next.join is .Some(link) { assert link.run != 1 && link.run != 2 }
+        // Whoever opens the file offers no later game either.
+        let shown = record.hour.Histories.of(on, mut unpacker)?.runs[4]
+        assert !shown.candidates.any({ link => link.run == 1 || link.run == 2 })
+        if shown.parent is .Some(link) { assert link.run != 1 && link.run != 2 }
         remove_names(one)?
     }
 }

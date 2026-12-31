@@ -36,13 +36,13 @@ pub struct RunLink {
     /// The hour of the save that was loaded.
     pub loaded: Option<i32>
     pub parent: Option<Candidate>
-    /// Whether the parent handed over its totals.
-    pub carried: bool
     pub candidates: Vec<Candidate>
     /// The branch the recorder gave it.
     pub branch: Option<u64>
     /// The runs whose last hour this one read again when it started, by run and hour.
     priv reread: Vec<Candidate>
+    /// Those that it can't go on from by the game's own counters, though its recorder offers them: no other fits better.
+    priv contradicted: Vec<Candidate>
 }
 
 /// All runs of a recording, by number, and how they go on from each other.
@@ -85,6 +85,8 @@ pub struct Join {
     pub hour: i32
     pub parent: u32
     pub child: u32
+    /// Whether what the parent had counted goes on in the child. It does on every line that is shown, sure or not, unless the game's own counters
+    /// contradict it.
     pub carried: bool
     /// Whether the child read the parent's last hour again. That hour stays the parent's.
     pub rereads: bool
@@ -140,18 +142,33 @@ pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.
         let parent: Option<Candidate> = if start.join is .Some(join) { .Some(candidate_of(join)) } else { .None }
         runs.push(RunLink {
             run: run.directory.run, first: start.first, last: run.directory.through, live: !run.directory.finished, loaded: start.loaded
-            parent, carried: start.join is .Some(_) && start.carried
-            candidates: [candidate_of(held) for held in start.candidates], branch: start.branch, reread: []
+            parent, candidates: [candidate_of(held) for held in start.candidates], branch: start.branch, reread: [], contradicted: []
         })
     }
+    for i in 0..runs.len() { if runs[i].likeliest_parent(runs) is .Some(parent) { runs[i].parent = .Some(parent) } }
     for i in 0..runs.len() {
         let offered = runs[i].candidates.clone()
         if runs[i].parent is .Some(parent) { offered.push(parent) }
         for held in offered {
             if recording.reads_again(recording.runs[i], held, mut walker, mut unpacker)? { runs[i].reread.push(held) }
+            if held.evidence.is_open() && recording.contradicts(recording.runs[i], held, mut walker, mut unpacker)? { runs[i].contradicted.push(held) }
         }
     }
     Histories { runs }
+}
+
+/// The parent of a run whose recorder wasn't sure of it, chosen anew among the ones it offers: the recorders up to 31 December 2026 took the one with the
+/// highest number, however long before the save its last hour lies. None where the recorder was sure.
+fn RunLink.likeliest_parent(run: RunLink, runs: [RunLink]) -> Option<Candidate> {
+    if !(run.parent is .Some(recorded) && recorded.evidence.is_open()) { return .None }
+    let offered: Vec<Candidate> = []
+    let hours: Vec<i32> = []
+    for held in run.candidates {
+        let .Some(at) = runs.find_index({ own => own.run == held.run }) else { continue }
+        offered.push(held)
+        hours.push(std.num.min(runs[at].last, held.hour.saturating_sub(1)))
+    }
+    if likeliest(hours) is .Some(best) { .Some(offered[best]) } else { .None }
 }
 
 fn Histories.find(histories: Histories, run: u32) -> Option<u64> {
@@ -225,9 +242,8 @@ priv fn Histories.chain(histories: Histories, branch: u64, choices: [Choice]) ->
             chain.push(Link { at, cut, join: .None })
             return chain
         }
-        let recorded = run.parent is .Some(held) && held.run == parent.run && held.hour == parent.hour
         let join = Join {
-            hour: parent.hour, parent: parent.run, child: run.run, carried: run.carried && recorded
+            hour: parent.hour, parent: parent.run, child: run.run, carried: !run.contradicted.any({ held => held.run == parent.run && held.hour == parent.hour })
             rereads: run.reread.any({ held => held.run == parent.run && held.hour == parent.hour })
         }
         chain.push(Link { at, cut, join: .Some(join) })
