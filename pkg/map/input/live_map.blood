@@ -75,6 +75,8 @@ pub linear struct LiveMap {
     awaits_window: bool = false
     /// The job that finds what a click on the ground opens, until the one that writes that window is in line behind it (`LiveMap.ask_behind_click`).
     opens_behind: Option<u64> = .None
+    /// `LiveMap.set_room_ahead`.
+    has_room_ahead: bool = true
     /// The window for which this turn has asked rows because somebody has clicked, and how long its picture may wait for them.
     rows_for: Option<u64> = .None
     rows_wait: map.view.SoughtWait = map.view.SoughtWait {}

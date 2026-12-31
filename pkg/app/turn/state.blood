@@ -262,6 +262,10 @@ enum Wheeling { Page, Widget(settings.pages.PlacementId) }
 struct Said {
     /// When the system was last asked whether memory is short, and what it said.
     looked_at_room: f64 = -1.0
+    /// `App.has_room_ahead`, as of that look.
+    has_room_ahead: bool = true
+    /// `App.gives_rooms_back` has been followed.
+    has_given_rooms: bool = false
     is_short: bool = false
     laid: Laid = Laid {}
     /// What the user's pages want of a campaign (wanting.blood).

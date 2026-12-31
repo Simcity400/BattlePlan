@@ -279,6 +279,7 @@ priv fn again(name: str, bytes: [u8]) -> str needs { std.tasks.Tasks } {
         "texts" => written<content.texts.localisation.Localisation>(bytes)
         "regions" => written<content.map.regions.StrategicRegions>(bytes)
         "states" => written<(content.map.states.States, Vec<str>)>(bytes)
+        "coasts" => written<Vec<bool>>(bytes)
         "movement" => written<content.map.movement.MovementGround>(bytes)
         "colours" => written<content.map.CountryColors>(bytes)
         "stacks" => written<map.view.StackPlaces>(bytes)

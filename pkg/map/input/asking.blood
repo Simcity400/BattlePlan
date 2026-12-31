@@ -126,7 +126,7 @@ fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move
     let ticket = own.ticket_for(asked, .Some(question))
     // The card and the window of a battle on land each read large tables whole. While they do, one decoded hour for both is less.
     let is_land_battle = what is .Card { ask, .. } && ask is .LandBattle(_) || what is .Window { ask, .. } && ask.selection is .Land(_)
-    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && (is_land_battle || own.ahead_at != .Some(question.shown.at)), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
+    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && own.has_room_ahead && (is_land_battle || own.ahead_at != .Some(question.shown.at)), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
 }
 
 /// Who looks at the hour on the screen. None while the layers don't say so.
@@ -212,7 +212,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
 /// One window of each kind that nobody sees, once behind an opening: the first of a campaign reads definitions, temperatures and pictures that all others have then, and nobody is to wait for that one. Only while the hour stands and nobody waits for
 /// anything; whatever a hand asks for ends it (`MapQueue.put`). It is written on the lane and in the room of the windows that somebody opens.
 fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
-    if own.ahead.is_empty() || own.at is .Film(_) || !own.rests || !own.is_shown_whole || own.is_asked(.Ahead) { return .None }
+    if own.ahead.is_empty() || !own.has_room_ahead || own.at is .Film(_) || !own.rests || !own.is_shown_whole || own.is_asked(.Ahead) { return .None }
     if own.awaits_window || own.awaits_click(true) || own.over[0].any_open() || own.lacks_pictures(given) { return .None }
     if !given.world.is_compared() || !given.world.parts.awaits(own.ahead[0].steps()).is_empty() { return .None }
     let .Some(seen) = own.seen(source) else { return .None }
@@ -300,6 +300,10 @@ pub fn LiveMap.answer_click(mut own: LiveMap, given: map.view.MapGiven, source: 
 }
 /// Tells the map whether a click or battle window is actively waiting to open.
 pub fn LiveMap.set_awaits_window(mut own: LiveMap, waits: bool) { own.awaits_window = waits }
+/// Whether there is memory for what nobody has asked for yet: windows ahead, and the raids that could be started. They are asked for once there is.
+pub fn LiveMap.set_room_ahead(mut own: LiveMap, has_room: bool) { own.has_room_ahead = has_room }
+/// Whether raids that nobody has opened may be worked out: a film has to have them.
+fn LiveMap.may_work_out_raids(own: LiveMap) -> bool { own.has_room_ahead || own.at is .Film(_) }
 /// Whether the lane of the scripts is still at an hour that was left since: what this one lacks would wait for it. While time plays it works ahead, and nobody is behind.
 /// Held against the hour that the map was asked for and not the playhead: at the newest hour of a recording that is being written the playhead goes ahead of the map.
 pub fn LiveMap.works_for_left_hour(own: LiveMap) -> bool { own.rests && own.view_[0].asked.len() == 1 && own.view_[0].scripts.asked is .Some(at) && at.hour != own.view_[0].asked[0].hour }
@@ -458,7 +462,7 @@ fn LiveMap.ask_for_view(mut own: LiveMap, given: map.view.MapGiven, source: map.
     }
     // The raids that could be started come behind the first whole picture: a round can't end while they are worked out, some 0.3 s, and what that picture still lacks would wait for it.
     if !hold_heavy && (own.is_shown_whole || own.at is .Film(_)) && !own.is_asked(.Scripts) {
-        let asked = own.view_[0].asks_scripts(source, given)
+        let asked = own.view_[0].asks_scripts(source, given, own.may_work_out_raids())
         if move asked is .Some(scripts) {
             let ticket = own.ticket(.Scripts)
             return .Some(MapJob { lane: .Scripts, ticket, stands: false, what: .Scripts(move scripts) })

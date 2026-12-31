@@ -165,7 +165,6 @@ pub struct ReadBefore {
     pub defines: Option<view content.defines_values.Defines> = .None
     pub names: Option<view content.names.key_name_products.KeyNameProducts> = .None
     pub states: Option<view content.map.states.States> = .None
-    pub movement: Option<view content.map.movement.MovementMap> = .None
     /// Worked out of the pixels of the map, which takes longer than everything else together.
     pub graph: Option<view content.map.province_graph.ProvinceGraph> = .None
 }
@@ -302,7 +301,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
     match piece {
         .States => .States(part_of(try geography_of(layers, known)))
         .Neighbours => .Neighbours(part_of(try neighbours_of(layers, known)))
-        .Coasts => .Coasts(part_of(try coasts_of(layers, known)))
+        .Coasts => .Coasts(part_of(try content.map.movement.coasts(layers)))
         .Scripted => .Scripted(part_of(try layers.kept_after("scripted-triggers", "1", ["names"], { stack => try content.names.scripted_triggers.read(stack, known.names) })))
         .Ideas => match move (try ideas_of(layers, known)) {
             .Ok(both) => {
@@ -465,15 +464,6 @@ priv fn neighbours_of(layers: content.layers.Layers, known: Known) -> std.BTreeM
     let (graph, _) = content.map.province_graph.ProvinceGraph.read(layers, known.names)?
     graph.neighbor_states(members)?
 }
-priv const COASTAL: u8 = 8
-/// Whether each province lies at a coast.
-priv fn coasts_of(layers: content.layers.Layers, known: Known) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
-    if known.before.movement is .Some(lent) { return coastal(lent) }
-    let terrain = content.map.terrain.read_definitions(layers)?
-    let own = content.map.movement.MovementMap.read_with_terrain(layers, known.defines, terrain)?
-    coastal(own)
-}
-priv fn coastal(ways: content.map.movement.MovementMap) -> Vec<bool> { [ways.terrain(province.to_u32()) is .Some(own) && own.flags & COASTAL != 0 for province in 0..ways.records()] }
 
 pub fn Facts.has_dlc(facts: Facts, name: str) -> bool { facts.dlcs.contains(name) }
 /// Whether the content has a character template of that name, as far as they could be read.
