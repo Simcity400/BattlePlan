@@ -450,11 +450,15 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
         for layer in mount.layers {
             if mods && !(layer.role is .Mod | .Visual) { continue }
             if layer.art_unmounted is .Some(_) { continue }
-            match layer.source {
-                .Folder(root) => add_place(mut all, root, true)
-                .Archive(path) => add_place(mut all, folder_above(path), false)
+            let places: Vec<(LayerSource, Option<str>)> = [(layer.source.clone(), layer.descriptor.clone())]
+            if layer.gave_way is .Some(own) { places.push(own.clone()) }
+            for (source, descriptor) in places {
+                match source {
+                    .Folder(root) => add_place(mut all, root, true)
+                    .Archive(path) => add_place(mut all, folder_above(path), false)
+                }
+                if descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
             }
-            if layer.descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
         }
         if mods && all.is_empty() { return [] }
         if !mods { for folder in held.seen.broken { add_place(mut all, folder, true) } }
