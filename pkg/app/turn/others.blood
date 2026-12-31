@@ -146,17 +146,17 @@ fn App.say_other_maps(a: App, mut said: CutSaid) {
     }
 }
 priv const NO_ROOM_BESIDE: str = "There isn\u{2019}t enough memory for another campaign\u{2019}s map beside this one. It comes back when there is."
-/// What the start of a play takes within its first second, measured with a campaign of 22 years on 16 threads, and what each other campaign takes on top: the hours are filled while every map makes its next ones. Whoever stands without so
+/// What a play takes within its first second, right behind the start of the program, where it is the most: 324 to 363 MB with one campaign and 467 to 533 with two (22 and 8 years, two maps, 16 threads). The hours are filled while every map makes its next ones. Whoever stands without so
 /// much room when somebody presses Play would be ended by Windows.
-priv const A_PLAY: u64 = 340 << 20
-priv const A_PLAY_BESIDE: u64 = 85 << 20
+priv const A_PLAY: u64 = 370 << 20
+priv const A_PLAY_BESIDE: u64 = 170 << 20
 /// What another campaign itself holds, at most, with its map: without it one that has just given way would come back at once.
 priv const ITSELF: u64 = 264 << 20
-/// Whether what is there of others must go, for want of room for the next play. While time plays the hours themselves leave room (`map.view.ROOM_BESIDE`), and behind a play most of it is taken already.
+/// Whether what is there of others must go, for want of room for the next play. While time plays, and behind that, most of it is taken already: then as much has to be left as the hours leave free themselves (`map.view.ROOM_BESIDE`).
 fn App.lacks_room_beside(a: App) -> bool needs { sys.process.Native } {
     let count = 0u64
     for own in a.own.maps.others { if own.state is .Asked | .There { count += 1 } }
-    count > 0 && !a.is_playing() && !sys.process.memory_fits(if a.own.maps.has_played_beside { map.view.ROOM_BESIDE } else { A_PLAY + A_PLAY_BESIDE * count })
+    count > 0 && !sys.process.memory_fits(if a.is_playing() || a.own.maps.has_played_beside { map.view.ROOM_BESIDE } else { A_PLAY + A_PLAY_BESIDE * count })
 }
 priv fn App.has_room_for_one_more(a: App) -> bool needs { sys.process.Native } {
     let count = 1u64
