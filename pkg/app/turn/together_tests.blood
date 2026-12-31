@@ -5,12 +5,17 @@ const GERMANY: u32 = 7
 const ITALY: u32 = 9
 /// What one file holds: starts of the game, each with its number, the hour it begins at, and how many hours it plays. `faster_from`: from this hour on more happened in the game than in
 /// the others', so its counters stand higher.
-priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0, shifted: u32 = 0 }
+priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0, shifted: u32 = 0, is_split: bool = false, other_side: bool = false, language: str = "l_english" }
 
 priv fn session_of(id: u64, mod_version: u8) -> record.records.Session {
     let own = publish.made.a_session(id)
     own.process_start_time = 134_000_000_000_000_000 + id
     own.identity.mods = [record.identity.Mod { id: "1521695605", display_name: "Road To 56", declared_version: "1", hash: [mod_version; 32] }]
+    own
+}
+priv fn session_in(file: Filed, id: u64) -> record.records.Session {
+    let own = session_of(id, file.mod_version)
+    own.identity.language = file.language.clone()
     own
 }
 /// Writes the files and says of each which one stands for all its parts: `a in b`, or `a` alone.
@@ -20,12 +25,12 @@ priv fn told_of(folder: str, files: [Filed]) -> str needs { publish.Outside } fa
         let path = game.text.join_path(folder, "${file.name}.battleplan")
         for at in 0..file.starts.len() {
             let (id, begins, count) = file.starts[at]
-            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, shifted: file.shifted, country: file.country, units: file.units }
+            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, shifted: file.shifted, is_split: file.is_split, other_side: file.other_side, country: file.country, units: file.units }
             let played: Vec<publish.made.Stretch> = [stretch]
             if file.faster_from is .Some(hour) {
                 played = [publish.made.Stretch { count: hour - begins, ..stretch }, publish.made.Stretch { first: publish.made.FIRST + hour, count: begins + count - hour, goes_on: true, units: .Some(9_000), began: .Some(stretch.first), ..stretch }]
             }
-            let segments: Vec<Vec<u8>> = [publish.made.segment_in(file.name_of_campaign, session_of(id, file.mod_version), played)?]
+            let segments: Vec<Vec<u8>> = [publish.made.segment_in(file.name_of_campaign, session_in(file, id), played)?]
             publish.made.add_to_recording(path, std.bytes.of_str(file.name_of_campaign), segments, "session-$id")?
         }
         paths.push(path)
@@ -159,6 +164,18 @@ test "a mod that puts a country before the player's leaves him who he is, and ma
         check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2, country: .Some(GERMANY - 1), shifted: 1 }], "a, b")?
         // With the same content the number says it: two countries can have one tag.
         check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], shifted: 1 }], "a, b")?
+    }
+}
+test "the other side of a civil war is not taken for one's own, whatever else has changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let before = Filed { is_split: true, ..first_years() }
+        let after = Filed { name: "b", starts: [(200, 59, 20)], is_split: true, other_side: true }
+        check_files([before.clone(), after.clone()], "a, b")?
+        // Another language moves no country.
+        check_files([before.clone(), Filed { language: "l_german", ..after.clone() }], "a, b")?
+        check_files([before.clone(), Filed { language: "l_german", other_side: false, ..after.clone() }], "a in b, b in b")?
+        // Another mod may: then only the tag could say it, and two have it.
+        check_files([before, Filed { mod_version: 2, ..after }], "a, b")?
     }
 }
 test "a file says which hours nobody recorded" {

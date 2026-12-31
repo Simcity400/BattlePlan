@@ -145,6 +145,9 @@ pub fn changes(then: Identity, now: Identity) -> Vec<str> {
     if then.coverage_policy != now.coverage_policy { told.push("recorder changed") }
     told
 }
+/// Whether both were made with the same game, mods and DLC, in the same order: then a number of the game's own lists, such as a country's, is the same thing in both. The language and how much the recorder takes in
+/// move none of them.
+pub fn numbers_alike(then: Identity, now: Identity) -> bool { changes(then, Identity { language: then.language.clone(), coverage_policy: then.coverage_policy, ..now.clone() }).is_empty() }
 
 // Joining sessions
 

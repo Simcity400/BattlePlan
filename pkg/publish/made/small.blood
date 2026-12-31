@@ -31,6 +31,9 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     pub named_from: u32 = 0
     /// So many countries a mod has put before all others: their numbers and slots are higher by that, and their tags are the same.
     pub shifted: u32 = 0
+    /// A civil war: the country that comes next has the same tag. And whether it is that one that the player has.
+    pub is_split: bool = false
+    pub other_side: bool = false
 }
 
 /// The first hour reads both. LexicalTokens is read once more against its rule, 30 hours later, and PreferredTactics is left out on its second day.
@@ -67,7 +70,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
         player.name = std.bytes.of_str("player ${stretch.named_from + id}")
-        if stretch.country is .Some(country) && !stretch.looks_on { player.country = stretch.shifted + (if id == 0 { country } else { stretch.others_in ?? country }) }
+        if stretch.country is .Some(country) && !stretch.looks_on { player.country = stretch.shifted + (if stretch.other_side { 1 } else { 0 }) + (if id == 0 { country } else { stretch.others_in ?? country }) }
         players.push(player)
     }
     let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
@@ -85,14 +88,19 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Players, record.tables.Table.Provinces] { given.metrics.table_ns[place_of(table)] = 5 }
     if stretch.country is .Some(country) {
         let player: record.tables.domains.presentation.LocalPlayerRow = record.rows.blank_row(uint.U128.ZERO)?
-        let number = country + stretch.shifted
+        let first = country + stretch.shifted
+        let number = if stretch.other_side { first + 1 } else { first }
         if stretch.looks_on { player.observer_country = number } else { player.country = number }
         let link: record.tables.domains.world.CountryLinkRow = record.rows.blank_row(uint.U128.from_u32(number))?
         link.canonical_slot = number
-        let own: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u32(number))?
-        own.canonical_slot = number
-        own.tag = std.bytes.of_str("C$country")
-        given.tables[place_of(.Countries)] = .Whole(.Countries([own]))
+        let countries: Vec<record.tables.domains.world.CountryRow> = []
+        for slot in first..first + (if stretch.is_split { 2 } else { 1 }) {
+            let own: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u32(slot))?
+            own.canonical_slot = slot
+            own.tag = std.bytes.of_str("C$country")
+            countries.push(own)
+        }
+        given.tables[place_of(.Countries)] = .Whole(.Countries(countries))
         given.tables[place_of(.LocalPlayer)] = .Whole(.LocalPlayer([player]))
         given.tables[place_of(.CountryLinks)] = .Whole(.CountryLinks([link]))
     }
@@ -149,8 +157,23 @@ pub fn segment_in(name: str, move started: record.records.Session, stretches: [S
     out
 }
 
+/// Whoever opens the recording asks once more which run each one goes on from, and gets what its recorder wrote: the run, the hour, the evidence and all that may be meant. How many had an answer. Fails a test when one is another.
+pub fn count_asked_alike(path: str) -> u64 needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+    defer on.close()
+    let (told, asked) = (record.hour.recorded_links(on), record.hour.recorded_links(on))
+    let count = record.hour.ask_again(on, mut asked, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+    for at in 0..told.len() { assert asked[at].parent == told[at].parent && asked[at].candidates == told[at].candidates }
+    count
+}
+
 /// How many hours of the recording at `path` hold the provinces as the game had them. Fails a test when one doesn't.
 pub fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
+    // Every recording that a test makes is asked, so that the reader's question and the writer's stay one.
+    let alike = try count_asked_alike(path)
+    assert alike.is_ok()
     count_with_keys(path, 39)?
 }
 

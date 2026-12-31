@@ -131,11 +131,8 @@ pub fn NoLine.text(refused: NoLine) -> str { "${refused.name}: ${refused.detail}
 
 fn candidate_of(parent: record.file.Parent) -> Candidate { Candidate { run: parent.run, hour: parent.hour, evidence: EVIDENCE[parent.evidence.to_u64()] } }
 
-/// Reads how the runs go on from each other. The game's own counters are read only where a run may have read an hour again. Refused when
-/// they can't be read just now: the histories would be other ones without them.
-pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> Histories needs { record.file.Reading } fails { record.file.Refused } {
-    let walker = recording.container.walker()
-    defer walker.close()
+/// How the runs go on from each other as the file has it.
+pub fn recorded_links(recording: record.file.Recording) -> Vec<RunLink> {
     let runs: Vec<RunLink> = []
     for run in recording.runs {
         let start = run.directory.start
@@ -145,6 +142,16 @@ pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.
             parent, candidates: [candidate_of(held) for held in start.candidates], branch: start.branch, reread: [], contradicted: []
         })
     }
+    runs
+}
+
+/// Reads how the runs go on from each other. The game's own counters are read only where a run may have read an hour again. Refused when
+/// they can't be read just now: the histories would be other ones without them.
+pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> Histories needs { record.file.Reading } fails { record.file.Refused } {
+    let walker = recording.container.walker()
+    defer walker.close()
+    let runs = recorded_links(recording)
+    let _ = ask_again(recording, mut runs, mut unpacker)?
     for i in 0..runs.len() { if runs[i].likeliest_parent(runs) is .Some(parent) { runs[i].parent = .Some(parent) } }
     for i in 0..runs.len() {
         let offered = runs[i].candidates.clone()

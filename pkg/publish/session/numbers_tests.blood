@@ -20,6 +20,7 @@ priv fn end_whole(places: Places) -> str needs { publish.Outside } fails { publi
     let ended = finish_all(places)?
     if !ended.errors.is_empty() || !ended.concerns.is_empty() || ended.recordings.len() != 1 { fail publish.Failed { why: std.text.join([std.text.join(ended.errors, "; "), std.text.join(ended.concerns, "; ")], " | ") } }
     assert record.journal.segments(places.campaign(CAMPAIGN))?.is_empty() && kept_in(places.campaign(CAMPAIGN))?.is_empty()
+    let _ = publish.made.count_asked_alike(ended.recordings[0])?
     ended.recordings[0].clone()
 }
 
@@ -404,6 +405,31 @@ test "a session ended out of order cannot inherit hours played by a later proces
         let shown = record.hour.Histories.of(on, mut unpacker)?.runs[4]
         assert !shown.candidates.any({ link => link.run == 1 || link.run == 2 })
         if shown.parent is .Some(link) { assert link.run != 1 && link.run != 2 }
+        remove_names(one)?
+    }
+}
+
+test "hours of a later game that end nearer before the save are not taken for the earlier game's, when the file is written and when it is opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("nearer-later")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two, three) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"), session_at(folder.path(), "3"))
+        lay(one, 0, 3, [stretch(1, 0, 7, 0)], true)?
+        let _ = end_whole(one)?
+        // Nobody recorded the hour before 40. The later game ends at 22, the earlier one at 7.
+        let later = publish.made.a_session(1)
+        later.process_start_time += 1
+        let segment = publish.made.segment_in(CAMPAIGN, move later, [stretch(1, 20, 3, 71)])?
+        publish.made.write_journal(three.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+        let _ = end_whole(three)?
+        lay(two, 0, 2, [stretch(1, 5, 3, 72), stretch(2, 40, 2, 73)], true)?
+        let path = end_whole(two)?
+        assert publish.made.count_asked_alike(path)? == 2
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_newest(path, mut unpacker)?
+        defer on.close()
+        assert record.hour.Histories.of(on, mut unpacker)?.runs[3].parent is .Some(link) && link.run == 2
         remove_names(one)?
     }
 }

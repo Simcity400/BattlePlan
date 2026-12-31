@@ -19,6 +19,7 @@ priv fn seen_after(folder: str, plays: [Played]) -> str needs { publish.Outside 
         let ended = with_recorder(folder, { naming, lent => try finalize_session(places, Live.new(), naming, lent, { _ => .Recording }, { => true }) })?
         assert ended.errors == [] && ended.recordings.len() == 1
         path = ended.recordings[0].clone()
+        let _ = publish.made.count_asked_alike(path)?
     }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -63,4 +64,51 @@ test "a later save, after days without the recorder" {
 }
 test "an earlier save, and then one behind days without the recorder" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 10), loaded(3, 160)], "0-139 160-179 | 0-9 10-29")? }
+}
+
+/// The recording that `seen_after` leaves, open at its last save, with its last run as a recorder until 31 December 2026 wrote it: it named only the second one.
+priv fn as_once_written(folder: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { publish.Outside } fails { publish.Failed, record.file.Refused, record.file.NotOpened, std.sys.IoError } {
+    let .Some(path) = locate(game.text.join_path(folder, "recordings"), CAMPAIGN)? else { fail publish.Failed { why: "no recording" } }
+    let on = record.file.Recording.open(path, mut unpacker)?
+    let named = record.file.Parent { run: 1, hour: publish.made.FIRST + 160, evidence: 4 }
+    on.runs[2].directory.start.join = .Some(named)
+    on.runs[2].directory.start.candidates = [named]
+    on
+}
+priv fn hours_shown(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> str needs { publish.Outside } fails { record.file.Refused, record.hour.NoLine } {
+    let .Some(shown) = record.hour.Histories.of(on, mut unpacker)?.opening([])? else { return "nothing" }
+    shown_hours(shown)
+}
+test "a recording that never named the nearest run shows its hours all the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // Each start of the game by itself, and all three loads in one start.
+        let ways: Vec<Vec<Played>> = [[whole(), loaded(2, 10), loaded(3, 160)], [Played { stretches: [from_start(1, 140), from_save(2, 10, 20), from_save(3, 160, 20)] }]]
+        for plays in ways {
+            let folder = std.r#test.TempDir.with_prefix("once-written")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            assert seen_after(folder.path(), plays)? == "0-139 160-179 | 0-9 10-29"
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = as_once_written(folder.path(), mut unpacker)?
+            defer on.close()
+            assert hours_shown(on, mut unpacker)? == "0-139 160-179"
+            let links = record.hour.recorded_links(on)
+            assert record.hour.ask_again(on, mut links, mut unpacker)? == 1 && [held.run for held in links[2].candidates] == [0u32, 1]
+        }
+    }
+}
+priv fn without_clock(mut directory: record.file.RunDirectory) { directory.tables.retain({ table => table.table != .Recorded(record.tables.Table.Clock.id()) }) }
+test "where the clock of the same game can't be read, the file's own answer stays" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("no-clock")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let _ = seen_after(folder.path(), [Played { stretches: [from_start(1, 140), from_save(2, 10, 20), from_save(3, 160, 20)] }])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = as_once_written(folder.path(), mut unpacker)?
+        defer on.close()
+        without_clock(mut on.runs[1].directory)
+        let links = record.hour.recorded_links(on)
+        assert record.hour.ask_again(on, mut links, mut unpacker)? == 0 && [held.run for held in links[2].candidates] == [1u32]
+    }
 }

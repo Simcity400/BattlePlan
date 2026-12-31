@@ -1,10 +1,6 @@
 /// Which run a new one goes on from: the one before it on its branch, or the one from which the save was loaded.
 namespace publish.live
 
-/// A run of the recording and its last hour.
-@derive(Copy)
-priv struct Written { started: record.session.RunStarted, through: i32 }
-
 /// How the new run starts. The store holds its first hour, and the recording every run before it.
 fn LiveWriter.found_join(writer: LiveWriter, run: RunNow, start: record.records.BranchStart) -> record.file.RunStart needs { publish.Outside } fails { Failed } {
     let joined = record.file.RunStart { first: run.first_hour, branch: .Some(run.branch), loaded: if start.reason == .LoadSignal { start.loaded_hour } else { .None }, ..record.file.RunStart.nowhere() }
@@ -18,52 +14,37 @@ fn LiveWriter.found_join(writer: LiveWriter, run: RunNow, start: record.records.
 }
 
 priv fn LiveWriter.join_in(writer: LiveWriter, container: record.file.Container, run: RunNow, start: record.records.BranchStart, move joined: record.file.RunStart) -> record.file.RunStart needs { publish.Outside } fails { Failed } {
-    let runs: Vec<Written> = []
-    for started in writer.runs { if container.runs.find_index({ held => held.run == started.run }) is .Some(at) { runs.push(Written { started, through: container.runs[at].through }) } }
-    if last_of(runs, { held => held.started.branch == run.branch }) is .Some(before) {
-        joined.join = parent_of(before.started.run, before.through + 1, .Process)
+    let runs: Vec<record.hour.RunHours> = []
+    for started in writer.runs { if container.runs.find_index({ held => held.run == started.run }) is .Some(at) { runs.push(record.hour.RunHours { run: started.run, branch: started.branch, first: started.first_hour, through: container.runs[at].through }) } }
+    for back in 0..runs.len() {
+        let before = runs[runs.len() - 1 - back]
+        if before.branch != run.branch { continue }
+        joined.join = parent_of(record.hour.Candidate { run: before.run, hour: before.through + 1, evidence: .Process })
         joined.carried = true
         return joined
     }
-    let (earlier, unseen, starts, own) = writer.hours_of_branches(runs, run, start)
+    let own_load = writer.own_load_of(run.branch)
+    let asking = record.hour.Asking.of(start, run.first_hour, writer.known.branches, runs, writer.known.gaps) { known => writer.branch_began_later(known, own_load) }
     let seen = record.hour.Counters.in_store(writer.store)
-    let link = record.hour.found_link(earlier, unseen, starts, own, seen) { branch, hour => counters_at(container, runs, branch, hour)? }?
-    let .Some(parent) = link.parent else { return joined }
-    let .Some(at) = earlier.find_index({ held => held.start.id == parent }) else { return joined }
-    let hour = if link.evidence == .Process { earlier[at].last + 1 } else { record.hour.join_hour(start, run.first_hour) }
+    let link = record.hour.found_link(asking.earlier, asking.unseen, asking.starts, asking.own, seen) { branch, hour => counters_at(container, runs, branch, hour)? }?
+    let (parent, candidates) = asking.joins(link, runs)
     // Of these somebody has still to choose one, so none hands its totals over.
-    let is_open = link.evidence.is_open()
-    if is_open {
-        for branch in link.candidates {
-            if run_before(runs, branch, hour) is .Some(candidate) && parent_of(candidate, hour, link.evidence) is .Some(possible) { joined.candidates.push(possible) }
-        }
-    }
-    if run_before(runs, parent, hour) is .Some(before) {
-        joined.join = parent_of(before, hour, link.evidence)
-        joined.carried = !is_open
+    for one in candidates { if parent_of(one) is .Some(possible) { joined.candidates.push(possible) } }
+    if parent is .Some(before) {
+        joined.join = parent_of(before)
+        joined.carried = !link.evidence.is_open()
     }
     joined
 }
 
 /// As the start of a run names another one. None for what a user chose: no file holds that.
-priv fn parent_of(run: u32, hour: i32, evidence: record.hour.Evidence) -> Option<record.file.Parent> { if evidence.code() is .Some(code) { .Some(record.file.Parent { run, hour, evidence: code }) } else { .None } }
-
-priv fn last_of(runs: [Written], wanted: Written -> bool) -> Option<Written> {
-    for back in 0..runs.len() {
-        let held = runs[runs.len() - 1 - back]
-        if wanted(held) { return .Some(held) }
-    }
-    .None
-}
-
-/// The last run of a branch that began before `hour`.
-priv fn run_before(runs: [Written], branch: u64, hour: i32) -> Option<u32> { if last_of(runs, { held => held.started.branch == branch && held.started.first_hour < hour }) is .Some(found) { .Some(found.started.run) } else { .None } }
+priv fn parent_of(found: record.hour.Candidate) -> Option<record.file.Parent> { if found.evidence.code() is .Some(code) { .Some(record.file.Parent { run: found.run, hour: found.hour, evidence: code }) } else { .None } }
 
 /// The game's own counters at an hour of a branch. None when they are damaged. What only can't be read just now fails, and the run begins when it is
 /// tried again: the join that is written stays in the recording for good.
-priv fn counters_at(container: record.file.Container, runs: [Written], branch: u64, hour: i32) -> Option<record.hour.Counters> needs { publish.Outside } fails { Failed } {
-    let .Some(held) = last_of(runs, { one => one.started.branch == branch && one.started.first_hour <= hour && hour <= one.through }) else { return .None }
-    let .Some(at) = container.runs.find_index({ listed => listed.run == held.started.run }) else { return .None }
+priv fn counters_at(container: record.file.Container, runs: [record.hour.RunHours], branch: u64, hour: i32) -> Option<record.hour.Counters> needs { publish.Outside } fails { Failed } {
+    let .Some(held) = record.hour.run_with(runs, branch, hour) else { return .None }
+    let .Some(at) = container.runs.find_index({ listed => listed.run == runs[held].run }) else { return .None }
     let read = try container.read_run(container.runs[at])
     let run = match move read {
         .Ok(run) => move run
@@ -72,37 +53,4 @@ priv fn counters_at(container: record.file.Container, runs: [Written], branch: u
     let unpacker = container.unpacker()
     defer unpacker.close()
     record.hour.Counters.of_run(container, run, hour, mut unpacker) catch { why => fail .Recording(.Held(why)) }
-}
-
-/// The hours that each branch has: those of earlier branches with recorded ones, the hours of others that are known to be missing,
-/// the numbers of all branches, and the hours of the run's own.
-priv fn LiveWriter.hours_of_branches(writer: LiveWriter, runs: [Written], run: RunNow, start: record.records.BranchStart) -> (Vec<record.hour.BranchHours>, Vec<(u64, i32, i32)>, Vec<u64>, record.hour.BranchHours) {
-    let own_load = writer.own_load_of(run.branch)
-    let all: Vec<record.hour.BranchHours> = [record.hour.BranchHours { start: known, first: std.i32.MAX, last: std.i32.MIN, recorded: [] } for known in writer.known.branches if !writer.branch_began_later(known, own_load)]
-    for held in runs {
-        let .Some(at) = all.find_index({ hours => hours.start.id == held.started.branch }) else { continue }
-        all[at].recorded.push((held.started.first_hour, held.through))
-        all[at].first = std.num.min(all[at].first, held.started.first_hour)
-        all[at].last = std.num.max(all[at].last, held.through)
-    }
-    for gap in writer.known.gaps {
-        let .Some(at) = all.find_index({ hours => hours.start.id == gap.branch }) else { continue }
-        all[at].first = std.num.min(all[at].first, gap.first_hour)
-        all[at].last = std.num.max(all[at].last, gap.last_hour)
-    }
-    let starts = [hours.start.id for hours in all]
-    let own = record.hour.BranchHours { start, first: std.i32.MAX, last: std.i32.MIN, recorded: [] }
-    let (earlier, unseen): (Vec<record.hour.BranchHours>, Vec<(u64, i32, i32)>) = ([], [])
-    for hours in move all {
-        if hours.start.id == run.branch { own = hours } else if hours.recorded.is_empty() {
-            if hours.first <= hours.last { unseen.push((hours.start.id, hours.first, hours.last)) }
-        } else if hours.start.id < run.branch {
-            hours.recorded.sort()
-            earlier.push(hours)
-        }
-    }
-    own.recorded.push((run.first_hour, run.first_hour))
-    own.first = std.num.min(own.first, run.first_hour)
-    own.last = std.num.max(own.last, run.first_hour)
-    (earlier, unseen, starts, own)
 }
