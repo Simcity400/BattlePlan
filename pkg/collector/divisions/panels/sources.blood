@@ -253,16 +253,14 @@ fn Commons.refresh_filter(mut commons: Commons) needs { engine.memory.Game } {
 /// What has to be read of all that is shared. **Vouched for by** `MODIFIER_TREES` at the country or the leader, `PANEL_STATES` at the number of the state, and `variants.terrain` at the design.
 fn Commons.torn(commons: Commons, hour: Hour) -> Vec<Torn> needs { collector.timing.Marking } {
     let torn: Vec<Torn> = []
+    // Hardly any was touched, and there are thousands: so who was is taken once.
+    let (states, trees, designs) = (collector.observe.changes.raids.PANEL_STATES.touched_since(hour.since), collector.observe.changes.leaders.MODIFIER_TREES.touched_since(hour.since), hour.variants.terrain.touched_since(hour.since))
     for i in 0..commons.common.len() {
         let one = commons.common[i].asked
-        let stands = if one.kind == STATE { is_same(collector.observe.changes.raids.PANEL_STATES, one.owner >> 32, hour.since) } else { is_same(collector.observe.changes.leaders.MODIFIER_TREES, one.at, hour.since) }
+        let stands = if one.kind == STATE { states.is_same(one.owner >> 32) } else { trees.is_same(one.at) }
         if !stands || commons.common[i].content.is_none() { torn.push(Torn { is_design: false, place: i }) }
     }
-    let quiet = hour.since != 0 && hour.variants.terrain.is_quiet(hour.since)
-    for i in 0..commons.designs.len() {
-        if commons.designs[i].content.is_some() && (quiet || is_same(hour.variants.terrain, commons.designs[i].asked.at, hour.since)) { continue }
-        torn.push(Torn { is_design: true, place: i })
-    }
+    for i in 0..commons.designs.len() { if commons.designs[i].content.is_none() || !designs.is_same(commons.designs[i].asked.at) { torn.push(Torn { is_design: true, place: i }) } }
     torn
 }
 fn Commons.asked(commons: Commons, torn: Torn) -> Asked { if torn.is_design { commons.designs[torn.place].asked } else { commons.common[torn.place].asked } }
