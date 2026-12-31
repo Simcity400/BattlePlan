@@ -483,10 +483,30 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
             hit = .Some(HitShape { form: info.hit, position: corner, viewport, shape: .Sprite { size: extent, frame: shown, physical }, clip: own.clip, alpha: .Some(alpha), within: walk.within })
         }
         // The pointer finds a bar where it stands, turned as it is drawn.
-        let place = if walk.out.parts[part.to_u64()].kind is .Progress { geometry, .. } { turned(rect, geometry) } else { rect }
+        let place = if measured.kind is .MaskedShield { mask, .. } {
+            shield_region(corner, measured.texture, mask, own.scale)
+        } else if walk.out.parts[part.to_u64()].kind is .Progress { geometry, .. } {
+            turned(rect, geometry)
+        } else { rect }
         walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect: place, clip: own.clip, disabled: state is .Disable, hit })
     }
     .Some((part, info.hit))
+}
+
+/// A shield accepts points strictly inside its overlay and within the centred
+/// mask, including its last coordinate. The game compares the pointer with
+/// the overlay's unscaled dimensions and divides by scale for the mask test.
+/// The overlay tile's one-pixel drawing adjustment is not part of the hit.
+fn shield_region(corner: [i32; 2], overlay: [i32; 2], mask: [i32; 2], scale: f32) -> [f32; 4] {
+    let rect = [0.0f32; 4]
+    for axis in 0u64..2 {
+        let offset = ((overlay[axis] - mask[axis]) / 2).to_f32()
+        let start = std.num.max(1.0f32, (offset * scale).ceil())
+        let end = std.num.min(overlay[axis].to_f32(), ((offset + mask[axis].to_f32() + 1.0f32) * scale).ceil())
+        rect[axis] = corner[axis].to_f32() + start
+        rect[axis + 2] = std.num.max(0.0f32, end - start)
+    }
+    rect
 }
 priv const QUARTER: f32 = 1.5708
 /// A rectangle turned a quarter about the pivot of its part. Other angles leave it: the game's files turn no bar by another one.

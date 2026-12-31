@@ -106,12 +106,15 @@ test "a level needs the technologies of all levels below it" {
     assert why_not(try reach(.None, 1, .None)) == "The upgrade is not in the recorded content" && why_not(try reach(design, 4, .Some(.Err("no technologies")))) == "no technologies"
     assert level_above(design, 0, .Some(without.clone()))? == 2 && level_above(design, 0, .Some(with_it.clone()))? == 5
     let at = Edit.default()
-    let up = at.level_press("armor", .Some(2), 2, 10)
-    let down = at.level_press("armor", .Some(2), 6, 2)
+    let up = at.level_press("armor", .Some(2), 2, .Some(10))
+    let down = at.level_press("armor", .Some(2), 6, .None)
     assert up.act == .Show(at.leveled("armor", 3, .Some(2)).text())
     assert up.with(map.windows.host.Modifiers { ctrl: true }) == .Show(at.leveled("armor", 7, .Some(2)).text())
     assert up.with(map.windows.host.Modifiers { shift: true }) == .Show(at.leveled("armor", 10, .Some(2)).text())
-    assert down.with(map.windows.host.Modifiers { ctrl: true }) == .Show(at.text())
+    assert down.act == .Show(at.leveled("armor", 5, .Some(2)).text())
+    assert down.with(map.windows.host.Modifiers { ctrl: true }) == .Show(at.leveled("armor", 1, .Some(2)).text())
+    assert down.with(map.windows.host.Modifiers { shift: true }) == .Show(at.leveled("armor", 0, .Some(2)).text())
+    assert up.with(map.windows.host.Modifiers { ctrl: true, shift: true }) == up.with(map.windows.host.Modifiers { shift: true })
     assert can_raise(design, 1, without)? && !can_raise(design, 2, without)? && can_raise(design, 4, with_it)? && !can_raise(design, 5, with_it)?
 }
 test "the older designers offer to save, or only another name, or say what they do not know" {
@@ -190,10 +193,38 @@ test "ship hit chances use the squared profile ratio and the defined minimum" {
     assert hit_chance(10_000, 1_000_000, 11_000, 0) == 1
 }
 
+test "classic manufacturer slots use the equipment class before its broader family" {
+    let air = game.values.native.equipment_type.PLANE_MASK
+    let navy = game.values.native.equipment_type.SHIP_MASK
+    assert manufacturer_slot(4 | 8, 0x8_0000) == .Some("GFX_idea_slot_tank_manufacturer")
+    for category in [8u64, 16, 32, game.values.native.equipment_type.TRAIN_MASK] {
+        assert manufacturer_slot(category | air, 0) == .Some("GFX_idea_slot_materiel_manufacturer")
+    }
+    assert manufacturer_slot(air, 0x8_0000) == .Some("GFX_idea_slot_materiel_manufacturer")
+    assert manufacturer_slot(air | navy, 0) == .Some("GFX_idea_slot_aircraft_manufacturer")
+    assert manufacturer_slot(navy, 0) == .Some("GFX_idea_slot_naval_manufacturer")
+    assert manufacturer_slot(0x8_0000, 0) is .None
+}
+
+test "a classic design with an unfamiliar manufacturer still shows the other controls" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = w size = { width = 100 height = 50 } buttonType = { name = roster quadTextureSprite = GFX_button } buttonType = { name = save quadTextureSprite = GFX_button position = { x = 30 y = 0 } } }")?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = map.windows.host.Form.new()
+        form.begin(given, "w", map.windows.host.WindowView {})
+        write_empty_slot(mut form, given, "roster", "prototype", 0, 0)
+        form.press("save", map.windows.host.Press { act: .Save })
+        assert form.finish(given)? == .New
+        let .Some(shown) = form.composition() else { assert false; return }
+        assert shown.regions.len() == 1 && shown.regions[0].path.ends_with("save")
+    }
+}
+
 test "classic upgrade hover matches the game tooltip" {
     let d = "$"
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
-        ("HEADER", "\u{11}H${d}KEY${d}\u{11}!"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
+        ("HEADER", "\u{11}H${d}KEY${d}\u{11}!\n"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
         ("VALUE_CLICK_ADD_1", "Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_2", "Ctrl+Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_3", "Shift+Click to add +${d}NUM${d}")
         ("VALUE_CLICK_SUB_1", "Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_2", "Ctrl+Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_3", "Shift+Click to subtract -${d}NUM${d}")
     ])?

@@ -267,6 +267,13 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
             let (title, body) = first_line(save)
             form.hover("save_button", map.windows.host.Hover { title, body: non_empty(.Some(body)), later })
         }
+    } else if !buttons.save_enabled() {
+        // The classic window explains a disabled Save only.
+        if design.save is .Ok(0) {
+            form.hover("save_button", map.windows.host.Hover { title: text_or_key(texts, "DESIGNER_NO_CHANGES") })
+        } else if enough == .Some(false) {
+            form.hover("save_button", map.windows.host.Hover { title: text_or_key(texts, "DESIGNER_EXPENSIVE") })
+        }
     }
     let name_field = if kind.is_modular() { "equipments/name" } else { "variant_name" }
 
@@ -506,12 +513,16 @@ priv fn Site.write_renewal(site: Site, mut form: map.windows.host.Form, design: 
     let path = renewal_path(site.hour.kind)
     // An empty manufacturer slot still has the disabled upgrade arrow.
     if design.teams is .None || design.company is .Unknown { .. } { return form.hide(path) }
-    let body: Option<str> = match design.renewable {
-        .Ok(.Some(_)) => .Some(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO"))
-        .Ok(.None) => .Some(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_NO_UPGRADE_ALREADY_ASSIGNED_MIO"))
-        .Err(_) => .None
+    let enabled = !site.is_licensed() && design.renewable is .Ok(.Some(_))
+    if !enabled { form.change(path) { mut own => own.enabled = .Some(false) } }
+    let body: Option<str> = .None
+    if design.renewable is .Ok(_) {
+        let key = if enabled { "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO" } else { "INDUSTRIAL_ORG_TOOLTIP_NO_UPGRADE_ALREADY_ASSIGNED_MIO" }
+        let line = text_or_key(texts, key)
+        // The game appends the variant notice even when the arrow is disabled.
+        if !site.hour.kind.is_modular() { line.push(" "); line.push(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_CREATE_VARIANT")) }
+        body = .Some(line)
     }
-    if site.is_licensed() || !(design.renewable is .Ok(.Some(_))) { form.change(path) { mut own => own.enabled = .Some(false) } }
     form.hover(path, map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_HEADER"), body, later: written(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_DELAYED"), missing: if design.renewable is .Err(why) { [why.clone()] } else { [] } })
 }
 fn renewal_path(kind: Kind) -> str { if kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" } }
@@ -535,7 +546,11 @@ fn upgrade_hover(texts: content.texts.localisation.Localisation, tag: str, key: 
     if tank is .Some(hints) { return if is_up { hints.up.clone() } else { hints.down.clone() } }
     let hover = upgrade_description(texts, tag, key, label)
     let lines = upgrade_clicks(texts, is_up)
-    if !lines.is_empty() { hover.body = .Some("\n${std.text.join(lines, "\n")}") }
+    if !lines.is_empty() {
+        // The host supplies the line break that ends HEADER.
+        if hover.title.ends_with("\n") { hover.title = hover.title[..hover.title.len() - 1].clone() }
+        hover.body = .Some("\n${std.text.join(lines, "\n")}")
+    }
     hover
 }
 /// The buttons beside a level. Without `step` neither leads anywhere.
@@ -632,17 +647,39 @@ priv fn Site.company_hover(site: Site, design: Design) -> map.windows.host.Hover
 }
 fn Site.is_licensed(site: Site) -> bool { has_origin(site.hour.design.origin_link) }
 
+/// Empty slot in the classic designer. Only the generic check uses the
+/// current type before falling back to a parent.
+fn manufacturer_slot(categories: u64, direct: u64) -> Option<str> {
+    if categories & 4 != 0 { return .Some("GFX_idea_slot_tank_manufacturer") }
+    if categories & 0x8000_0038 != 0 || direct & 0x8_0000 != 0 { return .Some("GFX_idea_slot_materiel_manufacturer") }
+    if categories & game.values.native.equipment_type.PLANE_MASK != 0 { return .Some("GFX_idea_slot_aircraft_manufacturer") }
+    if categories & game.values.native.equipment_type.SHIP_MASK != 0 { return .Some("GFX_idea_slot_naval_manufacturer") }
+    .None
+}
+
+fn write_empty_slot(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, roster: str, key: str, categories: u64, direct: u64) {
+    let .Some(sprite) = manufacturer_slot(categories, direct) else {
+        form.warn("Unknown manufacturer category for equipment '$key'.")
+        return form.hide(roster)
+    }
+    form.sprite(given, roster, sprite)
+}
+
 /// The window of an older designer, but for what lies in it.
 priv fn Site.write_older(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery, name: str) {
     let given = site.given.given
     form.hide("equipment_select_model")
     form.text(given, "variant_name", name)
     let roster = "change_design_team/open_roster"
-    if design.company is .None {
-        if design.teams is .None { form.hide("change_design_team") } else { form.hover(roster, site.company_hover(design)) }
-        return
+    match design.company {
+        .None => {
+            if design.teams is .None { return form.hide("change_design_team") }
+            let direct = site.database.category(site.database.equipment[site.hour.at])
+            write_empty_slot(mut form, given, roster, design.key, design.categories, direct)
+        }
+        .Unknown { .. } => form.sprite(given, roster, "GFX_idea_unknown")
+        .Known(_) => if scenery.emblem is .Some(sprite) { form.sprite(given, roster, sprite) }
     }
-    if design.company is .Unknown { .. } { form.sprite(given, roster, "GFX_idea_unknown") } else if scenery.emblem is .Some(sprite) { form.sprite(given, roster, sprite) }
     form.hover(roster, site.company_hover(design))
 }
 /// The older designers' own view with its levels, and the list of what they change.
@@ -1067,12 +1104,8 @@ fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Design, 
     form.rows(given, path, asks) { at, mut own =>
         own.text(given, "label", labels[at])
         own.text(given, "count", lines[at].value ?? BLANK)
+        // Both designers accept a hover only on the stat label.
         own.hover("label", hovers[at].clone())
-        // The game explains the name alone (run13, run25). The older windows' entries are explained all over.
-        if template != STAT_ENTRY {
-            own.hover("", hovers[at].clone())
-            own.hover("count", hovers[at].clone())
-        }
     }
 }
 /// A side of a grid's slot in pixels.
