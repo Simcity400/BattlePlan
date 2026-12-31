@@ -41,8 +41,6 @@ pub struct WindowHour {
     pub at: record.file.RunHour
     /// The jump that it was read after: set it before `CombatWindow.offer`.
     pub seek: u64 = 0
-    /// When it was there, by the clock of `std.perf.now_ns`. 0: nobody has noted it.
-    pub made_ns: u64 = 0
     /// The hours in which nothing changes that it was read from. A window that tells the time stands for its own hour.
     pub held: record.hour.Held
     read: WindowRead

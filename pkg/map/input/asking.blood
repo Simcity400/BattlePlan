@@ -362,16 +362,7 @@ fn kind_of(selection: map.reads.combat.Selection) -> u64 {
 }
 /// The first rows of what somebody has clicked are asked for: at rest the picture of this turn waits for them, if a window of the kind is usually there in time.
 priv fn LiveMap.wait_for_rows_of(mut own: LiveMap, slot: u64, selection: map.reads.combat.Selection) {
-    let kind = kind_of(selection)
-    own.rows_took[kind].asked = std.perf.now_ns()
-    if own.rests && own.rows_wait.has_room_for(own.rows_took[kind]) { own.rows_for = .Some(slot) }
-}
-/// The rows that were asked for last of this kind are there, or came before anybody took them in.
-fn LiveMap.note_took(mut own: LiveMap, kind: u64, made: u64) {
-    if own.rows_took[kind].asked == 0 { return }
-    let since = own.rows_took[kind].asked
-    own.rows_took[kind].comes(made.saturating_sub(since))
-    own.rows_took[kind].asked = 0
+    if own.rests && own.rows_wait.has_room_for(own.rows_took[kind_of(selection)]) { own.rows_for = .Some(slot) }
 }
 /// The open window once more, when its pictures have just gone into the still map: the next round begins with it. `world`: with these pictures.
 pub fn LiveMap.window_again(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> {
@@ -622,7 +613,8 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         .Card(made) => own.card.take(ticket, move made)
         .Pointer(told_) => own.take_pointer(move told_)
         .Window(made) => {
-            own.note_took(kind_of(made.ask.selection), made.made_ns)
+            // Those of a click at rest alone: while time plays the rooms are cold, and a refresh is quicker than what somebody opens.
+            if own.rests && own.over[0].windows[window_of(made.ask.selection)].awaits_first() { own.rows_took[kind_of(made.ask.selection)].comes(made.elapsed_ns) }
             own.offer_window(move made)
         }
         .Names(index) => own.offer_names(move index)

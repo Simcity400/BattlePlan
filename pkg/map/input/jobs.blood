@@ -502,7 +502,6 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             }
             if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
             made.ask.is_unseen = false
-            made.made_ns = std.perf.now_ns()
             if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }
