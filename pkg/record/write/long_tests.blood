@@ -294,8 +294,8 @@ priv fn write_big_hour(mut writer: Writer, hour: i32, columns: u64, bytes: u64) 
     writer.end_hour(0, hour)?
 }
 
-/// The first cell that is another than was written, or why the recording can't be read.
-priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64) -> str needs { record.file.Reading } {
+/// The first cell that is another than was written, or why the recording can't be read. Of every column, or of every third from `part` on.
+priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64, part: Option<u64> = .None) -> str needs { record.file.Reading } {
     let read = try {
         let container = record.file.Container.open(path, .Today)?
         defer container.close()
@@ -305,6 +305,7 @@ priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64) -> s
         let found = if directory.through != to - 1 { "ends at ${directory.through}" } else { "" }
         for hour in first..to {
             for at in 0..columns {
+                if part is .Some(own) && at % 3 != own { continue }
                 if !found.is_empty() { break }
                 let cells = record.write.hours.cells_at(container, directory, 0, .Value(at.to_u16()), hour, mut unpacker)?
                 if cells.len() == 0 || cells.bytes(0) != big_value(at, hour, bytes).view_of() { found = "column $at at hour $hour is another" }
@@ -315,21 +316,43 @@ priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64) -> s
     match read { .Ok(found) => found, .Err(why) => why.text() }
 }
 
-test "much that waits between two commits is written early and reads back" {
+/// 24 columns of 200 KB an hour: none reaches the most of one column before all together are too much. How much waited at most, and how long the file was before the run ended.
+priv fn write_much() -> (u64, u64) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    begin_big(mut writer, 1_012, 24)?
+    let most: u64 = 0
+    for hour in 1_012..1_045i32 {
+        write_big_hour(mut writer, hour, 24, 200_000)?
+        most = std.num.max(most, writer.held().waiting)
+    }
+    let length = writer.len()
+    writer.finish_run(0, [])?
+    (most, length)
+}
+test "much that waits between two commits reads back: part 1 of 3" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        // 24 columns of 200 KB an hour: none reaches the most of one column before all together are too much.
-        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
-        defer writer.close()
-        begin_big(mut writer, 1_012, 24)?
-        let most: u64 = 0
-        for hour in 1_012..1_045i32 {
-            write_big_hour(mut writer, hour, 24, 200_000)?
-            most = std.num.max(most, writer.held().waiting)
-        }
+        let _ = write_much()?
+        assert wrong_big("a", 1_012, 1_045, 24, 200_000, .Some(0)) == ""
+    }
+}
+test "much that waits between two commits reads back: part 2 of 3" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let _ = write_much()?
+        assert wrong_big("a", 1_012, 1_045, 24, 200_000, .Some(1)) == ""
+    }
+}
+test "much that waits between two commits reads back: part 3 of 3" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let _ = write_much()?
+        assert wrong_big("a", 1_012, 1_045, 24, 200_000, .Some(2)) == ""
+    }
+}
+test "much that waits between two commits is written early" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         // No commit came, and still less waits than the hours between two looks bring.
-        assert most <= MOST_HELD + 17 * 24 * 200_100 && writer.len() > 60_000_000
-        writer.finish_run(0, [])?
-        assert wrong_big("a", 1_012, 1_045, 24, 200_000) == ""
+        let (most, length) = write_much()?
+        assert most <= MOST_HELD + 17 * 24 * 200_100 && length > 60_000_000
         // What is written early ends at the hour at hand: half of all at the second look, the other columns once each has 4 MiB.
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
@@ -342,11 +365,14 @@ test "much that waits between two commits is written early and reads back" {
         }
         early.sort()
         assert early == [1_028, 1_032]
-        // One column alone: it is written as soon as it keeps 4 MiB waiting.
+    }
+}
+test "one column alone is written as soon as it keeps 4 MiB waiting, and reads back" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         let one = Writer.create(std.sys.Fs.open("b", .ReadWriteCreate)?, LIVE_RULES)?
         defer one.close()
         begin_big(mut one, 1_000, 1)?
-        most = 0
+        let most: u64 = 0
         for hour in 1_000..1_014i32 {
             write_big_hour(mut one, hour, 1, 500_000)?
             most = std.num.max(most, one.held().waiting)
