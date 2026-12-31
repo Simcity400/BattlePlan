@@ -490,7 +490,8 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
         }
         .Ahead { kind, seen, .. } => {
             let .Some(selection) = kind.any(given.world, seen, files.source.on, files.kept) else { return MapDone.with(ticket, .Ahead(true)) }
-            let ask = map.windows.land_combat.host.WindowAsk.unseen(selection, seen.style.nato)
+            // The list of tactics is long, can't be broken off, and stands closed: whoever opens a battle gets it behind his first picture.
+            let ask = map.windows.land_combat.host.WindowAsk { tactics: false, ..map.windows.land_combat.host.WindowAsk.unseen(selection, seen.style.nato) }
             let rosters = if kind == .Air { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
             let ours = map.windows.land_combat.host.WindowGiven { way: files.way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }

@@ -354,7 +354,7 @@ pkg/map/input/asking.blood LiveMap.settle_here: MapJob.run checks the file and d
 pkg/map/input/asking.blood LiveMap.answer_click: it checks the file itself, and a task answers the click
 pkg/map/input/battle.blood read_battle: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/carrying.blood LiveMap.carry_out LiveMap.carry_with LiveMap.click_ground LiveMap.click_map LiveMap.click_through: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
-pkg/map/input/jobs.blood LiveMap.settle MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
+pkg/map/input/jobs.blood AheadKind.any own_province LiveMap.settle MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/live_map.blood LiveMap.draw LiveMap.go: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/march.blood figures_card pointer_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/turning.blood LiveMap.lay_out LiveMap.turn lay_beside: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
