@@ -113,7 +113,7 @@ priv fn lead(on: record.file.Recording, kept: record.hour.Kept, run: record.file
     for own in move legs {
         let table = requests[next].table.table
         next += 1
-        let stands = stands_of(run.directory, table, facts.kit.stand_without(on.container, table), own, first, last)
+        let stands = stands_of(run.directory, table, facts.kit.stand_without(run.directory, table), own, first, last)
         let cells = facts.kit.TableAt.nothing(table, stands[0].1)
         cells.is_in_run = run.directory.table(.Recorded(table)) is .Some(_)
         let way = Way { stands, stood: 1, legs: move own, begun: 0, done: [] }

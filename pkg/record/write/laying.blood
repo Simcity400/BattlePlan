@@ -29,7 +29,7 @@ struct Laying {
     regroups: bool
     /// How they are shared then.
     shares: Shares
-    /// Whether the recording has the codings of format 1, so that no section is taken over as it is.
+    /// Whether the recording has the codings of a format before 6, so that no section is taken over as it is.
     is_early: bool
     /// The epochs that get more states.
     cuts: Cuts
@@ -184,7 +184,7 @@ fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
 }
 
 /// Whether it lies in the file as format 1 writes it.
-fn LaidEpoch.is_early(epoch: LaidEpoch) -> bool { !epoch.parts.is_empty() && epoch.parts[0].coding.is_early() }
+fn LaidEpoch.is_early(epoch: LaidEpoch) -> bool { !epoch.parts.is_empty() && !epoch.parts[0].coding.is_todays() }
 
 fn LaidEpoch.stretch(mut epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, made: std.mem.replace(mut epoch.made, .None), is_paged: epoch.is_paged } }
 
@@ -200,7 +200,7 @@ fn Laying.raw_length(mut laying: Laying, container: record.file.Container, secti
     let .Some(slot) = section.slot else { return section.extent.raw.to_u64() }
     if !laying.slots.contains(section.extent.offset) {
         let raw = container.section(section.extent, mut unpacker)?
-        laying.slots.insert(section.extent.offset, slot_lengths(raw)?)
+        laying.slots.insert(section.extent.offset, slot_lengths(raw, container.coding_at(section.extent.offset))?)
     }
     let lengths = laying.slots.get_cloned(section.extent.offset) ?? []
     if slot.to_u64() < lengths.len() { lengths[slot.to_u64()].to_u64() } else { 0 }
@@ -208,13 +208,13 @@ fn Laying.raw_length(mut laying: Laying, container: record.file.Container, secti
 
 /// The raw length of every slot of a pack. The changes of a bundle's columns lie across each other, so each column counts for as
 /// much of them as it has.
-priv fn slot_lengths(raw: [u8]) -> Vec<u32> fails { record.file.Refused } {
+priv fn slot_lengths(raw: [u8], coding: record.file.Coding) -> Vec<u32> fails { record.file.Refused } {
     if record.file.SectionKind.of(raw)? != .Bundle {
         let c = record.file.open_section(.Pack, raw)?
         return [length.to_u32() for length in record.file.pack_lengths(mut c)?]
     }
     let c = record.file.open_section(.Bundle, raw)?
-    let head = record.file.BundleHead.read(mut c)?
+    let head = record.file.BundleHead.read(mut c, coding)?
     let (states, changes) = (0u64, 0u64)
     for column in head.columns {
         states += column.snapshot_bytes
@@ -245,7 +245,7 @@ fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
 
 /// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
 fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
-    if epoch.is_new || epoch.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+    if epoch.is_new || (epoch.is_early() && epoch.parts[0].section.extent.offset >= laying.from) || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
         let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
         return epoch.move_to(extent, .None)
     }

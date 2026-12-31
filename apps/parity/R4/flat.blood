@@ -186,7 +186,7 @@ priv fn flattened_in(container: record.file.Container, run: record.file.RunDirec
     for place in container.every_epoch(column, mut unpacker)? {
         for part in place.parts {
             let raw = container.section(part.section.extent, mut unpacker)?
-            let (stored, _) = own_part(raw, part.section)?
+            let (stored, _) = own_part(raw, part.section, part.coding)?
             now += stored
         }
         walker.walk(container, place, record.file.Chunks.for_rows(table.rows()))?

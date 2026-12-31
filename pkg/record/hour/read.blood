@@ -273,7 +273,7 @@ fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHo
 priv fn plan_near(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, stands: Vec<Walk>, mut next: u64, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return Plan.without_values(at, .NotInSession, Held.EVER) }
     let within = Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
-    let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, on.standing_without(wish.table), within) }
+    let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, standing_without(run.directory, wish.table), within) }
     let (standing, standing_held) = standing_of(run, table, at.hour)
     let held = standing_held.and(within)
     if !standing.has_values() { return Plan.without_values(at, move standing, held) }
@@ -341,14 +341,14 @@ fn keys_together(on: record.file.Recording, kept: Kept, run: u32, tables: [recor
 }
 
 /// How a table stands in a run that does not name it, with the words that a later format has for it.
-pub fn record.file.Recording.standing_without(on: record.file.Recording, table: record.file.TableId) -> Standing {
-    if on.container.cannot_name(table) { .NotRecorded { reason: "the collector did not read this table this hour", capture: .Full } } else { .NotInSession }
+pub fn standing_without(run: record.file.RunDirectory, table: record.file.TableId) -> Standing {
+    if run.cannot_name(table) { .NotRecorded { reason: "the collector did not read this table this hour", capture: .Full } } else { .NotInSession }
 }
 
 /// How a table stands at an hour. Whether its cells can be read is another question.
 fn standing_at(on: record.file.Recording, table: record.file.TableId, at: record.file.RunHour) -> Standing {
     let .Some(run) = on.run(at.run) else { return .NotInSession }
-    let .Some(directory) = run.directory.table(table) else { return on.standing_without(table) }
+    let .Some(directory) = run.directory.table(table) else { return standing_without(run.directory, table) }
     let (standing, _) = standing_of(run, directory, at.hour)
     standing
 }

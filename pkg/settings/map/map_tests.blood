@@ -13,6 +13,22 @@ test "the map stays when another branch of the history is shown" {
     let (map, token) = ready()
     assert map.is_ready() && map.step(.Shows(.Some(showing(2))))?.is_empty() && map.awaited() == .Some(token)
 }
+test "another file of the same campaign keeps the country that was chosen by its tag, and not by its number" {
+    let (map, token) = ready()
+    let options = ViewerOptions.new()
+    options.country = .Some("GER")
+    options.country_slot = .Some(7)
+    options.country_pinned = true
+    let _ = map.step(.Changed(Changed { token, generation: map.generation(), change: .Options(options) }))?
+    // The same file with more hours has the same countries.
+    let more = showing(1)
+    more.revision = "v2"
+    let _ = map.step(.Shows(.Some(more.clone())))?
+    assert map.kept().options is .Some(own) && own.country_slot == .Some(7)
+    let other = settings.map.Showing { path: settings.paths.Path.of("C:/other"), revision: "v3", ..more }
+    let _ = map.step(.Shows(.Some(other)))?
+    assert map.kept().options is .Some(own) && own.country == .Some("GER") && own.country_slot is .None && own.country_pinned
+}
 test "live recording: a save leaves the map that is open as it is, and begins one that has failed once more" {
     let (map, token) = ready()
     let _ = map.step(.Changed(Changed { token, generation: map.generation(), change: .Place(Place { x: 1.0, z: 2.0, height: 300.0 }) }))?

@@ -204,8 +204,8 @@ test "an hour outside names both ends" {
 
 priv fn refused_file(why: record.file.Refused) -> campaign.open.NotStarted { .Recording(.File(.File(why.clone()))) }
 test "a recording that does not open says so by a code" {
-    let older = open_failure("a.battleplan", refused_file(.OlderFormat { format: 5 }))
-    assert older.code == "recording.olderFormat" && older.class == .Failed && older.message.starts_with("The recording a.battleplan cannot be read: This recording was made with an older BattlePlan nightly")
+    let older = open_failure("a.battleplan", refused_file(.OlderFormat { format: 4 }))
+    assert older.code == "recording.olderFormat" && older.class == .Failed && older.message.starts_with("The recording a.battleplan cannot be read: This recording was made with an older BattlePlan test build")
     assert open_failure("a", refused_file(.DevelopmentBuild)).code == "recording.olderFormat"
     assert open_failure("a", refused_file(.NewerFormat)).code == "recording.newerFormat"
     assert open_failure("a", .Recording(.File(.Contents(.NewerFormat)))).code == "recording.newerFormat"

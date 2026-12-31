@@ -3,14 +3,17 @@ namespace record.file
 
 const MAGIC: [u8; 8] = b"BPRECORD"
 const DEVELOPMENT_MAGICS: [str; 2] = ["H4COLUMN", "H4RP"]
-/// The first format, which one recording that matters is still in. Formats 2 to 5 were test builds.
+/// The first format. Formats 2 to 4 were test builds and never released.
 const FIRST_FORMAT: u32 = 1
+/// What the release 20261217.5470 wrote, and no other. It opens as 6 does, but for what `Coding.Fifth` says.
+const FIFTH_FORMAT: u32 = 5
 
 /// Format 1 has names for the recorded tables below this number. Nobody read the later ones then.
 const TABLES_OF_FIRST_FORMAT: u64 = 529
+/// The oldest that a recorder writes on. In an older one everything stays as it lies, and what comes behind it is in today's (`record.write.take_over`).
 const MIN_FORMAT: u32 = 6
 /// What is written today. Formats 6 to 8 have no pages (`record.page`) and lack columns that 9 has, and are gone on with as 9.
-const FORMAT: u32 = 9
+pub const FORMAT: u32 = 9
 pub const HEADER_BYTES: u64 = 12
 
 /// How the cells of format 1 come out. Those of later formats are the same either way.
@@ -37,6 +40,8 @@ pub struct Container {
     priv files: Vec<std.os.Fd>
     pub path: str
     pub format: u32
+    /// The format of the bytes before `Container.until`. The same as `format`, but in a file that a recorder of today went on in.
+    priv began: u32
     priv cells: Cells
     /// The end of the revision that was opened. Bytes after it belong to no whole revision.
     pub length: u64
@@ -49,6 +54,8 @@ pub struct Container {
     pub damaged_roots: u64
     /// The file's newest whole revision when it was opened, and the damaged ones behind that. It may be a later one than this.
     newest: (RevisionPlace, u64)
+    /// How long the file was then.
+    priv searched: u64
     pub root: Root
     /// Every run, by number.
     pub runs: Vec<RunRef>
@@ -86,8 +93,10 @@ priv fn open_file(path: str) -> std.os.Fd needs { Reading } fails { Refused } { 
 
 priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } { newest_revision(open_file(path)?, path, cells)? }
 
-fn Container.check_state(file: Container) -> std.sys.Stat needs { std.sys.Fs } fails { Refused } {
-    std.sys.Fs.stat_fd(file.file()) catch { error => fail .Unreadable { detail: error.kind.message() } }
+fn Container.check_state(file: Container) -> std.sys.Stat needs { std.sys.Fs } fails { Refused } { state_of(file.file())? }
+
+priv fn state_of(file: std.os.Fd) -> std.sys.Stat needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.stat_fd(file) catch { error => fail .Unreadable { detail: error.kind.message() } }
 }
 
 /// The old footer may still be present after an append. A replacement at the same path can even
@@ -104,12 +113,12 @@ fn Container.check_current(file: Container, before: std.sys.Stat) needs { Readin
 
 priv fn newest_revision(move fd: std.os.Fd, path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
     errdefer std.sys.Fs.close_quiet(move fd)
-    let format = read_header(fd)?
-    let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
+    let (format, began) = read_header(fd)?
+    let Newest { footer, root: raw_root, damaged_roots, searched } = newest_root(fd)?
     let root = Root.decode(raw_root)?
     let files: Vec<std.os.Fd> = Vec.new_linear()
     files.push_linear(move fd)
-    Container { files: move files, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
+    Container { files: move files, path: path.clone(), format, began, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), searched, root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
 }
 
 /// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
@@ -218,6 +227,18 @@ pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } 
     container.files.is_empty() || ((try holds_revision(container.file(), container.length, container.digest)).ok() ?? false)
 }
 
+/// Whether `file` ends where it did when this was opened, and this is its newest revision. Whatever a sync program or a restored copy appended since holds hours that nobody has read.
+/// To be asked right before something is cut off or taken away, with nothing in between.
+pub fn Container.is_newest_of(container: Container, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { Refused } {
+    let before = state_of(file)?
+    if before.len != container.searched { return false }
+    let now = find_root(file, container.searched)?
+    let is_same = now.footer.end == container.length && now.footer.digest == container.digest && now.damaged_roots == 0
+    // The search takes time, looks no further than the length it was given, and passes each place once: whatever was written meanwhile may lie behind it.
+    let after = state_of(file)?
+    is_same && after.len == before.len && after.modified == before.modified && after.changed == before.changed
+}
+
 /// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.
 @cold
 priv fn Container.told(container: Container, refused: Refused) -> Refused needs { std.sys.Fs } {
@@ -265,15 +286,24 @@ pub fn Container.continues(container: Container, previous: RevisionPlace, same_c
 
 pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } { Unpacker.open() }
 
-/// How the parts are written that belong to no column.
-pub fn Container.coding(container: Container) -> Coding {
-    if container.format != FIRST_FORMAT { return .Compact }
-    if container.cells == .AsWritten { .Early } else { .EarlyByColumn }
+/// How the parts of a file are written that belong to no column: up to `until` as in the format that it began in, and behind it as today. A table of a run lies before this place with everything that it
+/// names, or behind it: nobody writes a part of an earlier one.
+@derive(Copy)
+struct Codings { began: Coding, until: u64 }
+fn Codings.of(began: u32, cells: Cells, until: Option<u64>) -> Codings {
+    Codings { began: if began == FIFTH_FORMAT { .Fifth } else if began != FIRST_FORMAT { .Compact } else if cells == .AsWritten { .Early } else { .EarlyByColumn }, until: until ?? std.u64.MAX }
 }
+fn Codings.at(codings: Codings, offset: u64) -> Coding { if offset < codings.until { codings.began } else { .Compact } }
+fn Container.codings(container: Container) -> Codings { Codings.of(container.began, container.cells, container.root.until) }
+pub fn Container.coding_at(container: Container, offset: u64) -> Coding { container.codings().at(offset) }
+/// Whether nobody writes on the file as it is: all of it is in a format that is only read (`record.write.take_over`).
+pub fn Container.is_early(container: Container) -> bool { container.began < MIN_FORMAT && container.root.until is .None }
+/// Whether some of it is.
+pub fn Container.has_early(container: Container) -> bool { container.began < MIN_FORMAT }
 
-/// Whether the file has no name for a table that a recorder of today reads. Every other table that a run lacks is missing from
+/// Whether the run could not name a table that a recorder of today reads. Every other table that a run lacks is missing from
 /// that run alone.
-pub fn Container.cannot_name(container: Container, table: TableId) -> bool { container.format == FIRST_FORMAT && is_newer_than_first(table) }
+pub fn RunDirectory.cannot_name(directory: RunDirectory, table: TableId) -> bool { is_newer_than_first(table) && directory.is_early() }
 
 fn is_newer_than_first(table: TableId) -> bool { table is .Recorded(id) && id.to_u64() >= TABLES_OF_FIRST_FORMAT && id.to_u64() < TABLE_NAMES.len() }
 
@@ -388,10 +418,22 @@ fn size_of_file(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Refused } {
     std.sys.Fs.size(fd) catch { e => fail unreadable(e.kind) }
 }
 
-priv fn read_header(fd: std.os.Fd) -> u32 needs { std.sys.Fs } fails { Refused } {
+/// The format that the file is in, and the one that it began in.
+priv fn read_header(fd: std.os.Fd) -> (u32, u32) needs { std.sys.Fs } fails { Refused } {
     let header = read_at(fd, 0, std.num.min(size_of_file(fd)?, HEADER_BYTES))?
-    format_of(header)?
+    let format = format_of(header)?
+    (format, began_in(std.bytes.load_u32_le(header, 8)))
 }
+/// What the header of a file says that is in today's format from some place on, and before it in one that nobody writes on. An earlier version takes it for a newer format.
+pub fn format_word(began: u32) -> u32 { if began < MIN_FORMAT { FORMAT | began << 8 } else { FORMAT } }
+priv fn began_in(word: u32) -> u32 { if word > FORMAT { word >> 8 } else { word } }
+/// The format that a header's number stands for.
+fn told_by(word: u32) -> u32 { if word > FORMAT && (word == format_word(FIRST_FORMAT) || word == format_word(FIFTH_FORMAT)) { FORMAT } else { word } }
+
+/// Whether this build reads recordings of a format.
+///
+///     assert opens(5) && !opens(4)
+pub fn opens(format: u32) -> bool { format == FIRST_FORMAT || format >= FIFTH_FORMAT && format <= FORMAT }
 
 /// The format a header declares, when this build reads it.
 pub fn format_of(header: [u8]) -> u32 fails { Refused } {
@@ -400,16 +442,17 @@ pub fn format_of(header: [u8]) -> u32 fails { Refused } {
         if header.starts_with(magic) { fail .DevelopmentBuild }
     }
     if header.len() < HEADER_BYTES || !header.starts_with(MAGIC) { fail .NotARecording }
-    let format = std.bytes.load_u32_le(header, 8)
+    let format = told_by(std.bytes.load_u32_le(header, 8))
     if format == 0 { fail .NotARecording }
-    if format < MIN_FORMAT && format != FIRST_FORMAT { fail .OlderFormat { format } }
     if format > FORMAT { fail .NewerFormat }
+    if !opens(format) { fail .OlderFormat { format } }
     format
 }
 
 /// Of whatever format that is read today.
 priv fn starts_like_a_header(header: [u8]) -> bool {
-    for format in MIN_FORMAT..=FORMAT {
+    for format in FIRST_FORMAT..=FORMAT {
+        if !opens(format) { continue }
         let whole: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
         whole.push_bytes(MAGIC)
         whole.push_u32_le(format)

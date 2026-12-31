@@ -132,7 +132,7 @@ test "a run that is still being written is whole at each of its commits" {
             defer container.close()
             let newest = container.runs[container.runs.len() - 1]
             let directory = container.run_directory(newest, mut unpacker)?
-            if newest.directory is .Some(extent) { told.note(RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding())?, directory) }
+            if newest.directory is .Some(extent) { told.note(RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding_at(0))?, directory) }
             shared += check_epochs(container, directory, mut unpacker)?
             let (first, last) = (directory.first, directory.through)
             for hour in [first, first + (last - first) / 2, last - (last - first) / 9, last] { cells += check_cells(container, directory, hour, mut unpacker)? }

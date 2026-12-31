@@ -358,7 +358,7 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.
         directories.push(directory)
     }
     let list: Option<record.file.Extent> = if finished.is_empty() { .None } else { .Some(writer.plan_write(encode_run_list(finished), ends, mut plan)?) }
-    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: facts.clone(), forms: writer.forms.clone(), finished: list, open: open.clone(), named: named.clone() })
+    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: facts.clone(), forms: writer.forms.clone(), finished: list, open: open.clone(), named: named.clone(), until: writer.until })
     let end = plan.end + root.len() + record.file.FOOTER_BYTES
     if end > dead || !go_on() { return false }
     writer.file.flush()?
@@ -488,7 +488,7 @@ priv fn Writer.move_stretch_in(mut writer: Writer, runs: [u32], from: u64, dead:
     packed_raw.push_bytes(PackedTo { revision: rev3, until: plan.end, goes_on: true, runs: packed_runs.to_vec() }.encode())
     named3.push(record.file.NamedExtent { name: PACKED_NAME, extent: writer.plan_write(packed_raw.into_vec(), true, mut r3)? })
     let list3 = writer.plan_write(encode_run_list(writer.finished), true, mut r3)?
-    let root3 = encode_root(record.file.Root { revision: rev3, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: .Some(list3), open: [], named: named3.clone() })
+    let root3 = encode_root(record.file.Root { revision: rev3, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: .Some(list3), open: [], named: named3.clone(), until: writer.until })
     let end3 = r3.end + root3.len() + record.file.FOOTER_BYTES
     if end3 <= r1_end {
         writer.file.flush()?

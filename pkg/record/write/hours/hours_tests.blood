@@ -314,7 +314,7 @@ test "a power cut that keeps the later sectors and loses the earlier ones leaves
     }
 }
 
-priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
+fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
@@ -378,8 +378,8 @@ priv fn holds_to(way: Way, committed: i32) -> bool needs { record.write.Writing 
     }
 }
 
-/// `std.sim.sim_fs_cut_sweep` for every fourth write, from `part` on, with the same crashes. How many writes there are, and the first one behind which something is wrong. The first part also lets the whole of it end.
-priv fn swept(part: u64) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
+/// `std.sim.sim_fs_cut_sweep` for every fourth write or as many as `of` says, from `part` on, with the same crashes. How many writes there are, and the first one behind which something is wrong. The first part also lets the whole of it end.
+fn swept(part: u64, of: u64 = 4) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
     let _ = std.sim.Disk.run(.Reset)?
     std.sim.CutSweepTarget.setup()?
     let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
@@ -401,7 +401,7 @@ priv fn swept(part: u64) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.Cut
                 if !((try std.sim.CutSweepTarget.verify()).ok() ?? false) { return (edges, .Some(at)) }
             }
         }
-        at += 4
+        at += of
     }
     (edges, .None)
 }

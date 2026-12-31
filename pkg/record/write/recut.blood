@@ -266,7 +266,7 @@ fn make_column(container: record.file.Container, epochs: [SourceEpoch], kind: re
 
 /// Whether the epoch lies in the file as it is to be, in a section of its own.
 priv fn Cut.stays(cut: Cut, source: SourceEpoch, number: u64) -> bool {
-    cut.from == number && cut.to == number + 1 && source.entry.first == cut.first && source.entry.last == cut.through && source.parts.len() == 1 && !source.entry.is_page() && !source.parts[0].coding.is_early() && source.parts[0].section.slot is .None
+    cut.from == number && cut.to == number + 1 && source.entry.first == cut.first && source.entry.last == cut.through && source.parts.len() == 1 && !source.entry.is_page() && source.parts[0].coding.is_todays() && source.parts[0].section.slot is .None
 }
 
 /// Hands every change of an epoch to the new one that it belongs to. `open` is what the first of them got from the epochs before.

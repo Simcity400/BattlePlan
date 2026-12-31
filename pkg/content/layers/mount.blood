@@ -40,6 +40,8 @@ pub struct Layer {
     priv recorded: Option<RecordedLayer>
     /// Read once, before the notice promises a comparison for this layer.
     priv prior: Option<PriorNames> = .None
+    /// Of a mod that is gone: the folders that it had facts in, in small letters, as the recording names them, or for an older one as we kept them.
+    priv had_folders: Option<Set<Vec<u8>>> = .None
     /// Its files were read, so that their digests are known.
     priv hashed: bool
     priv inventory: Inventory

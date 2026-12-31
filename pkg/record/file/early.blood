@@ -8,8 +8,10 @@ namespace record.file
 /// How a recording writes its keys, its changes and its logs, and what becomes of a column's cells.
 @derive(Copy, Eq)
 pub enum Coding {
-    /// Formats 6 to 8.
+    /// Formats 6 to 9.
     Compact
+    /// Format 5: the same, but no block of keys or of a log lies in a pack or says so, and the columns of a bundle all reach its last hour.
+    Fifth
     /// Format 1, and what becomes of the cells. Side by side and not a `Rewrite` inside, which would take two bytes more in each
     /// of the tens of thousands of parts that a recording has.
     Early
@@ -28,12 +30,16 @@ pub fn Coding.early(rewrite: Rewrite) -> Coding {
 }
 
 @inline
-pub fn Coding.is_early(coding: Coding) -> bool { coding != .Compact }
+pub fn Coding.is_early(coding: Coding) -> bool { coding != .Compact && coding != .Fifth }
+
+/// Whether a section in this coding may stand in a file of today as it is.
+@inline
+pub fn Coding.is_todays(coding: Coding) -> bool { coding == .Compact }
 
 @inline
 pub fn Coding.rewrite(coding: Coding) -> Rewrite {
     match coding {
-        .Compact | .Early => .Nothing
+        .Compact | .Fifth | .Early => .Nothing
         .EarlyByColumn => .ByColumn
         .EarlyLeastIsNone => .LeastIsNone
         .EarlyStructured { rule } => .Structured { rule }

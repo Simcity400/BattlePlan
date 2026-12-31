@@ -924,7 +924,7 @@ fn App.lacks_shown_hour(a: App) -> bool { a.own.maps.stands() is .Some(stands) &
 /// The campaign whose hours the map holds, while it is the one that is shown.
 fn App.place_of_map(a: App) -> Option<u64> {
     let shown = a.state.campaigns().shown()?
-    if !(a.own.maps.loaded_of is .Some(own) && own == shown.recording.id) { return .None }
+    if !a.own.maps.is_from(shown.recording) { return .None }
     a.place_of(a.state.campaigns().shown_role()?)
 }
 /// Whether that campaign has another state of its file by now than this one.

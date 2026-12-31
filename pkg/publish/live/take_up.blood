@@ -21,6 +21,17 @@ fn LiveWriter.take_up(mut writer: LiveWriter, opening: Opening, lent: Lent) need
             fail why
         }
     }
+    if container.is_early() {
+        fd = record.write.take_over(move fd, container) catch { why => fail .Recording(why) }
+        let taken = try same_container(fd, writer.wrote.path)
+        match move taken {
+            .Ok(now) => std.mem.replace(mut container, move now).close()
+            .Err(why) => {
+                std.sys.Fs.close_quiet(move fd)
+                fail why
+            }
+        }
+    }
     if cursor.is_some() { lent.pace.took_over() }
     let mode: record.file.CaptureMode = if writer.known.sessions.is_empty() { .Full } else { writer.known.sessions[writer.known.sessions.len() - 1].capture_mode }
     let tables: Vec<record.write.hours.Recorded> = if writer.known.sessions.is_empty() { [] } else { record.write.hours.recorded_tables(mode) }
@@ -196,14 +207,20 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
     }
     let .Some(entry) = state.run else { return .None }
     let path = writer.wrote.path.clone()
-    let .Some(open) = file.open() else { fail wrong("$path: its resume state names a run the recording does not hold under way") }
-    if open.run != entry.run || open.branch != entry.branch || open.first != entry.first_hour { fail wrong("$path: its resume state and its run under way differ") }
-    let through = open.next - 1
+    let has_ended = file.open().is_none()
+    let through = if file.open() is .Some(open) {
+        if open.run != entry.run || open.branch != entry.branch || open.first != entry.first_hour { fail wrong("$path: its resume state and its run under way differ") }
+        open.next - 1
+    } else {
+        // It ended when the recording was taken over (`record.write.take_over`).
+        let .Some(at) = on.runs.find_index({ held => held.run == entry.run && held.first == entry.first_hour }) else { fail wrong("$path: its resume state names a run the recording does not hold") }
+        on.runs[at].through
+    }
     if through.to_i64() - entry.first_hour.to_i64() + 1 < 0 { fail wrong("A run taken up ends before it begins") }
     let hours = (through.to_i64() - entry.first_hour.to_i64() + 1).to_u32()
     let session = writer.session_id
     let run = RunNow { branch: entry.branch, why: entry.why, first_hour: entry.first_hour, hours, is_left_out: false, has_started: true }
-    let done = try rebuild(mut file, on, mut writer.store, mut writer.intake, mut writer.writers, state)
+    let done = try rebuild(mut file, on, if has_ended { .Some(entry.run) } else { .None }, mut writer.store, mut writer.intake, mut writer.writers, state)
     match done {
         .Ok(rebuilt) => {
             writer.writers.prime(mut writer.store, entry.branch, through)
@@ -222,7 +239,7 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
             if rebuilt is .Retires {
                 writer.ended = .Some((run.branch, through))
                 writer.run = .Some(RunNow { first_hour: through + 1, hours: 0, ..run })
-                writer.continuing = .Some(record.records.RecoveryNote { session, segment: state.at.segment, valid_bytes: 0, reason: "$OTHER_TABLES; its run ends at hour $through, and its branch goes on in a new run from hour ${through + 1}" })
+                writer.continuing = .Some(record.records.RecoveryNote { session, segment: state.at.segment, valid_bytes: 0, reason: "${if has_ended { BROUGHT_UP } else { OTHER_TABLES }}; its run ends at hour $through, and its branch goes on in a new run from hour ${through + 1}" })
             }
             .None
         }
@@ -248,9 +265,18 @@ priv fn looks_until(on: record.file.Container, listed: record.file.RunRef) -> Op
 /// Why a run ends in which the Rust app worked out tables of its own.
 priv const OTHER_TABLES: str = "This recording was made by a BattlePlan that records its tables differently, so this one cannot continue it: its history datasets were saved in a state this build does not take up"
 
-priv fn rebuild(mut file: record.write.hours.HourWriter, on: record.file.Container, mut store: record.columnar.store.Store, mut intake: record.columnar.store.Intake, mut writers: derived.kit.Writers<derived.AnyWriter>, state: record.session.RecorderState) -> record.write.hours.Rebuilt needs { publish.Outside } fails { Failed } {
+/// Why a run ends though its session went on.
+priv const BROUGHT_UP: str = "This recording was made by an older BattlePlan and taken over while a session of it had not ended"
+
+/// `ended`: the run, when it is no longer under way in the recording.
+priv fn rebuild(mut file: record.write.hours.HourWriter, on: record.file.Container, ended: Option<u32>, mut store: record.columnar.store.Store, mut intake: record.columnar.store.Intake, mut writers: derived.kit.Writers<derived.AnyWriter>, state: record.session.RecorderState) -> record.write.hours.Rebuilt needs { publish.Outside } fails { Failed } {
     let refused: Option<str> = .None
-    let rebuilt = try file.rebuild(on, mut store) { mut held => if (try pin(mut intake, mut writers, state, mut held)) is .Err(record.Invalid { why }) { refused = .Some(why.clone()) } }
+    let rebuilt: Result<record.write.hours.Rebuilt, record.write.NotWritten> = if ended is .Some(run) {
+        match (try file.rebuild_ended(on, run, mut store) { mut held => if (try pin(mut intake, mut writers, state, mut held)) is .Err(record.Invalid { why }) { refused = .Some(why.clone()) } }) {
+            .Ok(is_there) => if is_there { .Ok(.Retires) } else { fail wrong("its resume state names a run the recording does not hold under way") }
+            .Err(why) => .Err(why)
+        }
+    } else { try file.rebuild(on, mut store) { mut held => if (try pin(mut intake, mut writers, state, mut held)) is .Err(record.Invalid { why }) { refused = .Some(why.clone()) } } }
     if refused is .Some(why) { fail wrong(why) }
     match rebuilt {
         .Ok(done) => done

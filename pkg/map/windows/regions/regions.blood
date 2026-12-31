@@ -342,6 +342,40 @@ priv fn has_conditions(buildings: content.names.buildings.Buildings) -> bool {
     for name in buildings.declaration_order { if buildings.types.get_view(name) is .Some(kind) && !kind.dlc_allowed.is_empty() { return true } }
     false
 }
+/// The big tables of which the window of a state looks at a few rows, by keys that are known before it is written: its provinces, who holds it, who looks. Any other table it goes through, or it is small.
+const BY_KEY: [record.tables.Table; 6] = [.ProvinceBuildings, .CountryIntel, .RailCooldowns, .RailEdges, .WeatherProvinces, .SliceReads]
+/// Those rows. The other tables of the window are there. Should a text look for one that isn't among them, `WindowRoom` reads its table whole and has the window written once more.
+fn state_rows(rows: map.cards.RowsGiven, viewer: u32, province: u32, wanted: [record.derive.Wanted]) -> Vec<record.derive.RowsAsked> {
+    let (provinces, states, holders): (Vec<u32>, Vec<u32>, Vec<u32>) = ([province], [], [])
+    if (try rows.frame.find_by<record.tables.domains.world.ProvinceRow>(province.to_u64())) is .Ok(.Some(place)) {
+        states.push(place.state)
+        if rows.world.basis().states.get(place.state) is .Some(own) { for one in own.provinces { if one != province { provinces.push(one) } } }
+        if (try rows.frame.find_by<record.tables.domains.world.StateRow>(place.state.to_u64())) is .Ok(.Some(state)) { for one in [state.controller, state.owner] { if !holders.contains(one) { holders.push(one) } } }
+    }
+    let out: Vec<record.derive.RowsAsked> = []
+    for own in wanted {
+        out.push(match own.table {
+            .ProvinceBuildings | .RailEdges => record.derive.RowsAsked.all_of(own, provinces)
+            .RailCooldowns => {
+                let numbers: Vec<u64> = [one.to_u64() for one in provinces]
+                record.derive.RowsAsked.of(own, numbers)
+            }
+            .WeatherProvinces => record.derive.RowsAsked.of(own, [province.to_u64()])
+            .CountryIntel => {
+                let pairs: Vec<(u32, u32)> = []
+                for raw in rows.links.raws_of(viewer) { for one in holders { pairs.push((raw, one)) } }
+                record.derive.RowsAsked.pairs(own, pairs)
+            }
+            _ => {
+                let pairs: Vec<(u32, u32)> = []
+                for one in states { for table in [record.tables.Table.StateResourceInputs, .StateCores] { pairs.push((table.id().to_u32(), one)) } }
+                for one in holders { pairs.push((record.tables.Table.CountryStabilityInputs.id().to_u32(), one)) }
+                record.derive.RowsAsked.pairs(own, pairs)
+            }
+        })
+    }
+    out
+}
 priv fn is_our_state(rows: map.cards.RowsGiven, viewer: u32, province: u32) -> bool {
     let .Ok(.Some(place)) = (try rows.frame.find_by<record.tables.domains.world.ProvinceRow>(province.to_u64())) else { return false }
     let .Ok(.Some(state)) = (try rows.frame.find_by<record.tables.domains.world.StateRow>(place.state.to_u64())) else { return false }

@@ -347,7 +347,7 @@ fn History.begin_run(history: History, on: record.file.Recording, run: record.fi
     for at in 0..history.tables.len() {
         let id = history.tables[at]
         let .Some(table) = run.directory.table(id) else {
-            begun.tables.push(RunTable { source: .Lacking(on.standing_without(id)), stands: [], truncatable: false })
+            begun.tables.push(RunTable { source: .Lacking(record.hour.standing_without(run.directory, id)), stands: [], truncatable: false })
             continue
         }
         let source: Source = if table.shape == .Log { .File } else { .Held }

@@ -167,6 +167,7 @@ priv fn choose(on: record.file.Recording, args: Vec<str>, mut unpacker: record.f
         "back" => back(on, args, mut unpacker)
         "show" => show(on, args)
         "runs" => runs(on)
+        "found" => marks_found(on)
         "tables" => tables(on, args)
         _ => tell(on, args, mut unpacker)
     }
@@ -271,4 +272,20 @@ priv fn runs(on: record.file.Recording) needs { record.file.Reading, std.sys.Std
             if turn == 1 { std.sys.Stdio.eprintln("run ${run.directory.run} ${run.directory.first}..${run.directory.through}: notes ${notes / 1_000} us, keys ${(std.perf.now_ns() - began) / 1_000} us: $rows keys in $blocks blocks, $stored bytes, $raw unpacked; dearest ${most.0} us ${most.1}") }
         }
     }
+}
+
+/// What the marks of all battles take that a recording may hold for each session that ended: the time to work them out, all sessions side by side, and their bytes before they are packed.
+priv fn marks_found(on: record.file.Recording) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    let began = std.perf.now_ns()
+    let places: Vec<u64> = [at for at in 0..on.runs.len()]
+    let said = std.tasks.par_map_dynamic(places, 1) { at =>
+        let (own, t0) = (record.file.Unpacker.open(), std.perf.now_ns())
+        let made = try facts.all.tables_for(on, on.runs[at], [facts.all.Finding.MapEngaged], record.write.Stop.new(), mut own)
+        own.close()
+        let bytes: u64 = 0
+        if made is .Ok(tables) { for table in tables { for column in table.columns { bytes += column.bytes(0).len() } } }
+        "run ${on.runs[at].directory.run} ended ${on.runs[at].directory.finished}, has them ${record.derive.engaged.has_marks(on, on.runs[at].directory)}: ${on.runs[at].directory.through - on.runs[at].directory.first + 1} hours, $bytes bytes, ${(std.perf.now_ns() - t0) / 1_000_000} ms"
+    }
+    for one in said { std.sys.Stdio.eprintln(one) }
+    std.sys.Stdio.eprintln("all ${(std.perf.now_ns() - began) / 1_000_000} ms")
 }

@@ -684,7 +684,7 @@ fn starting_tables(container: record.file.Container, run: record.file.Run, table
         let found: Option<Vec<record.file.Key>> = if at < count && few[at] { .Some([]) } else if run.directory.table(.Recorded(wanted.table)) is .Some(there) { keys_of(keys_read, there)? } else { .None }
         keyed.push(found is .Some(_))
         let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else {
-            let never = facts.kit.TableAt.nothing(wanted.table, facts.kit.stand_without(container, wanted.table))
+            let never = facts.kit.TableAt.nothing(wanted.table, facts.kit.stand_without(run.directory, wanted.table))
             never.is_in_run = false
             starting.push(move never)
             continue

@@ -453,6 +453,9 @@ fn App.map_key(app: App) -> settings.map.MapSurface { app.place ?? (if app.popou
 /// The campaign whose history the map is to show.
 fn App.open_shown(app: App) -> Option<view settings.campaigns.Opened> from { app } { if app.campaigns.shown_slot() is .Some(slot) { slot.open_now() } else { .None } }
 
+/// What the map shows when it is loaded for the shown campaign.
+pub fn App.shown_on_map(app: App) -> Option<settings.map.Showing> { if app.open_shown() is .Some(open) { .Some(settings.map.Showing.of(open)) } else { .None } }
+
 /// The widget that fills the page.
 pub fn App.expanded(app: App) -> Option<settings.pages.PlacementId> {
     let page = app.pages.shown()

@@ -116,7 +116,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.regions.push(regions)
         }
         .Land => {
-            let (land, ways) = read_land_and_ways(layers, facts, mut out.warnings)?
+            let (land, ways) = read_land_and_ways(layers.for_drawing(), facts, mut out.warnings)?
             out.ways.push(move ways)
             out.land.push(land)
         }
@@ -141,11 +141,11 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             let read = layers.artwork("map names") { own => try content.texts.localisation.kept(own, language) }
             out.texts.push((move read)?)
         }
-        .Interface => out.interface.push(map.gui.files.Interface.read(given)?)
+        .Interface => out.interface.push(map.gui.files.Interface.read(BasisGiven { layers: layers.for_drawing(), ..given })?)
         .Adjacencies => out.adjacencies.push(layers.followed("adjacencies", { stack => try content.map.adjacencies.read(stack) })?)
         // Whoever draws a model says what is missing without them.
         .Models => {
-            let read = try read_models(layers)
+            let read = try read_models(layers.for_drawing())
             match move read {
                 .Ok(models) => out.models = models
                 .Err(failure) => out.no_models = .Some(failure.why)
@@ -154,9 +154,9 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         // Whoever asks for them says what is missing without them.
         .Paths => out.paths.push(try content.map.province_graph.Ways.read(layers))
         // One that can't be read is told by `Behind.Stacks`.
-        .StackRows => if layers.mount.is_deferred() && (try content.map.positions.read_unit_stacks(facts)) is .Ok(rows) { out.stack_rows.push(rows) }
-        .Shaders => if given.ahead is .Some(ahead) && early_shaders(given, ahead, shaders) is .Some(own) { out.shaders.push(own) }
-        .Paints => if given.ahead is .Some(ahead) { early_paints(given, ahead) }
+        .StackRows => if layers.mount.is_deferred() && (try content.map.positions.read_unit_stacks(facts.for_drawing())) is .Ok(rows) { out.stack_rows.push(rows) }
+        .Shaders => if given.ahead is .Some(ahead) && early_shaders(BasisGiven { layers: layers.for_drawing(), ..given }, ahead, shaders) is .Some(own) { out.shaders.push(own) }
+        .Paints => if given.ahead is .Some(ahead) { early_paints(BasisGiven { layers: layers.for_drawing(), ..given }, ahead) }
     }
 }
 
@@ -287,7 +287,7 @@ fn read_behind(given: BasisGiven, what: Behind, first: Found, handed: Handed) ->
 priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: Handed, mut out: Found) needs { Loading } fails { content.Failure } {
     let facts = given.layers.recorded_only()
     match what {
-        .Colors => out.colors.push(facts.kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
+        .Colors => out.colors.push(facts.for_drawing().kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
         .States => {
             let (states, notes) = settle_states(facts, first, handed, given.ask.start)?
             states.hold_names(facts.unsure(["history/states"]))
@@ -300,7 +300,7 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: 
             let heights: view Heights = first.land[0].bitmaps.heights
             let known: Vec<u32> = []
             first.ground[0].definitions.for_each { province, _ => known.push(province) }
-            out.stacks.push(facts.kept_in_place_after("stacks", "2", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.values() }) })?)
+            out.stacks.push(facts.for_drawing().kept_in_place_after("stacks", "2", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.values() }) })?)
         }
         .PathRules => out.path_rules.push(try strait_rules(given.layers, first))
         .Boxes => out.boxes.push(facts.kept_after("boxes", "1", ["provinces"], { _ => .Ok(map.base.province_boxes(map.base.ProvinceMap.over(first.ground[0].picture))) })?)
@@ -678,7 +678,7 @@ fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store,
     if found.refused is .Some(failure) { fail failure.clone() }
     let size = map.base.MapSize { width: found.ground[0].picture.width, height: found.ground[0].picture.height }
     let from = std.perf.now_ns()
-    let effects = found.take_effects(layers, size, decode, shaders)
+    let effects = found.take_effects(layers.for_drawing(), size, decode, shaders)
     found.costs.push(Cost { what: "shader files", cycles: 0, begun: from, ended: std.perf.now_ns() })
     let tilt = map.base.stored_tilt(number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)?)
     let camera = camera_of(layers, found, tilt)?

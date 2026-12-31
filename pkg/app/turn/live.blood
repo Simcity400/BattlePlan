@@ -46,9 +46,9 @@ linear struct Maps {
     wanted: Vec<MapWanted> = []
     showing: Vec<settings.map.Showing> = []
     is_parked: bool = false
-    /// A film, the export dialog or a small picture needs the still map, whoever looks at a map. `loaded_of`: whose hours lie in it.
+    /// A film, the export dialog or a small picture needs the still map, whoever looks at a map. `loaded_of`: whose hours lie in it, by the file: a campaign can have several.
     is_for_films: bool = false
-    loaded_of: Option<settings.campaigns.RecordingId> = .None
+    loaded_of: Option<settings.map.Showing> = .None
     /// `live` is being opened beside the turns.
     is_opening: bool = false
     /// The player has the book of its sounds.
@@ -329,7 +329,7 @@ fn App.do_map(mut a: App, _surface: settings.map.MapSurface, effect: settings.ma
             a.counted.maps.make(a.own.maps.is_wanted(), parked)
             let is_there = (a.own.maps.is_wanted() || a.own.maps.is_parked) && !a.own.maps.showing.is_empty() && a.own.maps.showing[0].same_history(showing)
             // Loaded for a film: whoever looks at the map now shares it.
-            if a.own.maps.is_for_films && a.own.maps.loaded_of == .Some(showing.recording.clone()) { is_there = true }
+            if a.own.maps.is_for_films && a.own.maps.loaded_of is .Some(loaded) && loaded.same_history(showing) { is_there = true }
             let placed = if a.own.maps.wanted.is_empty() { a.state.map().kept().place } else { a.own.maps.wanted[0].kept.place }
             a.own.maps.wanted = [MapWanted { token, generation, camera: camera.clone(), kept: kept.clone() }]
             a.own.maps.showing = [showing.clone()]
@@ -441,7 +441,7 @@ fn App.current_map(mut a: App, move places: content.layers.ResolveOptions) -> Op
     let line = a.line_shown(at)?
     let records = a.own.held[at].campaign.records()?
     let own_line = a.own.held[at].campaign.lines[line].clone()
-    a.own.maps.loaded_of = if a.state.campaigns().shown() is .Some(shown) { .Some(shown.recording.id.clone()) } else { .None }
+    a.own.maps.loaded_of = a.state.shown_on_map()
     let hour: i32 = if a.state.sample() is .Some(sample) { sample.hour() } else { own_line.stretches[0].first }
     .Some(StillAsk {
         installation: a.own.maps.installation
@@ -1048,7 +1048,7 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
 priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     // Rewinding also undoes dismissals while another page has the screen.
     if a.state.starting().is_none() && a.state.campaigns().shown() is .Some(shown) && a.state.sample() is .Some(sample) {
-        a.own.maps.rewind_reports(shown.recording.id, shown.branch.id, sample.hour())
+        a.own.maps.rewind_reports(shown.recording, shown.branch.id, sample.hour())
     }
     a.own.maps.needs_draw = false
     a.own.maps.has_gone = false
@@ -1509,7 +1509,7 @@ fn Maps.lost(mut maps: Maps) {
 fn App.answer_designs(mut a: App) {
     if a.own.maps.is_ending || a.own.maps.waits_for_designs { return }
     let .Some(shown) = a.state.campaigns().shown() else { return }
-    if a.own.maps.loaded_of != .Some(shown.recording.id.clone()) { return }
+    if !a.own.maps.is_from(shown.recording) { return }
     let .Some(role) = a.state.campaigns().shown_role() else { return }
     if !a.own.maps.live.is_empty() { a.answer_designs_of(role, .None) }
     // Each campaign has designs of its own.

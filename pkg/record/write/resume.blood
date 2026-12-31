@@ -2,7 +2,8 @@
 namespace record.write
 
 /// Goes on with a recording. `fd` is its file, open for reading and writing, and `container` the same file at its newest whole
-/// revision. Bytes behind that revision belong to a commit that was not finished, and are cut off.
+/// revision. Bytes behind that revision belong to a commit that was not finished, and are cut off. Refused when
+/// the file is another one by now: what came since may be whole hours.
 pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules: CloseRules) -> Writer needs { Writing } fails { NotWritten } {
     let file = Output.on(move fd)?
     let unpacker = record.file.Unpacker.open()
@@ -16,9 +17,11 @@ pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules
             if runs.is_empty() && finished.is_empty() {
                 for fact in root.facts { facts_end = std.num.max(facts_end, fact.extent.end()) }
             }
+            // What a recorder of today does not write stays in its place.
+            if root.until is .Some(until) { facts_end = std.num.max(facts_end, until) }
             Writer {
                 file: move file, presses: Presses.new(), rules, newest: container.revision(), facts: root.facts.clone(), forms: root.forms.clone(), named: root.named.clone()
-                finished, finished_list: root.finished, is_list_old: false, runs, facts_end, is_older: container.format < record.file.FORMAT
+                finished, finished_list: root.finished, is_list_old: false, runs, facts_end, is_older: container.format < record.file.FORMAT, began: container.began, until: root.until
             }
         }
         .Err(why) => {
@@ -28,20 +31,89 @@ pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules
     }
 }
 
+/// Makes a recording one that is written on whose format nobody writes any more. All that is in it stays as it lies: behind it come the list of its runs and a root which says up to where the old format
+/// reaches. The run under way ends at its last hour, for its tables would lie in both, and its directory is the last thing in the old format; its session can still add what the journal has behind it (`HourWriter.rebuild_ended`).
+///
+/// The first bytes of the file still name the old format. Whoever reads only that one finds what he found before, and the next commit names today's before its footer (`Writer.tell_format`): so
+/// whatever is cut off in between leaves a recording with all its hours. Gives the file back, open as it was.
+pub fn take_over(move fd: std.os.Fd, container: record.file.Container) -> std.os.Fd needs { Writing } fails { NotWritten } {
+    let writer = Writer.empty(Output.on(move fd)?, LIVE_RULES)
+    writer.began = container.began
+    let done = try writer.end_early(container)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    let Writer { file, .. } = move writer
+    let Output { fd: own, .. } = move file
+    own
+}
+
+priv fn Writer.end_early(mut writer: Writer, container: record.file.Container) needs { Writing } fails { NotWritten } {
+    if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
+    if writer.file.len() < container.length { fail .Held(.CutShort) }
+    let root = container.root
+    writer.newest = container.revision()
+    writer.facts = root.facts.clone()
+    writer.forms = root.forms.clone()
+    writer.named = root.named.clone()
+    writer.finished = container.runs.clone()
+    writer.finished_list = root.finished
+    writer.forget_begun()
+    let (ended, entry) = read_early(container) catch { why => fail .Held(why) }
+    // Asked last, so that nothing is read between the question and the cut.
+    if !writer.file.is_newest(container)? { fail .Held(.Superseded { revision: root.revision }) }
+    if writer.file.len() > container.length { writer.file.cut(container.length)? }
+    for (at, directory) in move ended {
+        writer.finished[at].directory = .Some(writer.put(.Live, directory)?)
+        writer.finished[at].page = .None
+        writer.is_list_old = true
+    }
+    let until = writer.file.len()
+    writer.until = .Some(until)
+    if entry is .Some(raw) {
+        let held = record.write.hours.ResumeEntry.decode(raw) catch { why => fail .Held(why) }
+        if held.open is .Some(_) { writer.put_named(RESUME_NAME, record.write.hours.ResumeEntry { open: .None, forms: [], ..held }.encode())? }
+    }
+    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: until, pieces: until, hours: writer.hours(), revision: writer.newest.number + 1, moving: .None }.encode())?
+    writer.publish([])?
+}
+
+/// What `end_early` writes anew: the directories of the runs that are under way, each with its place among the runs, as those of runs that ended; and what the recorder left for itself.
+priv fn read_early(container: record.file.Container) -> (Vec<(u64, Vec<u8>)>, Option<Vec<u8>>) needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let ended: Vec<(u64, Vec<u8>)> = []
+    for at in 0..container.runs.len() {
+        if !container.root.open.any({ held => held.run == container.runs[at].run }) { continue }
+        let .Some(extent) = container.runs[at].directory else { continue }
+        let directory = container.run_directory(container.runs[at], mut unpacker)?
+        directory.finished = true
+        ended.push((at, encode_run_directory(directory, container.coding_at(extent.offset))))
+    }
+    (move ended, container.named(RESUME_NAME, mut unpacker)?)
+}
+
 priv struct Resumed {
     runs: Vec<OpenRun>
     finished: Vec<record.file.RunRef>
 }
 
+pub fn check_goes_on(container: record.file.Container) fails { NotWritten } {
+    if container.is_early() { fail .Misused { why: "a recording of format ${container.format} is not gone on with" } }
+}
+
 priv fn resumed(mut file: Output, container: record.file.Container, rules: CloseRules, mut unpacker: record.file.Unpacker) -> Resumed needs { Writing } fails { NotWritten } {
     // A later revision that is damaged holds hours that nobody could tell of any more once something is written over them.
     if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
-    if container.format < record.file.MIN_FORMAT { fail .Misused { why: "a recording of format ${container.format} is not gone on with" } }
+    check_goes_on(container)?
     if file.len() < container.length { fail .Held(.CutShort) }
-    if file.len() > container.length { file.cut(container.length)? }
     let held = Resumed { runs: [], finished: [] }
     for listed in container.root.open { held.runs.push(resume_run(container, listed, rules, mut unpacker) catch { why => fail .Held(why) }) }
     if container.root.finished is .Some(extent) { held.finished = read_run_list(container, extent, mut unpacker) catch { why => fail .Held(why) } }
+    // Asked last, so that nothing is read between the question and the cut.
+    if !file.is_newest(container)? { fail .Held(.Superseded { revision: container.root.revision }) }
+    if file.len() > container.length { file.cut(container.length)? }
     held
 }
 

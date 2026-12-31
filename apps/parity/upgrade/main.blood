@@ -1,10 +1,10 @@
-/// `parity_upgrade FILE [STOP_MS]`: upgrades a copy of a recording as the library does it.
+/// `parity_upgrade FILE [STOP_MS]`: upgrades a copy of a recording as the library does it. `on ROOT ORIGINAL`: see `goes_on`.
 namespace parity_upgrade
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     if args.is_empty() {
-        std.sys.Stdio.eprintln("parity_upgrade FILE [STOP_MS]\nparity_upgrade clear FOLDER")
+        std.sys.Stdio.eprintln("parity_upgrade FILE [STOP_MS]\nparity_upgrade clear FOLDER\nparity_upgrade on ROOT ORIGINAL")
         return 2
     }
     provide { std.sys.Host } { provide { publish.Outside } {
@@ -12,6 +12,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
             publish.live.clear_upgrades(args[1])
             return 0
         }
+        if args[0] == "on" && args.len() == 3 { return goes_on(args[1], args[2]) }
         upgrade_file(args[0], if args.len() > 1 { (try std.num.parse_u64(args[1])).ok() } else { .None })
     } }
 }

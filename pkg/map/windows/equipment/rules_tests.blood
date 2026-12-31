@@ -221,6 +221,13 @@ test "a classic design with an unfamiliar manufacturer still shows the other con
     }
 }
 
+test "a company upgrade shows only the difference in offer order then the lost bonuses" {
+    let current = [(3u64, 4_000i64), (5, 7_000), (2, 1_000), (7, 0)]
+    let previous = [(9u64, 5_000i64), (5, 2_000), (2, 1_000), (5, 1_000), (1, -8_000)]
+    assert bonus_changes(current, previous) == [(3u64, 4_000i64), (5, 4_000), (9, -5_000), (1, 8_000)]
+    assert bonus_changes(current, current).is_empty()
+}
+
 test "classic upgrade hover matches the game tooltip" {
     let d = "$"
     let texts = content.texts.localisation.Localisation.from_pairs("english", [

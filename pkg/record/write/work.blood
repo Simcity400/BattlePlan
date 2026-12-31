@@ -190,7 +190,7 @@ priv fn joined_parts(container: record.file.Container, kind: record.file.ColumnK
 
 /// An epoch as it lies in a section of its own. One that lies so already, or in a pack, isn't told again.
 priv fn Stretch.alone(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
-    if stretch.made is .None && stretch.parts.len() == 1 && !stretch.parts[0].coding.is_early() {
+    if stretch.made is .None && stretch.parts.len() == 1 && stretch.parts[0].coding.is_todays() {
         let section = stretch.parts[0].section
         let raw = container.section(section.extent, mut unpacker) catch { why => fail .Held(why) }
         let .Some(slot) = section.slot else { return raw }

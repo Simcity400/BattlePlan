@@ -426,8 +426,10 @@ test "a layer gets the hour's rows by name, or hears why not" {
         assert (try held.look(history).whole(table)) is .Err(_) && held.left(every).len() == 3
         let newer = record.tables.Table.of(530) ?? .Clock
         let absent = Wanted { tables: [WantedTable { table: .Recorded(530), fields: [] }] }
-        for (format, old) in [(1u32, true), (on.container.format, false)] {
-            on.container.format = format
+        for old in [false, true] {
+            if old {
+                for own in mut on.runs { for table in mut own.directory.tables { for column in mut table.columns { column.coding = .Early } } }
+            }
             let lacks = History.fill(on, absent, absent, FAR_SHARE)
             let cols = HourColumns.of(lacks, absent)
             let chosen = cols.choose(absent)

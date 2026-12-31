@@ -198,14 +198,14 @@ priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs {
 
 /// How long after the last game recordings get what they lack. Somebody may start it again at once.
 priv const SETTLES: u64 = 60 * SECOND
-fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } {
+fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } { held.pack_at(mut watch, shelves, std.sys.Clock.now()) }
+fn Held.pack_at(held: Held, mut watch: Watch, shelves: Shelves, now: u64) needs { Outside } {
     if on_battery() {
         held.stop_packing(mut watch)
         // The tray can leave while unplugged. A return to mains begins a fresh quiet minute.
         held.has_packed.store(true, .Release)
         return
     }
-    let now = std.sys.Clock.now()
     let since = watch.closed_at ?? now
     watch.closed_at = .Some(since)
     // Hours that still come go first, and what the other task has not begun yet is not taken from it.

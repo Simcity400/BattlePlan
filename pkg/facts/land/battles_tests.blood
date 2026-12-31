@@ -244,6 +244,36 @@ test "Army Casualties remembers the hours a late ally fought even after it left"
     }
 }
 
+/// The first run stops while the battle goes on, the second loads later and has only what the game's own log tells of ends.
+priv fn over_a_gap(before: LandBattles, after: LandBattles, load: i32) -> Vec<facts.all.Found> needs { facts.kit.Content } {
+    let found: Vec<facts.all.Found> = [run_with(0, before), run_with(1, after)]
+    found[0].battle_join = joined_battles(found, 0, 1000, .None)
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1030, ends: true }, seam: facts.kit.Seam { first: load, last: 1030, handed: 1030 }, shown: 1030 }
+    found[1].battle_join = joined_battles(found, 1, load, .Some(way))
+    found
+}
+test "a battle cut off by a gap and the end that the game's log tells of it are one battle, with its result and counted once" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let runs = [facts.kit.RunHours { run: 0, first: 1000, from: 1000, last: 1030 }, facts.kit.RunHours { run: 1, first: 1050, from: 1050, last: 1050 }]
+        let places: Vec<u64> = [0, 1]
+        let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(BATTLES_COUNTRY, [5])), is_unnamed: true, opponents_of: .Some(5) }
+        // The same place and countries, the date in the gap; then each of these otherwise.
+        for (province, helped, ended, rows) in [(300i64, false, 1040i32, 1u64), (301, false, 1040, 2), (300, true, 1040, 2), (300, false, 1020, 2)] {
+            let found = over_a_gap(battles_in(0, [BattleScene { hour: 1000, province, helped }], 1030), retained_land(1, 1050, ended), 1050)
+            let log = facts.all.FoundLog { dataset: .LandBattlesLog, found: found.view_of(), places: places.view_of() }
+            let page = log.page(runs, [1050], ask, record.file.RunHour { run: 1, hour: 1050 }, .None)
+            assert page.rows.len() == rows
+            if rows != 1 { continue }
+            assert page.encounters == [facts.kit.Encounter { row: 0, opponent: 6, first: 1000, last: ended - 1 }, facts.kit.Encounter { row: 0, opponent: 6, first: ended, last: ended, from_log: true }]
+            let shown = log.page(runs, [1050], facts.kit.PageAsk { opponents_of: .None, ..ask.clone() }, record.file.RunHour { run: 1, hour: 1050 }, .None)
+            assert shown.rows.len() == 1 && battle_state(shown.answer, 0) == .Untold && shown.answer.figures[0].units[0] == 1000 && shown.answer.figures[1].units[0] == 57
+            // Before the load it still goes on.
+            let before = log.page(runs[..1], [], facts.kit.PageAsk { opponents_of: .None, ..ask.clone() }, record.file.RunHour { run: 0, hour: 1030 }, .None)
+            assert before.rows.len() == 1 && battle_state(before.answer, 0) == .Ongoing
+        }
+    }
+}
+
 test "Army Casualties takes over whom a battle was fought against until something happens to it, also over a load in the hour of a change" {
     let before = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, helped: true }, BattleScene { hour: 1010, helped: true, lost: 20 }], 1010)
     let after = battles_in(1, [BattleScene { hour: 1010, lost: 20 }, BattleScene { hour: 1014, lost: 20, helped: true }, BattleScene { hour: 1017, is_on: false, won: 1 }], 1020)

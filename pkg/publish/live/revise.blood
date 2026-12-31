@@ -200,6 +200,7 @@ priv fn cut_tail(claim: Claim, now: record.file.Container, expected: record.file
         for at in 0..later.len() { if at < earlier.len() { is_own = is_own && later[at] == earlier[at] } else { is_own = is_own && later[at].source == own } }
         if !is_own { fail wrong("the continuation does not belong to this session; nothing discarded") }
     }
+    if !claim.is_as_read(now) { fail wrong("the recording changed; nothing discarded") }
     std.sys.Fs.truncate(claim.fd, kept.length) catch { error => fail .Recording(.File(error)) }
     std.sys.Fs.sync(claim.fd, .Ordered) catch { error => fail .Recording(.File(error)) }
 }

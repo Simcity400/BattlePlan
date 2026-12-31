@@ -136,7 +136,7 @@ priv fn bill(on: record.file.Recording, rounds: u64, kinds: [str], mut unpacker:
                 let size = extent.raw.to_u64()
                 let raw = on.container.section(extent, mut unpacker) catch { why => fail failed(why.text()) }
                 own_all += size
-                let lengths = record.file.slot_weights(raw) catch { _ => [] }
+                let lengths = record.file.slot_weights(raw, on.container.coding_at(0)) catch { _ => [] }
                 let sum: u64 = 0
                 for length in lengths { sum += length }
                 if (try record.file.SectionKind.of(raw)) is .Ok(.Pack) && !lengths.is_empty() && sum <= size {} else {

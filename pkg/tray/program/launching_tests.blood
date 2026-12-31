@@ -341,19 +341,20 @@ test "recordings of two ends get their findings once, and not before the last ho
         let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
         // A minute after the last game all of them are packed, also one from another folder.
         held.lacks_findings([two.clone()])
+        // By a clock of its own: the machine's begins when it starts, and may not have run for a minute.
         watch.closed_at = .Some(0)
-        held.pack_later(mut watch, shelves)
+        held.pack_at(mut watch, shelves, 60 * SECOND)
         let treatment = held.treats.with({ treats => treats.treatment })
         assert held.given() == [two.clone()] && treatment == .WithLooks && watch.is_treating
         // Somebody saves hours meanwhile. Behind that all of it is done once more, and only when it is over the program may leave.
         let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
         held.lacks_findings([two.clone()])
         held.ends_packing(false)
-        held.pack_later(mut watch, shelves)
+        held.pack_at(mut watch, shelves, 60 * SECOND)
         assert held.given() == [two.clone()] && held.treats.with({ treats => treats.treatment }) == .WithLooks && !held.has_packed.load(.Acquire)
         let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
         held.ends_packing(true)
-        held.pack_later(mut watch, shelves)
+        held.pack_at(mut watch, shelves, 60 * SECOND)
         assert held.given().is_empty() && held.has_packed.load(.Acquire)
         watch.close()
         held.close()

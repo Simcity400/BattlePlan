@@ -236,7 +236,7 @@ priv fn Census.charge(mut census: Census, claim: Claim, bytes: u64) {
 priv fn Container.weights_of(container: Container, sharing: [Claim], mut unpacker: Unpacker) -> Vec<u64> needs { Reading } {
     let held: Vec<u64> = []
     if sharing.any({ claim => claim.section.slot is .Some(_) }) {
-        let read = try { slot_weights(container.section_start(sharing[0].section.extent, LONGEST_SHARED_HEAD, mut unpacker)?)? }
+        let read = try { slot_weights(container.section_start(sharing[0].section.extent, LONGEST_SHARED_HEAD, mut unpacker)?, container.coding_at(sharing[0].section.extent.offset))? }
         if move read is .Ok(weights) { held = weights }
     }
     [weight_of(claim, held) for claim in sharing]

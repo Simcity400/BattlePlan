@@ -5,8 +5,6 @@ namespace publish.live
 /// program or a restored copy that puts another file under the name meanwhile changes nothing here, and its file is neither read nor written.
 pub linear struct Claim {
     priv fd: std.os.Fd
-    /// How long the file was, with the bytes behind its newest revision if a commit was not finished.
-    priv length: u64
 }
 
 /// Claims the recording at `path` and reads its newest state. Refused while another one writes it, and when its last revision is damaged: hours would be lost.
@@ -18,11 +16,10 @@ pub linear struct Claim {
 pub fn Claim.take(path: str) -> (Claim, record.file.Container) needs { publish.Outside } fails { Failed } {
     let fd = sys.opened.write_alone(path, .Existing) catch { why => fail .Unopened(why) }
     errdefer std.sys.Fs.close_quiet(move fd)
-    let length = std.sys.Fs.size(fd) catch { error => fail .Unopened(.File(error)) }
     let container = same_container(fd, path)?
     errdefer container.close()
     if container.damaged_roots > 0 { fail .Recording(.Held(record.file.damaged("the latest revision", "failed its integrity check. Start a new file to continue recording."))) }
-    return (Claim { fd: move fd, length }, move container)
+    return (Claim { fd: move fd }, move container)
 }
 
 /// The newest state of the very file that is open, whatever has the name `path` by now.
@@ -34,14 +31,13 @@ fn same_container(file: std.os.Fd, path: str) -> record.file.Container needs { p
 
 /// Lets go of the recording as it is.
 pub fn Claim.give_back(move claim: Claim) needs { publish.Outside } {
-    let Claim { fd, .. } = move claim
+    let Claim { fd } = move claim
     std.sys.Fs.close_quiet(move fd)
 }
 
 /// Whether the file is still the one that was read, down to its last byte's place.
 fn Claim.is_as_read(claim: Claim, container: record.file.Container) -> bool needs { publish.Outside } {
-    let .Ok(now) = try std.sys.Fs.stat_fd(claim.fd) else { return false }
-    now.len == claim.length && sys.opened.are_same(claim.fd, container.file()) && container.still_holds()
+    sys.opened.are_same(claim.fd, container.file()) && (container.is_newest_of(claim.fd) ?? false)
 }
 
 /// Whether `path` still leads to the file that is held.
@@ -57,8 +53,8 @@ pub fn Claim.write(move claim: Claim, container: record.file.Container, added: A
 pub fn Claim.write_and_pack(move claim: Claim, container: record.file.Container, added: Added, stop: record.write.Stop) -> Revised needs { publish.Outside } fails { Failed } { claim.write_all(container, added, .Some(stop))? }
 
 priv fn Claim.write_all(move claim: Claim, container: record.file.Container, added: Added, packs: Option<view record.write.Stop>) -> Revised needs { publish.Outside } fails { Failed } {
-    let Claim { fd, length } = move claim
-    let ready = try ready_for(fd, length, container)
+    let Claim { fd } = move claim
+    let ready = try ready_for(fd, container)
     match move ready {
         .Ok((tables, date)) => write_on(move fd, container, move tables, date, added, packs)?
         .Err(why) => {
@@ -68,10 +64,10 @@ priv fn Claim.write_all(move claim: Claim, container: record.file.Container, add
     }
 }
 
-priv fn ready_for(fd: std.os.Fd, length: u64, container: record.file.Container) -> (Vec<record.write.hours.Recorded>, std.time.Timestamp) needs { publish.Outside } fails { Failed } {
+priv fn ready_for(fd: std.os.Fd, container: record.file.Container) -> (Vec<record.write.hours.Recorded>, std.time.Timestamp) needs { publish.Outside } fails { Failed } {
     let mode = last_mode(container)?
     let now = std.sys.Fs.stat_fd(fd) catch { error => fail .Unopened(.File(error)) }
-    if now.len != length || !sys.opened.are_same(fd, container.file()) || !container.still_holds() { fail wrong("${container.path}: the recording changed while it was read; nothing was added") }
+    if !sys.opened.are_same(fd, container.file()) || !(container.is_newest_of(fd) ?? false) { fail wrong("${container.path}: the recording changed while it was read; nothing was added") }
     (if mode is .Some(recorded) { record.write.hours.recorded_tables(recorded) } else { [] }, now.modified)
 }
 
