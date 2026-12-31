@@ -230,6 +230,11 @@ test "a company upgrade shows only the difference in offer order then the lost b
 
 test "classic upgrade hover matches the game tooltip" {
     let d = "$"
+    let heading = content.texts.localisation.Localisation.from_pairs("english", [
+        ("HEADER", "[${d}KEY${d}]\n"), ("motor_desc", "Description")
+    ])?
+    let name = upgrade_hover(heading, "TAG", "motor", "Motor", true, .None)
+    assert name.title == "[Motor]" && name.later == .Some("Description")
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("HEADER", "\u{11}H${d}KEY${d}\u{11}!\n"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
         ("VALUE_CLICK_ADD_1", "Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_2", "Ctrl+Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_3", "Shift+Click to add +${d}NUM${d}")
