@@ -205,6 +205,39 @@ test "files that are let go leave the digests that their comparison has read, to
         }
     }
 }
+/// Somebody holds this file and lets go of it as soon as another waits for it. Whoever only tries is refused.
+priv layer FreeForWhoWaits(held: view std.os.Fd): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        if how is .Exclusive { std.sys.Fs.lock(held, .Unlock)? }
+        std.sys.Fs.lock(fd, how)?
+    }
+    ..
+}
+test "a map that a changed one has replaced waits for its turn at the digests" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, content.layers.Readers, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-digests-turn")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/common/defines/rules.lua", "NDefines = { Group = { rate = 2 } }")?
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stop, mut memory)
+        defer files.close()
+        files.use_sample_words()
+        let is_read = files.read_beside(stop, { => false }, { => true })
+        files.weigh(stop)?
+        let _ = files.settle(stop)?
+        // The newer map is at the book.
+        let _ = try std.sys.Fs.make_dir_all("$root/cache")
+        let before = std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
+        let turn = std.sys.Fs.open("$root/cache/content-hashes.lock", .ReadWriteCreate)?
+        let is_ours = (try std.sys.Fs.lock(turn, .Exclusive)).is_ok()
+        provide { FreeForWhoWaits(turn) } { files.mounts[0].leave_to_newer() }
+        std.sys.Fs.close_quiet(move turn)
+        assert is_read && !before && is_ours && std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
+    }
+}
 test "the game's speeds are neither told nor called missing before the installed files are compared" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         for has_changed in [false, true] {

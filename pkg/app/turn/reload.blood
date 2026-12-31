@@ -2,7 +2,8 @@
 /// recording's definitions separately. A starting map has no keeper.
 namespace app.turn
 
-priv const SETTLE_NS: u64 = 140_000_000
+/// A save in several pieces comes as several changes with less than this between them. One that is read half written is refused, the shown map stands, and its next piece asks again.
+priv const SETTLE_NS: u64 = 60_000_000
 priv const RETRY_NS: u64 = 3_000_000_000
 
 /// A new interface on the same map. Swap only after all readers of the
@@ -36,6 +37,9 @@ fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: m
     base.ask = ask
     base.key = key
 }
+
+/// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it.
+struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection> }
 
 /// Watch before checking, including on reattachment of a drive. A burst
 /// (an editor's temporary file and rename, or a checkout) has one deadline.
@@ -83,7 +87,7 @@ fn watch_map(folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, changed: 
 /// Check the mount's own witnesses (including absent files and folder
 /// listings). Read the replacement beside the running map. A bad save
 /// reports its reason and the next edit gets another chance.
-fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, stops: Stops, signs: MapSigns, revisions: std.sync.Channel<StillRead>, shaders: shade.Store, inbox: Inbox) needs { StillReading, app.base.Drives } {
+fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, stops: Stops, signs: MapSigns, revisions: std.sync.Channel<StillRead>, shaders: shade.Store, inbox: Inbox, hand: wgpu.Card, passes: shade.Passes, format: wgpu.TextureFormat) needs { StillReading, app.base.Drives } {
     provide { window.changes.Following } {
         let failed = false
         watch_map(folders, over) { =>
@@ -98,15 +102,18 @@ fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.
                 return false
             }
             let begun = inbox.marks.begin()
+            base.basis.mount.let_go_of_keeping(true)
             signs.wants_revision.store(true, .Release)
             inbox.wake()
             let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
-            let .Some(ask) = current else { return false }
-            let had = StillHad { base, editing: true }
+            let .Some(RevisionAsk { ask, refused, flags, view_, windows }) = current else { return false }
+            let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows }
+            let had = StillHad { base, editing: true, stage: .Some(stage) }
             let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
             inbox.marks.end(begun, { => "edited mod files read" })
             match move read {
                 .Not { why, is_stopped } => {
+                    base.basis.mount.let_go_of_keeping(false)
                     if !is_stopped {
                         failed = true
                         let _ = signs.reload_errors.send(.Some(why))

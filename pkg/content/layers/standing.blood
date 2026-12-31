@@ -409,16 +409,34 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
 /// A reader can still draw the previous edition while another one is
 /// checked. Do not invalidate it just because the editor saved a file.
 pub fn Mount.mod_edited(mount: Mount, folders: Vec<(str, bool)>) -> bool needs { content.Reading } {
+    let asked = mount.mod_rows(folders)
+    let doubted = mount.standing.doubted()
+    for (path, witness) in asked { if !still(path, witness, doubted) { return true } }
+    false
+}
+priv fn Mount.mod_rows(mount: Mount, folders: Vec<(str, bool)>) -> Vec<(str, Witness)> {
     let watched = watched_by(folders)
-    let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
+    mount.standing.held.with { mut held =>
         let out: Vec<(str, Witness)> = []
         held.seen.mod_reads(watched, mut out)
         held.kept.mod_reads(watched, mut out)
         out
     }
+}
+/// Files of the mods that somebody has read and that are others by now, as their layer names them: also those in folders that no list of the mount has, such as `sound`.
+pub fn Mount.edited_reads(mount: Mount) -> Vec<str> needs { content.Reading } {
     let doubted = mount.standing.doubted()
-    for (path, witness) in asked { if !still(path, witness, doubted) { return true } }
-    false
+    let out: Vec<str> = []
+    for (path, witness) in mount.mod_rows(mount.mod_folders()) {
+        if !(witness is .File(_)) || still(path, witness, doubted) { continue }
+        for layer in mount.layers {
+            let .Folder(root) = layer.source else { continue }
+            if !(layer.role is .Mod | .Visual) || !lies_below(path, root) || path.len() <= root.len() + 1 { continue }
+            let name = cut(path, root.len() + 1, path.len()).replace("\\", "/")
+            if !out.contains(name) { out.push(name) }
+        }
+    }
+    out
 }
 priv fn Seen.mod_reads(seen: Seen, watched: Watched, mut out: Vec<(str, Witness)>) {
     seen.paths.for_each { path, readings =>
@@ -458,7 +476,9 @@ pub fn Mount.stirrings(mount: Mount) -> Option<u64> { mount.standing.held.with {
 pub fn Mount.validate(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, true)? }
 /// The same, but does not look while a watcher is there and nothing stirred.
 pub fn Mount.admit(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false)? }
-priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { content.Failure } {
+/// The same for whoever writes what was made, who gives way to a newer save (`Mount.let_go_of_keeping`).
+fn Mount.admit_for_keeping(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false, true)? }
+priv fn look_again(mount: Mount, all: bool, gives_way: bool = false) needs { content.Reading } fails { content.Failure } {
     // Whoever loads asks this when he has read everything.
     mount.rest()
     let (met, stale, ticket, interrupted) = mount.standing.held.with { mut held => (held.met.clone(), !held.stale.is_empty(), held.stirred, held.interrupted.clone()) }
@@ -474,7 +494,8 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
         }
     }
     let doubted = mount.standing.doubted()
-    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1, doubted) }
+    let answers = std.tasks.par_map(asked) { one => gives_way && mount.gives_way() || still(one.0, one.1, doubted) }
+    if gives_way && mount.gives_way() { fail content.Failure { cause: .Stopped, why: "a newer save came" } }
     let changed: Vec<str> = [asked[at].0.clone() for at in 0..answers.len() if !answers[at]]
     if !changed.is_empty() {
         mount.standing.note_change()

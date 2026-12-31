@@ -152,9 +152,15 @@ pub fn Mount.leave_digests(mount: Mount, mut memory: Memory) needs { content.Rea
     let _ = mount.accept_weighed()
     mount.save_digests(mut memory)
 }
-priv fn Mount.save_digests(mount: Mount, mut memory: Memory) needs { content.Reading } {
+/// The same of a map that a changed one has taken the place of. Both may write now: this one waits for its turn at the book, and leaves the layers of mods to the newer map, which knows them as they are.
+pub fn Mount.leave_to_newer(mount: Mount) needs { content.Reading } {
+    let memory = Memory.new()
+    mount.standing.held.with { mut held => if held.unsaved_layers is .Some(own) { held.unsaved_layers = .Some((own.0.clone(), [layer.clone() for layer in own.1 if !(layer.role is .Mod | .Visual)])) } }
+    mount.save_digests(mut memory, true)
+}
+priv fn Mount.save_digests(mount: Mount, mut memory: Memory, waits: bool = false) needs { content.Reading } {
     let unsaved = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved, .None) }
-    if move unsaved is .Some((book, game_dir, user_dir)) { let _ = close_book(book, game_dir, user_dir, mut memory) }
+    if move unsaved is .Some((book, game_dir, user_dir)) { let _ = close_book(book, game_dir, user_dir, mut memory, waits) }
     let unsaved_layers = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved_layers, .None) }
     if move unsaved_layers is .Some((cache_dir, layers)) {
         if cache_dir != "" { keep_layers(joined(cache_dir, "layers"), true, layers, .None) }

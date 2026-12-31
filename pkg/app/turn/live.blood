@@ -508,14 +508,22 @@ fn App.live_ask(mut a: App, with_: RoundGiven, parts: map.world.Parts, hours: St
     // On a page that has only maps of other campaigns the app's own has no place, and isn't opened for it.
     if !a.own.maps.live.is_empty() || a.state.map_place() is .None { return a.beside_ask(with_, hours, others) }
     if !a.own.maps.live.is_empty() || a.own.maps.is_opening || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() || !parts.awaits(with_.first.view_of()).is_empty() { return .None }
-    let box = a.box_to_open()?
-    a.tell_scale(with_.basis)
+    let ask = a.live_ask_now(with_.basis, hours, .None)?
     a.own.maps.is_opening = true
+    .Some(ask)
+}
+/// How a live map is opened that shows what this one shows now. `place`: where its camera stands, if that is another place than the one that is kept.
+fn App.live_ask_now(mut a: App, basis: map.world.Basis, hours: StillHours, place: Option<settings.map.Place>) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
+    if a.own.maps.wanted.is_empty() || a.own.screen.is_empty() { return .None }
+    let box = a.box_to_open()?
+    a.tell_scale(basis)
     let now = a.map_time(box, hours.hand.recording, hours.line).0
     now.size = opening_size(now.size)
+    let kept = a.own.maps.wanted[0].kept.clone()
+    if place is .Some(_) { kept.place = place }
     .Some(LiveAsk {
         partial: hours.partial.clone()
-        kept: a.own.maps.wanted[0].kept.clone(), opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone()
+        kept, opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone()
         camera: a.own.maps.wanted[0].camera.clone(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), reveal: a.first_fade()
         fonts: draw.shapes.OwnFonts.of(a.own.text, a.dress.families)
     })
@@ -833,6 +841,8 @@ fn App.is_map_left(a: App) -> bool { a.own.maps.idle_from is .Some(from) && a.cl
 const MAP_LOOKS: f64 = 0.05
 /// So long, in seconds, the picture before stands at most for a map that comes up, whoever is at work for it: hours may be worked out one behind the other and none be the one that is shown by then. The map comes as it is, and what it lacks behind it.
 const MOST_WAITED: f64 = 1.0
+/// The same for the models of a map that takes the place of the one before a save.
+const MOST_WAITED_FOR_MODELS: f64 = 0.25
 fn keeps_waiting(from: f64, now: f64, is_whole: bool) -> bool { !is_whole && now - from < MOST_WAITED }
 /// Whether a map is on its way to a place in which the last picture had none: from a page, a widget, a battle's pane. Until it stands there at its hour the picture before stays on the screen, and then the map comes in one picture. A map that was left has given its
 /// targets back and has the hour of then, so one that is shown at once is black, and then of another hour (30 December, by film: 21 and 90 ms). The turn has done all else, so what the map lacks is on its way.
@@ -850,6 +860,13 @@ fn App.awaits_map_there(mut a: App) -> bool {
     if a.own.maps.replacing == .Some(a.own.maps.load) && a.own.maps.is_wanted() && !a.state.map().is_failed() {
         if a.own.maps.live.is_empty() {
             a.own.maps.comes_from = .Some(a.clock.now)
+            return true
+        }
+        // Houses and figures stood there a picture ago.
+        let since = a.own.maps.comes_from ?? a.clock.now
+        if a.clock.now - since < MOST_WAITED_FOR_MODELS && (!a.own.maps.live[0].is_whole_at(own.sample.hour()) || a.own.maps.live[0].lacks_models()) {
+            a.own.maps.comes_from = .Some(since)
+            a.clock.is_due = true
             return true
         }
         if !a.own.maps.live[0].stands().is_loading { a.own.maps.replacing = .None }

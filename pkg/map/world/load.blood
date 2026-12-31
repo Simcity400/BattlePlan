@@ -31,6 +31,8 @@ pub struct LoadGiven {
     pub marks: Option<view sys.marks.Marks> = .None
     /// Where one `read_in_order` leaves the relief that it has read, for the next one of the same load: one, or none. Another name for what its part gives back.
     pub relief: Option<view std.sync.Mutex<Vec<Relief>>> = .None
+    /// What the card refused, in the words that the part is refused with: for whoever has to tell that from a file that can't be read.
+    pub refused_by_card: Option<view std.sync.Channel<str>> = .None
 }
 
 /// Around a stretch of a part's own reading, for whoever measures the app: `let from = given.begin_mark()`, then `given.end_mark(from, "what it was")`.
@@ -457,8 +459,8 @@ pub layer PartReader.Own: PartReader needs { Loading } {
 pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } fails { Changed } { read_in_order(given, [steps.to_vec()], arrivals)? }
 
 /// The same for several groups, those first that somebody waits for: `order[0]` for the first picture, then what its camera shows besides, then all others. No group waits for
-/// the one before it to be complete. `level`: of the threads while they are at it, for parts that nobody waits for.
-pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Channel<Arrival>, level: Option<sys.process.Level> = .None) needs { Loading, PartReader } fails { Changed } {
+/// the one before it to be complete. `level`: of the threads while they are at it, for parts that nobody waits for. `checks`: ask at the end whether a file has changed; not for whoever watches the mod's folders himself.
+pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Channel<Arrival>, level: Option<sys.process.Level> = .None, checks: bool = true) needs { Loading, PartReader } fails { Changed } {
     if order.all({ steps => steps.is_empty() }) { return }
     let width = std.num.max(std.tasks.Tasks.width(), 1)
     let plan = Plan.in_order(order, width)
@@ -491,7 +493,7 @@ pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Ch
     let _ = std.sync.Mutex.into_inner(move others)
     drafts.close()
     std.sync.Channel.release(move tickets)
-    if given.stop is .Some(stop) && stop.requested() { return }
+    if !checks || given.stop is .Some(stop) && stop.requested() { return }
     given.basis.admit()?
 }
 
@@ -620,6 +622,28 @@ priv fn hand_over(arrivals: std.sync.Channel<Arrival>, move arrival: Arrival) ->
     }
 }
 
+/// Why the part could not be read.
+pub fn Arrival.refusal(arrival: Arrival) -> Option<str> { if arrival.made is .Err(why) { .Some(why.clone()) } else { .None } }
+/// Whether the card did not take it.
+pub fn Arrival.is_untaken(arrival: Arrival) -> bool { arrival.fault is .Some(_) }
+/// A shader of these parts that no longer compiles although it did with the files of `before`: a part draws on without it and says so only in the log.
+pub fn LoadGiven.new_shader_fault(given: LoadGiven, before: Basis, steps: [Step]) -> Option<str> needs { Loading, PartReader } {
+    for step in steps {
+        for ask in PartReader.programs(given, step) {
+            let now = try shown_effect(given.basis, given.shaders, ask)
+            let then = try shown_effect(before, given.shaders, ask)
+            let .Ok(old) = then else { continue }
+            match now {
+                .Err(fault) => return .Some(fault.why.clone())
+                .Ok(effect) => for technique in ask.techniques {
+                    if given.shaders.why_undrawn(effect, technique) is .Some(why) && given.shaders.why_undrawn(old, technique) is .None { return .Some(why) }
+                }
+            }
+        }
+    }
+    .None
+}
+
 /// Gives back a part that nobody wants any more.
 pub fn Arrival.discard(move arrival: Arrival) needs { wgpu.Gpu } {
     let Arrival { made, uploads, .. } = move arrival
@@ -657,7 +681,10 @@ priv fn parts_or_why(step: Step, given: LoadGiven, mut uploads: map.base.Uploads
     let own = read_part(step, given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => return .Err(why.clone())
         shade.ShaderFault { why } => return .Err(why.clone())
-        wgpu.CardFault { why, .. } => return .Err(why.clone())
+        wgpu.CardFault { why, .. } => {
+            if given.refused_by_card is .Some(told) { let _ = told.send(why.clone()) }
+            return .Err(why.clone())
+        }
     }
     .Ok(own)
 }

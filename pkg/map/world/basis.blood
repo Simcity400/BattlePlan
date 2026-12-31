@@ -182,8 +182,7 @@ pub fn Basis.load_ahead(move mount: content.layers.Mount, ask: LoadAsk, shaders:
     match move mount.loading({ => try read_contents(mount.layers().stopped_by(stop), ask, shaders, ahead) }) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
-            // A file that somebody was just writing explains the failure, and the next load may well succeed. Do not convert persistent I/O errors with no changed file into Changed.
-            let changed: Option<str> = if failure.cause == .Stopped || !mount.has_changed() { .None } else if (try mount.validate()) is .Err(change) { .Some(change.why.clone()) } else { .None }
+            let changed = changed_under(mount, failure)
             let _ = mount.close()
             if changed is .Some(why) { fail Changed { why } }
             fail failure
@@ -191,6 +190,11 @@ pub fn Basis.load_ahead(move mount: content.layers.Mount, ask: LoadAsk, shaders:
     }
 }
 
+/// What changed under the mount, if that explains the failure: somebody was just writing the file, and the next load may well succeed. A lasting fault of a file that stayed as it was is none.
+pub fn changed_under(mount: content.layers.Mount, failure: content.Failure) -> Option<str> needs { content.Reading } {
+    if failure.cause == .Stopped || !mount.has_changed() { return .None }
+    if (try mount.validate()) is .Err(change) { .Some(change.why.clone()) } else { .None }
+}
 /// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part.
 pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
 

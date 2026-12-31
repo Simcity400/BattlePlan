@@ -203,7 +203,7 @@ priv fn give_bounded(pipe: sys.pipes.End, bytes: [u8], stopper: Option<view Stop
                 if went == 0 { fail Broken { kind: .Other, why: "failed to write whole buffer" } }
                 at += went
             }
-            .Err(.Stopped) => continue
+            .Err(.Stopped) | .Err(.TimedOut) => continue
             .Err(how) => fail ended(how)
         }
     }

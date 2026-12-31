@@ -82,12 +82,27 @@ fn Device.allocation(d: Device, at: u32) -> Allocation {
     }
 }
 
-fn Device.release_memory(d: Device, at: u32) needs { bgpu_hal.Gpu } {
+fn Device.release_memory(d: Device, at: u32) {
     if at == 0 { return }
     if at & TRANSIENT_BIT != 0 {
-        std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| { a.release(d.c, at & ~TRANSIENT_BIT) })
+        std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| { a.release(at & ~TRANSIENT_BIT) })
     } else {
-        std.sync.Shared.with_mutex(d.general, |mut a: Allocator| { a.release(d.c, at) })
+        std.sync.Shared.with_mutex(d.general, |mut a: Allocator| { a.release(at) })
+    }
+}
+
+/// Whether memory waits for [[Device.return_memory]].
+fn Device.has_leaving(d: Device) -> bool {
+    std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> bool { !a.leaving.is_empty() }) || std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| -> bool { !a.leaving.is_empty() })
+}
+
+/// Gives the driver back what nothing is bound to any more, one piece at a time and none under a lock. Several threads may do so at once.
+fn Device.return_memory(d: Device) needs { bgpu_hal.Gpu } {
+    loop {
+        let one = std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> Option<Leaving> { a.leaving.try_pop() })
+        if one.is_none() { one = std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| -> Option<Leaving> { a.leaving.try_pop() }) }
+        let .Some(x) = one else { return }
+        x.free(d.c)
     }
 }
 

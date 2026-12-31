@@ -41,10 +41,27 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
         close_unlocked(move hal)
         reached = try { (move waited)? } catch { e => fail WaitIdleError.Device(std.sync.Shared.with_mutex(locked, |mut l: Locked| -> DeviceError { l.state[0].hal_error(e) })) }
     }
-    std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bgpu_types.PollStatus {
+    let status = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bgpu_types.PollStatus {
         let status = maintain(mut l.state[0], mut l.gear[0], target, reached)?
         lose_if_oom(mut l.state[0], mut l.gear[0])
         status
+    })
+    // Whoever waits for all that was sent has the time. A submission, a look, or a wait for one picture may be made by who draws.
+    if how is .Wait { submission_index: .None, .. } { return_memory(locked) }
+    status
+}
+
+/// Gives the driver back the memory that [[maintain]] has let go of. Without the lock, for the driver takes milliseconds for a piece and every
+/// other call on the device would wait for that. Where nobody ever waits, an allocation that finds no memory does it.
+fn return_memory(locked: std.sync.Shared<std.sync.Mutex<Locked>>) needs { bgpu_hal.Gpu } {
+    let found = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> Vec<std.sync.Shared<bgpu_hal.Device>> {
+        let one: Vec<std.sync.Shared<bgpu_hal.Device>> = Vec.new_linear()
+        if l.gear[0].hal.has_leaving() { one.push_linear(l.gear[0].unlocked.share()) }
+        one
+    })
+    found.drain_with(|move hal: std.sync.Shared<bgpu_hal.Device>| {
+        std.sync.Shared.with(hal, |h: bgpu_hal.Device| { h.return_memory() })
+        close_unlocked(move hal)
     })
 }
 

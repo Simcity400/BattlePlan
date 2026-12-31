@@ -83,7 +83,6 @@ priv fn read_other(due: OtherAsk, basis: map.world.Basis, stops: Stops) -> Other
         }
         .Ok(own) => own
     }
-    // The key of a still map goes also by the installation, which is one for the whole app.
     if !due.base.serves(still_key(due.ask, files, .Some(identity))) {
         hand.close()
         return .Not { key: due.key.clone(), why: OTHER_FILES.clone(), revision: .None }

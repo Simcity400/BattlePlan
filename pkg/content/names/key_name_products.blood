@@ -113,3 +113,10 @@ priv fn read_effect_names(layers: content.layers.Layers, names: content.script.k
     (result, database)
 }
 priv fn add_token(mut tokens: std.BTreeSet<Vec<u8>>, name: [u8]) { if content.parser.Token.c_str(name) is .Name(token) { let _ = tokens.insert(token.clone()) } }
+
+/// Names all that is in it: for what is made of the names and not of the files that they were read from.
+pub fn KeyNameProducts.tag(own: KeyNameProducts) -> str {
+    let all = std.bytes.Bytes.new()
+    content.kept.Keep.put(own, mut all)
+    content.kept.tag(std.hash.blake3(all))
+}

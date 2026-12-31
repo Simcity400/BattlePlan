@@ -80,6 +80,8 @@ pub struct History {
     stamp: u64
     /// Which recording it is of. That stays the same when the recording grows.
     recording: u64
+    /// How many times its eras got other numbers although the recording went on by nothing (`History.filled`).
+    turns: u64 = 0
     /// The game's settings that its looks are for.
     looks: Option<record.looks.Rules>
     /// How many times the rows that went count against those that are there. The comparisons give more, so that short recordings have chapters and
@@ -324,6 +326,11 @@ fn History.name_lanes(mut history: History, held: Wanted, share: u64) {
         history.tables.push(wanted.table)
     }
 }
+
+/// How far it is filled. Another one: whatever a view has read counts for nothing any more, though the recording is as it was. That goes on without a sign here.
+@derive(Copy, Eq)
+pub struct Filled { turns: u64, lanes: u64 }
+pub fn History.filled(history: History) -> Filled { Filled { turns: history.turns, lanes: history.lanes.len() } }
 
 @overflow(wrap)
 fn stamped(stamp: u64, value: u64) -> u64 {

@@ -14,6 +14,8 @@ test "a campaign from before an update shares the still map, and one with anothe
     let modded = record.identity.Identity { mods: [record.identity.Mod { id: "1", display_name: "One", declared_version: "", hash: [5; 32] }], ..identity.clone() }
     assert !own.serves(key_of(modded))
     assert !own.serves(key_of(record.identity.Identity { game_version: "1.20.1", ..identity.clone() }))
+    // A mod was saved since, and the map from before stands on.
+    assert own.serves(StillKey { installation: own.installation + 1, ..own.clone() })
     // The same names with other files in them.
     assert !own.serves(StillKey { files: [7; 32], ..own.clone() })
 }

@@ -627,8 +627,22 @@ priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
     settings.app.ReleaseNote { version: notes.version.clone(), date: notes.date.clone(), changes: notes.changes, more: notes.more, highlights, pulls: [(pull.number, pull.title.clone()) for pull in notes.pulls] }
 }
 
+/// The still map that a changed one has taken the place of: what its parts hold on the card, and its files. Nobody draws with it any more.
+/// `card`: one hand on the card, whose driver gets the memory back here, or none where it is lost.
+linear struct GroundBefore { basis: Vec<map.world.Basis>, parts: map.world.Parts, card: Vec<wgpu.Card> }
+priv fn GroundBefore.close(move own: GroundBefore) needs { wgpu.Gpu } {
+    let GroundBefore { basis, parts, card } = move own
+    // Behind the last picture that shows it: before that all of it would go at once with a later picture, on the task that draws.
+    for hand in mut card { hand.finish_sent() }
+    parts.release()
+    for hand in move card {
+        hand.settle()
+        hand.close()
+    }
+    for one in move basis { one.close() }
+}
 /// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed. `Remembered`: what was worked out of recordings that are closed by now.
-pub linear enum Old { Traveller(Traveller), Freed, Remembered, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
+pub linear enum Old { Traveller(Traveller), Ground(GroundBefore), Rested(wgpu.Card), Freed, Remembered, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
 /// The same, and what had to be worked out of a recording stays for the session.
 fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
     match move old {
@@ -654,6 +668,12 @@ fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) nee
 }
 fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
     match move old {
+        .Ground(own) => own.close()
+        // What windows, campaigns and uploads have let go of.
+        .Rested(card) => {
+            card.settle()
+            card.close()
+        }
         .Traveller(own) => own.close()
         .Freed | .Remembered => {}
         .Campaign(own) => own.close()
@@ -880,7 +900,7 @@ pub fn Beside.throw_away(beside: Beside, move old: Old) needs { std.sys.Fs, wgpu
 /// A job that hangs keeps this from returning. So the program doesn't wait for it: once `App.finish` has said that all is saved, `app.start.run` ends the process.
 pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Working } {
     let handing = app.base.Handing.new<Work>()
-    sys.called.beside({ => beside.clear() }) { =>
+    sys.called.beside({ => beside.clear(inbox.marks) }) { =>
         sys.called.beside({ => make_pages(beside.plays, beside.lays, inbox) }) { =>
             beside.hand_out(handing) { number => handing.take(number, { move own => beside.do_one(move own, inbox, given) }) }
             beside.plays.close()
@@ -987,7 +1007,7 @@ priv fn Beside.do_one(beside: Beside, move work: Work, inbox: Inbox, given: Work
 }
 /// Closes what was thrown away, and gives the memory back once nothing more lies there and a turn has asked for it (`App.gives_back`). Never by itself: Windows' heap is locked meanwhile, for 85 ms in
 /// a long campaign, and while time plays hours are let go of ten times a second.
-priv fn Beside.clear(beside: Beside) needs { std.sys.Fs, wgpu.Gpu, sys.heap.Native, sys.process.Native } {
+priv fn Beside.clear(beside: Beside, marks: sys.marks.Marks) needs { content.Reading, wgpu.Gpu, sys.heap.Native, sys.process.Native } {
     let is_asked = false
     loop {
         let .Some(old) = move (try beside.old.recv()).ok() else { return }
@@ -997,10 +1017,19 @@ priv fn Beside.clear(beside: Beside) needs { std.sys.Fs, wgpu.Gpu, sys.heap.Nati
                 is_asked = is_asked || beside.findings.bytes() > 0
                 beside.findings.forget()
             }
+            .Ground(own) => {
+                let from = marks.begin()
+                // What it still had to write of its files. The changed map did not wait for it.
+                for one in own.basis { one.mount.leave_to_newer() }
+                own.close()
+                marks.end(from, { => "gave back the map before" })
+            }
             other => other.close_keeping(beside.findings)
         }
         if !is_asked || beside.old.len() != 0 { continue }
+        let from = marks.begin()
         sys.heap.return_freed()
+        marks.end(from, { => "freed memory handed back" })
         is_asked = false
     }
 }

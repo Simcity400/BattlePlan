@@ -300,14 +300,15 @@ fn HashBook.left_to_save(move book: HashBook) -> Option<HashBook> {
 }
 /// Saves what is new. On the drives of the game and of the player's folder a file whose folder is gone leaves the
 /// book; on any other drive it stays, because that drive may only be unplugged.
-priv fn close_book(move book: HashBook, game_dir: str, user_dir: str, mut memory: Memory) -> HashStats needs { content.Files } {
+/// `waits`: while another program or another map writes the book, instead of leaving what was read to `memory`.
+priv fn close_book(move book: HashBook, game_dir: str, user_dir: str, mut memory: Memory, waits: bool = false) -> HashStats needs { content.Files } {
     let HashBook { path, held, waiting, fresh, changed, stats, .. } = move book
     if path == "" || !changed { return stats }
     let turn = std.sys.Fs.open(joined(folder_of(path), BOOK_LOCK), .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => {
         stats.unsaved = .Some("$path: ${kind.message()}")
         return stats
     } }
-    try { std.sys.Fs.lock(turn, .ExclusiveNonBlocking)? } catch { std.sys.IoError { kind, .. } => {
+    try { std.sys.Fs.lock(turn, if waits { .Exclusive } else { .ExclusiveNonBlocking })? } catch { std.sys.IoError { kind, .. } => {
         std.sys.Fs.close_quiet(move turn)
         if kind is .WouldBlock {
             memory.path = path

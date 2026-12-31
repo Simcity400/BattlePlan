@@ -51,6 +51,7 @@ app.turn.FilmLent
 app.turn.FilmRun
 app.turn.FilmWait
 app.turn.Films
+app.turn.Finished
 app.turn.Held
 app.turn.Inbox
 app.turn.KeeperWork
@@ -79,7 +80,12 @@ app.turn.PlayDone
 app.turn.PlayTask
 app.turn.Queued
 app.turn.Reached
+app.turn.Stage
+app.turn.StartRead
+app.turn.StillFresh
+app.turn.StillHad
 app.turn.StillKept
+app.turn.StillRead
 app.turn.Underway
 app.turn.Work
 app.turn.WorkGiven

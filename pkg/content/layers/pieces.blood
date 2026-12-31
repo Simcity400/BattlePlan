@@ -15,7 +15,8 @@
 namespace content.layers
 
 /// `found`: opens once somebody has found the words of the installed game's program.
-linear struct Pieces { held: std.sync.Mutex<PiecesHeld>, found: std.sync.Latch, walked: content.map.raster.WalkedOnce }
+/// `gives_way`: somebody waits for the end of whoever writes (`Mount.let_go_of_keeping`).
+linear struct Pieces { held: std.sync.Mutex<PiecesHeld>, found: std.sync.Latch, walked: content.map.raster.WalkedOnce, gives_way: std.sync.Atomic<bool> }
 struct PiecesHeld {
     /// Empty where nothing is kept.
     folder: str = ""
@@ -82,11 +83,11 @@ fn Mount.wait(mount: Mount, move one: Waiting) {
         for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
     }
 }
-fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new() } }
+fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new(), gives_way: std.sync.Atomic.new(false) } }
 /// For the same installation with its layers in another order: what is made of that is kept in the same folder, in files of its own.
 fn Pieces.beside(pieces: Pieces) -> Pieces {
     let (folder, program) = pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
-    Pieces { held: std.sync.Mutex.new(PiecesHeld { folder, program }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new() }
+    Pieces { held: std.sync.Mutex.new(PiecesHeld { folder, program }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new(), gives_way: std.sync.Atomic.new(false) }
 }
 fn Pieces.close(move pieces: Pieces) {
     let Pieces { held, walked, .. } = move pieces
@@ -401,22 +402,30 @@ pub fn Mount.flush_waiting(mount: Mount) needs { content.Reading } {
     if !faults.is_empty() { mount.pieces.held.with { mut held => for line in faults { held.write_faults.push(line.clone()) } } }
 }
 
+/// A file of a mod was saved: what is being written stops at the next file, and what waits is left, for the changed files make their own. `false` when these files stay after all.
+pub fn Mount.let_go_of_keeping(mount: Mount, is_so: bool) { mount.pieces.gives_way.store(is_so, .Release) }
+fn Mount.gives_way(mount: Mount) -> bool { mount.pieces.gives_way.load(.Acquire) }
+
 /// Writes what had to be made anew. To be called once the first picture stands. Nothing is written of files that have changed since they were read,
 /// nor of a recording's own. The answer is why something could not be written. What was kept of mods that are gone is removed.
 pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
+    // Before anything of it: listing the folders alone can take a second on a busy drive. All of it is still there the next time.
+    if mount.gives_way() { return [] }
     mount.walked().retire()
     mount.flush_unsaved()
+    if mount.gives_way() { return [] }
     let untidy = mount.pieces.held.with { mut held => std.mem.replace(mut held.untidy, "") }
     if untidy != "" { tidy(untidy) }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }
-    if folder != "" { sys.files.sweep_nameless(folder) }
-    if mount.recording is .Some(own) && own.options.cache_dir != "" { sys.files.sweep_nameless(joined(own.options.cache_dir, "layers")) }
+    if folder != "" && !mount.gives_way() { sys.files.sweep_nameless(folder) }
+    if mount.recording is .Some(own) && own.options.cache_dir != "" && !mount.gives_way() { sys.files.sweep_nameless(joined(own.options.cache_dir, "layers")) }
     let faults = mount.pieces.held.with { mut held => std.mem.replace(mut held.write_faults, []) }
     for line in mount.write_waiting(true) { faults.push(line.clone()) }
     faults
 }
 
 priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { content.Reading } {
+    if mount.gives_way() { return [] }
     mount.pieces.held.with { mut held =>
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
@@ -427,7 +436,7 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
         std.mem.replace(mut held.waiting, [])
     }
     mount.rest()
-    if waiting.is_empty() || (try mount.admit()) is .Err(_) || mount.is_unsound() { return [] }
+    if waiting.is_empty() || (try mount.admit_for_keeping()) is .Err(_) || mount.is_unsound() { return [] }
     if mount.recording is .Some(own) { waiting = as_installed(mount, own, move waiting) }
     if waiting.is_empty() { return [] }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }
@@ -435,7 +444,7 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
     let faults: Vec<str> = []
     let pending: Vec<Waiting> = []
     while waiting.try_pop() is .Some(one) { pending.push(move one) }
-    while !pending.is_empty() {
+    while !pending.is_empty() && !mount.gives_way() {
         let batch: Vec<Waiting> = []
         let bytes: u64 = 0
         while pending.try_pop() is .Some(one) {

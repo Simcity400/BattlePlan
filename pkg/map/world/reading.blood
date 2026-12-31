@@ -128,7 +128,9 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             let names = facts.kept_after("names", "2", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
             // A thousand files: behind the picture of the provinces they were what everything else waited for.
             let start = given.ask.start
-            let states = try facts.kept_after("states", states_version(start), ["rules", "names"], { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names, start) })
+            // The start is read anew behind each save, and most saves of units and equipment change no name.
+            let (version, after): (str, Vec<str>) = if start is .Some(_) { ("${states_version(start)}-${names.tag()}", ["rules"]) } else { (states_version(start), ["rules", "names"]) }
+            let states = try facts.kept_after("states", version, after, { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names, start) })
             out.early_states.push(states)
             out.names.push(names)
             out.rules.push(rules)
@@ -182,17 +184,17 @@ priv fn read_ground(layers: content.layers.Layers) -> (Provinces, map.base.Provi
 }
 
 priv fn read_land_and_ways(layers: content.layers.Layers, facts: content.layers.Layers, mut warnings: Vec<str>) -> (Land, Result<content.map.movement.MovementGround, content.Failure>) needs { Loading } fails { content.Failure } {
-    let (terrain, files, pictures) = layers.followed("land", { stack => try read_pictures(stack) })?
+    let (terrain, files, pictures) = read_pictures(layers)?
     for reason in terrain.skipped { warnings.push("Terrain content the game logs and reads past: $reason.") }
     let (ways, (marks_read, (heights_read, (terrain_runs, river_runs)))) = beside(
-        { => try facts.kept_in_place_after("movement", "4", ["land"], { stack => try content.map.movement.MovementGround.read(stack, terrain) }) }
+        { => try facts.kept_in_place_after("movement", "4", ["land-rules"], { stack => try content.map.movement.MovementGround.read(stack, terrain) }) }
         { => beside(
-            { => try facts.kept_in_place_after("terrain-marks", "2", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) }) }
+            { => try facts.kept_in_place_after("terrain-marks", "2", ["land-rules", "land-terrain"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) }) }
             { => beside(
-                { => try facts.kept_in_place_after("heights", "1", ["land"], { _ => .Ok(Heights.of(pictures[1])) }) }
+                { => try facts.kept_in_place_after("heights", "1", ["land-heights"], { _ => .Ok(Heights.of(pictures[1])) }) }
                 { => beside(
-                    { => try facts.kept_in_place_after("terrain-runs", "1", ["land"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[0])) }) }
-                    { => try facts.kept_in_place_after("river-runs", "1", ["land"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[2])) }) }
+                    { => try facts.kept_in_place_after("terrain-runs", "1", ["land-terrain"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[0])) }) }
+                    { => try facts.kept_in_place_after("river-runs", "1", ["land-rivers"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[2])) }) }
                 ) }
             ) }
         ) }
@@ -211,11 +213,14 @@ priv fn read_land_and_ways(layers: content.layers.Layers, facts: content.layers.
     (Land { terrain, files, bitmaps, terrain_rules, province_rules }, move ways)
 }
 
+/// By their places in `read_pictures`. A piece names those that it is made of, so a save of the heights leaves what is made of the terrain; "land" stands for all of them and the rules.
+pub const LAND_PIECES: [str; 4] = ["land-terrain", "land-heights", "land-rivers", "land-trees"]
 /// The kinds of land, the names of the map's files, and the pictures of the terrain, the heights, the rivers and the trees.
 priv fn read_pictures(layers: content.layers.Layers) -> (content.script.terrain.TerrainDefinitions, content.script.terrain.DefaultMap, Vec<content.image.Indexed>) needs { content.Reading } fails { content.Failure } {
-    let (terrain, files) = content.map.terrain.read(layers)?
+    let (terrain, files) = layers.followed("land-rules", { stack => try content.map.terrain.read(stack) })?
     let paths: [str; 4] = ["map/${files.terrain}", "map/${files.heightmap}", "map/${files.rivers}", "map/${files.tree_definition}"]
-    let read = std.tasks.par_map(paths) { path => try content.map.terrain_images.read_indexed_image(layers, path) }
+    let places: [u64; 4] = [0, 1, 2, 3]
+    let read = std.tasks.par_map(places) { at => try layers.followed(LAND_PIECES[at], { stack => try content.map.terrain_images.read_indexed_image(stack, paths[at]) }) }
     let pictures: Vec<content.image.Indexed> = []
     for picture in move read {
         match move picture {
@@ -223,6 +228,7 @@ priv fn read_pictures(layers: content.layers.Layers) -> (content.script.terrain.
             .Err(failure) => fail failure
         }
     }
+    layers.followed_after("land", ["land-rules", "land-terrain", "land-heights", "land-rivers", "land-trees"], { _ => .Ok(()) })?
     (terrain, files, pictures)
 }
 
