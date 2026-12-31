@@ -90,7 +90,7 @@ priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setti
     effects
 }
 /// Where the user was is written down before another campaign is shown.
-priv fn App.route(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+fn App.route(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let leaves = event is .Load(_) | .Open(_) | .Launch(_) | .Show(_) || (event is .Campaign(_, own) && own is .Close)
     if !leaves || !app.leaving.is_staying() { return app.routed(event)? }
     let effects = app.remember(false)
@@ -100,7 +100,7 @@ priv fn App.route(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setti
 }
 /// More effects behind those that are there.
 fn take(mut effects: Vec<AppEffect>, move more: Vec<AppEffect>) { for effect in move more { effects.push(move effect) } }
-priv fn campaign_effects(role: settings.campaigns.Role, move found: Vec<settings.campaigns.CampaignEffect>) -> Vec<AppEffect> {
+fn campaign_effects(role: settings.campaigns.Role, move found: Vec<settings.campaigns.CampaignEffect>) -> Vec<AppEffect> {
     let out: Vec<AppEffect> = []
     for effect in move found { out.push(.Campaign(role, move effect)) }
     out
@@ -235,7 +235,13 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
         }
         .Launch(launch) => app.begin_launch(launch)?
         .Show(role) => { app.campaigns.show(role)?; [] }
-        .Campaign(role, own) => app.campaign_event(role, own)?
+        .Campaign(role, own) => {
+            // Its other files go with it.
+            let files: Vec<settings.campaigns.Role> = if own is .Close && app.campaigns.shown_role() == .Some(role) { app.other_files() } else { [] }
+            let effects = app.campaign_event(role, own)?
+            for file in files { add(mut effects, try app.campaign_event(file, .Close)) }
+            effects
+        }
         .ChooseJoin(chosen) => app.choose_join(chosen)?
         .Assign(id, path) => app.assign(id, path)?
         .Header(role, own) => app.header_event(role, own)?
@@ -270,8 +276,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             }
             if own is .Play | .Pause | .Toggle { app.details.let_go() }
             if own is .Pause | .Toggle { app.stop_where_seen() }
-            app.move_clock(own)?
-            []
+            app.move_along(own)?
         }
         .Details(own) => {
             if own is .Open(asked) && asked.shown.other is .Some(role) && !asked.shown.matches(app.campaigns.shown_in(role)) { fail .Stale }
@@ -399,15 +404,24 @@ pub fn App.retry_unsaved(mut app: App, seconds: f64) -> Vec<AppEffect> {
 }
 priv fn App.tick(mut app: App, seconds: f64) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let kind = app.update.kind()
+    let was_playing = app.playback.sample() is .Some(sample) && sample.playing
     let played = (try app.move_clock(.Tick(seconds))).is_ok()
+    let is_passing = app.passes is .Some(_)
+    let over: Option<Crossing> = if is_passing { app.pass_hour(seconds) } else { app.goes_over(was_playing) }
     let framed = (try app.frames.step(.Tick(seconds))).is_ok()
     let updated = try app.update.step(.Tick(seconds))
     let waited = try app.leaving.tick(seconds)
-    if !played && !framed && !updated.is_ok() && !waited.is_ok() { fail .Unchanged }
+    if !played && !is_passing && !framed && !updated.is_ok() && !waited.is_ok() { fail .Unchanged }
     app.beside_clock = framed || waited.is_ok() || (updated is .Ok(effect) && (app.update.kind() != kind || effect.is_some()))
     let effects: Vec<AppEffect> = []
     if updated is .Ok(effect) { effects = update_effects(effect) }
     if waited is .Ok(leaving) { take(mut effects, app.carry_out(leaving)) }
+    if over is .Some(to) {
+        let crossed = try app.cross(to)
+        // What lies behind here is not of this line.
+        if crossed is .Err(_) { let _ = try app.playback.step(.Pause) }
+        add(mut effects, move crossed)
+    } else { take(mut effects, app.open_ahead()) }
     effects
 }
 
@@ -441,7 +455,7 @@ priv fn App.begin_launch(mut app: App, launch: Launch) -> Vec<AppEffect> fails {
 }
 /// Resting and releasing a drag both count a jump. Neither is a new choice of the last hour
 /// if a shorter save put the pointer there. A fresh drag or movement is a new choice.
-priv fn App.move_clock(mut app: App, event: settings.play.PlaybackEvent) fails { settings.machine.Undone } {
+fn App.move_clock(mut app: App, event: settings.play.PlaybackEvent) fails { settings.machine.Undone } {
     let holding_cut = app.playback is .Scrubbing(_) && app.hand() is .Some(before) && app.looked_back == .Some((before.generation, before.hour()))
     app.playback.step(event)?
     if event is .ScrubBegin(_) | .ScrubMove(_) { app.looked_back = .None }
@@ -672,7 +686,7 @@ priv fn App.edits_event(mut app: App, event: settings.library.EditsEvent) -> Vec
 pub const CLOSE_TO_UPGRADE: str = "Close this campaign first"
 pub const UPGRADES_NOW: str = "This recording is being updated"
 /// Nobody opens a file that is about to be replaced. One that only waits for its turn is opened, and waits no longer.
-priv fn App.may_open(mut app: App, path: settings.paths.Path) fails { settings.machine.Undone } {
+fn App.may_open(mut app: App, path: settings.paths.Path) fails { settings.machine.Undone } {
     if app.upgrades.is_running(path) { fail settings.machine.refused(UPGRADES_NOW) }
     app.upgrades.leave_out(path)
 }
@@ -1118,7 +1132,7 @@ priv fn App.input_event(mut app: App, event: InputEvent) -> Vec<AppEffect> fails
     for effect in app.input.step(event)? {
         if effect is .Shortcut(action) && app.leaving.is_staying() { add(mut effects, try app.shortcut(action)) }
         // The finger on the timeline is gone as well.
-        if effect is .Released { pointers, .. } && pointers.any({ held => held.owner is .Chrome | .Text(_) }) { let _ = try app.move_clock(.ScrubEnd) }
+        if effect is .Released { pointers, .. } && pointers.any({ held => held.owner is .Chrome | .Text(_) }) { let _ = try app.move_clock(.ScrubEnd); app.reach = .None }
         effects.push(.Input(effect.clone()))
     }
     effects

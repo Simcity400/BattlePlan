@@ -153,7 +153,9 @@ fn Shelf.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Shelf
     let found = find_campaigns(state, search, is_unfolded || campaigns.shown() is .None)
     shelf.sole = found.sole.clone()
 
+    let hidden = state.other_files()
     for role in found.open {
+        if hidden.contains(role) { continue }
         shelf.lines.push(.Loaded(role))
         let .Some(slot) = campaigns.slot(role) else { continue }
         if slot.state() is .Failed { why, .. } {
@@ -216,6 +218,12 @@ priv fn Shelf.put_recordings(mut shelf: Shelf, state: settings.app.App, places: 
 /// The other parts of the campaign that this file stands for, as far as they are not open. None where another file stands for it.
 priv fn Shelf.put_parts(mut shelf: Shelf, state: settings.app.App, at: u64, campaigns: settings.campaigns.Campaigns) {
     let listed: view settings.library.Shelf = state.library().shelf()
+    // On one line with the shown one they are all its other recordings, open or not, whichever of them is shown just now.
+    if state.course() is .Some(course) && course.links.any({ link => link.path == listed.entries()[at].path }) {
+        let newest = listed.place(course.links[course.links.len() - 1].path) ?? at
+        for other in listed.other_parts(newest) { shelf.lines.push(.Listed(other)) }
+        return
+    }
     if listed.is_within(at) { return }
     let open = open_paths(campaigns)
     for other in listed.other_parts(at) { if !open.contains(listed.entries()[other].path) { shelf.lines.push(.Listed(other)) } }

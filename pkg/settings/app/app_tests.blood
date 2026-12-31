@@ -909,6 +909,236 @@ test "another file of the same campaign opens at the hour that was asked for" {
     }
 }
 
+/// The campaign r in two files: b goes on from the save of hour 59 of a, which was played on to 99. `begins`: the first hour that b has.
+priv fn in_two_files(begins: i32 = 60) -> (App, settings.campaigns.Recording, settings.campaigns.Recording) fails { settings.machine.Undone } {
+    let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+    let (one, two) = (file_of("o", "C:/r/a", 0, 99), file_of("p", "C:/r/b", begins, 160))
+    app.finds_two_files(one, two)?
+    (app, one, two)
+}
+/// The library has looked at both, and knows how they belong together.
+priv fn App.finds_two_files(mut app: App, one: settings.campaigns.Recording, two: settings.campaigns.Recording) fails { settings.machine.Undone } {
+    let begins = two.branches[0].extent.first
+    let part = settings.library.Part { first: 0, last: 99, opens: (0, 99), of: .Some(two.path.clone()), changed: [], among: 2, hours: [(0, 99)], rule: settings.library.PART_RULE }
+    let later = settings.library.Part { first: begins, last: 160, opens: (begins, 160), hours: [(begins, 160)], before: .Some(settings.library.Before { path: one.path.clone(), branch: 5, hour: 59, first: 0 }), ..part.clone() }
+    let _ = app.listed(folder_of(1).listed([settings.library.Entry { id: one.id.clone(), part: .Some(part), ..entry("a") }, settings.library.Entry { id: two.id.clone(), part: .Some(later), ..entry("b") }], []))?
+}
+/// `b 60`: the shown file and the hour, and `playing` behind it.
+priv fn App.stands_told(app: App) -> str {
+    let .Some(shown) = app.campaigns().shown() else { return "closed" }
+    let .Some(sample) = app.hand() else { return "opening" }
+    "${shown.recording.path.text[5..6]} ${sample.hour()}${if sample.playing { " playing" } else { "" }}"
+}
+test "a click and a step beyond the shown file go into the one that has the hour, and the line stays whole" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let whole = game.time.Extent { first: 0, last: 160 }
+    assert app.stands_told() == "b 160" && app.course_extent() == .Some(whole)
+    let _ = app.opens(.Playback(.Seek(30)), one)?
+    assert app.stands_told() == "a 30" && app.course_extent() == .Some(whole)
+    // Hours that a has too, but from before the save was loaded once more.
+    let _ = app.step(.Playback(.Seek(80)))?
+    assert app.stands_told() == "b 80"
+    let _ = app.step(.Playback(.Seek(60)))?
+    let _ = app.step(.Playback(.Step(.HourBack)))?
+    assert app.stands_told() == "a 59"
+    let _ = app.step(.Playback(.Step(.HourOn)))?
+    assert app.stands_told() == "b 60"
+    let _ = app.step(.Playback(.Step(.DayBack)))?
+    assert app.stands_told() == "a 36"
+}
+test "the shown file stays until the other one is open, the finger stands at the hour that is wanted, and both are one campaign" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let effects = app.step(.Playback(.Seek(30)))?
+    assert app.stands_told() == "b 160" && app.reach() == .Some(30.0) && app.campaigns().roles().len() == 2 && app.other_files().len() == 1
+    for effect in effects { if effect is .Campaign(role, .Open { token, .. }) { let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: one.clone() })))? } }
+    assert app.stands_told() == "a 30" && app.reach() is .None && app.other_files().len() == 1
+    let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 9 }
+    let _ = app.step(.Campaign(role, .Close))?
+    assert app.campaigns().roles().is_empty()
+}
+test "a finger that draws the time beyond the shown file comes into the other one when it lets go" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let _ = app.step(.Playback(.ScrubBegin(80.0)))?
+    let _ = app.step(.Playback(.ScrubMove(20.5)))?
+    assert app.stands_told() == "b 60" && app.reach() == .Some(20.5)
+    // On at the same place of the file: only the finger moves.
+    let _ = app.step(.Playback(.ScrubMove(10.0)))?
+    assert app.reach() == .Some(10.0)
+    let _ = app.opens(.Playback(.ScrubEnd), one)?
+    assert app.stands_told() == "a 10" && app.reach() is .None
+    let _ = app.step(.Playback(.ScrubBegin(70.0)))?
+    let _ = app.step(.Playback(.ScrubMove(50.0)))?
+    let _ = app.step(.Playback(.ScrubEnd))?
+    assert app.stands_told() == "a 50" && app.reach() is .None
+}
+test "playing goes on over the end of a file, and begins again in the first one" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let _ = app.opens(.Playback(.Play), one)?
+    assert app.stands_told() == "a 0 playing"
+    let _ = app.step(.Playback(.Seek(58)))?
+    let _ = app.step(.Playback(.Play))?
+    for _ in 0..1000 { if app.stands_told().starts_with("a") { let _ = try app.step(.Tick(0.02)) } }
+    assert app.stands_told().starts_with("b 6") && app.stands_told().ends_with("playing")
+}
+test "hours that were played past the save are looked at by themselves, and so is another history" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Launch(Launch { hour: .Some(80), main_branch: true, ..Launch.of(one.path) }), one)?
+    assert app.stands_told() == "a 80" && app.course() is .None
+    let _ = app.step(.Playback(.Seek(30)))?
+    assert app.stands_told() == "a 30" && app.course() is .None
+    let _ = app.opens(.Launch(Launch { hour: .Some(100), main_branch: true, ..Launch.of(two.path) }), two)?
+    assert app.course().is_some()
+    let _ = app.step(.Playback(.Seek(30)))?
+    let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }
+    assert app.stands_told() == "a 30" && app.course().is_some()
+    let _ = app.step(.Campaign(role, .ChooseBranch(2)))?
+    assert app.course() is .None
+    // The same in the later file.
+    let _ = app.step(.Launch(Launch { hour: .Some(100), main_branch: true, ..Launch.of(two.path) }))?
+    assert app.course().is_some()
+    let later = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }
+    let _ = app.step(.Campaign(later, .ChooseBranch(2)))?
+    assert app.course() is .None
+}
+test "who stands past the save already when the library finds the other file goes on seeing this one alone" {
+    for (hour, is_one_line) in [(80i32, false), (30, true)] {
+        let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+        let (one, two) = (file_of("o", "C:/r/a", 0, 99), file_of("p", "C:/r/b", 60, 160))
+        let _ = app.opens(.Launch(Launch { hour: .Some(hour), main_branch: true, ..Launch.of(one.path) }), one)?
+        app.finds_two_files(one, two)?
+        assert app.course().is_some() == is_one_line
+        let _ = app.step(.Playback(.Step(.HourOn)))?
+        assert app.stands_told() == "a ${hour + 1}"
+    }
+}
+test "who is sent to an hour past the save in the very file that he looks at sees it alone from then on" {
+    let (app, one, _) = in_two_files()?
+    let _ = app.opens(.Launch(Launch { hour: .Some(30), main_branch: true, ..Launch.of(one.path) }), one)?
+    assert app.course().is_some()
+    let _ = app.step(.Launch(Launch { hour: .Some(80), main_branch: true, ..Launch.of(one.path) }))?
+    assert app.stands_told() == "a 80" && app.course() is .None
+    let _ = app.step(.Playback(.Step(.HourOn)))?
+    assert app.stands_told() == "a 81"
+}
+test "a step onwards over hours that nobody recorded comes into the next file, and one back to the last hour before them" {
+    let (app, one, two) = in_two_files(63)?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let _ = app.opens(.Playback(.Seek(61)), one)?
+    assert app.stands_told() == "a 59"
+    let _ = app.step(.Playback(.Step(.HourOn)))?
+    assert app.stands_told() == "b 63"
+    let _ = app.step(.Playback(.Step(.HourBack)))?
+    assert app.stands_told() == "a 59"
+}
+test "a file that can't be opened when time plays into it leaves him where he is, with one notice" {
+    let (app, one, _) = in_two_files()?
+    let _ = app.opens(.Launch(Launch { hour: .Some(5), main_branch: true, ..Launch.of(one.path) }), one)?
+    let _ = app.step(.Playback(.Play))?
+    // It is asked for ahead, and once more when the time has come there.
+    let asked = 0u64
+    for _ in 0..1000 {
+        let .Ok(effects) = try app.step(.Tick(0.02)) else { continue }
+        for effect in effects {
+            let .Campaign(role, .Open { token, .. }) = effect else { continue }
+            asked += 1
+            let _ = app.step(.Campaign(role, .NotOpened(settings.campaigns.NotOpened { token, why: "It is gone.", gone: true })))?
+        }
+    }
+    assert asked == 2
+    assert app.stands_told() == "a 59" && app.course().is_some() && app.notices().shown().len() == 1 && app.campaigns().roles().len() == 1
+    for _ in 0..100 { let _ = try app.step(.Tick(0.02)) }
+    assert app.stands_told() == "a 59" && app.notices().shown().len() == 1
+}
+
+/// The campaign r in these files, by letter, first and last hour, and the file that each goes on from with the hour of the save. The last one was played last.
+priv fn in_files(files: [(str, i32, i32, Option<(str, i32)>)]) -> (App, Vec<settings.campaigns.Recording>) fails { settings.machine.Undone } {
+    let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+    let recordings: Vec<settings.campaigns.Recording> = [file_of(own.0, "C:/r/${own.0}", own.1, own.2) for own in files]
+    let entries: Vec<settings.library.Entry> = []
+    for own in files {
+        let before: Option<settings.library.Before> = .None
+        if own.3 is .Some(from) { for one in files { if one.0 == from.0 { before = .Some(settings.library.Before { path: settings.paths.Path.of("C:/r/${from.0}"), branch: 5, hour: from.1, first: one.1 }) } } }
+        let part = settings.library.Part { first: own.1, last: own.2, opens: (own.1, own.2), of: .Some(recordings[recordings.len() - 1].path.clone()), changed: [], among: files.len().to_u32(), hours: [(own.1, own.2)], before, rule: settings.library.PART_RULE }
+        entries.push(settings.library.Entry { id: recordings[0].id.clone(), part: .Some(part), ..entry(own.0) })
+    }
+    let _ = app.listed(folder_of(1).listed(entries, []))?
+    (app, recordings)
+}
+/// Does it, and opens whatever file is asked for behind it.
+priv fn App.goes(mut app: App, event: AppEvent, recordings: [settings.campaigns.Recording]) fails { settings.machine.Undone } {
+    let .Ok(effects) = try app.step(event) else { return }
+    for effect in effects {
+        let .Campaign(role, .Open { token, .. }) = effect else { continue }
+        let .Some(slot) = app.campaigns().slot(role) else { continue }
+        let asked: Option<settings.campaigns.Recording> = .None
+        for own in recordings { if slot.is_at(own.path) { asked = .Some(own.clone()) } }
+        if asked is .Some(recording) { let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording })))? }
+    }
+}
+test "who steps back over a save and forward again comes into the file that he came from, not into another one that goes on from the same save" {
+    let (app, files) = in_files([("a", 0, 99, .None), ("b", 60, 160, .Some(("a", 59))), ("c", 60, 140, .Some(("a", 59)))])?
+    app.goes(.Open(files[1].path.clone()), files)?
+    app.goes(.Playback(.Seek(60)), files)?
+    app.goes(.Playback(.Step(.HourBack)), files)?
+    assert app.stands_told() == "a 59" && app.course_extent() == .Some(game.time.Extent { first: 0, last: 160 })
+    // The library looks at them once more.
+    let _ = app.step(event("{\"Library\":\"Refresh\"}"))?
+    app.goes(.Playback(.Step(.HourOn)), files)?
+    assert app.stands_told() == "b 60"
+    // From the other one it is the other one.
+    app.goes(.Open(files[2].path.clone()), files)?
+    app.goes(.Playback(.Seek(20)), files)?
+    app.goes(.Playback(.Seek(70)), files)?
+    assert app.stands_told() == "c 70"
+}
+test "who has chosen another history while the next file was opened is not fetched away" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let effects = app.step(.Playback(.Seek(30)))?
+    let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }
+    let _ = app.step(.Campaign(role, .ChooseBranch(2)))?
+    let before = app.stands_told()
+    for effect in effects { if effect is .Campaign(into, .Open { token, .. }) { let _ = app.step(.Campaign(into, .Opened(settings.campaigns.OpenedAs { token, recording: one.clone() })))? } }
+    assert app.stands_told() == before && before.starts_with("b") && app.shown_branch() == 2 && app.reach() is .None && !app.is_playing_over()
+}
+test "time plays through a file with a single hour, and stands where somebody stops it there" {
+    let given = [("a", 0, 59, Option<(str, i32)>.None), ("b", 60, 60, .Some(("a", 59))), ("c", 61, 400, .Some(("b", 60)))]
+    let (app, files) = in_files(given)?
+    app.goes(.Launch(Launch { hour: .Some(59), main_branch: true, ..Launch.of(files[0].path) }), files)?
+    app.goes(.Playback(.Play), files)?
+    assert app.stands_told() == "b 60" && app.is_playing_over()
+    for _ in 0..20 { if app.stands_told().starts_with("b") { app.goes(.Tick(0.02), files)? } }
+    assert app.stands_told().starts_with("c 6") && app.stands_told().ends_with("playing")
+    app.goes(.Playback(.Pause), files)?
+    app.goes(.Playback(.Seek(59)), files)?
+    app.goes(.Playback(.Play), files)?
+    app.goes(.Playback(.Pause), files)?
+    for _ in 0..20 { app.goes(.Tick(0.02), files)? }
+    assert app.stands_told() == "b 60" && !app.is_playing_over()
+}
+test "of a campaign in many files only those beside the shown one stay open, and none is opened ahead without room" {
+    let given = [("a", 0, 99, Option<(str, i32)>.None), ("b", 100, 199, .Some(("a", 99))), ("c", 200, 299, .Some(("b", 199))), ("d", 300, 399, .Some(("c", 299)))]
+    let (app, files) = in_files(given)?
+    app.goes(.Launch(Launch { hour: .Some(10), main_branch: true, ..Launch.of(files[0].path) }), files)?
+    app.goes(.Playback(.Play), files)?
+    let most = 0u64
+    for _ in 0..400 {
+        app.goes(.Tick(0.02), files)?
+        most = std.num.max(most, app.campaigns().roles().len())
+    }
+    assert app.stands_told() == "d 399" && most == 3 && app.campaigns().roles().len() == 2
+    let (short, again) = in_files(given)?
+    short.goes(.Launch(Launch { hour: .Some(10), main_branch: true, ..Launch.of(again[0].path) }), again)?
+    short.tell_room(false)
+    short.goes(.Playback(.Play), again)?
+    short.goes(.Tick(0.02), again)?
+    assert short.wants_ahead() && short.campaigns().roles().len() == 1
+}
+
 test "an unrelated settings change preserves a pending folder check" {
     let (app, _) = App.new(Start {
         catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),

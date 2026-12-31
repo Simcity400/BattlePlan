@@ -10,7 +10,10 @@ fn App.earlier(app: App) -> Earlier {
 }
 fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     app.follow_settings(before, mut effects)
+    app.go_over(mut effects)
     app.follow_shown(before.shown, mut effects)
+    app.follow_course(mut effects)
+    app.play_on()
     app.follow_details(mut effects)
     app.follow_header(before.at, mut effects)
     app.follow_maps(mut effects)
