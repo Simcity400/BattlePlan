@@ -1,0 +1,143 @@
+/// The facts of mods with provinces of their own, kept while such a mod is there. A recording names a mod by its digest and holds none of its files, and without
+/// them nobody can say where a province lies: over the game's own the map would paint owners where they never were. Of such a mod everything is kept that says something,
+/// without its pictures, packed, once for each state of it that a recording was made with, and a campaign whose mod is gone is read from there. It is somebody else's
+/// work: it goes into no recording and nowhere else.
+namespace content.layers
+
+/// A copy that is still to be made: where it will lie, the layer, the files that are left, and what is packed of the others with their names behind it.
+struct KeptMod { path: str, layer: u64, hash: [u8; 32], left: Vec<Vec<u8>>, count: u64 = 0, packed: std.bytes.Bytes, names: std.bytes.Bytes }
+
+priv fn kept_mod_path(folder: str, hash: [u8; 32]) -> str {
+    let name = ""
+    for byte in hash { content.push_hex_byte(mut name, byte) }
+    joined(joined(folder, "kept-mods"), "$name.zip")
+}
+/// What was packed for a mod in one state: the digest of the whole file. It lies beside the file, bound to the mod's own digest, so that no other state's copy, none that was cut short and
+/// none that a drive has bent passes for it.
+priv fn seal_path(path: str) -> str { "$path.seal" }
+priv fn seal_of(path: str, hash: [u8; 32]) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let .Some(bytes) = content.kept.read(seal_path(path), hash) else { return .None }
+    let read: Result<[u8; 32], std.Malformed> = try content.kept.kept_value(bytes)
+    (move read).ok()
+}
+/// A copy that is whole, and the stamp of the file that was looked at.
+struct SoundCopy { path: str, stamp: FileStamp }
+/// The copy of a mod in the state that a recording names. It is read as a whole before anybody reads from it, for the map doesn't wait until the files are compared. One that isn't what was
+/// packed is as none. Nothing is thrown away here: a drive may be silent for a moment, and without the mod nobody can pack it again. Fails if there is one and it can't be read just now.
+fn kept_mod_of(name_caches: [str], hash: [u8; 32]) -> Option<SoundCopy> needs { std.sys.Fs } fails { content.Refused } {
+    let silent = false
+    for folder in name_caches {
+        if folder.is_empty() { continue }
+        let path = kept_mod_path(folder, hash)
+        if !is_file(path) { continue }
+        let before = try stamp_of(path)
+        let read = try whole_file(path)
+        if before is .Ok(stamp) && read is .Ok(bytes) {
+            if seal_of(path, hash) is .Some(seal) && seal == std.hash.blake3(bytes) && (try stamp_of(path)) == .Ok(stamp) { return .Some(SoundCopy { path, stamp }) }
+        } else { silent = true }
+    }
+    if silent { fail content.Refused { why: "its kept copy can't be read just now" } }
+    .None
+}
+/// What is still to be kept of a layer: nothing of one that leaves the provinces as they are, nor of one that is another one than the recording's.
+fn Layer.to_keep(layer: Layer, at: u64, folder: str, name_caches: [str]) -> Option<KeptMod> needs { std.sys.Fs } {
+    if layer.role != .Mod || layer.is_kept || layer.differs() { return .None }
+    let hash = layer.name_hash()?
+    let own: view Inventory = layer.inventory
+    let (files, draws): (Vec<Vec<u8>>, bool) = ([], false)
+    for file in 0..own.count() {
+        if !own.is_covered(file) || own.member(file).beaten { continue }
+        let lower = own.lower(file)
+        draws = draws || is_graph(lower)
+        if !is_art(lower) { files.push(own.path(file).to_vec()) }
+    }
+    // The directory of such an archive counts them with sixteen bits.
+    if !draws || files.len() >= 0xffff || !((try kept_mod_of(name_caches, hash)) is .Ok(.None)) { return .None }
+    .Some(KeptMod { path: kept_mod_path(folder, hash), layer: at, hash, left: files, packed: std.bytes.Bytes.new(), names: std.bytes.Bytes.new() })
+}
+/// Packs the next files. False once all are there. Fails if one can't be read: a copy with a gap would say that the mod had no such file.
+fn KeptMod.go_on(mut kept: KeptMod, layers: Layers, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    let read: u64 = 0
+    while read < NAMES_AT_ONCE {
+        going_on(.Some(stop))?
+        let .Ok(path) = try kept.left.pop() else { return false }
+        let bytes = layers.read_copy(kept.layer, path)?
+        read += bytes.len()
+        kept.add(path, bytes)
+    }
+    true
+}
+priv fn KeptMod.add(mut kept: KeptMod, path: [u8], bytes: [u8]) {
+    let packer = codec.deflate.Packer.new()
+    packer.write(bytes)
+    let whole = packer.finish()
+    // Without the head and the sum that zlib puts around it.
+    let packed = whole[2..whole.len() - 4]
+    let from = kept.packed.len().to_u32()
+    let sizes = std.bytes.Bytes.new()
+    for number in [0u32, packed.len().to_u32(), bytes.len().to_u32()] { sizes.push_u32_le(number) }
+    let (shape, lengths) = (sizes.into_vec(), std.bytes.Bytes.new())
+    lengths.push_u16_le(path.len().to_u16())
+    lengths.push_u16_le(0)
+    let ends = lengths.into_vec()
+    kept.packed.push_u32_le(LOCAL)
+    for number in [20u16, 0, DEFLATED, 0, 0] { kept.packed.push_u16_le(number) }
+    for part in [shape.view_of(), ends.view_of(), path, packed] { kept.packed.push_bytes(part) }
+    kept.names.push_u32_le(CENTRAL)
+    for number in [20u16, 20, 0, DEFLATED, 0, 0] { kept.names.push_u16_le(number) }
+    for part in [shape.view_of(), ends.view_of()] { kept.names.push_bytes(part) }
+    for number in [0u16, 0, 0, 0, 0] { kept.names.push_u16_le(number) }
+    kept.names.push_u32_le(from)
+    kept.names.push_bytes(path)
+    kept.count += 1
+}
+priv const DEFLATED: u16 = 8
+/// The files were the same until the last one was packed: now it is written, in one go.
+fn KeptMod.finish(move kept: KeptMod) needs { std.sys.Fs } {
+    let KeptMod { path, hash, count, packed, names, .. } = move kept
+    let (from, long) = (packed.len().to_u32(), names.len().to_u32())
+    packed.push_bytes(names)
+    packed.push_u32_le(END)
+    for number in [0u16, 0, count.to_u16(), count.to_u16()] { packed.push_u16_le(number) }
+    packed.push_u32_le(long)
+    packed.push_u32_le(from)
+    packed.push_u16_le(0)
+    if (try std.sys.Fs.make_dir_all(folder_of(path))) is .Err(_) { return }
+    let whole = packed.into_vec()
+    let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 8))
+    content.kept.Keep.put(std.hash.blake3(whole), mut out)
+    if (try std.sys.Fs.write_atomic(path, whole)) is .Err(_) { return }
+    // Until its seal lies there nobody takes it.
+    let _ = try content.kept.write(seal_path(path), hash, out.into_vec())
+}
+
+/// How many mods are kept in our own folders, and how much room they take.
+@derive(Copy, Eq)
+pub struct KeptMods { pub count: u64 = 0, pub bytes: u64 = 0 }
+pub fn kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
+    let (names, out): (std.BTreeSet<str>, KeptMods) = (std.BTreeSet.new(), KeptMods {})
+    for path in kept_files(places) {
+        let .Ok(about) = try std.sys.Fs.stat(path) else { continue }
+        out.bytes += about.len
+        if names.insert(last_name(path).clone()) { out.count += 1 }
+    }
+    out
+}
+/// Lets go of all of them. Without its mod the map of a campaign that needs one doesn't open any more. What is left is told.
+pub fn forget_kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
+    for path in kept_files(places) {
+        let _ = try std.sys.Fs.remove(path)
+        let _ = try std.sys.Fs.remove(seal_path(path))
+    }
+    kept_mods(places)
+}
+priv fn kept_files(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for folder in [places.cache_dir.clone(), places.recorder_dir.clone()] {
+        if folder.is_empty() { continue }
+        let own = joined(folder, "kept-mods")
+        let .Ok(entries) = try std.sys.Fs.list(own) else { continue }
+        for entry in entries { if entry.name.ends_with(".zip") { out.push(joined(own, entry.name)) } }
+    }
+    out
+}

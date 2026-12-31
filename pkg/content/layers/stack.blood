@@ -233,6 +233,8 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
     match layer.source {
         .Archive(place) => {
             let .Some(contents) = layer.inventory.archive else { return .None }
+            // Kept of a folder, in which the case of letters doesn't count.
+            if layer.was_folder() { return if find_member(layer.inventory, lower) is .Some(member) { .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.path(member).to_vec(), password: .None, fact: .None }) } else { .None } }
             let .Some((record, password)) = find_record(contents, path) else { return .None }
             let own: view Record = contents.records[record]
             if !own.opens || !own.encrypted() && password is .Some(_) { return .None }
