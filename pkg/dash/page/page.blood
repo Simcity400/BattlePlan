@@ -593,8 +593,8 @@ priv fn sheet_step(tile: Tile, cut: draw.Area, behind: draw.card.Behind, mut ste
     steps.push(.Sheet { id, cut, behind })
 }
 /// Adds what lies on the page to the steps of the picture, from the lowest to the highest; previews are not among them. `map`: the
-/// number that the map's own step gets, at its place among the widgets, and `beside` those of other widgets with a map. Writes into the list that is kept.
-pub fn Page.steps(page: Page, map: u32, beside: [(settings.pages.PlacementId, u32)], mut steps: Vec<draw.card.Step>) {
+/// number that the map's own step gets, at its place among the widgets, none while it has no picture there, and `beside` those of other widgets with a map. Writes into the list that is kept.
+pub fn Page.steps(page: Page, map: Option<u32>, beside: [(settings.pages.PlacementId, u32)], mut steps: Vec<draw.card.Step>) {
     if page.is_blank() { return }
     let cut = draw.Area.touched(page.area)
     let leaf: view Leaf = page.leaves[page.at]
@@ -604,7 +604,7 @@ pub fn Page.steps(page: Page, map: u32, beside: [(settings.pages.PlacementId, u3
         for tile in leaf.tiles {
             if tile.is_preview || leaf.is_raised(tile) != is_high { continue }
             sheet_step(tile, cut, .Ground, mut steps)
-            if spot is .Some(own) { if own.placement == tile.id { steps.push(.Other { number: map, area: draw.Area.touched(own.picture).cut(cut) }) } }
+            if map is .Some(number) && spot is .Some(own) && own.placement == tile.id { steps.push(.Other { number, area: draw.Area.touched(own.picture).cut(cut) }) }
             for one in beside { if one.0 == tile.id && page.map_spot_of(one.0) is .Some(own) { steps.push(.Other { number: one.1, area: draw.Area.touched(own.picture).cut(cut) }) } }
         }
     }

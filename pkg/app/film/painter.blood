@@ -148,7 +148,7 @@ fn Painter.close(move painter: Painter, mut store: draw.card.Store, mut ring: wg
     stamp.leave(mut store)
     for own in mut lack { own.leave(mut store) }
     let steps: Vec<draw.card.Step> = []
-    page.steps(PAGE_STEP, [], mut steps)
+    page.steps(.Some(PAGE_STEP), [], mut steps)
     for step in steps { if step is .Sheet { id, .. } { store.remove(id) } }
     Vec.drain_with(move maps) { move part => close_part(move part, mut ring) }
     Vec.drain_with(move picture) { move own => draw.card.Picture.close(move own) }
@@ -524,7 +524,7 @@ fn Painter.draw(mut painter: Painter, given: PaintGiven, frame: FilmFrame, mut s
         painter.send_lack(given, mut store, card, mut ring, mut out)?
         let refused = painter.page.send(mut store, card, mut ring, mut out, given.text)?
         if !refused.is_empty() { fail app.agent.NotFilmed { why: std.text.join(refused, " ") } }
-        painter.page.steps(PAGE_STEP, [], mut painter.steps)
+        painter.page.steps(.Some(PAGE_STEP), [], mut painter.steps)
         painter.list_tiles()
         if painter.maps.len() > 0 && !painter.page.widgets().is_empty() { painter.lend_ground(given.recipe, mut store, card, mut ring, mut out)? }
     }

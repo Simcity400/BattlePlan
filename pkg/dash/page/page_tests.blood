@@ -894,6 +894,12 @@ test "only the active map has the caption, and its first frame has the new heigh
             assert page.read_counts(at).counted == (if cut { .Some("Algerian Desert \u{b7} Expand To Inspect") } else { .None })
             assert page.leaves[0].tiles[at].bodies.own().foot.scope == said
             assert page.leaves[0].tiles[1 - at].given.body is .Choose(.Row { .. })
+            // Without a picture the map has no place among what is drawn, or its last one would stay around the words there.
+            for (number, count) in [(Option<u32>.Some(7), 1u64), (.None, 0)] {
+                let steps: Vec<draw.card.Step> = []
+                page.steps(number, [], mut steps)
+                assert steps.count({ step => step is .Other { .. } }) == count
+            }
             heights.push(first.picture.height())
         }
         assert heights[1] < heights[0] && heights[2] == heights[1] && heights[3] == heights[0] && heights[4] == heights[0]
