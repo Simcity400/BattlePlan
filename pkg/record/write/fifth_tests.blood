@@ -132,3 +132,34 @@ test "a recorder of today goes on in a recording of format 5, and what lies in i
         assert holds_the_old("b")?
     }
 }
+
+test "hours that came into a recording of format 5 after it was read are not cut off when it is taken over" {
+    let (fifth, told) = provide { std.sys.Host } { (vector("fifth")?, vector("fifth-told")?) }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        std.sys.Fs.write("told", told)?
+        std.sys.Fs.write("later", fifth)?
+        // One more whole state of it, whatever it says.
+        take_it_over("later")?
+        let later = std.sys.Fs.read("later")?
+        // What was there when it was read: that state alone, the next one cut off within its root, and the same with the room for it made already.
+        let short = later.view_of()[..later.len() - 60].to_vec()
+        let roomy = short.clone()
+        while roomy.len() < later.len() { roomy.push(0) }
+        for seen in [fifth.clone(), short.clone(), roomy.clone()] {
+            for comes in [false, true] {
+                std.sys.Fs.write("a", seen)?
+                let container = record.file.Container.open("a", .Today)?
+                defer container.close()
+                let fd = std.sys.Fs.open("a", .ReadWrite)?
+                if comes { let _ = std.sys.Fs.write_at(fd, 0, later) catch { why => { std.sys.Fs.close_quiet(move fd); fail why } } }
+                match move (try take_over(move fd, container)) {
+                    .Ok(own) => {
+                        std.sys.Fs.close_quiet(move own)
+                        assert !comes && holds_the_old("a")?
+                    }
+                    .Err(why) => assert comes && why is .Held(.Superseded { .. }) && std.sys.Fs.read("a")? == later
+                }
+            }
+        }
+    }
+}

@@ -52,7 +52,6 @@ pub fn take_over(move fd: std.os.Fd, container: record.file.Container) -> std.os
 priv fn Writer.end_early(mut writer: Writer, container: record.file.Container) needs { Writing } fails { NotWritten } {
     if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
     if writer.file.len() < container.length { fail .Held(.CutShort) }
-    if writer.file.len() > container.length { writer.file.cut(container.length)? }
     let root = container.root
     writer.newest = container.revision()
     writer.facts = root.facts.clone()
@@ -61,26 +60,38 @@ priv fn Writer.end_early(mut writer: Writer, container: record.file.Container) n
     writer.finished = container.runs.clone()
     writer.finished_list = root.finished
     writer.forget_begun()
-    let unpacker = record.file.Unpacker.open()
-    defer unpacker.close()
-    for at in 0..writer.finished.len() {
-        if !root.open.any({ held => held.run == container.runs[at].run }) { continue }
-        let .Some(extent) = container.runs[at].directory else { continue }
-        let directory = container.run_directory(container.runs[at], mut unpacker) catch { why => fail .Held(why) }
-        directory.finished = true
-        writer.finished[at].directory = .Some(writer.put(.Live, encode_run_directory(directory, container.coding_at(extent.offset)))?)
+    let (ended, entry) = read_early(container) catch { why => fail .Held(why) }
+    // Asked last, so that nothing is read between the question and the cut.
+    if !writer.file.is_newest(container)? { fail .Held(.Superseded { revision: root.revision }) }
+    if writer.file.len() > container.length { writer.file.cut(container.length)? }
+    for (at, directory) in move ended {
+        writer.finished[at].directory = .Some(writer.put(.Live, directory)?)
         writer.finished[at].page = .None
         writer.is_list_old = true
     }
     let until = writer.file.len()
     writer.until = .Some(until)
-    let entry = container.named(RESUME_NAME, mut unpacker) catch { why => fail .Held(why) }
     if entry is .Some(raw) {
         let held = record.write.hours.ResumeEntry.decode(raw) catch { why => fail .Held(why) }
         if held.open is .Some(_) { writer.put_named(RESUME_NAME, record.write.hours.ResumeEntry { open: .None, forms: [], ..held }.encode())? }
     }
     writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: until, pieces: until, hours: writer.hours(), revision: writer.newest.number + 1, moving: .None }.encode())?
     writer.publish([])?
+}
+
+/// What `end_early` writes anew: the directories of the runs that are under way, each with its place among the runs, as those of runs that ended; and what the recorder left for itself.
+priv fn read_early(container: record.file.Container) -> (Vec<(u64, Vec<u8>)>, Option<Vec<u8>>) needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let ended: Vec<(u64, Vec<u8>)> = []
+    for at in 0..container.runs.len() {
+        if !container.root.open.any({ held => held.run == container.runs[at].run }) { continue }
+        let .Some(extent) = container.runs[at].directory else { continue }
+        let directory = container.run_directory(container.runs[at], mut unpacker)?
+        directory.finished = true
+        ended.push((at, encode_run_directory(directory, container.coding_at(extent.offset))))
+    }
+    (move ended, container.named(RESUME_NAME, mut unpacker)?)
 }
 
 priv struct Resumed {
