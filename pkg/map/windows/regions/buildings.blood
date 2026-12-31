@@ -144,8 +144,12 @@ fn level_health(level: i16, healthy: i16, partial: i64, index: i16) -> i64 {
 fn level_damage(health: i64) -> i64 { 100 - game.number.div_euclid(health, 100_000) }
 
 /// Whether the game hides a kind of building for want of an addition to the game. Nothing: a condition in the files decides.
-fn hidden_by_features(kind: content.names.buildings.BuildingType, features: u32) -> Option<bool> {
-    if (kind.gun_emplacement && features & GUN_EMPLACEMENT_FEATURE == 0) || (kind.naval_headquarter && features & NAVAL_HEADQUARTER_FEATURE == 0) { return .Some(true) }
+/// `features` is asked only for the two kinds that hang on it.
+fn hidden_by_features(kind: content.names.buildings.BuildingType, features: Option<u32>) -> Option<bool> fails { content.Refused } {
+    if kind.gun_emplacement || kind.naval_headquarter {
+        let .Some(own) = features else { fail map.cards.refused("which additions to the game are on is not recorded") }
+        if (kind.gun_emplacement && own & GUN_EMPLACEMENT_FEATURE == 0) || (kind.naval_headquarter && own & NAVAL_HEADQUARTER_FEATURE == 0) { return .Some(true) }
+    }
     if kind.dlc_allowed.is_empty() { .Some(false) } else { .None }
 }
 
@@ -281,12 +285,24 @@ priv fn railway_level(frame: record.derive.Frame, province: u32) -> i32 fails { 
 
 /// What all rows of buildings are written from.
 @derive(Copy)
-struct Yard { facts: Facts, types: view content.names.buildings.Buildings, features: u32 }
+struct Yard { facts: Facts, types: view content.names.buildings.Buildings, features: Option<u32> }
 
 /// Whether the game hides a kind here. The world of the scripts is asked only for a kind that has a condition.
 priv fn Yard.is_hidden(yard: Yard, kind: content.names.buildings.BuildingType) -> bool fails { content.Refused } {
-    if hidden_by_features(kind, yard.features) is .Some(own) { return own }
+    if hidden_by_features(kind, yard.features)? is .Some(own) { return own }
     !(yard.is_allowed(kind) catch { content.Refused { why } => fail map.cards.refused("building type ${kind.name}'s dlc_allowed: $why") })
+}
+/// The same for a list. A kind of which nobody can say it is left out and named, and the others stand.
+priv fn Yard.lists(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType) -> bool {
+    let is_hidden = yard.is_hidden(kind) catch { content.Refused { why } => {
+        out.refuse("state view building ${kind.name}: $why")
+        return false
+    } }
+    !is_hidden
+}
+/// Whether nobody has recorded how high such a building may go here. What was refused when it was read is another thing.
+fn Yard.lacks_limits(yard: Yard, kind: content.names.buildings.BuildingType) -> bool {
+    if kind.provincial() { yard.facts.state.province_limits is .NotRecorded } else { yard.facts.state.building_limits is .NotRecorded }
 }
 priv fn Yard.is_allowed(yard: Yard, kind: content.names.buildings.BuildingType) -> bool fails { content.Refused } {
     let given = yard.facts.desk.texts()?.given
@@ -316,7 +332,7 @@ priv fn Facts.yard(facts: Facts) -> Yard from { facts } fails { content.Refused 
     // In the order of the app: names, both tables, the additions to the game.
     map.cards.told(try facts.frame().check_complete(.StateBuildings))?
     map.cards.told(try facts.frame().check_complete(.ProvinceBuildings))?
-    let features = features_of(facts.desk)?
+    let features: Option<u32> = if (try features_of(facts.desk)) is .Ok(own) { .Some(own) } else { .None }
     Yard { facts, types: buildings_of(facts.desk.world)?, features }
 }
 fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bindings) {
@@ -417,7 +433,11 @@ priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bind
     let text: Result<str, content.Refused> = match room { .Ok(own) => try yard.facts.capacity(level.to_i32(), own.0, own.2), .Err(refusal) => .Err(refusal.clone()) }
     match text {
         .Ok(own) => values.set_text("level", own.clone())
-        .Err(refusal) => out.withhold_in(mut values, ["level"], "state view building level: ${refusal.why}")
+        // The level is known all the same, and stands alone.
+        .Err(refusal) => if yard.lacks_limits(kind) {
+            values.set_text("level", "$level")
+            out.refuse("state view building level: ${refusal.why}")
+        } else { out.withhold_in(mut values, ["level"], "state view building level: ${refusal.why}") }
     }
     // The picture is grey where nothing more can be built. Of what forbids that only this is recorded for sure.
     if room is .Ok(own) && level.to_i32() >= own.1 { values.change("building_picture", { mut shown => shown.enabled = .Some(false) }) }
@@ -459,7 +479,7 @@ priv fn Yard.state_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindin
             if std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { track = .Some(kind.icon_frame.to_i64()) }
             continue
         }
-        if kind.shares_slots || yard.is_hidden(kind)? { continue }
+        if kind.shares_slots || !yard.lists(mut out, kind) { continue }
         if yard.is_unplaced(kind.name, standing.of(kind.name)) is .Some(why) {
             out.refuse("state view building ${kind.name}: $why")
             continue
@@ -726,7 +746,7 @@ priv fn Yard.province_rows(yard: Yard, mut out: map.windows.land_combat.host.Bin
     let rows = ProvinceRows { plain: [], landmarks: [] }
     for name in yard.types.declaration_order {
         let kind = yard.kind(name)?
-        if !kind.provincial() || std.text.eq_ignore_ascii_case(kind.name, RAILWAY) || yard.is_hidden(kind)? { continue }
+        if !kind.provincial() || std.text.eq_ignore_ascii_case(kind.name, RAILWAY) || !yard.lists(mut out, kind) { continue }
         let row = standing.of(kind.name)
         if yard.is_unplaced(kind.name, row) is .Some(why) {
             out.refuse("state view province building ${kind.name}: $why")

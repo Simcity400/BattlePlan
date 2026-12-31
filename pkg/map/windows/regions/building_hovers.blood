@@ -65,7 +65,7 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     if seat is .Province {
         if !std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { out.refuse("state view building tooltip: what makes up the highest level of ${kind.name} in the province is not told") }
     } else {
-        if is_ours {
+        if is_ours && yard.lacks_limits(kind) { out.refuse("state view building tooltip: what limits ${kind.name}: $MAX_LEVEL") } else if is_ours {
             // Up to which level it goes the building's own definition says.
             let limit: Result<str, content.Refused> = if doubt is .Err(refusal) { .Err(refusal.clone()) } else { try yard.limit_text(kind) }
             match limit { .Ok(own) => { text.limit = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what limits ${kind.name}: ${refusal.why}") }

@@ -126,8 +126,10 @@ priv fn Rows.state(mut rows: Rows, state: content.map.states.StateDefinition, ba
     rows.take_buildings(id, owner, state.buildings, false, basis)?
     if state.resources is .Ok(amounts) {
         for (name, amount) in amounts {
+            // A state names a resource by its word, as a recording does.
             if resources.numbered().find_index({ own => content.parser.same_word(own.token, name) }) is .Some(place) {
-                rows.resources.push(record.tables.domains.economy.StateBaseResourceRow { state: id, resource: place.to_u32(), ordinal: 0, amount: amount.to_i64() })
+                let token = rows.token(resources.numbered()[place].token)
+                rows.resources.push(record.tables.domains.economy.StateBaseResourceRow { state: id, resource: token, ordinal: 0, amount: amount.to_i64() })
             }
         }
     }
@@ -208,7 +210,8 @@ pub fn open(basis: map.world.Basis, hour: i32, rules: Result<Vec<exe.auxiliary.R
     let (resources, _) = content.names.resources.read(layers)?
     for resource in resources.numbered() {
         let token = rows.token(resource.token)
-        rows.definitions.push(record.tables.domains.economy.ResourceDefinitionRow { id: rows.definitions.len().to_u32(), token, active: 1, factory_cost: 0 })
+        // They count from 1.
+        rows.definitions.push(record.tables.domains.economy.ResourceDefinitionRow { id: rows.definitions.len().to_u32() + 1, token, active: 1, factory_cost: 0 })
     }
     let count = basis.provinces.definitions.len()
     for at in 0..count {

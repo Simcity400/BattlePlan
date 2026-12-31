@@ -45,7 +45,8 @@ priv fn write_start(rows: Rows, hour: i32) needs { record.write.Writing } fails 
     let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES)?
     defer writer.close()
     let _ = writer.begin_run(0, record.file.RunStart { first: hour, branch: .Some(0), ..record.file.RunStart.nowhere() })?
-    write_rows(mut writer, .Countries, rows.countries, ["canonical_slot", "tag"])?
+    // The political power is said to be missing, which its column can say: left out, it would keep back the whole country.
+    write_rows(mut writer, .Countries, rows.countries, ["canonical_slot", "tag", "political_power_raw"])?
     write_rows(mut writer, .CountryLinks, rows.links, ["canonical_slot"])?
     write_rows(mut writer, .Politics, rows.politics, ["ruling_party", "capital"])?
     write_rows(mut writer, .PoliticalParties, rows.parties, ["token", "is_ruling"])?
