@@ -29,7 +29,7 @@ struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .
 /// The still map of a campaign that was played with other files than the shown one. Its parts come one after the other: many at once would leave a tenth more memory lying, and nobody waits for them as for the shown map. Whoever opens the campaign
 /// brings those of its first picture (`read_with_own`), and what a camera needs behind that is a step of its own (`HoursStep.Part`). `number`: no other one has it. `portraits`: as `Maps.portraits`. `is_kept`: what was made of its files is written.
 linear struct OwnStill { base: StillBase, parts: map.world.Parts, events: content.events.LazyEvents, number: u64, portraits: Option<u64> = .None, is_kept: std.sync.Atomic<bool> }
-fn OwnStill.new(move base: StillBase) -> OwnStill needs { std.sys.Clock } { OwnStill { base: move base, parts: map.world.Parts.nothing(), events: content.events.LazyEvents.new(), number: std.perf.now_ns(), is_kept: std.sync.Atomic.new(false) } }
+fn OwnStill.new(move base: StillBase) -> OwnStill { OwnStill { base: move base, parts: map.world.Parts.nothing(), events: content.events.LazyEvents.new(), number: std.perf.now_ns(), is_kept: std.sync.Atomic.new(false) } }
 fn OwnStill.close(move own: OwnStill, shaders: shade.Store) needs { wgpu.Gpu } {
     let OwnStill { base, parts, events, .. } = move own
     events.close()
