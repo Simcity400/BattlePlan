@@ -1490,9 +1490,10 @@ test "live recording: a campaign that was finished when it was opened is looked 
             // At rest three looks that bring nothing draw no picture, and the one that brings a save does.
             let inbox = Inbox.new()
             let pictures: Vec<bool> = []
-            for news in [campaign.open.News.Nothing, .Away { why: "the drive is gone" }, .Nothing, .Saved] {
+            let looks: Vec<campaign.open.News> = [.Nothing, .Away { why: "the drive is gone" }, .Nothing, .Saved]
+            for news in move looks {
                 own.clock.is_due = false
-                inbox.put(.Looked { of, news })
+                inbox.put(.Looked { of: of.clone(), news })
                 let _ = own.take_in(inbox, MapStill.none())
                 pictures.push(own.clock.is_due)
             }
