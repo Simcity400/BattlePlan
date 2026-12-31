@@ -186,6 +186,8 @@ pub enum Wish {
     PickEncoder
     /// Looks for the folders of the game by itself.
     DetectFolders
+    /// The copies of mods whose maps no recording can do without (`content.layers.KeptMods`) go from the disk.
+    ClearKeptMods
     /// A picture that no setting names any more goes from the disk.
     ForgetImage(str)
     RefreshMods

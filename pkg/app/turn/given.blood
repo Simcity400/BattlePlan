@@ -46,7 +46,7 @@ fn pages_given(state: settings.app.App, bars: app.bars.Bars, version: str, kinds
     app.pages.Given {
         app: state, bars, version, game: asked.game, kinds, is_welcome, brand: said.brand, mods: mods_of(asked), mod_notes: said.mod_notes, countries: head.coloured, is_countries_pending: head.is_pending, countries_failed: words(head.failed)
         encoders: first(asked.encoders), report: words(said.report), samples: first(asked.samples), fonts: asked.families, uses: said.uses, inspected: said.inspected
-        aircraft: .Some(aircraft)
+        aircraft: .Some(aircraft), kept_mods: asked.kept_mods
         different: if asked.different is .Some((folder, _)) { .Some(folder) } else { .None }
     }
 }

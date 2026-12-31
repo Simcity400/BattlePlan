@@ -1,0 +1,129 @@
+namespace content.layers
+
+test "a mod with provinces of its own is read from what was kept of it once it is gone, and one without keeps nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        for draws in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-kept-mod")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let (game, mod_folder) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+            put("$game/map/definition.csv", "0;0;0;0;land;false;unknown;0\n")?
+            put("$game/history/states/1.txt", "state = { id = 1 }")?
+            if draws { put("$mod_folder/map/definition.csv", "0;1;1;1;land;false;unknown;0\n")? }
+            put("$mod_folder/history/states/1.txt", "state = { id = 2 }")?
+            put("$mod_folder/gfx/flags/NEW.tga", "a picture")?
+            put("$root/player/mod/mine.mod", "name=\"Mine\"\npath=\"$mod_folder\"\nremote_file_id=\"111\"\n")?
+            let (identity, bytes) = remembered_in(root)?
+            std.sys.Fs.remove("$root/player/mod/mine.mod")?
+            std.sys.Fs.remove_tree(mod_folder)?
+            let mount = mounted_again(root, identity, bytes)?
+            let layers = mount.layers()
+            let (map, state) = (try layers.read("map/definition.csv"), try layers.read("history/states/1.txt"))
+            let doubt = (try layers.unsure(["history/states"]).whole()).is_err()
+            // It was a folder, so its names go by any spelling.
+            let respelled = try layers.read("MAP/Definition.CSV")
+            let listed = try layers.listed("history/states/", ".txt")
+            let picture = try layers.read_art_file("gfx/flags/NEW.tga")
+            let told = mount.lines.any({ line => line.contains("the copy that was kept") })
+            let _ = mount.close()
+            assert told == draws && doubt == !draws && !(picture is .Ok(.Mounted { .. }))
+            let places = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }
+            let kept = kept_mods(places)
+            assert kept.count == (if draws { 1u64 } else { 0 }) && (kept.bytes > 0) == draws && forget_kept_mods(places) == KeptMods {}
+            assert respelled == map && listed is .Ok(files) && files.len() == 1
+            if draws { assert map == .Ok(b"0;1;1;1;land;false;unknown;0\n".to_vec()) && state == .Ok(b"state = { id = 2 }".to_vec()) } else { assert map == .Ok(b"0;0;0;0;land;false;unknown;0\n".to_vec()) }
+        }
+    }
+}
+
+/// A game with a map, and a mod that says something else about its first province. `number`: which state of the mod.
+priv fn with_map_mod(root: str, number: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$root/steamapps/common/Game/map/definition.csv", "0;0;0;0;land;false;unknown;0\n")?
+    put("$root/steamapps/workshop/content/394360/111/map/definition.csv", "0;$number;1;1;land;false;unknown;0\n")?
+}
+/// Kept copies can't be read just now.
+priv layer SilentCopies(): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with(".zip") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+/// What the map's first file says without the mod: to whoever compares at once, and to the map, which reads before anything is compared.
+priv fn opened_without(root: str, identity: Identity, bytes: Vec<u8>) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let out: Vec<str> = []
+    for is_for_map in [false, true] {
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", compares_later: is_for_map, is_for_map }
+        // Nobody has looked at these files before.
+        let _ = try std.sys.Fs.remove_tree("$root/cache/layers")
+        let _ = try std.sys.Fs.remove("$root/cache/$BOOK")
+        let mount = mount_recorded(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options)?
+        out.push(match (try mount.layers().read("map/definition.csv")) { .Ok(own) => std.text.from_utf8_lossy(own), .Err(_) => "none" })
+        let _ = mount.close()
+    }
+    out
+}
+test "a copy that is another state's or was damaged is not taken for the recording's, and is packed anew while the mod is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-swapped")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let places = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }
+        with_map_mod(root, "1")?
+        let _ = remembered_in(root)?
+        let first = kept_files(places)
+        with_map_mod(root, "2")?
+        let (identity, bytes) = remembered_in(root)?
+        let both = kept_files(places)
+        let second = [path.clone() for path in both if !first.contains(path)]
+        assert first.len() == 1 && second.len() == 1
+        // The older state lies under the name of the newer one. With the mod there it is packed anew.
+        let good = std.sys.Fs.read(second[0])?
+        let old = std.sys.Fs.read(first[0])?
+        std.sys.Fs.write(second[0], old)?
+        let _ = remembered_in(root)?
+        assert std.sys.Fs.read(second[0])? == good
+        // Without the mod nobody can, and it is neither believed nor kept.
+        std.sys.Fs.write(second[0], old)?
+        std.sys.Fs.remove("$root/player/mod/mine.mod")?
+        std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
+        assert opened_without(root, identity, bytes)? == ["none", "none"]
+        // A drive that is silent for a moment costs that opening alone.
+        std.sys.Fs.write(second[0], good)?
+        provide { SilentCopies } { assert opened_without(root, identity, bytes)? == ["none", "none"] }
+        assert kept_files(places).len() == 2
+        std.sys.Fs.write(second[0], old)?
+        // Nothing is thrown away on that either: the right file in its place is taken again.
+        std.sys.Fs.write(second[0], good)?
+        assert opened_without(root, identity, bytes)? == ["0;2;1;1;land;false;unknown;0\n", "0;2;1;1;land;false;unknown;0\n"]
+    }
+}
+test "a mod that was an archive goes on being one once it is read from what was kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-archive")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        // The same mod must not lie in the Workshop as well, or that one is found.
+        std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
+        put("$root/steamapps/common/Game/map/definition.csv", "the game's")?
+        std.sys.Fs.write("$root/player/mod/mine.zip", make_stored_zip([("map/default.map", "definitions = \"Definition.csv\""), ("map/definition.csv", "the mod's")]))?
+        put("$root/player/mod/mine.mod", "name=\"Mine\"\narchive=\"mod/mine.zip\"\nremote_file_id=\"111\"\n")?
+        let (identity, bytes) = remembered_in(root)?
+        let answers: Vec<str> = []
+        for is_gone in [false, true] {
+            if is_gone {
+                std.sys.Fs.remove("$root/player/mod/mine.mod")?
+                std.sys.Fs.remove("$root/player/mod/mine.zip")?
+            }
+            let mount = mounted_again(root, identity, bytes)?
+            let layers = mount.layers()
+            // An archive answers for exactly its own spelling, and the game's folder for any.
+            for path in ["map/Definition.csv", "map/definition.csv"] { answers.push(match (try layers.read(path)) { .Ok(own) => std.text.from_utf8_lossy(own), .Err(failure) => failure.why.clone() }) }
+            let _ = mount.close()
+        }
+        if answers != ["the game's", "the mod's", "the game's", "the mod's"] { std.r#test.fail_msg(std.text.join(answers, " | ")) }
+    }
+}
