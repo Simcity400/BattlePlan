@@ -11,9 +11,9 @@ pub fn each_picture(mut production: collector.capture.sampling.Production, visit
 }
 
 /// Behind the closed gate and before the pass: whom the hooks have told of, for the pictures that rest on them.
-pub fn asks_heard(mut production: collector.capture.sampling.Production, at: collector.projection.At) needs { collector.timing.Marking } {
-    production.modifiers.asks_heard(at.look)
-    production.organisations.asks_heard(at)
+pub fn asks_heard(mut production: collector.capture.sampling.Production, look: u32) needs { collector.timing.Marking } {
+    production.modifiers.asks_heard(look)
+    production.organisations.asks_heard(look)
 }
 
 /// The hour was handed over.

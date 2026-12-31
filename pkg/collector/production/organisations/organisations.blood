@@ -1,7 +1,7 @@
 /// The military industrial organisations: `IndustrialOrganisations`, `IndustrialOrganisationHistory`, `IndustrialOrganisationDetails` and `IndustrialOrganisationPolicies`.
 /// Rust: `industrial_organisations.rs` of `collector-production-daily`.
 ///
-/// There are 3,000 organisations in 1936 and 15,000 in 1942. The pass compares those that a hook has named (`changes.organisations`), and all of them at midnight.
+/// There are 3,000 organisations in 1936 and 15,000 in 1942. The pass compares those that a hook has named (`changes.organisations`), and besides them in every hour a twenty-fourth of all.
 /// The walk copies (copying.blood). The readers of `pkg/engine` go over a changed copy once the gate is open.
 ///
 /// **Who vouches for what isn't in the piece.** For the traits, queues and policies of an organisation `world_inputs.ORGANISATION_ROSTERS`, for the names and scores of a country's policies `world_inputs.ORGANISATION_POLICIES`, for its variables and flags the two watches that `read` is given. What one of
@@ -50,14 +50,14 @@ pub fn Organisations.new() -> Organisations {
 pub fn Organisations.each_picture(mut organisations: Organisations, visit: (mut collector.raw.Picture) -> ()) { for share in mut organisations.shares { visit(mut share.picture) } }
 /// Behind the closed gate and before the pass: the organisations that the hooks have told of since the last hour. While nobody can say where each of them is, all are compared.
 ///
-/// **At midnight all of them are compared.** One that differs though nobody has told of it is recorded then, stands in the log, and from then on its share is compared in every hour.
-pub fn Organisations.asks_heard(mut organisations: Organisations, at: collector.projection.At) needs { collector.timing.Marking } {
+/// **Each of them is compared once a day all the same** (`collector.raw.SLOWLY`). One that differs though nobody has told of it is recorded in that hour, stands in the log, and from then on its share is compared in every hour.
+pub fn Organisations.asks_heard(mut organisations: Organisations, look: u32) needs { collector.timing.Marking } {
     let heard = organisations.heard()
     for i in 0..organisations.shares.len() {
         let own: Option<Vec<u64>> = if heard is .Some(all) { .Some(all[i].clone()) } else { .None }
-        if at.hour % 24 == 0 { organisations.shares[i].picture.proves_heard(move own) } else { organisations.shares[i].picture.asks_heard(move own) }
+        organisations.shares[i].picture.asks_heard(move own)
     }
-    organisations.heard_at = at.look
+    organisations.heard_at = look
 }
 priv fn Organisations.heard(organisations: Organisations) -> Option<Vec<Vec<u64>>> needs { collector.timing.Marking } {
     let .Some(homes) = organisations.homes else { return .None }

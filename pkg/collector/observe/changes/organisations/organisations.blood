@@ -1,7 +1,7 @@
 /// Whoever writes to an industrial organisation: its state, its name, what it works on and the table of its designs. The traits, queues and allowed policies are told of in `world_inputs.ORGANISATION_ROSTERS`, its variables and flags by their own watches.
 ///
 /// **That these are all of them** was looked for in two ways in the code of 1.20.1, and each function here is the same in the reference build. From the class: whoever holds an organisation, down and up the calls, and what he writes to it or hands on of it. And without the class: whatever the game's look-up
-/// of a reference answers and somebody writes to at one of our places. A write through a reckoned address neither of them sees, so the organisations are all compared once a day (`Organisations.asks_heard`).
+/// of a reference answers and somebody writes to at one of our places. A write through a reckoned address neither of them sees, so each organisation is compared once a day (`Organisations.asks_heard`).
 ///
 /// It is a family of its own: where one of these functions isn't recognised, the organisations are compared in every hour, and nothing else is blind.
 namespace collector.observe.changes.organisations
