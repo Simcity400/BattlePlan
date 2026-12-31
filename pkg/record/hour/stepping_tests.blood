@@ -241,7 +241,7 @@ test "changes that are held in memory lead to the same cells as those of the fil
     }
 }
 
-test "tables that are read hour after hour are read ahead, and tell what a read of each hour tells" {
+test "tables that are read hour after hour lie open, and tell what a read of each hour tells" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
@@ -253,18 +253,16 @@ test "tables that are read hour after hour are read ahead, and tell what a read 
         let hours: Vec<i32> = []
         for (from, through) in [(1_200i32, 1_290i32), (3_990, 4_110), (6_995, 7_015), (9_750, 9_775), (on.runs[0].directory.through - 60, on.runs[0].directory.through)] { for hour in from..through + 1 { hours.push(hour) } }
         for hour in [9_770i32, 9_771, 9_760, 9_763, 9_790, 9_791, 9_792, 9_763, 9_764] { hours.push(hour) }
-        let ahead: u64 = 0
+        let open: u64 = 0
         for hour in hours {
             assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 1, hour })
-            for held in own.tables { if !held.ahead.is_empty() { ahead += 1 } }
-            // Nothing lies behind the last hour of the run.
-            if hour == on.runs[0].directory.through { assert own.tables.all({ held => held.ahead.is_empty() }) }
+            if own.stands[0].open() > 0 { open += 1 }
         }
-        // Each hour that is one further on, but the first of a stretch, those behind its last change and those in which the table stands otherwise than before.
-        assert ahead > hours.len() * wishes.len() / 2
+        // Each hour but the first of a stretch, whatever lies between.
+        assert open + 5 > hours.len()
         // Another run begins anew.
         assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 2, hour: 9_793 })
-        assert own.tables.all({ held => held.ahead.is_empty() })
+        assert own.stands[0].open() == 0
     }
 }
 

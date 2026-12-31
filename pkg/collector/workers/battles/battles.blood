@@ -108,6 +108,10 @@ fn Battles.read(mut battles: Battles, game_state: u64, blocks: Map<u64, Option<e
     withheld.reading(.ReserveModifierTrees, { => battles.renew_trees(is_untouched) })
     battles.withheld = move withheld
 }
+/// The same straight from the game, for a comparison that holds what is told against it. `is_untouched` says it of a country or a leader by its address; nobody watches a leader's list for divisions apart from their headquarters.
+pub fn Battles.read_straight(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, engine.equipment.PreImages } {
+    battles.read(game_state, Map.new()) { source => source.kind != APART && is_untouched(source.holder) }
+}
 priv fn Battles.read_all(mut battles: Battles, game_state: u64, blocks: Map<u64, Option<engine.army.MovementBlock>>, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, engine.equipment.PreImages } {
     battles.start()
     let shared = Shared {

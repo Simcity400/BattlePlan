@@ -166,6 +166,8 @@ struct Heading {
     listed_hour: Option<i32> = .None
     listed_line: Option<u64> = .None
     country: Vec<app.bars.HeadCountry> = []
+    /// Which campaign `country` is of, and which file of it told it.
+    country_of: Option<(settings.campaigns.RecordingId, settings.paths.Path)> = .None
     is_pending: bool = false
     flags: Vec<app.bars.Flag> = []
     /// The slot that owns each entry of `flags`, for O(1) swap-remove on incremental updates.

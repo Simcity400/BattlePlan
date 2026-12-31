@@ -65,7 +65,7 @@ pub struct WindowPicture {
 }
 
 /// Another number whenever a flag can look otherwise: other countries' flags, or one that was read since. A window that compared only their names would never show a flag that came later.
-fn WindowPicture.flags(now: WindowPicture) -> u64 { now.flag_stamp.wrapping_add(map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures)) }
+pub fn WindowPicture.flags(now: WindowPicture) -> u64 { now.flag_stamp.wrapping_add(map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures)) }
 
 /// Layout uses GUI units, but only a map smaller than the game's minimum screen may fit its windows.
 pub fn WindowPicture.is_compact(now: WindowPicture) -> bool {
@@ -390,6 +390,13 @@ pub fn CombatWindow.ask(mut own: CombatWindow, country: map.layers.run.Country, 
     }
     .Some(own.asked[0].clone())
 }
+/// What `ask` will say once this selection is opened in the place of whatever is open now. It is read unseen; whoever has read it takes that word back, and then the opened window takes it for its own.
+pub fn CombatWindow.ask_ahead(own: CombatWindow, selection: map.reads.combat.Selection, country: map.layers.run.Country, fog: bool, nato: bool) -> WindowAsk {
+    let next = CombatWindow.new()
+    let air = own.air.clone()
+    air.initial_side = true
+    WindowAsk { selection, country: country.clone(), fog, playing: own.playing, nato, strict: next.strict, details: next.details, tactics: next.tactics_open, air: move air, settings: next.settings, opened: own.opened.wrapping_add(1), is_unseen: true }
+}
 /// Whether that has to be read for the hour on the screen. Call `ask` before it. False: what was read stands for the hour, so whoever goes on asking until nothing is missing comes to an end.
 ///
 /// A window calls missing what the still map did not have yet when it was read, such as portraits. It is read again when more has arrived.
@@ -592,6 +599,15 @@ priv fn Former.present(mut former: Former, now: WindowPicture, mut walk: map.gui
             rect[0] += at[0].to_f32() - before[0].to_f32()
             rect[1] += at[1].to_f32() - before[1].to_f32()
         }
+    }
+}
+/// Lays out what was read, for nobody: whatever a window looks for only then is asked for, and is there when it opens. Nothing of it is kept.
+pub fn WindowHour.lay_unseen(made: WindowHour, now: WindowPicture, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let name = window_name(made.ask.selection)
+    let given = Presented { given: now.given, tick: map.gui.files.Tick { time: now.time, dt: 0.0 }, version: 1, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: false, hovers: false, settled: true }
+    // A fault of the files is told once it is open.
+    if made.read is .Show { bindings, .. } && move (try BoundWindow.new(now.given, name, whole(now.extent), mut walk)) is .Ok(window) {
+        let _ = window.present_rows(given, bindings.view().lent(made.ask.selection), mut walk)
     }
 }
 priv fn CombatWindow.present_open(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {

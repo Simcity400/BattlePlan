@@ -20,11 +20,14 @@ struct Copies {
     /// Where the game keeps the portraits of each leader, by his piece, and what those were that somebody was changing as the hour ended: hooks have kept them, and only for this hour.
     priv portraits: Map<u64, u64>
     priv images: Images
+    /// This hour has made the copy, and nobody has read it yet.
+    priv is_fresh: bool
     /// The copy has lacked something that the readers wanted, so all of it is walked again.
     priv is_lacking: bool
 }
-fn Copies.new() -> Copies { Copies { picture: collector.raw.Picture.new("LandCombats"), game: 0, other_trees: Set.new(), blocks: Map.new(), portraits: Map.new(), images: Images { all: [] }, is_lacking: false } }
+fn Copies.new() -> Copies { Copies { picture: collector.raw.Picture.new("LandCombats"), game: 0, other_trees: Set.new(), blocks: Map.new(), portraits: Map.new(), images: Images { all: [] }, is_fresh: false, is_lacking: false } }
 fn Copies.forget(mut copies: Copies) {
+    copies.is_fresh = false
     copies.picture.forget()
     copies.game = 0
     copies.blocks.clear()
@@ -66,6 +69,7 @@ pub fn Battles.copies(mut battles: Battles, game_state: u64) needs { engine.memo
         let array = copies.portraits.lookup(key) ?? 0
         if array != 0 && engine.equipment.PreImages.image(array) is .Some(image) { copies.images.all.push((array, image)) }
     }
+    copies.is_fresh = true
     battles.copies = move copies
 }
 /// By which list the division goes, as the census of this hour has it. `.None`: it doesn't know.
@@ -227,9 +231,11 @@ fn Shared.follows(mut shared: Shared, blocks: Map<u64, Option<engine.army.Moveme
     }
 }
 
-/// Once the game goes on, and before `tell`: reads the battles of this hour in the copy.
+/// Once the game goes on, and before `tell`: reads the battles of this hour in the copy. In an hour that has made none everything stays as it was read last.
 pub fn Battles.works_out(mut battles: Battles) needs { exe.sites.Sites } {
+    if !battles.copies.is_fresh { return }
     let copies = std.mem.replace(mut battles.copies, Copies.new())
+    copies.is_fresh = false
     copies.picture.prepare_whole()
     let (lacks, failed) = (std.cell.Cell.new(0u64), copies.picture.failed_anywhere())
     provide { engine.memory.Memory.KeptWhole(copies.picture), engine.memory.Known.Nothing, engine.equipment.PreImages.Kept(copies.images) } { provide { engine.memory.Memory.Lacking(failed, lacks) } {

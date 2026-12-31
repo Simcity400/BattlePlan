@@ -62,7 +62,7 @@ static uint32_t rename_open(HANDLE file, const wchar_t *to, int replaces) {
 
 static int is_unsupported(uint32_t refusal) { return refusal == ERROR_INVALID_FUNCTION || refusal == ERROR_NOT_SUPPORTED || refusal == ERROR_INVALID_PARAMETER; }
 
-uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) {
+static uint64_t take_place(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length, int waits) {
     uint32_t refusal = 0;
     uint64_t answer;
     HANDLE folder = INVALID_HANDLE_VALUE, file = INVALID_HANDLE_VALUE;
@@ -76,8 +76,8 @@ uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_
     if (is_unsupported((uint32_t)answer)) {
         CloseHandle(file);
         file = INVALID_HANDLE_VALUE;
-        answer = MoveFileExW(source, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : GetLastError();
-    } else if (!answer && (!FlushFileBuffers(file) || !FlushFileBuffers(folder))) {
+        answer = MoveFileExW(source, target, MOVEFILE_REPLACE_EXISTING | (waits ? MOVEFILE_WRITE_THROUGH : 0)) ? 0 : GetLastError();
+    } else if (!answer && waits && (!FlushFileBuffers(file) || !FlushFileBuffers(folder))) {
         answer = NOT_CONFIRMED | GetLastError();
     }
 done:
@@ -88,6 +88,13 @@ done:
     return answer;
 }
 
+uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return take_place(from, from_length, to, to_length, 1); }
+uint64_t sys_place_replace_in_turn(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return take_place(from, from_length, to, to_length, 0); }
+
+static int is_beside(const wchar_t *path, const wchar_t *other) {
+    const wchar_t *end = wcsrchr(path, L'\\'), *last = wcsrchr(other, L'\\');
+    return end && last && end - path == last - other && !wcsncmp(path, other, (size_t)(end - path));
+}
 static uint64_t flush_folder_of(const wchar_t *path) {
     HANDLE folder = open_folder_of(path);
     uint64_t answer = folder != INVALID_HANDLE_VALUE && FlushFileBuffers(folder) ? 0 : NOT_CONFIRMED | GetLastError();
@@ -152,7 +159,7 @@ uint64_t sys_place_rename_new(const uint8_t *from, size_t from_length, const uin
     if (!target) { drop(source); return refusal; }
     answer = MoveFileExW(source, target, MOVEFILE_WRITE_THROUGH) ? 0 : GetLastError();
     if (!answer) answer = flush_folder_of(target);
-    if (!answer) answer = flush_folder_of(source);
+    if (!answer && !is_beside(source, target)) answer = flush_folder_of(source);
     drop(source);
     drop(target);
     return answer;

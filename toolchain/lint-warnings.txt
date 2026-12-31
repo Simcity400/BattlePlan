@@ -270,7 +270,6 @@ pkg/publish/uses_tests.blood conditional_assert 2
 pkg/record/derive/frame/some_rows.blood silent_catch 2
 pkg/record/file/container.blood silent_catch 1
 pkg/record/file/settled.blood silent_catch 5
-pkg/record/hour/following.blood silent_catch 2
 pkg/record/hour/rows.blood silent_catch 1
 pkg/record/tables/domains/weather/temperature/simulation.blood silent_catch 1
 pkg/record/write/whose.blood silent_catch 1

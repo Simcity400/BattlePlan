@@ -285,10 +285,10 @@ priv fn window(bench: Bench, hour: Hour, name: str, selection: map.reads.combat.
     sprite_lines(mut out, bench, sprites.art, batch)
     draw_window(bench, name, sprites.art, mut own, mut card)?
 }
-/// Brings the room to the hour from `MW_PLAY` hours before it, one after the other, as it goes while somebody plays with the window open. What is written down behind it was read by a room that has played, and
+/// Brings the room to the hour in `MW_PLAY` steps of `MW_STEP` hours (1), one after the other, as it goes while somebody plays with the window open. What is written down behind it was read by a room that has played, and
 /// at each hour the room has to say what one says that opens there.
 priv fn play_to(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, parts: map.world.Parts, mut room: map.windows.land_combat.host.WindowRoom) needs { All } fails { Broken } {
-    let hours = number_of(std.sys.Env.var("MW_PLAY") ?? "") ?? 0
+    let (hours, step) = (number_of(std.sys.Env.var("MW_PLAY") ?? "") ?? 0, number_of(std.sys.Env.var("MW_STEP") ?? "") ?? 1)
     if hours <= 0 { return }
     let world = parts.world(bench.basis)
     let own = map.windows.land_combat.host.CombatWindow.new()
@@ -297,19 +297,23 @@ priv fn play_to(bench: Bench, hour: Hour, selection: map.reads.combat.Selection,
     let .Some(ask) = own.ask(.Recorded, true, false) else { return }
     let (last, wrong): (i32, u64) = (hour.moment.at.hour, 0)
     let pictures = map.windows.land_combat.host.DesignPictures.answered()
-    let took: Vec<u64> = []
+    // Cycles of this thread, in thousands: with one thread (`BLOOD_THREADS=1`) that is all of it, and a computer that has much to do changes nothing in them.
+    let (took, spent): (Vec<u64>, Vec<u64>) = ([], [])
     for back in 0..hours {
-        let then = last - (hours - back).to_i32()
+        let then = last - ((hours - back) * step).to_i32()
         let moment = map.hour.Moment.of(hour.line, then) catch { _ => continue }
         let scripts: Result<map.cards.CardScripts, view str> = .Ok(map.cards.CardScripts { facts: hour.asked.facts, content: hour.asked.content })
         let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(then), ..window_given(bench, hour, world, pictures)? }
-        let began = std.perf.now_ns()
+        let (began, from_) = (std.perf.now_ns(), sys.process.Native.thread_cycles())
         let played = room.read(given, scripts, ask)
+        spent.push((sys.process.Native.thread_cycles() - from_) / 1000)
         took.push((std.perf.now_ns() - began) / 1000)
         let anew = map.windows.land_combat.host.WindowRoom.new()
         if told_of(played) != told_of(anew.read(given, scripts, ask)) { wrong += 1 }
     }
     took.sort()
+    let each = ["$one" for one in spent]
+    if !took.is_empty() { std.sys.Stdio.eprintln("  thousand cycles, step by step: ${std.text.join(each, " ")}") }
     if !took.is_empty() { std.sys.Stdio.eprintln("  played ${took.len()} hours: ${took[took.len() / 2]} us each, at most ${took[took.len() - 1]}; $wrong hours told otherwise than by a window that opens there") }
     if wrong != 0 { fail Broken { why: "$wrong hours of play tell something else than a window that opens there" } }
 }

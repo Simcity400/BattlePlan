@@ -94,6 +94,8 @@ fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.
             own.answer_reports(answer)
             return true
         }
+        // The shortcut may submit Find before another picture takes the preceding edits.
+        if is_typing && !own.ear.edits.is_empty() { own.type_and_edit(own.seconds.to_f32()) }
         if own.over[0].controls.key(chord) {
             own.is_restless = true
             return true

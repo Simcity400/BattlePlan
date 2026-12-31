@@ -497,7 +497,9 @@ priv fn Operator.play_on(mut own: Operator, request: agent.request.Request, aske
     let (seek, steps) = (hour_of(request, "seek")?, request.whole("step") ?? 0)
     if seek.is_some() || steps != 0 {
         let (extent, sample) = (now.playback().extent(), now.playback().sample())
-        let .Some(hours) = extent else { fail no_recording("No history is open.") }
+        // The line can run over other recordings of the campaign as well.
+        let line: Option<game.time.Extent> = if now.course_extent() is .Some(all) { .Some(all) } else { extent }
+        let .Some(hours) = line else { fail no_recording("No history is open.") }
         let .Some(at) = sample else { fail no_recording("No history is open.") }
         let hour = seek ?? at.hour()
         if hour < hours.first || hour > hours.last {

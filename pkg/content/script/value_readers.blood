@@ -270,7 +270,7 @@ priv fn Shaper.unit(shaper: Shaper, group: UnitGroup, placement: Placement, fiel
         .Uncertain(reason) => return .Unsettled(reason)
         .Index(_) => ()
     }
-    let support = units.support(key) catch { content.Refused { why } => return .Unsettled(why) }
+    let support = units.support_today(key) catch { content.Refused { why } => return .Unsettled(why) }
     if support != group.is_support() { return .Skip }
     if placement == .Point { return .TemplatePoint }
     if !field.skips_block() { return .One }

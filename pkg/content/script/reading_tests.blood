@@ -75,6 +75,29 @@ priv fn conditions(text: str, names: Option<view content.script.key_names.KeyNam
     content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), names, { node, field => shaper.shape(node, field) })
 }
 
+/// Which units the names have: none, those of today, and the same with one that was another one in the campaign.
+@derive(Copy, Eq)
+priv enum KnownUnits { Nobody, Today, Doubted }
+test "the battalions of a division read as before when an update has changed one of the units" {
+    for known in [KnownUnits.Nobody, KnownUnits.Today, KnownUnits.Doubted] {
+        let (words, names, units) = (sample_words(), sample_names(), content.script.sub_units.SubUnits.default())
+        units.read(words, "sub_units = { made_foot = { type = infantry } made_guns = { type = support } }", "a.txt")
+        if known == .Doubted {
+            let doubted: Map<str, str> = Map.new()
+            doubted.insert("made_foot", "changed")
+            doubted.insert("made_guns", "changed")
+            units.withhold(content.layers.reach.Catalogue.of(.None, doubted), .None)
+            // Whoever tells of it still hears the doubt.
+            assert (try units.support("made_foot")).is_err()
+        }
+        names.sub_units = if known == .Nobody { .None } else { .Some(units) }
+        let class = content.script.native.Token.slot()
+        let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(0x140BF5D60, words, .Some(names), class) else { assert false; return }
+        let read = content.script.native.read<content.script.effect_keys.value_readers.Node>(words, "made_foot = { x = 0 y = 1 } made_guns = { x = 1 y = 0 }", .KeepMark, .File(.Units(.Regiments, .Point)), .Some(names), { node, field => shaper.shape(node, field) })
+        if known == .Nobody { assert read.unsettled is .Some(_) } else { assert read.unsettled is .None && shown(read.items) == "made_foot(x=0 y=1) made_guns()" }
+    }
+}
+
 test "effects are the game's own, scopes and those of the content; anything else is passed over" {
     let read = effects("give_points = 3 made_gift = yes unknown = { give_points = 1 } GER = { GIVE_POINTS = 2 unknown = 1 }", .Some(sample_names()))
     assert shown(read.items) == "give_points=3 made_gift=yes unknown() GER(GIVE_POINTS=2 unknown=1)"

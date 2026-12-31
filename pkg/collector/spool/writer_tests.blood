@@ -193,6 +193,19 @@ test "the hours that wait for the recorder are on the disk within five seconds, 
     }
 }
 
+test "whoever chose Stop does not wait for the disk: the end is written, and the system brings it there" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        assert hand_clock(mut writer, a_head(FIRST, 1))? && hand_clock(mut writer, a_head(FIRST + 1, 1))?
+        let lengths = std.sync.Channel.unbounded<u64>()
+        provide { Synced(lengths) } { assert writer.finish([], [], [], 0, 1) }
+        assert !(lengths.try_recv() is .Ok(_))
+        lengths.release()
+        assert spool_words(CAMPAIGN) == ["0: session branch 1 0! 1 detach 1"] && journal_words(CAMPAIGN, 0)?.ends_with("controls 1 finished")
+    }
+}
+
 test "an hour that was read late says so in front of itself, in the spool and in the journal" {
     provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let writer = a_writer()?

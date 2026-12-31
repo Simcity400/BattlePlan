@@ -217,12 +217,13 @@ fn Campaign.put(mut campaign: Campaign, sealed: [record.spool.Sealed], is_new: b
     campaign.spool.start(sealed, has_frame, now) catch { failed => fail trouble_of(failed) }
 }
 
-/// Puts records without a frame into the spool and the journal, and ends the segment behind them.
-priv fn Campaign.end_with(mut campaign: Campaign, records: [record.spool.SpoolRecord], is_new: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+/// Puts records without a frame into the spool and the journal, and ends the segment behind them: the last one of the session, or one behind which the game goes on.
+priv fn Campaign.end_with(mut campaign: Campaign, records: [record.spool.SpoolRecord], is_new: bool, is_last: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
     if campaign.needs_check { fail .Disk }
     campaign.book.note(records)
     let ready = sealed(records)?
     campaign.put(ready, is_new, false)?
+    if is_last { return campaign.spool.leave() }
     let now = std.sys.Clock.now()
     campaign.spool.finish(now) catch { failed => fail trouble_of(failed) }
 }
@@ -232,7 +233,7 @@ fn Campaign.set_aside(mut campaign: Campaign) needs { std.sys.Fs, codec.zstd.Lib
     let is_new = !campaign.spool.is_open()
     if is_new && !campaign.has_gaps() { return }
     let records = campaign.context(is_new)
-    let done = try campaign.end_with(records, is_new)
+    let done = try campaign.end_with(records, is_new, false)
     campaign.break_segment()
     if done is .Ok(_) { campaign.pending.clear() }
     done?
@@ -488,12 +489,12 @@ fn Campaign.finish(mut campaign: Campaign, unknown: u64) needs { std.sys.Fs, cod
     if unknown != 0 { records.push(campaign.summary(unknown)) }
     // Only behind a frame may a segment say how far the session came.
     if !is_new { records.push(.Control(.Detach { session: campaign.session.id, last_hour: campaign.last_written })) }
-    let done: Result<(), Trouble> = if is_new && !has_gaps && unknown == 0 { .Ok(()) } else { try campaign.end_with(records, is_new) }
+    let done: Result<(), Trouble> = if is_new && !has_gaps && unknown == 0 { .Ok(()) } else { try campaign.end_with(records, is_new, true) }
     campaign.break_segment()
     if done is .Ok(_) && !unread.is_empty() {
         campaign.pending = move unread
         let behind = campaign.context(true)
-        done = try campaign.end_with(behind, true)
+        done = try campaign.end_with(behind, true, true)
         campaign.break_segment()
     }
     campaign.book.finish()

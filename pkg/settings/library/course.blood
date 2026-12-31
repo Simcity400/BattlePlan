@@ -1,0 +1,70 @@
+/// The one line of a campaign that lies in several files: which file has which hours of it.
+namespace settings.library
+
+/// The hours that one file has of the line, `last` with them. `branch`: which history of the file; none for the one that somebody looks at. `gaps`: what nobody recorded of these hours.
+@derive(Eq)
+pub struct Link { pub path: settings.paths.Path, pub branch: Option<u64>, pub first: i32, pub last: i32, pub gaps: Vec<(i32, i32)> = [] }
+
+/// From the first hour on, up to this history of the file. A file ends in it at the hour whose save was loaded for the next one, whatever was played there behind it. It begins with this file where nobody knows
+/// what came before, where that file isn't in the list any more, and where the history that is meant began in the middle of a file.
+pub fn Shelf.course(shelf: Shelf, path: settings.paths.Path, first: i32, last: i32) -> Vec<Link> {
+    let gaps: Vec<(i32, i32)> = if shelf.place(path) is .Some(at) && shelf.entries[at].part is .Some(part) && part.opens == (first, last) { part.gaps.clone() } else { [] }
+    let links: Vec<Link> = [Link { path: path.clone(), branch: .None, first, last, gaps }]
+    let next = shelf.before(path, first)
+    while next is .Some(link) {
+        links.push(link.clone())
+        next = shelf.before(link.path, link.first)
+    }
+    links.reverse()
+    links
+}
+/// The line of the whole campaign as somebody sees it who looks at this history of a file, and which of its links that is. `toward`: the file that the line ended with which he comes from. Two can go on from
+/// one save, and only he knows which of them he means; else it is the campaign's newest. Where neither goes on from this very history it ends here. Another history than the main one that nothing goes on
+/// from stands alone: somebody chose it by hand.
+pub fn Shelf.course_through(shelf: Shelf, path: settings.paths.Path, branch: u64, is_main: bool, extent: game.time.Extent, toward: Option<Link>) -> (Vec<Link>, u64) {
+    if toward is .Some(end) && end.path != path {
+        // It can have grown since.
+        let last = if shelf.place(end.path) is .Some(at) && shelf.entries[at].part is .Some(part) && part.opens.0 == end.first { part.opens.1 } else { end.last }
+        if shelf.line_with(end.path, (end.first, last), path, branch, extent) is .Some(found) { return found }
+    }
+    if shelf.newest_of(path) is .Some((newest, opens)) && shelf.line_with(newest, opens, path, branch, extent) is .Some(found) { return found }
+    if !is_main { return ([Link { path: path.clone(), branch: .None, first: extent.first, last: extent.last }], 0) }
+    let links = shelf.course(path, extent.first, extent.last)
+    let own = links.len() - 1
+    (links, own)
+}
+/// The line that ends with this file, if this history is one of its links.
+priv fn Shelf.line_with(shelf: Shelf, end: settings.paths.Path, hours: (i32, i32), path: settings.paths.Path, branch: u64, extent: game.time.Extent) -> Option<(Vec<Link>, u64)> {
+    let links = shelf.course(end, hours.0, hours.1)
+    for at in 0..links.len() { if links[at].path == path && links[at].branch == .Some(branch) && links[at].first == extent.first { return .Some((links, at)) } }
+    .None
+}
+/// The other file that stands for the campaign, and where the history begins and ends that it opens with.
+priv fn Shelf.newest_of(shelf: Shelf, path: settings.paths.Path) -> Option<(settings.paths.Path, (i32, i32))> {
+    let part = shelf.entries[shelf.place(path)?].part?
+    let newest = part.of?
+    let own = shelf.entries[shelf.place(newest)?].part?
+    if newest == path { .None } else { .Some((newest.clone(), own.opens)) }
+}
+/// The hours in it that nobody recorded: between two files, and in all but the one that is shown, whose own are known better.
+pub fn course_gaps(links: [Link], own: u64) -> Vec<game.time.Extent> {
+    let gaps: Vec<game.time.Extent> = []
+    for at in 0..links.len() {
+        if at != own { for gap in links[at].gaps { gaps.push(game.time.Extent { first: gap.0, last: gap.1 }) } }
+        if at + 1 < links.len() && links[at].last.saturating_add(1) < links[at + 1].first { gaps.push(game.time.Extent { first: links[at].last + 1, last: links[at + 1].first - 1 }) }
+    }
+    gaps
+}
+/// Always an earlier one, so whoever asks on and on comes to an end.
+priv fn Shelf.before(shelf: Shelf, path: settings.paths.Path, first: i32) -> Option<Link> {
+    let part = shelf.entries[shelf.place(path)?].part?
+    let own = part.before?
+    if part.first != first || own.first >= first || own.hour < own.first || shelf.place(own.path) is .None { return .None }
+    .Some(Link { path: own.path.clone(), branch: .Some(own.branch), first: own.first, last: own.hour, gaps: own.gaps.clone() })
+}
+/// Which link has the hour: the last one that has begun by then. An hour that nobody recorded belongs to the file before it.
+pub fn link_at(links: [Link], hour: i32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..links.len() { if links[at].first <= hour { found = .Some(at) } }
+    found
+}

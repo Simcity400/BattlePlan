@@ -148,8 +148,8 @@ pub fn OrganisationReader.knowing(railway: RedeploymentMemo) -> OrganisationRead
     reader.memo.redeployments = railway.clone()
     reader
 }
-/// All that is known of the railway by now.
-pub fn OrganisationReader.railway(reader: OrganisationReader) -> view RedeploymentMemo from { reader } { reader.memo.redeployments }
+/// Which provinces it was asked for that nobody knew. Once.
+pub fn OrganisationReader.take_places(mut reader: OrganisationReader) -> Vec<(u64, Option<u64>)> { reader.memo.redeployments.take_places() }
 /// What was asked of it and wasn't known. Once.
 pub fn OrganisationReader.take_fresh(mut reader: OrganisationReader) -> Vec<RailAsked> { reader.memo.redeployments.take_fresh() }
 /// Works out anew whether its lack of organisation slows a division that is what it was but for what runs on, and for its way when `marches` is `.None`; otherwise that says whether the way has a step from land to land, and afterwards what was found. Answers whether the row is another one now, `.None` when it can't be read: then the division has to be read as a new one.

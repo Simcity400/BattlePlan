@@ -5,6 +5,7 @@ namespace collector.workers.battles
 @derive(Copy, Eq)
 priv struct ReserveSource { kind: u8, owner: u64, accumulator: u64, holder: u64 }
 priv const COUNTRY: u8 = 0
+priv const APART: u8 = 2
 /// The country or the leader whose list lies at an address.
 priv fn holder_of(kind: u8, accumulator: u64) -> u64 {
     if kind == COUNTRY { return accumulator.wrapping_sub(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) }

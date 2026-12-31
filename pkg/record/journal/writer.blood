@@ -126,7 +126,8 @@ pub fn JournalWriter.controls(mut writer: JournalWriter, controls: [Vec<u8>]) ne
     writer.append(CONTROLS, body, [])?
 }
 
-/// Ends the capture, and has its last segment on the disk. The writer is gone afterwards also when that fails.
+/// Ends the capture. The system brings its last segment to the disk in its own time, for whoever chose Stop waits for this: a power cut before then takes the last seconds, as one while the
+/// game is played does. The writer is gone afterwards also when this fails.
 pub fn JournalWriter.finish(move writer: JournalWriter, stop: Option<JournalStop>) needs { std.sys.Fs } fails { Failed } {
     let body = std.bytes.Bytes.new()
     JournalStop.put(stop, mut body)
@@ -139,7 +140,6 @@ priv fn JournalWriter.end(mut writer: JournalWriter, body: [u8]) needs { std.sys
     writer.append(FINISH, body, [])?
     // An hour that could not be written whole may have left more behind it.
     std.sys.Fs.truncate(writer.file, writer.at) catch { error => fail .File(error) }
-    std.sys.Fs.sync(writer.file, .Ordered) catch { error => fail .File(error) }
 }
 
 /// Lets go of the capture where it is, as a stop of the program would.

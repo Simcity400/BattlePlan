@@ -282,6 +282,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     for one in held.heard.commits { hours += one.hours }
     let ended = Ended { recording: .None, is_saved: false, unrenamed: .None, left_out: held.heard.left_out.clone(), hours, told: held.told.clone() }
     let since = std.sys.Clock.now()
+    lent.pace.mark("journal's end")
     let locked = try names_lock(places.recordings)
     let lock = match move locked {
         .Ok(lock) => lock
@@ -307,7 +308,9 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
         ended.recording = .None
         placed = .Ok(())
     }
+    lent.pace.mark("name")
     if placed is .Ok(_) { placed = try retire_after_publication(places.campaign(campaign), deferred, closed) }
+    lent.pace.mark("journal gone")
     lock.release()
     lent.pace.count(.Write, since)
     placed?

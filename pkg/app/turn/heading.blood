@@ -251,7 +251,7 @@ priv fn App.make_choices(mut a: App) {
 }
 /// The country in the header: the one that was picked, even when nobody holds its slot any more, else the player's.
 priv fn App.choose_country(mut a: App, place: Option<u64>, hour: i32) {
-    a.head.country = []
+    let before = std.mem.replace(mut a.head.country, [])
     a.head.failed = .None
     a.head.is_pending = false
     let (.Some(role), .Some(shown)) = (a.state.campaigns().shown_role(), a.state.campaigns().shown()) else { return }
@@ -275,7 +275,12 @@ priv fn App.choose_country(mut a: App, place: Option<u64>, hour: i32) {
         }
         .Player => if shown.branch.player_slot is .Some(slot) { found = a.at_slot(place, slot, hour) }
     }
-    let .Some(country) = found else { return }
+    let .Some(country) = found else {
+        // The campaign's next recording has not told yet who plays in it. It is the same country, by another number maybe.
+        if a.head.country_of is .Some(of) && of.0 == shown.recording.id && of.1 != shown.recording.path && !before.is_empty() { a.head.country = [app.bars.HeadCountry { slot: .None, ..before[0].clone() }] }
+        return
+    }
+    a.head.country_of = .Some((shown.recording.id.clone(), shown.recording.path.clone()))
     let no_art = if country.art is .Some(_) { "" } else { a.own.art.trouble() ?? value.missing.NOT_RECORDED.clone() }
     a.head.country = [app.bars.HeadCountry { tag: country.tag.clone(), title: country.title(), label: country.label(), art: country.art.clone(), no_art, is_gone, slot: .Some(country.slot) }]
 }

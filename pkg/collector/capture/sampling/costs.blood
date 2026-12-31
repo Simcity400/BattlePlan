@@ -130,7 +130,7 @@ pub struct Costs {
 }
 priv struct Slowest { hour: i32, held_ns: u64, pass_ns: u64, units: Vec<UnitCost> }
 pub fn Costs.new() -> Costs {
-    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] }, rest: Rested { divisions_read: 0, divisions: 0, woken: [0; 21], pieces: [0; 8], wrong: [], since: .None, parts: [0; 5] }, doubts: std.BTreeMap.new(), doubted_at: std.BTreeMap.new() }
+    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] }, rest: Rested { divisions_read: 0, divisions: 0, woken: [0; 20], pieces: [0; 8], wrong: [], since: .None, parts: [0; 5] }, doubts: std.BTreeMap.new(), doubted_at: std.BTreeMap.new() }
 }
 
 /// Runs what a unit reads behind the gate, and counts its time.
@@ -154,7 +154,7 @@ fn Costs.note_dealt(mut costs: Costs, took: u64) { costs.dealt_ns += took }
 /// The pass over all kept pictures, and what each of them had in it.
 fn Costs.note_pass(mut costs: Costs, took: u64) { costs.pass_ns += took }
 /// How many divisions were read in the hour and how many there are.
-fn Costs.note_rest(mut costs: Costs, read: u64, all: u64, woken: [u64; 21], pieces: [u64; 8]) {
+fn Costs.note_rest(mut costs: Costs, read: u64, all: u64, woken: [u64; 20], pieces: [u64; 8]) {
     costs.rest.divisions_read += read
     costs.rest.divisions += all
     for i in 0..woken.len() { costs.rest.woken[i] += woken[i] }
@@ -355,7 +355,7 @@ pub struct RestStatus {
     pub parts: sys.json.Sorted<str, u64>
 }
 /// The same while the hours are counted.
-priv struct Rested { divisions_read: u64, divisions: u64, woken: [u64; 21], pieces: [u64; 8], wrong: Vec<str>, since: Option<i32>, parts: [u64; 5] }
+priv struct Rested { divisions_read: u64, divisions: u64, woken: [u64; 20], pieces: [u64; 8], wrong: Vec<str>, since: Option<i32>, parts: [u64; 5] }
 /// Events of families that no unit plays, and which families told them. In every comparison and scenario any count above 0 is a failure.
 @derive(Eq, std.Json)
 pub struct UnheardStatus { pub count: u64, pub hooks: Vec<str> }

@@ -225,6 +225,12 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
 pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<Walk>>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
     // Only for one hour at a time. One, or none.
     let stands: Vec<Walk> = if walk is .Some(own) && at.len() == 1 { [own.with { mut held => std.mem.replace(mut held, Walk.nothing()) }] } else { [] }
+    let read = read_from(on, kept, wishes, at, lately, mut stands)
+    if walk is .Some(own) && !stands.is_empty() { own.with { mut held => held = std.mem.replace(mut stands[0], Walk.nothing()) } }
+    read
+}
+/// `stands`: where whoever reads one hour after another stands in the file, for one hour at a time. One, or none.
+fn read_from(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, mut stands: Vec<Walk>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
     if !stands.is_empty() { stands[0].turn_to(on, at[0]) }
     let plans: Vec<Plan> = Vec.with_capacity(at.len() * wishes.len())
     {
@@ -235,9 +241,7 @@ pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [rec
             for wish in wishes { plans.push(plan_near(on, kept, wish, hour, stands, mut next, mut unpacker)) }
         }
     }
-    let (planes, unpacked) = plans_near(on, kept, wishes, plans, [], lately, mut stands)
-    if walk is .Some(own) && !stands.is_empty() { own.with { mut held => held = std.mem.replace(mut stands[0], Walk.nothing()) } }
-    (planes, unpacked)
+    plans_near(on, kept, wishes, plans, [], lately, mut stands)
 }
 
 /// `before` has for each plan the planes whose columns it may leave as they are, or nothing at all.
