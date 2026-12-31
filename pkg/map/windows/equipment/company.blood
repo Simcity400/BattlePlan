@@ -38,7 +38,11 @@ struct Team {
 }
 
 /// The game keeps each stat where it first appeared, even as later traits add to it.
-struct Terms { bonuses: Vec<(u64, i64)>, change_xp: Result<i64, str> }
+struct Terms {
+    bonuses: Vec<(u64, i64)>
+    change_xp: Result<i64, str>
+    unlocked: Vec<content.military.mio_traits.TraitName>
+}
 
 fn put_bonuses(words: content.script.Vocabulary, mut sum: Vec<(u64, i64)>, bonuses: [content.military.mio_traits.Bonus]) {
     for own in bonuses {
@@ -99,7 +103,8 @@ fn Site.terms_of(site: Site, reference: u64, key: str, open: (content.military.m
         local.push(modifiers)
         for (name, bonuses) in own.groups { if is_admitted_by_policy(site, groups, tree, name, at)? { put_bonuses(words, mut sum, bonuses) } }
     }
-    Terms { bonuses: sum, change_xp: kept(try site.change_cost_of(details, local)) }
+    let change_xp = kept(try site.change_cost_of(details, local))
+    Terms { bonuses: sum, change_xp, unlocked }
 }
 /// The policy that a company follows.
 priv fn Site.policy_followed(site: Site, reference: u64, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> Option<view content.military.industrial_organisations.policies.Policy> from { site } fails { content.Refused } {
@@ -296,6 +301,10 @@ priv fn Site.team_of(site: Site, row: record.tables.domains.economy.IndustrialOr
     let details: Option<record.tables.domains.economy.IndustrialOrganisationDetailsRow> = site.given.frame.find_by(id) catch { record.Invalid { why } => fail refused(why) }
     let .Some(state) = details else { fail refused("Missing traits of $token") }
     let terms = site.terms_of(id, key, { _ => true })?
+    let Terms { bonuses, change_xp, unlocked } = move terms
+    // The outline has only the initial trait. The icon counts the unlocked
+    // traits that contributed to each group, including other equipment.
+    tree.traits = move unlocked
     let initial: Vec<str> = if tree.initial is .Some(own) { own.name_candidates(token, own.token, .Some(site.hour.tag.clone())) } else { [] }
     let given = site.organisation_given()
     let name = site.speaker().equipment_name(key)
@@ -304,7 +313,7 @@ priv fn Site.team_of(site: Site, row: record.tables.domains.economy.IndustrialOr
     let has_policy = map.windows.organisation.policy_of(site.given.frame, state) is .Some(.Text(_))
     .Some(Team {
         id, look: CompanyLook.of(site, row), initial, size: state.state_size, has_policy,
-        share: site.share(sizes, row, state), stats: terms.bonuses, change_xp: terms.change_xp, icons
+        share: site.share(sizes, row, state), stats: bonuses, change_xp, icons
         availability: kept(try map.windows.organisation.team_availability(given, id, tree, mut lacking))
     })
 }
