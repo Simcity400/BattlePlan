@@ -61,7 +61,7 @@ priv fn lay_jobs(container: record.file.Container, wanted: Vec<Wanted>, lists: V
 
 /// The same for a part of a long list, with so many readers, that gives way when `stop` is raised: then what is left of the list is none. At least one
 /// section is laid out by each reader all the same, so whoever asks again and again comes to an end.
-pub fn eras_until(on: record.file.Recording, wanted: Vec<Wanted>, lists: Vec<Vec<u32>>, readers: u64, stop: std.sync.Atomic<bool>) -> Vec<Option<Result<Vec<Era>, record.file.Refused>>> needs { record.file.Reading, std.tasks.Tasks } {
+pub fn eras_until(on: record.file.Recording, wanted: Vec<Wanted>, lists: Vec<Vec<u32>>, readers: u64, stop: record.write.Stop) -> Vec<Option<Result<Vec<Era>, record.file.Refused>>> needs { record.file.Reading, std.tasks.Tasks } {
     let order: Vec<u32> = Vec.from_fn(wanted.len()) { at => at.to_u32() }
     order.sort_by { a, b => wanted[a.to_u64()].offset().cmp(wanted[b.to_u64()].offset()).then(a.cmp(b)) }
     let (jobs, sections): (Vec<Vec<u32>>, Vec<record.file.Extent>) = ([], [])
@@ -87,7 +87,7 @@ pub fn eras_until(on: record.file.Recording, wanted: Vec<Wanted>, lists: Vec<Vec
 
 priv fn Wanted.offset(wanted: Wanted) -> u64 { wanted.place.parts[0].section.extent.offset }
 
-priv fn lay_stretches(container: record.file.Container, wanted: Vec<Wanted>, lists: Vec<Vec<u32>>, jobs: Vec<Vec<u32>>, stretches: Vec<record.file.FileStretch>, next: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>) -> Vec<(u32, Result<Vec<Era>, record.file.Refused>)> needs { record.file.Reading } {
+priv fn lay_stretches(container: record.file.Container, wanted: Vec<Wanted>, lists: Vec<Vec<u32>>, jobs: Vec<Vec<u32>>, stretches: Vec<record.file.FileStretch>, next: std.sync.Atomic<u64>, stop: record.write.Stop) -> Vec<(u32, Result<Vec<Era>, record.file.Refused>)> needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let press = Press.new()
@@ -98,7 +98,7 @@ priv fn lay_stretches(container: record.file.Container, wanted: Vec<Wanted>, lis
         let own = stretches[at]
         if own.last - own.first > 1 { container.read_ahead(own.from, own.until, mut walker.unpacker) }
         for job in own.first..own.last {
-            if !made.is_empty() && stop.load(.Acquire) { return made }
+            if !made.is_empty() && stop.is_asked() { return made }
             for one in jobs[job] { made.push((one, lay_one(container, wanted[one.to_u64()], lists, mut walker, mut press))) }
         }
     }

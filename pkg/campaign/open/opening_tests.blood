@@ -26,6 +26,13 @@ priv fn refusal_of(path: str, revision: Option<str>, stop: record.write.Stop) ->
         .Err(why) => "${why.text()} ${why.is_gone()} ${why.refused_as() == .WrongFile}"
     }
 }
+test "only the folder names that the recorder gives count as its own" {
+    let id = "0123abcd-0123-4567-89ab-0123456789ab"
+    let campaign: [u8] = std.bytes.of_str(id)
+    for own in ["(2)", "(9)", "(10)", "(123)"] { assert is_folder_of("C:/r/$id $own", campaign, true) }
+    for other in ["(Alex)", "(copy)", "(1)", "(02)", "(2) copy", "(2", "()", "( 2)"] { assert !is_folder_of("C:/r/$id $other", campaign, false) }
+    assert is_folder_of("C:/r/$id", campaign, false) && !is_folder_of("C:/r/$id", campaign, true) && !is_folder_of("C:/r/Germany", campaign, false)
+}
 test "a recording that is none, or not there, is refused before anything is read" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         let never = record.write.Stop.new()

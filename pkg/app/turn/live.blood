@@ -894,13 +894,17 @@ fn keeps_waiting(from: f64, now: f64, is_whole: bool) -> bool { !is_whole && now
 /// Whether a map is on its way to a place in which the last picture had none: from a page, a widget, a battle's pane. Until it stands there at its hour the picture before stays on the screen, and then the map comes in one picture. A map that was left has given its
 /// targets back and has the hour of then, so one that is shown at once is black, and then of another hour (30 December, by film: 21 and 90 ms). The turn has done all else, so what the map lacks is on its way.
 ///
+/// `has_ground`: whether this turn has what the map is drawn on. While a map is taken down its ground is gone before the map is.
+///
 /// Not the first map of a load, which has a cover until it is there, and never longer than `MOST_WAITED`. In a window of its own the main window goes on, and that one opens with its first picture (`App.draw_popped`).
-fn App.awaits_map_there(mut a: App) -> bool {
+fn App.awaits_map_there(mut a: App, has_ground: bool) -> bool {
     let (.Some(own), .Some(place)) = (a.map_box(), a.state.map_place()) else {
         a.own.maps.up_at = .None
         a.own.maps.comes_from = .None
         return false
     }
+    // The next recording's map has come to its hour: from here on it is like any other.
+    if a.own.maps.file_from is .Some(_) && a.own.maps.begun == a.own.maps.load && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_whole_at(own.sample.hour()) { a.own.maps.file_from = .None }
     let here: Option<(settings.map.MapSurface, bool)> = .Some((place, own.at is .Battle { .. }))
     // The previous frame is already on the surface. Present again when
     // the replacement has its live map, without a loading plate in between.
@@ -913,7 +917,7 @@ fn App.awaits_map_there(mut a: App) -> bool {
             return false
         }
         // The map before is still there, and goes on being drawn until its files are given back.
-        if a.own.maps.begun != a.own.maps.load { return false }
+        if a.own.maps.begun != a.own.maps.load { return !has_ground && may_hold(a.own.maps.file_from, a.clock.now, true) }
         // Houses and figures stood there a picture ago.
         let since = a.own.maps.comes_from ?? a.clock.now
         let lacks_hour = !a.own.maps.live[0].is_whole_at(own.sample.hour())
@@ -923,7 +927,8 @@ fn App.awaits_map_there(mut a: App) -> bool {
             a.clock.is_due = true
             return true
         }
-        if !a.own.maps.live[0].stands().is_loading { a.own.maps.replacing = .None }
+        // For the next recording's map the time has run out here, or it has its hour.
+        if !a.own.maps.live[0].stands().is_loading || a.own.maps.file_from is .Some(_) && lacks_hour { a.own.maps.replacing = .None }
         a.own.maps.comes_from = .None
     }
     if !a.is_windowed || a.own.maps.wanted.is_empty() || a.own.maps.live.is_empty() || a.own.maps.live[0].stands().is_loading {
@@ -1285,6 +1290,8 @@ fn App.map_loads(a: App, still: MapStill) -> Option<str> {
         let names: Vec<str> = if still.lent is .Some(lent) { awaited_parts(lent.given.world, still.first) } else { [] }
         return .Some(loading_words(names) ?? "")
     }
+    // The last picture has stood for as long as it may, and the map that has come instead still lacks its hour.
+    if a.own.maps.file_from is .Some(_) && a.own.maps.begun == a.own.maps.load { return .Some("") }
     if !a.own.maps.live[0].stands().is_loading { return .None }
     let .Some(lent) = still.lent else { return .Some("") }
     .Some(loading_words(a.own.maps.live[0].loading(lent.given)) ?? "")

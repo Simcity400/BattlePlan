@@ -39,14 +39,6 @@ struct Life {
     to: i32
 }
 
-/// The chapters of a run, from an hour on.
-struct RunPlan {
-    /// The first hour of each.
-    firsts: Vec<i32>
-    /// By table of the history's rows and then by chapter: which rows, by their number in the run, or none for all of them.
-    rows: Vec<Vec<Option<Vec<u32>>>>
-}
-
 /// A run that is planned: from which hour on, and up to which hour no new chapter may begin.
 @derive(Copy)
 struct PlanAsked {
@@ -57,33 +49,95 @@ struct PlanAsked {
     weight: i64
 }
 
-/// Plans the chapters of some runs. What a table weighs says `every`: it is read by its columns. None at all once it `leaves`.
-fn plans_of(on: record.file.Recording, every: Wanted, asked: [PlanAsked], leaves: () -> bool) -> Vec<RunPlan> needs { record.file.Reading, std.tasks.Tasks } {
-    let wanted: Vec<AliveEpoch> = []
-    let whole: Vec<Vec<bool>> = []
-    for at in 0..asked.len() { whole.push(name_alive(on, on.runs[asked[at].run], every, asked[at], at.to_u32(), mut wanted)) }
-    let found: Vec<Vec<Vec<Life>>> = [[[] for _ in every.tables] for _ in asked]
-    let read = lives_in(on, wanted, leaves)
-    if leaves() { return [] }
+/// When the rows of the runs that are to be planned are there, as far as that is read.
+struct LivesRead {
+    asked: Vec<PlanAsked>
+    wanted: Vec<AliveEpoch>
+    /// By run and table: whether it stays whole.
+    whole: Vec<Vec<bool>>
+    /// By the place among `wanted`.
+    read: Vec<(u32, Result<Vec<Life>, record.file.Refused>)>
+}
+fn LivesRead.nothing() -> LivesRead { LivesRead { asked: [], wanted: [], whole: [], read: [] } }
+/// What a table weighs says `every`: it is read by its columns.
+fn LivesRead.of(on: record.file.Recording, every: Wanted, move asked: Vec<PlanAsked>) -> LivesRead needs { record.file.Reading } {
+    let lives = LivesRead { asked: move asked, ..LivesRead.nothing() }
+    for at in 0..lives.asked.len() {
+        let own = lives.asked[at]
+        lives.whole.push(name_alive(on, on.runs[own.run], every, own, at.to_u32(), mut lives.wanted))
+    }
+    lives
+}
+fn LivesRead.is_done(lives: LivesRead) -> bool { lives.read.len() == lives.wanted.len() }
+
+/// The runs with the lives of their rows, once all are read (`is_done`).
+fn LivesRead.to_plan(move lives: LivesRead, every: Wanted) -> Vec<RunToPlan> {
+    let LivesRead { asked, wanted, whole, read } = move lives
+    let runs: Vec<RunToPlan> = []
+    let at: u64 = 0
+    for own in move whole {
+        runs.push(RunToPlan { asked: asked[at], whole: own, lives: [[] for _ in every.tables], joined: 0, firsts: [], rows: [] })
+        at += 1
+    }
     for one in move read {
-        let (at, lives) = move one
-        let epoch: view AliveEpoch = wanted[at.to_u64()]
-        match move lives {
-            .Ok(own) => found[epoch.asked.to_u64()][epoch.table.to_u64()].append_move(own)
+        let (place, own_lives) = move one
+        let epoch: view AliveEpoch = wanted[place.to_u64()]
+        match move own_lives {
+            .Ok(own) => runs[epoch.asked.to_u64()].lives[epoch.table.to_u64()].append_move(own)
             // Nobody knows when its rows are there.
-            .Err(_) => whole[epoch.asked.to_u64()][epoch.table.to_u64()] = true
+            .Err(_) => runs[epoch.asked.to_u64()].whole[epoch.table.to_u64()] = true
         }
     }
-    let plans: Vec<RunPlan> = Vec.with_capacity(asked.len())
-    for at in 0..asked.len() {
-        for lives in mut found[at] { lives = joined(move std.mem.replace(mut lives, [])) }
-        plans.push(plan_run(on.container, on.runs[asked[at].run], every, asked[at], found[at], whole[at]))
+    runs
+}
+
+/// A run for which chapters are planned, table by table, and how far that is.
+struct RunToPlan {
+    asked: PlanAsked
+    whole: Vec<bool>
+    lives: Vec<Vec<Life>>
+    /// Of how many tables the lives are joined.
+    joined: u64
+    /// The first hour of each chapter, once all are.
+    firsts: Vec<i32>
+    /// By table of the history's rows and then by chapter: which rows, by their number in the run, or none for all of them.
+    rows: Vec<Vec<Option<Vec<u32>>>>
+}
+fn RunToPlan.is_done(run: RunToPlan) -> bool { !run.firsts.is_empty() && run.rows.len() == run.lives.len() }
+
+/// Plans on, until all of them are or it `leaves`. A run is cut into chapters, and the rows of each are listed.
+fn plan_on(on: record.file.Recording, every: Wanted, mut runs: Vec<RunToPlan>, leaves: () -> bool) needs { std.tasks.Tasks } {
+    let weights: Vec<i64> = [weight_of(table).to_i64() for table in every.tables]
+    std.tasks.par_for_chunks_mut(mut runs, 1) { _, mut own =>
+        let run: view record.file.Run = on.runs[own[0].asked.run]
+        while !own[0].is_done() && !leaves() { own[0].next_part(on.container, run, every, weights) }
     }
-    plans
+}
+priv fn RunToPlan.next_part(mut own: RunToPlan, container: record.file.Container, run: record.file.Run, every: Wanted, weights: [i64]) {
+    if own.joined < own.lives.len() {
+        own.lives[own.joined] = joined(move std.mem.replace(mut own.lives[own.joined], []))
+        own.joined += 1
+        return
+    }
+    if own.firsts.is_empty() {
+        own.firsts = cuts_of(own.lives, weights, begin_together(container, run, every), own.asked, run.directory.through)
+        return
+    }
+    let table = own.rows.len()
+    let listed_rows: Vec<Option<Vec<u32>>> = []
+    if own.whole[table] { for _ in own.firsts { listed_rows.push(.None) } } else {
+        let count = if run.directory.table(every.tables[table].table) is .Some(held) { held.rows() } else { 0 }
+        for listed in move rows_in(own.lives[table], own.firsts) {
+            // Where nearly every row is there, the others cost less than a list of these.
+            let left_out = (count - std.num.min(listed.len(), count)) * (weights[table] * own.asked.weight).to_u64()
+            listed_rows.push(if left_out < LISTED_ROW * listed.len() { .None } else { .Some(listed) })
+        }
+    }
+    own.rows.push(listed_rows)
 }
 
 /// An epoch of the column that says which rows of a table are there.
-priv struct AliveEpoch { asked: u32, table: u32, rows: u64, from: i32, place: record.file.EpochPlace }
+struct AliveEpoch { asked: u32, table: u32, rows: u64, from: i32, place: record.file.EpochPlace }
 
 priv fn weight_of(table: WantedTable) -> u64 { table.fields.len() + 2 }
 
@@ -121,16 +175,20 @@ priv fn name_alive(on: record.file.Recording, run: record.file.Run, every: Wante
     whole
 }
 
-/// When the rows are there in the hours of each epoch.
-priv fn lives_in(on: record.file.Recording, wanted: Vec<AliveEpoch>, leaves: () -> bool) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading, std.tasks.Tasks } {
-    let places: Vec<record.file.EpochPlace> = [one.place.clone() for one in wanted]
+/// Reads on: when the rows are there in the hours of each epoch that is still to be read, until all are or it `leaves`.
+fn LivesRead.go_on(mut lives: LivesRead, on: record.file.Recording, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
+    let has = Vec.filled(lives.wanted.len(), false)
+    for one in lives.read { has[one.0.to_u64()] = true }
+    let places: Vec<record.file.EpochPlace> = [one.place.clone() for one in lives.wanted]
     let jobs = record.file.by_section(places)
+    // A section is read as a whole.
+    jobs.retain { job => !has[job[0].to_u64()] }
+    if jobs.is_empty() { return }
+    let wanted: view Vec<AliveEpoch> = lives.wanted
     let next = std.sync.Atomic.new(0u64)
-    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => some_lives(on.container, wanted, jobs, next, leaves) }
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), jobs.len())) { _worker => some_lives(on.container, wanted, jobs, next, leaves) }
     let _ = std.sync.Atomic.into_inner(move next)
-    let out: Vec<(u32, Result<Vec<Life>, record.file.Refused>)> = []
-    for own in move made { out.append_move(own) }
-    out
+    for own in move made { lives.read.append_move(own) }
 }
 
 priv fn some_lives(container: record.file.Container, wanted: Vec<AliveEpoch>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, leaves: () -> bool) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading } {
@@ -239,26 +297,6 @@ priv fn by_row(move lives: Vec<Life>) -> Vec<Life> {
 /// So much room for each thing, and so much in any case, is spent to lay things out by their number in place of putting them in order. A damaged file can name any number.
 priv const ROOM_A_THING: u64 = 16
 priv const ROOM_AT_LEAST: u64 = 65_536
-
-/// Cuts a run into chapters and lists the rows of each.
-priv fn plan_run(container: record.file.Container, run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [Vec<Life>], whole: [bool]) -> RunPlan {
-    let weights: Vec<i64> = [weight_of(table).to_i64() for table in every.tables]
-    let firsts = cuts_of(lives, weights, begin_together(container, run, every), asked, run.directory.through)
-    let rows: Vec<Vec<Option<Vec<u32>>>> = []
-    for table in 0..every.tables.len() {
-        let own: Vec<Option<Vec<u32>>> = []
-        let count = if run.directory.table(every.tables[table].table) is .Some(held) { held.rows() } else { 0 }
-        if whole[table] { for _ in firsts { own.push(.None) } } else {
-            for listed in move rows_in(lives[table], firsts) {
-                // Where nearly every row is there, the others cost less than a list of these.
-                let left_out = (count - std.num.min(listed.len(), count)) * (weights[table] * asked.weight).to_u64()
-                own.push(if left_out < LISTED_ROW * listed.len() { .None } else { .Some(listed) })
-            }
-        }
-        rows.push(own)
-    }
-    RunPlan { firsts, rows }
-}
 
 /// Lives stand by row, so the rows of each chapter come in their order.
 fn rows_in(lives: [Life], firsts: [i32]) -> Vec<Vec<u32>> {

@@ -594,7 +594,7 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.clock.has_drawn = has_to_draw(draws || a.is_windowed || a.own.maps.is_beside_new(), brings_pictures, a.own.maps.stands()) && !a.leaves_to_card(draws)
     let held = if waits_for_row { a.holds_picture() } else { 0 }
     let awaits_size = a.is_windowed && a.is_page_shown() && a.page.awaits_size()
-    let awaits_picture = awaits_size || a.awaits_map_there() && !a.own.maps.is_popped
+    let awaits_picture = awaits_size || a.awaits_map_there(still.lent is .Some(_)) && !a.own.maps.is_popped
     let drew: Drew = if held != 0 || awaits_picture { .NoRoom } else if a.clock.has_drawn { a.draw_windows(still) } else { .Same }
     if !(drew is .Sent) && !a.own.screen.is_empty() { a.own.screen[0].cancel_gpu_time() }
     a.clock.mark_for = a.clock.drawn_for

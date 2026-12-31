@@ -251,7 +251,7 @@ priv fn is_laid_beside(later: Part, earlier: Part) -> bool {
     game.text.parent_path(other) is .Some(over) && over == above && is_folder_of(other, later.campaign, false)
 }
 /// The names that the recorder gives and no other: the campaign's own, and `ID (2)` and so on, which counts from 2. `is_numbered`: only one of these.
-priv fn is_folder_of(path: str, campaign: [u8], is_numbered: bool) -> bool {
+fn is_folder_of(path: str, campaign: [u8], is_numbered: bool) -> bool {
     let name = game.text.path_name(path)
     let own: [u8] = std.bytes.of_str(name)
     if campaign.is_empty() || own.len() < campaign.len() || own[..campaign.len()] != campaign { return false }
